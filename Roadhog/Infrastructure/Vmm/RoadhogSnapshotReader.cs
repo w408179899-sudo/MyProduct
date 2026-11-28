@@ -375,11 +375,20 @@ internal sealed partial class RoadhogSnapshotReader : IRoadhogSnapshotReader
                 stop.ThrowIfCancellationRequested();
                 if (observed.Success && observed.Value is { } value && (validate is null || validate(value)))
                 {
-                    var version = AdvanceVersion(channel, publicationVersion?.Invoke(value));
-
-                    if (version > afterVersion)
+                    var sourceVersion = publicationVersion?.Invoke(value);
+                    if (sourceVersion is null && observed.PublicationVersion > 0)
                     {
-                        return new PublishedGameSnapshot<T>(version, value);
+                        sourceVersion = observed.PublicationVersion;
+                    }
+
+                    if (sourceVersion.GetValueOrDefault() <= 0 && _gameApi is AionVmmGameApi)
+                    {
+                        LogReadFault(channel, "DMA read did not return an official publication version.");
+                    }
+                    else
+                    {
+                        var version = RecordPublicationVersion(channel, sourceVersion);
+                        if (version > afterVersion) return new PublishedGameSnapshot<T>(version, value);
                     }
                 }
                 else
@@ -399,11 +408,12 @@ internal sealed partial class RoadhogSnapshotReader : IRoadhogSnapshotReader
         }
     }
 
-    private long AdvanceVersion(string channel, long? publicationVersion = null)
+    private long RecordPublicationVersion(string channel, long? publicationVersion)
     {
         lock (_versionSync)
         {
             _versions.TryGetValue(channel, out var version);
+            // Mock and tool readers without a stable store publish directly here.
             var observedVersion = publicationVersion ?? (version + 1);
             _versions[channel] = Math.Max(version, observedVersion);
             return observedVersion;

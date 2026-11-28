@@ -774,6 +774,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skill tree release provider field aware publication", SkillOpportunityTests.PublicationMergeAsync),
     ("skill tree release provider official channel lifetime", SkillOpportunityTests.ChannelLifetimeAsync),
     ("skill tree release provider cold retry and legacy compatibility", SkillOpportunityTests.ReaderRetryAndLegacyIsolationAsync),
+    ("dma snapshot publication version skill availability waits for a new capture", SkillOpportunityTests.ReaderWaitsForNewPublicationAsync),
+    ("dma snapshot publication version rejected skill merge retains the previous capture", SkillOpportunityTests.RejectedMergeKeepsPublicationAsync),
     ("skill tree release rank runtime exact IDs", QuickbarSkillRankRuntimeTests.ExactRankAsync),
     ("skill tree release rank RPC account isolation", WorkerRpcTests.ExactSkillRanksAsync),
 
@@ -958,6 +960,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("dma snapshot catalog registers every business channel", TestDmaSnapshotCatalogRegistersEveryBusinessChannelAsync),
     ("dma snapshot registry enforces registration and partitions", TestDmaSnapshotRegistryEnforcesRegistrationAndPartitionsAsync),
     ("dma snapshot channel serializes read and commit", TestDmaSnapshotChannelSerializesReadAndCommitAsync),
+    ("dma snapshot publication version inventory fallback, partial and reset", DmaSnapshotPublicationVersionTests.InventoryAdvancesOnlyOnPublicationAsync),
+    ("dma snapshot publication version channel shared across readers", DmaSnapshotPublicationVersionTests.ScalarPublicationIsSharedAcrossReadersAsync),
     ("dma business reader accepts stable world publication", TestDmaBusinessReaderAcceptsStableWorldPublicationAsync),
     ("dma business reader retries cold start below boundary", TestDmaBusinessReaderRetriesColdStartBelowBoundaryAsync),
     ("dma world snapshot updates good fields and holds failed fields", TestDmaWorldSnapshotMergesFieldFailuresAsync),

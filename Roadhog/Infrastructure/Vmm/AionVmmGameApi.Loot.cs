@@ -77,9 +77,9 @@ internal sealed partial class AionVmmGameApi : ILootInteractionGameApi
             var channel = AionVmmSnapshotChannels.LootInteraction;
             var now = DateTimeOffset.Now;
             var value = captured.Merge(null);
-            if (value is null && captured.HasFields)
-                _stableSnapshots.TryUpdate(session.StoreKey, channel, now,
-                    prior => captured.Merge(prior)!, out value, out _);
+            if (value is null && captured.HasFields && _stableSnapshots.TryUpdate(session.StoreKey, channel, now,
+                prior => captured.Merge(prior), out var merged, out _))
+                return merged;
             var observed = value is not null
                 ? OperationResult<LootInteractionSnapshot>.Ok(value)
                 : OperationResult<LootInteractionSnapshot>.Fail(captured.Error ?? "Incomplete loot interaction.");

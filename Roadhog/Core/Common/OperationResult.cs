@@ -25,11 +25,12 @@ public sealed class OperationResult
 
 public sealed class OperationResult<T>
 {
-    private OperationResult(bool success, T? value, string? error)
+    private OperationResult(bool success, T? value, string? error, long publicationVersion = 0)
     {
         Success = success;
         Value = value;
         Error = error;
+        PublicationVersion = publicationVersion;
     }
 
     public bool Success { get; }
@@ -37,6 +38,11 @@ public sealed class OperationResult<T>
     public T? Value { get; }
 
     public string? Error { get; }
+
+    // Internal data-provider metadata keeps a value and its actual version together.
+    internal long PublicationVersion { get; }
+
+    internal static OperationResult<T> FromPublication(T value, long version) => new(true, value, null, version);
 
     public static OperationResult<T> Ok(T value)
     {

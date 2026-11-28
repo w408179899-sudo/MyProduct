@@ -692,9 +692,9 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 channel,
                 now,
                 previous => MergeSummonedPetHealth(current, previous),
-                out var merged,
+                out var publication,
                 out var age) ||
-            merged is null)
+            publication.Value is not { } merged)
         {
             return StabilizeRead(context, channel, failed, now);
         }
@@ -712,7 +712,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 ["maxHpAvailable"] = merged.HealthFields.MaxHp,
                 ["hpPercentAvailable"] = merged.HealthFields.HpPercent
             });
-        return OperationResult<SummonedPetSnapshot>.Ok(merged);
+        return publication;
     }
 
     private OperationResult<IReadOnlyList<InventoryItemSnapshot>> ReadStableInventoryCore(
@@ -756,7 +756,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
             return failed;
         }
 
-        if (read.Completeness == InventoryReadCompleteness.Failed)
+        if (read.Completeness == InventoryReadCompleteness.Failed || read.Observations.Count == 0)
         {
             return StabilizeRead(context, channel, failed, now);
         }
@@ -766,9 +766,9 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 channel,
                 now,
                 previous => MergeInventoryRead(read, previous),
-                out var merged,
+                out var publication,
                 out var age) ||
-            merged is null)
+            publication.Value is not { } merged)
         {
             return StabilizeRead(context, channel, failed, now);
         }
@@ -786,7 +786,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 ["returnedCount"] = merged.Count
             });
 
-        return OperationResult<IReadOnlyList<InventoryItemSnapshot>>.Ok(merged);
+        return publication;
     }
 
     private static bool HasCompleteInventoryItemFields(InventoryItemObservation observation)
@@ -875,7 +875,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
         var channel = AionVmmSnapshotChannels.WorldObjects;
         var dataKey = channel.ResolveDataKey();
         var sessionKey = BuildStableSnapshotSessionKey(context);
-        _stableSnapshots.TryGet(sessionKey, channel, out IReadOnlyList<WorldObjectSnapshot>? previous);
+        var previous = _stableSnapshots.GetPublication(sessionKey, channel)?.Value;
         var error = string.IsNullOrWhiteSpace(read.Error)
             ? read.Diagnostics.FirstIssue ?? "World-object capture is incomplete."
             : read.Error;
@@ -900,7 +900,8 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
             return failed;
         }
 
-        if (read.Completeness == WorldObjectReadCompleteness.Failed)
+        if (read.Completeness == WorldObjectReadCompleteness.Failed ||
+            read.Observations.Count == 0 && read.Range is null)
         {
             var held = StabilizeRead(context, channel, failed, now);
             LogWorldObjectPublication(context, original, read, held.Success ? "hold" : "retry", previous, held.Value);
@@ -912,9 +913,9 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 channel,
                 now,
                 previous => MergeWorldObjectRead(read, previous),
-                out var merged,
+                out var publication,
                 out var age) ||
-            merged is null)
+            publication.Value is not { } merged)
         {
             var held = StabilizeRead(context, channel, failed, now);
             LogWorldObjectPublication(context, original, read, held.Success ? "hold" : "retry", previous, held.Value);
@@ -934,7 +935,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 ["returnedCount"] = merged.Count
             });
         LogWorldObjectPublication(context, original, read, "merge", previous, merged);
-        return OperationResult<IReadOnlyList<WorldObjectSnapshot>>.Ok(merged);
+        return publication;
     }
 
     private OperationResult<SummonedPetRosterSnapshot> ReadStableSummonedPetRosterCore(
@@ -987,9 +988,9 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 channel,
                 now,
                 previous => MergeSummonedPetRosterRead(read, previous),
-                out var merged,
+                out var publication,
                 out var age) ||
-            merged is null)
+            publication.Value is not { } merged)
         {
             return StabilizeRead(context, channel, failed, now);
         }
@@ -1006,7 +1007,7 @@ internal sealed partial class AionVmmGameApi : IRoadhogScopedGameApi, IRoadhogSc
                 ["localPetServerObjectId"] = merged.LocalLinkedPetServerObjectId,
                 ["visiblePetCount"] = merged.VisibleSummonedPetCount
             });
-        return OperationResult<SummonedPetRosterSnapshot>.Ok(merged);
+        return publication;
     }
 
     private static bool HasCompleteWorldObjectFields(WorldObjectObservation observation)

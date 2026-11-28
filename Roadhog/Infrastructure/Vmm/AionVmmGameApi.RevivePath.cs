@@ -22,8 +22,9 @@ internal sealed partial class AionVmmGameApi : IRevivePathPoseGameApi
         {
             stop.ThrowIfCancellationRequested();
             var sessionKey = BuildStableSnapshotSessionKey(context);
-            _stableSnapshots.TryGet(sessionKey, channel, out var previous);
-            if (previous is not null)
+            var previousPublication = _stableSnapshots.GetPublication(sessionKey, channel);
+            var previous = previousPublication?.Value;
+            if (previousPublication is not null && previous is not null)
             {
                 var age = DateTimeOffset.UtcNow - previous.Pose.CapturedAt;
                 if (age >= TimeSpan.Zero && age < RevivePathPoseCachePeriod)
@@ -31,7 +32,7 @@ internal sealed partial class AionVmmGameApi : IRevivePathPoseGameApi
                     lock (_connectionSync)
                     {
                         if (_connections.TryGetValue(key, out var active) && ReferenceEquals(active, connection))
-                            return OperationResult<PathFollowPose>.Ok(previous.Pose);
+                            return OperationResult<PathFollowPose>.FromPublication(previous.Pose, previousPublication.PublicationVersion);
                     }
                 }
             }
@@ -51,7 +52,7 @@ internal sealed partial class AionVmmGameApi : IRevivePathPoseGameApi
 
                 var result = ResolveStableRead(context, channel, observed, DateTimeOffset.UtcNow, null).Result;
                 return result.Success && result.Value is { } publication
-                    ? OperationResult<PathFollowPose>.Ok(publication.Pose)
+                    ? OperationResult<PathFollowPose>.FromPublication(publication.Pose, result.PublicationVersion)
                     : OperationResult<PathFollowPose>.Fail(result.Error ?? "Revive path pose is unavailable.");
             }
         }

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Roadhog.Core.Api;
 using Roadhog.Core.Common;
 
@@ -5,7 +6,7 @@ namespace Roadhog.Infrastructure.Vmm;
 
 internal sealed class DmaStableSnapshotStore
 {
-    private sealed record Entry(object Value, Type ValueType, DateTimeOffset CapturedAt, long PublicationVersion);
+    private sealed record Entry(object Publication, DateTimeOffset CapturedAt);
 
     private readonly object _syncRoot = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -37,20 +38,18 @@ internal sealed class DmaStableSnapshotStore
 
         var dataKey = _channels.ResolveDataKey(channel, partitionKey);
         var key = BuildKey(sessionKey, dataKey);
-        if (observed.Success && observed.Value is not null)
+        if (observed.Success && observed.Value is { } value)
         {
             lock (_syncRoot)
             {
-                var version = ++_publicationVersion;
-                _entries[key] = new Entry(observed.Value, typeof(T), now, version);
-                return StableSnapshotResolution<T>.Fresh(observed) with { PublicationVersion = version };
+                return StableSnapshotResolution<T>.Fresh(Publish(key, value, now));
             }
         }
 
         lock (_syncRoot)
         {
             if (!_entries.TryGetValue(key, out var entry) ||
-                entry.ValueType != typeof(T))
+                entry.Publication is not OperationResult<T> publication)
             {
                 return StableSnapshotResolution<T>.Failed(observed, StableSnapshotFailureReason.Missing);
             }
@@ -58,9 +57,9 @@ internal sealed class DmaStableSnapshotStore
             var age = GetNonNegativeAge(entry.CapturedAt, now);
 
             return StableSnapshotResolution<T>.Fallback(
-                OperationResult<T>.Ok((T)entry.Value),
+                publication,
                 age,
-                observed.Error) with { PublicationVersion = entry.PublicationVersion };
+                observed.Error);
         }
     }
 
@@ -68,8 +67,8 @@ internal sealed class DmaStableSnapshotStore
         string sessionKey,
         DmaSnapshotChannel<T> channel,
         DateTimeOffset now,
-        Func<T, T> update,
-        out T? value,
+        Func<T, T?> update,
+        [NotNullWhen(true)] out OperationResult<T>? publication,
         out TimeSpan age,
         string? partitionKey = null)
     {
@@ -88,43 +87,41 @@ internal sealed class DmaStableSnapshotStore
         lock (_syncRoot)
         {
             if (_entries.TryGetValue(key, out var entry) &&
-                entry.ValueType == typeof(T))
+                entry.Publication is OperationResult<T> { Value: { } previous })
             {
                 age = GetNonNegativeAge(entry.CapturedAt, now);
-                var updated = update((T)entry.Value);
-                if (updated is null)
+                var updated = update(previous);
+                if (updated is null || ReferenceEquals(updated, previous))
                 {
-                    value = default;
+                    publication = null;
                     return false;
                 }
 
-                value = updated;
-                _entries[key] = new Entry(updated, typeof(T), now, ++_publicationVersion);
+                publication = Publish(key, updated, now);
                 return true;
             }
         }
 
-        value = default;
+        publication = null;
         age = TimeSpan.Zero;
         return false;
     }
 
-    // Provider diagnostics inspect the existing publication without refreshing
-    // its capture time or introducing another cache/publication path.
-    public bool TryGet<T>(string sessionKey, DmaSnapshotChannel<T> channel, out T? value)
+    // Inspect the existing publication without refreshing its capture time or version.
+    public OperationResult<T>? GetPublication<T>(string sessionKey, DmaSnapshotChannel<T> channel)
     {
         var key = BuildKey(sessionKey, _channels.ResolveDataKey(channel, null));
         lock (_syncRoot)
         {
-            if (_entries.TryGetValue(key, out var entry) && entry.ValueType == typeof(T))
-            {
-                value = (T)entry.Value;
-                return true;
-            }
+            return _entries.TryGetValue(key, out var entry) ? entry.Publication as OperationResult<T> : null;
         }
+    }
 
-        value = default;
-        return false;
+    private OperationResult<T> Publish<T>(string key, T value, DateTimeOffset now)
+    {
+        var publication = OperationResult<T>.FromPublication(value, ++_publicationVersion);
+        _entries[key] = new Entry(publication, now);
+        return publication;
     }
 
     public void ClearSession(string sessionKey)
@@ -183,7 +180,7 @@ internal sealed record StableSnapshotResolution<T>(
     string? ObservedError,
     StableSnapshotFailureReason FailureReason)
 {
-    public long PublicationVersion { get; init; }
+    public long PublicationVersion => Result.PublicationVersion;
 
     public static StableSnapshotResolution<T> Fresh(OperationResult<T> result)
     {

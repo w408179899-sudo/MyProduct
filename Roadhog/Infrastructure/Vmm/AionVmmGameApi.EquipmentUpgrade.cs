@@ -11,8 +11,18 @@ internal sealed partial class AionVmmGameApi : IEquipmentUpgradeGameApi
             () => ReadInventoryInteractionCore(context, static (decoder, b) => decoder.ReadEquipmentUi(b))), token);
 
     public Task<OperationResult<EquipmentUpgradeInventory>> ReadEquipmentUpgradeInventoryAsync(GameApiReadContext context, CancellationToken token) =>
-        Task.Run(() => ReadStable(context, AionVmmSnapshotChannels.EquipmentUpgradeInventory,
-            () => ReadEquipmentInventoryCore(context)), token);
+        Task.Run(() =>
+        {
+            var channel = AionVmmSnapshotChannels.EquipmentUpgradeInventory;
+            return _stableSnapshotReads.Execute(BuildStableSnapshotReadScopeKey(context), channel, () =>
+            {
+                var result = ReadEquipmentInventoryCore(context);
+                // A successful partial merge has already published the combined inventory.
+                return result.PublicationVersion > 0
+                    ? result
+                    : StabilizeRead(context, channel, result, DateTimeOffset.Now);
+            });
+        }, token);
 
     private OperationResult<EquipmentUpgradeInventory> ReadEquipmentInventoryCore(GameApiReadContext context)
     {
@@ -61,7 +71,7 @@ internal sealed partial class AionVmmGameApi : IEquipmentUpgradeGameApi
                 if (inventory.Items.Count > 0 && _stableSnapshots.TryUpdate<EquipmentUpgradeInventory>(
                         BuildStableSnapshotSessionKey(context), AionVmmSnapshotChannels.EquipmentUpgradeInventory, DateTimeOffset.Now,
                         previous => MergeEquipmentInventory(previous, inventory), out var merged, out _))
-                    return OperationResult<EquipmentUpgradeInventory>.Ok(merged!);
+                    return merged;
                 return OperationResult<EquipmentUpgradeInventory>.Fail("Incomplete equipment inventory; retaining publication.");
             }
         }

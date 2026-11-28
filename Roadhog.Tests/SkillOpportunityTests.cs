@@ -347,6 +347,78 @@ internal static class SkillOpportunityTests
         Check(api.AvailabilityReads == readsAtSwitch, "legacy reads continue after cancelling new mode");
     }
 
+    public static async Task ReaderWaitsForNewPublicationAsync()
+    {
+        var catalog = new DmaSnapshotChannelRegistry();
+        var channel = catalog.Register<SkillAvailabilitySnapshot>("skill_availability");
+        catalog.Seal();
+        var store = new DmaStableSnapshotStore(catalog);
+        var context = new GameApiReadContext("a", 1, "Aion.bin", "device");
+        var published = SkillAvailabilityPublication.Merge(new Memory().Capture(), null)!.ToSnapshot();
+        var first = store.Resolve("session", channel, context,
+            OperationResult<SkillAvailabilitySnapshot>.Ok(published), DateTimeOffset.UtcNow);
+        var api = new Api { ReadAvailability = _ => Task.FromResult(first.Result) };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var reader = new RoadhogSnapshotReader(new AccountConfig(), api, NoOpRoadhogLogger.Instance, stop.Token);
+        var baseline = await reader.ReadSkillAvailabilityAsync();
+
+        var held = store.Resolve("session", channel, context,
+            OperationResult<SkillAvailabilitySnapshot>.Fail("skill capture fault"), DateTimeOffset.UtcNow);
+        api.ReadAvailability = _ => Task.FromResult(held.Result);
+        var ordinary = await reader.ReadSkillAvailabilityAsync();
+        Check(ordinary.Version == baseline.Version && ReferenceEquals(ordinary.Value, published),
+            "skill availability fallback returns its previous publication and version");
+
+        var retrying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        api.ReadAvailability = async token =>
+        {
+            if (++attempts == 1) return held.Result;
+            retrying.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return store.Resolve("session", channel, context,
+                OperationResult<SkillAvailabilitySnapshot>.Ok(published), DateTimeOffset.UtcNow).Result;
+        };
+        var waiting = reader.ReadSkillAvailabilityAsync(baseline.Version);
+        try
+        {
+            Check(await Task.WhenAny(waiting, retrying.Task).WaitAsync(stop.Token) == retrying.Task && !waiting.IsCompleted,
+                "a cached skill observation cannot satisfy the request for a later version");
+        }
+        finally { release.TrySetResult(); }
+
+        var next = await waiting;
+        Check(next.Version > baseline.Version && ReferenceEquals(next.Value, published),
+            "a new successful capture advances the version even when the skills have the same values");
+    }
+
+    public static Task RejectedMergeKeepsPublicationAsync()
+    {
+        var store = new DmaStableSnapshotStore(AionVmmSnapshotChannels.Registry);
+        var channel = AionVmmSnapshotChannels.SkillAvailability;
+        var context = new GameApiReadContext("a", 1, "Aion.bin", "device");
+        var now = DateTimeOffset.UtcNow;
+        var read = new Memory().Capture();
+        var snapshot = SkillAvailabilityPublication.Merge(read, null)!;
+        var first = store.Resolve("session", channel, context, OperationResult<SkillAvailabilityPublication>.Ok(snapshot), now);
+
+        var merged = store.TryUpdate("session", channel, now.AddSeconds(1), current => current, out _, out _);
+        var held = store.Resolve("session", channel, context,
+            OperationResult<SkillAvailabilityPublication>.Fail("partial capture cannot be merged"), now.AddSeconds(2));
+        Check(!merged && held.PublicationVersion == first.PublicationVersion && ReferenceEquals(held.Result.Value, snapshot)
+            && held.FallbackAge == TimeSpan.FromSeconds(2), "retaining the prior merge result preserves its version and capture age");
+
+        var partial = read with { Completeness = SkillOpportunityReadCompleteness.Partial, LastReleasedSkillTime = 950 };
+        Check(store.TryUpdate("session", channel, now.AddSeconds(3), current => SkillAvailabilityPublication.Merge(partial, current)!,
+            out _, out _), "partial with valid release data is publishable");
+        var next = store.Resolve("session", channel, context,
+            OperationResult<SkillAvailabilityPublication>.Fail("capture fault"), now.AddSeconds(4));
+        Check(next.PublicationVersion == first.PublicationVersion + 1 && next.Result.Value?.LastReleasedSkillTime == 950,
+            "a valid partial capture advances the version once");
+        return Task.CompletedTask;
+    }
+
     private sealed class Memory
     {
         private const ulong Module = 0x180000000;

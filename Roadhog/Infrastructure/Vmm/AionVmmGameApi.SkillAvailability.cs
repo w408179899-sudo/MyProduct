@@ -140,27 +140,29 @@ internal sealed partial class AionVmmGameApi : ISkillAvailabilityGameApi
                 return OperationResult<SkillAvailabilitySnapshot>.Fail("Skill opportunity connection generation changed.");
             }
             var now = DateTimeOffset.Now;
-            OperationResult<SkillAvailabilityPublication> observed;
-            if (captured.Completeness == SkillOpportunityReadCompleteness.Complete)
-            {
-                var publication = SkillAvailabilityPublication.Merge(captured, null);
-                observed = publication is null
-                    ? OperationResult<SkillAvailabilityPublication>.Fail("Incomplete first skill opportunity publication.")
-                    : OperationResult<SkillAvailabilityPublication>.Ok(publication);
-            }
-            else if (captured.Completeness == SkillOpportunityReadCompleteness.Partial &&
+            OperationResult<SkillAvailabilityPublication> result;
+            if (captured.Completeness == SkillOpportunityReadCompleteness.Partial &&
                 _stableSnapshots.TryUpdate(session.StoreSessionKey, channel, now,
-                    prior => SkillAvailabilityPublication.Merge(captured, prior) ?? prior,
+                    prior => SkillAvailabilityPublication.Merge(captured, prior),
                     out var merged, out _))
             {
-                observed = OperationResult<SkillAvailabilityPublication>.Ok(merged!);
+                result = merged;
             }
-            else observed = OperationResult<SkillAvailabilityPublication>.Fail(captured.Error ?? "Skill opportunity capture is incomplete.");
-            var resolution = _stableSnapshots.Resolve(session.StoreSessionKey, channel, context, observed, now);
-            LogStableSnapshotResolution(context, channel.Name, resolution);
-            return resolution.Result.Success && resolution.Result.Value is { } value
-                ? OperationResult<SkillAvailabilitySnapshot>.Ok(value.ToSnapshot())
-                : OperationResult<SkillAvailabilitySnapshot>.Fail(resolution.Result.Error ?? "Skill opportunity capture is incomplete.");
+            else
+            {
+                var publication = captured.Completeness == SkillOpportunityReadCompleteness.Complete
+                    ? SkillAvailabilityPublication.Merge(captured, null)
+                    : null;
+                var observed = publication is null
+                    ? OperationResult<SkillAvailabilityPublication>.Fail(captured.Error ?? "Skill opportunity capture is incomplete.")
+                    : OperationResult<SkillAvailabilityPublication>.Ok(publication);
+                var resolution = _stableSnapshots.Resolve(session.StoreSessionKey, channel, context, observed, now);
+                LogStableSnapshotResolution(context, channel.Name, resolution);
+                result = resolution.Result;
+            }
+            return result.Success && result.Value is { } value
+                ? OperationResult<SkillAvailabilitySnapshot>.FromPublication(value.ToSnapshot(), result.PublicationVersion)
+                : OperationResult<SkillAvailabilitySnapshot>.Fail(result.Error ?? "Skill opportunity capture is incomplete.");
         }
     }
 
