@@ -11,7 +11,7 @@ namespace Roadhog.Application.Trading;
 public sealed partial class CleanupWorkflowRunner
 {
     private async Task RunNpcFirstGroceryAsync(AccountWorkerContext context, CleanupRequest request, Action<string> report,
-        Func<AccountWorkerContext, Task>? returnToCombat)
+        Func<AccountWorkerContext, Task>? returnToCombat, Action? onTravelStarting)
     {
         var settings = context.Config.ScriptSettings!;
         var token = context.StopToken;
@@ -35,7 +35,7 @@ public sealed partial class CleanupWorkflowRunner
             request.GroceryNpcStageStarted = true;
             var resume = request.GroceryTrigger == GroceryShopTrigger.Scheduled ? request.ScheduledGroceryReturn ??= new() : null;
             var (outcome, merchantServerObjectId) = await new GroceryNpcSaleSequence(input, paths, executePath, groceryDelay, groceryClock)
-                .RunWithMerchantAsync(context, report, resume);
+                .RunWithMerchantAsync(context, report, resume, onTravelStarting);
             request.ScheduledGroceryReturn = null;
             token.ThrowIfCancellationRequested();
             Require(outcome != GroceryNpcSaleOutcome.Failed, "NPC 出售未确认完成，放弃本次清包；不重复交易，也不作为限卖转入摆摊。");

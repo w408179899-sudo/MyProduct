@@ -46,12 +46,12 @@ public sealed partial class CleanupWorkflowRunner
     }
 
     private async Task RunGroceryShopAsync(AccountWorkerContext context, CleanupRequest request, Action<string> report,
-        Func<AccountWorkerContext, Task>? returnToCombat)
+        Func<AccountWorkerContext, Task>? returnToCombat, Action? onTravelStarting)
     {
         var settings = context.Config.ScriptSettings!;
         if (settings.Maintenance.CleanupWorkflow.GroceryPostSaleAction == GroceryPostSaleAction.NpcSell)
         {
-            await RunNpcFirstGroceryAsync(context, request, report, returnToCombat);
+            await RunNpcFirstGroceryAsync(context, request, report, returnToCombat, onTravelStarting);
             return;
         }
         var token = context.StopToken;
@@ -108,6 +108,7 @@ public sealed partial class CleanupWorkflowRunner
             travelPlan.Add(route, settings.Paths.GroceryReturnItemName);
             CleanupPathTravel.RequireItems(travelPlan, bag);
             var resume = request.GroceryTrigger == GroceryShopTrigger.Scheduled ? request.ScheduledGroceryReturn ??= new() : null;
+            onTravelStarting?.Invoke();
             await new GroceryReturnSequence(input, groceryDelay, groceryClock).RunAsync(context, route, settings.Paths.GroceryReturnItemName,
                 report, "杂货回程", "grocery_shop.return.retry", viaResetPoint: true, resume: resume);
             request.ScheduledGroceryReturn = null;

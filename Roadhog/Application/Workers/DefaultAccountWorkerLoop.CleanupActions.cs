@@ -39,10 +39,20 @@ public sealed partial class DefaultAccountWorkerLoop
         public Task<bool> PrepareAsync(CleanupRequest request) => owner._stationaryCombat.PrepareCleanupTickAsync(
             context, plan, semiAutoState, state,
             pauseRevivePath: request.ItemTransfer || request.GroceryTrigger == GroceryShopTrigger.Scheduled,
-            scheduled: request.GroceryTrigger == GroceryShopTrigger.Scheduled);
+            scheduled: request.GroceryTrigger == GroceryShopTrigger.Scheduled,
+            preserveStartupRecovery: request.CanStartWithLocalDiscard);
         public Task StopJumpAsync() => jumpAssist?.StopAsync("standalone_shop") ?? Task.CompletedTask;
         public Task RunWorkflowAsync(CleanupRequest request) => owner._cleanupWorkflow!.RunAsync(context, request,
-            c => owner._stationaryCombat.ReturnAfterCleanupAsync(c, plan, semiAutoState, state));
+            c => owner._stationaryCombat.ReturnAfterCleanupAsync(c, plan, semiAutoState, state),
+            request.CanStartWithLocalDiscard ? InvalidateStartupRouteForTravel : null);
+
+        private void InvalidateStartupRouteForTravel()
+        {
+            if (!state.StartupRecoveryActive) return;
+            state.ClearStartupRecovery();
+            state.RetryStartupRecovery();
+        }
+
         public Task FinishGroceryAfterFailureAsync(CleanupRequest request, Exception error) =>
             owner._cleanupWorkflow!.FinishGroceryAfterFailureAsync(context, request, error);
         public Task ClearChannelSwitchAsync() => owner._stationaryCombat.SetChannelSwitchPendingAsync(context, state, false);

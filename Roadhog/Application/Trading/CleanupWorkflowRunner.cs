@@ -15,7 +15,8 @@ public sealed partial class CleanupWorkflowRunner(IKeyboardInput input, ISharedP
     IGroceryShopSuccessStore? grocerySuccessStore = null,
     Func<int, CancellationToken, Task>? groceryDelay = null, Func<DateTimeOffset>? groceryClock = null)
 {
-    public async Task RunAsync(AccountWorkerContext source, CleanupRequest request, Func<AccountWorkerContext, Task>? returnToCombat = null)
+    public async Task RunAsync(AccountWorkerContext source, CleanupRequest request,
+        Func<AccountWorkerContext, Task>? returnToCombat = null, Action? onTravelStarting = null)
     {
         // A cleanup is a multi-step transaction, not a combat tick. Keep provider retries
         // at the current await so a transient read cannot unwind and replay submitted input.
@@ -77,7 +78,7 @@ public sealed partial class CleanupWorkflowRunner(IKeyboardInput input, ISharedP
         // Scheduled/manual requests enter their selected town workflow directly.
         if (request.GroceryShop)
         {
-            try { await RunGroceryShopAsync(context, request, Report, returnToCombat); }
+            try { await RunGroceryShopAsync(context, request, Report, returnToCombat, onTravelStarting); }
             finally
             {
                 if (request.GroceryTrigger == GroceryShopTrigger.Scheduled && request.RequestsRestart &&
@@ -202,6 +203,7 @@ public sealed partial class CleanupWorkflowRunner(IKeyboardInput input, ISharedP
             request.PreparationStage = needsInitialTownReturn
                 ? CleanupPreparationStage.ReturningToTown : flow.NpcCleanup ? CleanupPreparationStage.Discarding : CleanupPreparationStage.None;
             await actions.Reset();
+            onTravelStarting?.Invoke();
             if (needsInitialTownReturn)
             {
                 var entryPath = hasNpcVisit

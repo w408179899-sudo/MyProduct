@@ -38,7 +38,8 @@ public sealed partial class StationaryCombatController
         state.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.FollowRevivePath;
 
     public async Task<bool> PrepareCleanupTickAsync(AccountWorkerContext context, SemiAutoSkillPlan plan,
-        SemiAutoCombatState semiAutoState, StationaryCombatState state, bool pauseRevivePath = false, bool scheduled = false)
+        SemiAutoCombatState semiAutoState, StationaryCombatState state, bool pauseRevivePath = false, bool scheduled = false,
+        bool preserveStartupRecovery = false)
     {
         state.ClearPostCombatReturn();
         await SetChannelSwitchPendingAsync(context, state, true);
@@ -123,7 +124,8 @@ public sealed partial class StationaryCombatController
             state.DeathRecovery.ClearRevivePathLeaderSiphon();
             state.DeathRecovery.ResetRevivePathStuckTracking();
         }
-        state.ClearTarget(); state.ClearLootAfterKill(); state.ClearStartupRecovery(); state.Gather.Reset();
+        if (!preserveStartupRecovery || !state.StartupRecoveryActive) state.ClearStartupRecovery();
+        state.ClearTarget(); state.ClearLootAfterKill(); state.Gather.Reset();
         state.ClearPostCombatReturn();
         semiAutoState.ResetAttackWeaveStates(); semiAutoState.ResetAttackKeyPressThrottle();
         return true;

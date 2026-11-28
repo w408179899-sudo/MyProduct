@@ -17,6 +17,8 @@ public sealed record CleanupRequest(ScriptSettings Settings, bool Manual, bool R
     public bool ArrowRestock { get; init; }
     public GroceryShopTrigger GroceryTrigger { get; init; }
     public bool GroceryShop => GroceryTrigger != GroceryShopTrigger.None;
+    internal bool CanStartWithLocalDiscard => !Manual && !ArrowRestock && !StandaloneShop && !ItemTransfer &&
+        GroceryTrigger is GroceryShopTrigger.None or GroceryShopTrigger.Backpack;
     public bool SoldOutConfirmed { get; internal set; }
     public bool GroceryProcessingCompleted { get; internal set; }
     internal bool GroceryNpcStageStarted { get; set; }

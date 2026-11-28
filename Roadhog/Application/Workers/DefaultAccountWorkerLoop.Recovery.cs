@@ -26,7 +26,9 @@ public sealed partial class DefaultAccountWorkerLoop
         state.PathCombat.Reset();
         state.BagCleanup.Reset();
         state.CompleteCleanupReturnToCombat();
-        state.ClearStartupRecovery();
+        // Local discard can resume the suspended route. If travel was attempted,
+        // the workflow has already invalidated that route and enabled reselection.
+        if (!request.CanStartWithLocalDiscard) state.ClearStartupRecovery();
         // Grocery travel may have left us on another map. Re-enter the normal
         // map/recall recovery instead of navigating straight towards old home coordinates.
         if (request.ItemTransfer || request.GroceryShop && request.GroceryNpcStageStarted) state.RetryStartupRecovery();

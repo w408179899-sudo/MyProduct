@@ -36,6 +36,96 @@ internal static partial class CleanupWorkflowTests
         new SharedPathDocument { Name = "merchant", CleanupNpcName = "merchant", Points = new() { new() { X = 1000 } } },
         new SharedPathDocument { Name = "resume", Points = new() { new() { X = 1000 }, new() { X = 0 } } });
 
+    public static async Task AutomaticCleanupReselectsStartupRouteAfterRecallAsync()
+    {
+        foreach (var pathFails in new[] { false, true })
+        {
+            var game = new InventoryDiscardTests.Simulation(1);
+            var config = AutomaticCleanupConfig(game);
+            var settings = config.ScriptSettings!;
+            settings.MainMode = config.MainMode = AccountMainMode.CustomCombat;
+            settings.CombatMode = AccountCombatMode.Stationary;
+            settings.Combat.StationaryCombatRadius = 20;
+            game.Api.InventoryItems = game.Api.InventoryItems.Append(SaleItem(1)).ToArray();
+            game.Api.InventoryCapacity = 2;
+            game.Api.Player = game.Api.Player with
+            {
+                CurrentHp = 25, CurrentMp = 25, Position = new(200, 0, 0),
+                CameraYawDegrees = 90, ActorYawDegrees = 90, CameraPitchDegrees = 10
+            };
+            var paths = new InMemorySharedPathStore(
+                new SharedPathDocument { Name = "merchant", MapId = 1, CleanupNpcName = "merchant", Points = new() { new() { X = 1000 } } },
+                new SharedPathDocument { Name = "resume", MapId = 1, Points = new() { new() { X = 0 }, new() { X = 1000 }, new() { X = 1150 } } });
+            var press = game.Input.AfterPress;
+            game.Input.AfterPress = key =>
+            {
+                press?.Invoke(key);
+                if (key == "F5") game.Api.Player = game.Api.Player with { Position = new(1, 0, 0), CurrentHp = 100, CurrentMp = 100 };
+                if (key == "F6")
+                {
+                    game.Api.Player = game.Api.Player with { Position = new(1000, 0, 0) };
+                    if (!pathFails) game.Api.InventoryItems = Array.Empty<InventoryItemSnapshot>();
+                }
+            };
+            game.Input.AfterKeyDown = key =>
+            {
+                if (key == "W" && game.Input.Keys.Contains("F6"))
+                    game.Api.Player = game.Api.Player with { Position = new(1150, 0, 0) };
+            };
+            var pathsAttempted = 0;
+            var runner = new CleanupWorkflowRunner(game.Input, paths, (_, name, _) =>
+            {
+                Require(pathFails && name == "merchant" && game.Api.Player.Position!.Value.X == 1000,
+                    "the NPC travel failure occurs after the new landing is confirmed");
+                pathsAttempted++;
+                return Task.FromResult(OperationResult.Fail("simulated NPC route failure"));
+            }, new Journal());
+            var logger = new InMemoryRoadhogLogger();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var context = new AccountWorkerContext(config, game.Api, logger, new AccountRuntimeManager(logger),
+                new() { TickInterval = TimeSpan.FromMilliseconds(5) }, stop.Token);
+            var semi = new SemiAutoCombatController(game.Input);
+            var combat = new StationaryCombatController(game.Input, semi, paths);
+            var work = new DefaultAccountWorkerLoop(game.Input, semi, combat, cleanupWorkflow: runner).RunAsync(context);
+            try
+            {
+                var outcome = pathFails ? "cleanup_workflow.failed_continuing" : "cleanup_workflow.complete";
+                while (!logger.Entries.Any(entry => entry.EventName == outcome))
+                {
+                    if (work.IsCompleted) await work;
+                    await Task.Delay(10, stop.Token);
+                }
+                Require(game.Removed.Count == 1 && game.Input.Keys.Count(key => key == "F6") == 1 &&
+                    pathsAttempted == (pathFails ? 1 : 0), "one local discard and one confirmed cleanup recall precede the return");
+                while (!logger.Entries.Any(entry => entry.EventName == "stationary_combat.startup_recovery.point_reached"))
+                {
+                    if (work.IsCompleted) await work;
+                    await Task.Delay(10, stop.Token);
+                }
+                var events = logger.Entries.ToArray();
+                Require(events.Any(entry => entry.EventName == "stationary_combat.startup_recovery.return.verify.ok"),
+                    "the initial low resource recall established a route before cleanup");
+                Require(events.Any(entry => entry.EventName == "stationary_combat.startup_recovery.selected" &&
+                    Equals(entry.Fields.GetValueOrDefault("startPointNumber"), 2)),
+                    "after cleanup travel, select the point nearest the new landing instead of the original entry");
+                Require(events.First(entry => entry.EventName == "stationary_combat.startup_recovery.point_reached")
+                    .Fields.TryGetValue("pointNumber", out var point) && Equals(point, 2), "new route starts at the second point");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                throw new Exception($"worker timed out with pathFails={pathFails}. Events: " +
+                    string.Join(", ", logger.Entries.Select(entry => entry.EventName).Distinct()) +
+                    ". Recent: " + string.Join("; ", logger.Entries.TakeLast(10).Select(entry =>
+                        entry.EventName + " " + System.Text.Json.JsonSerializer.Serialize(entry.Fields))));
+            }
+            finally
+            {
+                stop.Cancel();
+                try { await work.WaitAsync(TimeSpan.FromSeconds(5)); } catch (OperationCanceledException) { }
+            }
+        }
+    }
+
     public static async Task AutomaticCleanupSkipsAuctionAsync()
     {
         var game = new InventoryDiscardTests.Simulation(0);

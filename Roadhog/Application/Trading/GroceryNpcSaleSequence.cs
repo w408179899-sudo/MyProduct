@@ -29,7 +29,8 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
         (await RunWithMerchantAsync(context, report)).Outcome;
 
     internal async Task<(GroceryNpcSaleOutcome Outcome, uint? MerchantServerObjectId)> RunWithMerchantAsync(
-        AccountWorkerContext context, Action<string> report, GroceryReturnSequence.CombatResume? scheduledReturn = null)
+        AccountWorkerContext context, Action<string> report, GroceryReturnSequence.CombatResume? scheduledReturn = null,
+        Action? onTravelStarting = null)
     {
         var settings = context.Config.ScriptSettings!;
         var token = context.StopToken;
@@ -50,6 +51,7 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
             var arrived = await continuation.TryAsync("npc_travel", async () =>
             {
                 route = await LoadRouteAsync(context);
+                onTravelStarting?.Invoke();
                 await new GroceryReturnSequence(input, delay, clock).RunAsync(context, route,
                     settings.Paths.BagCleanupReturnItemName, report, "清包回程", "grocery_shop.npc_return.retry",
                     viaResetPoint: true, resume: scheduledReturn);
