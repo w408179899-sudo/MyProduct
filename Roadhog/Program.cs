@@ -8,6 +8,11 @@ namespace Roadhog
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--update-probe")
+            {
+                Environment.ExitCode = args.Length == 2 ? ProbeUpdatedManager(args[1]) : 2;
+                return;
+            }
             if (args.Length > 0 && args[0] == "--decode-log")
             {
                 try
@@ -51,6 +56,12 @@ namespace Roadhog
             try
             {
                 ApplicationConfiguration.Initialize();
+                if (!Updater.UpdateClient.ManagerCanStart(AppContext.BaseDirectory))
+                {
+                    MessageBox.Show("更新正在安装。如上次更新中断，请双击程序目录里的 Roadhog.Updater.exe 恢复。",
+                        "Roadhog 更新");
+                    return;
+                }
                 // An unexpected event-handler failure closes this UI instead of continuing with partially mutated state.
                 System.Windows.Forms.Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                 var options = Infrastructure.Composition.RoadhogServiceOptions.FromEnvironment();
@@ -90,6 +101,33 @@ namespace Roadhog
                 if (ownsManager) singleManager?.ReleaseMutex();
                 singleManager?.Dispose();
             }
+        }
+
+        private static int ProbeUpdatedManager(string jobId)
+        {
+            try
+            {
+                var root = Updater.UpdateClient.VerifyProbeJob(AppContext.BaseDirectory, jobId);
+                ApplicationConfiguration.Initialize();
+                var options = new Infrastructure.Composition.RoadhogServiceOptions
+                {
+                    AccountConfigPath = Path.Combine(root, "accounts.json"),
+                    PathLibraryDirectory = Path.Combine(root, "paths"),
+                    ProfileLibraryDirectory = Path.Combine(root, "profiles"),
+                    RadarMapDirectory = Path.Combine(root, "radar-maps"),
+                    LogDirectory = Path.Combine(root, "logs")
+                };
+                var workspace = new Infrastructure.Composition.MultiAccountWorkspace(options);
+                try
+                {
+                    using var form = new MultiAccountForm(workspace);
+                    // Create the window without its Shown event, which loads accounts and starts scheduling.
+                    _ = form.Handle;
+                    return 0;
+                }
+                finally { workspace.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            }
+            catch { return 1; }
         }
 
         private static void ReportManagerFailure(Exception exception, Infrastructure.Composition.MultiAccountWorkspace? workspace)

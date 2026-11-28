@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$OutputDirectory,
 
-    [switch]$Evaluation
+    [switch]$Evaluation,
+
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,8 +24,9 @@ $inputFiles = Join-Path $build 'publish'
 $protectedFiles = Join-Path $build 'protected'
 New-Item -ItemType Directory -Path $protectedFiles -Force | Out-Null
 
-dotnet publish $project -c Release -r win-x64 --self-contained false -o $inputFiles `
-    -p:RoadhogProtectionBuild=true -p:RoadhogSkipDesktopCopy=true
+$publishArgs = @('-p:RoadhogProtectionBuild=true', '-p:RoadhogSkipDesktopCopy=true')
+if ($Version) { $publishArgs += "-p:Version=$Version" }
+dotnet publish $project -c Release -r win-x64 --self-contained false -o $inputFiles @publishArgs
 if ($LASTEXITCODE -ne 0) { throw 'Roadhog publish failed.' }
 
 $main = 'Roadhog.dll'

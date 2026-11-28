@@ -72,6 +72,9 @@ public sealed partial class MultiAccountForm : Form
         tools.Controls.Add(Button("重新登录", () => ReloginSelectedAsync()));
         tools.Controls.Add(Button("清包", () => CleanupSelectedAsync(itemTransfer: false), width: 76));
         tools.Controls.Add(Button("倒货", () => CleanupSelectedAsync(itemTransfer: true), width: 76));
+        var update = Button("更新版本", UpdateVersionAsync, exitAction: true);
+        update.Name = "updateVersionButton";
+        tools.Controls.Add(update);
         tools.Controls.Add(Button("退出程序", () => ExitAsync(), exitAction: true));
         root.Controls.Add(tools, 0, 0);
         var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
@@ -219,6 +222,7 @@ public sealed partial class MultiAccountForm : Form
         if (_accounts.Any(a => !Infrastructure.Hardware.HardwareVerificationSession.IsCurrent(a)
             && !string.IsNullOrWhiteSpace(a.CharacterName) && !string.IsNullOrWhiteSpace(a.HardwareVerificationSessionId)))
             await RunConfigurationActionAsync(DiscoverDevicesAsync);
+        ReportUpdateResult();
     }
 
     private async Task DiscoverDevicesAsync()
@@ -730,6 +734,7 @@ public sealed partial class MultiAccountForm : Form
                 _workspaceDisposeTask = _workspace.DisposeAsync().AsTask();
             }
             await WaitForShutdownAsync(_workspaceDisposeTask, TimeSpan.FromSeconds(5));
+            StartPreparedUpdate();
             _allowClose = true; _tray.Visible = false; Close();
         }
         catch (Exception ex)

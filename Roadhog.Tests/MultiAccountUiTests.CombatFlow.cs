@@ -41,8 +41,10 @@ internal static partial class MultiAccountUiTests
         var exit = buttons.Single(button => button.Text == "退出程序");
         var cleanup = buttons.Single(button => button.Text == "清包");
         var transfer = buttons.Single(button => button.Text == "倒货");
-        Require(cleanup.Top == exit.Top && transfer.Top == exit.Top && transfer.Left > cleanup.Right && exit.Left > transfer.Right,
-            "cleanup, transfer and exit fit on the same row in that order");
+        var update = buttons.Single(button => button.Name == "updateVersionButton");
+        Require(cleanup.Top == exit.Top && transfer.Top == exit.Top && update.Top == exit.Top &&
+            transfer.Left > cleanup.Right && update.Left > transfer.Right && exit.Left > update.Right &&
+            update.Text == "更新版本", "cleanup, transfer, update and exit fit on the same row in that order");
 
         var globalButton = (Button)form.Controls.Find("globalSettingsButton", true).Single();
         var filters = (TableLayoutPanel)globalButton.Parent!;

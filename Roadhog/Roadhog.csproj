@@ -20,6 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
     <ProjectReference Include="..\SkillScheduling\SkillScheduling.csproj" />
+    <ProjectReference Include="..\Roadhog.Updater\Roadhog.Updater.csproj" GlobalPropertiesToRemove="AssemblyVersion" />
   </ItemGroup>
 
   <ItemGroup>
