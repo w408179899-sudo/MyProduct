@@ -181,7 +181,7 @@ internal static class CoordinatedSummonCooldownTests
     private static async Task CalibratedTimeoutAsync()
     {
         using var f = await CreateAsync(manual: true, speed: true);
-        EndAt(f, unchecked(f.State.EstimateGameTick(TestCooldownClock.CurrentTick) + 160_000));
+        EndAt(f, unchecked(TestCooldownClock.CurrentTick + 160_000));
 
         await Ensure(f);
         f.Clock.Advance(9_999);
@@ -206,7 +206,7 @@ internal static class CoordinatedSummonCooldownTests
     private static async Task CalibratedChangedEndpointAsync()
     {
         using var f = await CreateAsync();
-        var tick = f.State.EstimateGameTick(TestCooldownClock.CurrentTick);
+        var tick = TestCooldownClock.CurrentTick;
         EndAt(f, unchecked(tick + 160_000));
         await Ensure(f);
 
@@ -226,7 +226,7 @@ internal static class CoordinatedSummonCooldownTests
     {
         using var f = await CreateAsync();
         f.Api.Skills = f.Api.Skills.Select(s => s.SkillId == PetId ? s with { CooldownDuration = 30_000 } : s).ToArray();
-        EndAt(f, unchecked(f.State.EstimateGameTick(TestCooldownClock.CurrentTick) + 160_000));
+        EndAt(f, unchecked(TestCooldownClock.CurrentTick + 160_000));
         await Ensure(f);
 
         f.Clock.Advance(10_000);

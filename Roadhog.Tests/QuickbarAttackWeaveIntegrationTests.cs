@@ -259,6 +259,7 @@ internal static class QuickbarAttackWeaveIntegrationTests
         using var f = new Fixture(true, 101, 102, 103);
         f.Settings.SemiAuto.AttackKeyLoopEnabled = true;
         await f.PrepareAsync();
+        TestCooldownClock.Calibrate(f.State);
         await f.TickOpeningLoopAsync();
         f.Confirm(101);
         await f.TickOpeningLoopAsync();

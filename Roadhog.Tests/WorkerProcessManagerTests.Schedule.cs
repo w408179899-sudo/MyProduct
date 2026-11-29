@@ -99,22 +99,36 @@ internal static partial class WorkerProcessManagerTests
     {
         await using var test = new TestEnvironment();
         var clock = new DailyGameScheduleTests.Clock("2026-10-30T09:59:50");
+        var slot = DailyGameScheduleTests.At("2026-10-30T10:00:00");
         var account = test.Account(1); account.DailySchedule = new() { ReloginEnabled = true, ReloginTimes = ["10:00"] };
         var manager = await test.ManagerAsync([account], scheduleTime: clock);
+        var request = ScheduleRequestPath(test, manager, account);
         await Task.Delay(150);
         Require(View(manager, account).WorkerProcessId == null, "standalone fixed plan waits for its time");
         clock.Set("2026-10-30T10:00:01");
         await UntilAsync(() => View(manager, account).Worker?.CompletedGameSessionOperation == GameSessionOperation.Relogin, "fixed slot dispatches relogin");
         var first = (await test.RunningAsync(manager, account)).WorkerProcessId;
+        // Archive the mock worker's first command so a repeated request creates a new marker.
+        File.Move(request, request + ".first");
         await test.Client(account).CallAsync<OperationResult>("mock.game-session.completed", [Guid.NewGuid(), GameSessionOperation.Relogin]);
         await UntilAsync(() => View(manager, account) is { DesiredRunning: true, State: "running", WorkerProcessId: { } pid } && pid != first, "fixed relogin completes in fresh worker");
         var next = View(manager, account).WorkerProcessId;
-        clock.Set("2026-10-30T10:00:45"); await Task.Delay(200);
+        await UntilAsync(() => test.Logger.Entries.Any(e => e.EventName == "schedule.completed"),
+            "schedule finishes recording the fixed-time relogin");
+        var schedulePath = Path.Combine(test.Root, "config", "workers", "daily-schedules.json");
+        var schedules = JsonSerializer.Deserialize<Dictionary<string, DailyGameScheduleState>>(await File.ReadAllTextAsync(schedulePath));
+        Require(schedules?.GetValueOrDefault(account.InstanceId)?.LastRelogin == slot,
+            "the completed fixed slot is persisted for this account");
+
+        clock.Set("2026-10-30T10:00:45");
         await test.DetachAsync(manager);
         manager = await test.ManagerAsync([account], scheduleTime: clock);
+        await test.RunningAsync(manager, account);
         await Task.Delay(250);
-        Require(View(manager, account).WorkerProcessId == next && test.Logger.Entries.Count(e => e.EventName == "schedule.completed") == 1,
-            "repeated ticks and manager reopening cannot replay the same slot");
+        Require(View(manager, account).WorkerProcessId == next, "reopening retains the replacement worker");
+        Require(!File.Exists(request), "repeated ticks and manager reopening cannot send another command for the same slot");
+        Require(test.Logger.Entries.Count(e => e.EventName == "schedule.completed") == 1,
+            "the fixed slot reports completion exactly once");
     }
 
     public static async Task DailyScheduleDeadlineCancelsPendingStartAsync()

@@ -220,13 +220,24 @@ internal static class OpeningSkillRetryTests
     {
         using var f = await CreateAsync();
         await TimeOutAsync(f);
+        Check(f.State.OpeningSkillRetries.Current is { Baseline.SkillId: First, StartedAt: null },
+            "fixture queues the timed-out opener before death");
+
         f.ConfigureResource("hp");
         f.Api.Player = f.Api.Player with { CurrentHp = 0 };
         f.Clock.Advance(1000); await f.TickAsync();
+        Check(f.State.OpeningSkillRetries.Current is null && f.Keyboard.Keys.Count(key => key == "D5") == 1,
+            "death clears the queued retry without sending its key");
+
+        var beforeRevival = f.Logger.Entries.Count;
         f.Api.Player = f.Api.Player with { CurrentHp = 100 };
         f.Confirm(AttackId);
         await f.TickAsync(); await f.TickAsync();
-        Check(f.Keyboard.Keys.Count(key => key == "D5") == 1,
-            "player death cancels deferred input even if the same monster stays selected after revival");
+
+        var revivalEvents = f.Logger.Entries.Skip(beforeRevival).ToArray();
+        Check(!revivalEvents.Any(e => e.EventName == "semi_auto.opening_skill.retry_started"),
+            "revival never sends the deferred retry from the previous life");
+        Check(revivalEvents.Any(e => e.EventName == "semi_auto.opening_skill.input_sent" && Equals(e.Fields["key"], "D5")),
+            "revival allows a fresh opener even when the same monster remains selected");
     }
 }
