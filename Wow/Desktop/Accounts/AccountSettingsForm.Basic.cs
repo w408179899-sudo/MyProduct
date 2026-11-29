@@ -1,0 +1,141 @@
+using Wow.Core.Accounts;
+using Wow.Desktop.Shared;
+
+namespace Wow.Desktop.Accounts;
+
+internal sealed partial class AccountSettingsForm
+{
+    private readonly ComboBox _savedSchemes = new()
+    {
+        Name = "savedAccountSchemes", DropDownStyle = ComboBoxStyle.DropDownList, Width = 265,
+        DisplayMember = nameof(AccountScheme.Name), BackColor = SettingsPalette.Input
+    };
+    private readonly TextBox _schemeName = TextField("accountSchemeName");
+    private readonly Label _currentScheme = Caption("");
+    private readonly Button _loadScheme = Button("加载到本账号", "loadAccountScheme");
+    private readonly Button _deleteScheme = Button("删除方案", "deleteAccountScheme");
+    private readonly ComboBox _mode = new()
+    {
+        Name = "hangupMode", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, BackColor = SettingsPalette.Input
+    };
+    private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
+    private readonly NumericUpDown _pathRadius = Number("pathRadius", 1, 500, 1);
+    private readonly NumericUpDown _lockDistance = Number("targetAcquireDistance", 1, 500, 1);
+    private readonly CheckBox _loot = Check("拾取物品", "enableLoot");
+    private readonly CheckBox _contest = Check("抢怪", "contestMonster");
+    private readonly CheckBox _counter = Check("反击敌对种族", "counterEnemyRace");
+    private readonly CheckBox _preferAggressive = Check("优先攻击主动怪", "preferAggressiveMonster");
+    private readonly CheckBox _jump = Check("打怪跳跃", "jumpAssist");
+    private readonly CheckBox _idleReturn = Check("没怪回中心", "returnHomeWhenIdle");
+    private readonly CheckBox _idleSit = Check("没怪坐地板", "sitWhenIdle");
+    private readonly CheckBox _combatReturn = Check("战斗结束回原点", "returnHomeAfterCombat");
+    private readonly NumericUpDown _returnDistance = Number("returnHomeDistance", 1, 500, 1);
+    private readonly NumericUpDown _stalledSeconds = Number("stalledTargetExclusionSeconds", 1, 300);
+    private readonly NumericUpDown _reachDistance = Number("pathReachDistance", 0.5m, 50, 1);
+    private readonly Button _reviveLink = Button("复活路径 · 未选", "openReviveRoute");
+    private readonly Button _huntLink = Button("打怪路径 · 未选", "openHuntRoute");
+
+    private TabPage CreateBasicPage()
+    {
+        var page = Page("基本设置", "basicHuntSettingsPage");
+        var body = Stack();
+        page.Controls.Add(body);
+
+        _schemeName.MaxLength = AccountScheme.MaximumNameLength;
+        _schemeName.PlaceholderText = "留空仅保存本账号";
+        _savedSchemes.SelectedIndexChanged += (_, _) => UpdateSchemeActions();
+        _loadScheme.Click += (_, _) => Attempt(LoadScheme);
+        _deleteScheme.Click += (_, _) => Attempt(DeleteScheme);
+        Section(body, "方案", Row(_currentScheme), Row(Caption("已保存方案"), _savedSchemes, _loadScheme, _deleteScheme),
+            Row(Caption("保存为"), _schemeName));
+
+        _mode.Items.AddRange(["原地打怪", "路径打怪"]);
+        Section(body, "挂机方式", Row(_mode, Caption("打怪半径"), _stationaryRadius, _pathRadius, Caption("米"),
+            Caption("锁怪距离"), _lockDistance, Caption("米")));
+
+        var stationary = Row(_idleReturn, _idleSit, _combatReturn, Caption("超过"), _returnDistance, Caption("米"));
+        var stalled = Row(Caption("卡怪排除时长"), _stalledSeconds, Caption("秒"));
+        var reach = Row(Caption("到点判定距离"), _reachDistance, Caption("米"));
+        Section(body, "战斗行为", Row(_loot, _contest, _counter, _preferAggressive, _jump), stationary, stalled, reach);
+        _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
+        _returnDistance.Enabled = false;
+        _mode.SelectedIndexChanged += (_, _) =>
+        {
+            var path = _mode.SelectedIndex == (int)HuntMode.Path;
+            _stationaryRadius.Visible = stationary.Visible = stalled.Visible = !path;
+            _pathRadius.Visible = reach.Visible = path;
+        };
+        _mode.SelectedIndex = (int)HuntMode.Stationary;
+
+        _reviveLink.Click += (_, _) => OpenRoute(0);
+        _huntLink.Click += (_, _) => OpenRoute(1);
+        Section(body, "当前路线", Row(_reviveLink, _huntLink));
+
+        var schedule = _account.Schedule;
+        var window = schedule is { OnlineEnabled: true } ? $"{schedule.OnlineStart}–{schedule.OnlineEnd}" : "未开启";
+        var restart = schedule is { RestartEnabled: true } ? string.Join("、", schedule.RestartTimes ?? []) : "未开启";
+        Section(body, "定时计划 · 当前账号", Row(Caption($"每日运行窗口  {window}"), Caption($"每日重启  {restart}")));
+
+        TrackChanges(_mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
+            _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName);
+        return page;
+    }
+
+    private void OpenRoute(int index)
+    {
+        _tabs.SelectedTab = _pathPage;
+        _pathTabs.SelectedIndex = index;
+    }
+
+    private void UpdateRouteLinks()
+    {
+        _reviveLink.Text = RouteCaption("复活路径", _reviveRoute.ReadSettings());
+        _huntLink.Text = RouteCaption("打怪路径", _huntRoute.ReadSettings());
+
+        static string RouteCaption(string label, HuntRouteSettings route)
+        {
+            if (route.Points.Count == 0 && route.Name.Length == 0) return $"{label} · 未选";
+            return $"{label} · {(route.Name.Length == 0 ? "未命名" : route.Name)}（{route.Points.Count} 点）";
+        }
+    }
+
+    private void UpdateSchemeActions() => _loadScheme.Enabled = _deleteScheme.Enabled = _savedSchemes.SelectedIndex >= 0;
+
+    private void ApplyHuntSettings(AccountAutomationSettings settings)
+    {
+        _mode.SelectedIndex = (int)settings.Mode;
+        _stationaryRadius.Value = settings.StationaryRadius;
+        _pathRadius.Value = settings.PathRadius;
+        _lockDistance.Value = settings.TargetAcquireDistance;
+        _loot.Checked = settings.EnableLoot;
+        _contest.Checked = settings.ContestMonster;
+        _counter.Checked = settings.CounterEnemyRace;
+        _preferAggressive.Checked = settings.PreferAggressiveMonster;
+        _jump.Checked = settings.JumpAssist;
+        _idleReturn.Checked = settings.ReturnHomeWhenIdle;
+        _idleSit.Checked = settings.SitWhenIdle;
+        _combatReturn.Checked = settings.ReturnHomeAfterCombat;
+        _returnDistance.Value = settings.ReturnHomeDistance;
+        _stalledSeconds.Value = settings.StalledTargetExclusionSeconds;
+        _reachDistance.Value = settings.PathReachDistance;
+    }
+
+    private AccountAutomationSettings ReadHuntSettings() => new()
+    {
+        Mode = (HuntMode)_mode.SelectedIndex,
+        StationaryRadius = _stationaryRadius.Value,
+        PathRadius = _pathRadius.Value,
+        TargetAcquireDistance = _lockDistance.Value,
+        EnableLoot = _loot.Checked,
+        ContestMonster = _contest.Checked,
+        CounterEnemyRace = _counter.Checked,
+        PreferAggressiveMonster = _preferAggressive.Checked,
+        JumpAssist = _jump.Checked,
+        ReturnHomeWhenIdle = _idleReturn.Checked,
+        SitWhenIdle = _idleSit.Checked,
+        ReturnHomeAfterCombat = _combatReturn.Checked,
+        ReturnHomeDistance = _returnDistance.Value,
+        StalledTargetExclusionSeconds = (int)_stalledSeconds.Value,
+        PathReachDistance = _reachDistance.Value
+    };
+}

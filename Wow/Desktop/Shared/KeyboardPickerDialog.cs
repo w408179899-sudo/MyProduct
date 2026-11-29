@@ -1,0 +1,80 @@
+namespace Wow.Desktop.Shared;
+
+public sealed class KeyboardPickerDialog : Form
+{
+    private sealed record KeyChoice(string Label, string Value);
+
+    public KeyboardPickerDialog(string? currentKey = null, string title = "选择按键")
+    {
+        Text = title;
+        Name = nameof(KeyboardPickerDialog);
+        Font = new Font("Microsoft YaHei UI", 9);
+        AutoScaleMode = AutoScaleMode.Font;
+        BackColor = SettingsPalette.Page;
+        ForeColor = SettingsPalette.Text;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterParent;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        ClientSize = new Size(760, 255);
+
+        var rows = BuildRows();
+        var label = currentKey is "Oem3" or "Backquote" ? ((char)96).ToString()
+            : rows.SelectMany(row => row).FirstOrDefault(choice => choice.Value == currentKey)?.Label ?? currentKey;
+        Controls.Add(new Label
+        {
+            Text = string.IsNullOrWhiteSpace(label) ? "尚未选择按键" : "当前按键 " + label,
+            AutoSize = true, Location = new Point(15, 15)
+        });
+        Controls.Add(new Label { Text = "C = Ctrl，A = Alt", AutoSize = true, Location = new Point(485, 15) });
+
+        for (var rowIndex = 0; rowIndex < rows.Length; rowIndex++)
+        {
+            var x = 14;
+            foreach (var choice in rows[rowIndex])
+            {
+                var width = rowIndex < 3 ? 54 : 43;
+                var button = new RoundedButton
+                {
+                    Text = choice.Label, Tag = choice.Value, AccessibleName = choice.Value,
+                    Location = new Point(x, 44 + rowIndex * 33), Size = new Size(width, 29),
+                    BackColor = SettingsPalette.Primary, BorderColor = SettingsPalette.Border, ForeColor = Color.White
+                };
+                button.Click += (_, _) =>
+                {
+                    SelectedKey = choice.Value;
+                    DialogResult = DialogResult.OK;
+                };
+                Controls.Add(button);
+                x += width + 6;
+            }
+        }
+
+        var cancel = new Button
+        {
+            Text = "取消", Name = "cancelKeySelection", DialogResult = DialogResult.Cancel,
+            Size = new Size(80, 30), Location = new Point(663, 210)
+        };
+        Controls.Add(cancel);
+        CancelButton = cancel;
+    }
+
+    public string? SelectedKey { get; private set; }
+
+    private static KeyChoice[][] BuildRows()
+    {
+        var numbers = "1234567890".Select(digit => new KeyChoice(digit.ToString(), "D" + digit))
+            .Concat([new("-", "OemMinus"), new("=", "OemPlus")]).ToArray();
+        var letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(letter => new KeyChoice(letter.ToString(), letter.ToString())).ToArray();
+        var backquote = ((char)96).ToString();
+        return
+        [
+            numbers.Select(choice => new KeyChoice("C+" + choice.Label, "Ctrl+" + choice.Value)).ToArray(),
+            numbers.Select(choice => new KeyChoice("A+" + choice.Label, "Alt+" + choice.Value)).ToArray(),
+            numbers,
+            [new(backquote, backquote), ..letters[..13]],
+            letters[13..]
+        ];
+    }
+}

@@ -1,0 +1,73 @@
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class WowClientOffsetTests
+{
+    private static readonly Version WorldBuild = new(1, 60, 1, 70790);
+    private static readonly Version BusinessBuild = new(1, 60, 1, 71037);
+    private const string WorldSha256 = "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4";
+    private const string BusinessSha256 = "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81";
+
+    public static void ExactIdentity()
+    {
+        var world = WowClientOffsets.Match(WorldBuild, WorldSha256.ToUpperInvariant());
+        var business = WowClientOffsets.Match(BusinessBuild, BusinessSha256);
+        Require(world is not null && business is not null);
+        Require(WowClientOffsets.Match(WorldBuild, BusinessSha256) is null
+            && WowClientOffsets.Match(BusinessBuild, WorldSha256) is null
+            && WowClientOffsets.Match(new Version(1, 60, 1, 70094), WorldSha256) is null
+            && WowClientOffsets.Match(WorldBuild, "") is null);
+        Require(business!.FindSection("world") is null && business.FindSection("position") is null
+            && business.FindSection("camera") is null && business.FindSection("entities") is null);
+    }
+
+    public static void VerifiedFields()
+    {
+        var world = WowClientOffsets.Match(WorldBuild, WorldSha256)!;
+        var business = WowClientOffsets.Match(BusinessBuild, BusinessSha256)!;
+        Require(world.Sections.Count == 13 && world.Sections.Sum(group => group.Fields.Count) == 262);
+        Require(business.Sections.Count == 3 && business.Sections.Sum(group => group.Fields.Count) == 55);
+
+        Field(world, "world", "WorldPointerRva", "Module", 0x81F8508, WowOffsetType.Pointer64);
+        Field(world, "world", "LocalPlayerGuidOffset", "World", 0x10, WowOffsetType.Guid128);
+        Field(world, "unit-state", "HealthRawOffset", "Object", 0x1E28, WowOffsetType.Int64);
+        Field(world, "position", "WorldXOffset", "Position", 0x7C, WowOffsetType.Float32);
+        Field(world, "position", "WorldYOffset", "Position", 0x80, WowOffsetType.Float32);
+        Field(world, "position", "WorldZOffset", "Position", 0x84, WowOffsetType.Float32);
+        Field(world, "camera", "ForwardXOffset", "Camera", 0x1C, WowOffsetType.Float32);
+        Field(world, "camera", "ForwardZOffset", "Camera", 0x24, WowOffsetType.Float32);
+        Field(world, "entities", "OrdinaryUnitTableOffset", "ObjectManager", 0x88, WowOffsetType.ObjectTable);
+        Field(world, "entities", "TemplateNpcEntryOffset", "TemplateRecord", 0x2B0, WowOffsetType.UInt32);
+        Field(world, "actions", "ActionSlotsRva", "Module", 0x8216CE0, WowOffsetType.UInt64);
+        Field(business, "actions", "ActionSlotsRva", "Module", 0x84AC760, WowOffsetType.UInt64);
+        Field(business, "inventory", "MoneyOffset", "PlayerObject", 0x67E8, WowOffsetType.UInt64);
+        Field(business, "pet-actions", "PetActionSlotsRva", "Module", 0x65AB140, WowOffsetType.UInt32);
+
+        Expect<NotSupportedException>(() => world.FindSection("unit-state")!.RequireObserved("PlayerGhostMask"));
+        Expect<NotSupportedException>(() => business.FindSection("pet-actions")!.RequireObserved("PetAutoCastEnabledMask"));
+        Expect<KeyNotFoundException>(() => world.FindSection("entities")!.RequireObserved("CanAttackOffset"));
+        Require(new[] { world, business }.SelectMany(profile => profile.Sections).SelectMany(section => section.Fields)
+            .All(field => (field.Kind == WowOffsetKind.ModuleRva) == (field.Anchor == "Module")));
+    }
+
+    private static void Field(WowClientOffsetProfile profile, string group, string name, string anchor,
+        ulong value, WowOffsetType type)
+    {
+        var field = profile.FindSection(group)?.RequireObserved(name);
+        if (field is null || field.Anchor != anchor || field.Value != value || field.Type != type)
+            throw new InvalidOperationException($"Unexpected definition for {profile.Build} {group}.{name}.");
+    }
+
+    private static void Expect<TException>(Action action) where TException : Exception
+    {
+        try { action(); }
+        catch (TException) { return; }
+        throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+    }
+
+    private static void Require(bool condition)
+    {
+        if (!condition) throw new InvalidOperationException("Unexpected WoW offset profile or client identity.");
+    }
+}

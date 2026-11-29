@@ -1,0 +1,72 @@
+# WOWwow
+
+Windows x64 桌面应用，使用 .NET 8 Windows Desktop Runtime。`Wow` 提供 WinForms 界面，`Wow.Runtime` 提供授权、配置、日志和后台进程，`Wow.Updater` 负责签名更新，`Wow.Tools` 提供命令行工具。设备通信由 `Hardware.Dma` 和 `Hardware.KmBox` 提供。`SkillScheduling` 可独立引用。
+
+## 账号管理
+
+启动程序后进入账号主界面。点击「添加账号」直接进入带「联通测试」的设备配置页，填写备注、DMA 读取编号和 KMBox 参数后，点击「保存配置」创建账号并绑定设备。角色名可稍后填写。选择已有配置的 DMA 会带入该设备的读取编号和 KMBox 参数。
+
+行内「设备/角色」会打开当前账号的设备配置页，可修改账号备注、角色、USB 设备、读取编号和 KMBox 参数，并直接进行联通测试。点击「保存配置」后，账号列表会显示更新后的角色和读取编号。账号运行时，窗口会先询问是否停止任务以释放设备。勾选账号后可批量删除。账号配置存放在 `%LOCALAPPDATA%\WOWwow\config\accounts.json`。
+
+行内「设置」打开账号设置。「挂机」提供原地打怪和路径打怪两种方式及手工目标名称筛选。「路径」可编辑复活路径、打怪路径和绕障线段。使用「保存为」填写方案名，再点「保存账号设置」，即可把这些设置保存为共享方案。选择「加载到本账号」可预填设置，确认后再保存。账号凭据、设备绑定和定时计划各自保存在账号配置中。共享方案存放在 `%LOCALAPPDATA%\WOWwow\config\account-schemes.json`。
+
+「全局设置」可打开硬件配置、配置目录、日志目录和授权窗口，也可设置托盘及日志保留。行内「设置」可单独关闭该后台的日志，保存后运行中的进程在下一次写日志时应用新设置。
+
+启动按钮运行示例后台任务，停止按钮会等待进程退出。行内「计划」可设置每日运行窗口、重启时间和 UTC 偏移。主界面运行时会执行计划，固定时刻和手动暂停保存到数据目录。手动停止后，计划会等到下一个运行窗口或重启时刻。
+
+## 硬件配置
+
+1. 从主界面的「全局设置」打开硬件配置窗口。点击「刷新 DMA」查看当前在线的 FT601 USB 设备。
+2. 选择 USB 设备，填写实际对应的 `fpga://devindex=N`，以及 KMBox Net 的 IPv4、端口和 8 位十六进制 MAC ID。
+3. 点击「联通测试」，分别查看 DMA 端点打开和 KMBox 协议握手结果。测试结果对应所选读取编号及网络地址。USB 物理设备与读取编号的对应关系按实际接线确认。
+4. 点击「保存配置」。硬件配置保存在 `%LOCALAPPDATA%\WOWwow\config\hardware.json`。
+
+USB 设备和读取编号下拉框会隐藏运行中账号或活跃租约占用的项。设备释放后点击「刷新 DMA」，原有编号会重新出现。已停止账号的旧绑定不算运行占用。
+
+DMA 枚举使用 Windows 设备信息，联通测试按编号打开并关闭 FT601 驱动通道。KMBox 测试只做协议握手。默认沿用同机 Roadhog 的 DMA 占用记录及 KMBox 端点、MAC 互斥锁，避免同时探测正在使用的设备。设置 `honorRoadhogHardwareLocks` 为 `false` 可使用本项目自己的占用记录和锁。[FTDI D3XX 接口文档](https://ftdichip.com/wp-content/uploads/2020/08/AN_379-D3xx-Programmers-Guide.pdf)
+
+## 产品配置
+
+将 [产品示例](examples/product.example.json) 复制为程序目录下的 `product.json`，可填写产品名、包标识、程序文件名、数据目录和授权服务。可执行文件名由 [发布脚本](Build/New-Release.ps1) 同步写入配置。`WOWWOW_DATA_ROOT` 可覆盖数据目录，默认写入 `%LOCALAPPDATA%\WOWwow`，更新源按安装目录配置。
+
+部署时可用下列环境变量覆盖产品和数据配置。相对路径以安装目录为基准。授权超时支持秒的小数，非法数值保留配置值。
+
+| 用途 | 环境变量 |
+| --- | --- |
+| 数据、配置、账号、日志路径 | `WOWWOW_DATA_ROOT`、`WOWWOW_CONFIG_ROOT`、`WOWWOW_ACCOUNT_CONFIG_PATH`、`WOWWOW_LOG_DIRECTORY` |
+| 授权服务器、凭据及离线授权文件 | `WOWWOW_LICENSE_SERVER_URL`、`WOWWOW_LICENSE_CREDENTIAL_PATH`、`WOWWOW_OWNER_LICENSE_GRANT_PATH`、`WOWWOW_LICENSE_PUBLIC_KEY_PATH` |
+| 请求时间、心跳及重试 | `WOWWOW_LICENSE_REQUEST_TIMEOUT_SECONDS`、`WOWWOW_LICENSE_HEARTBEAT_SECONDS`、`WOWWOW_LICENSE_HEARTBEAT_RETRY_COUNT`、`WOWWOW_LICENSE_HEARTBEAT_RETRY_DELAY_SECONDS` |
+| 全局日志开关 | `WOWWOW_ENABLE_LOGGING`，为 `true`、`false`、`1`、`0`、`on` 或 `off` 等 |
+
+默认安装可运行本地示例任务。启用 `requireAuthorization` 后，从主界面激活并启动后台，主界面持有授权会话并负责续期。授权失效或主界面退出时，已启动的后台会结束。在线授权要求配置 HTTPS 服务，使用 `api/activate`、`api/login` 和 `api/heartbeat`。离线授权公钥 `license-public.pem` 和签发文件 `owner-license.json` 放入数据目录的 `config`。
+
+```powershell
+dotnet run --project Wow.Tools -c Release -- license-key artifacts/example-license-keys
+dotnet run --project Wow.Tools -c Release -- device-id WOWwow
+dotnet run --project Wow.Tools -c Release -- license-grant WOWwow <设备摘要> <离线私钥> <新授权文件>
+dotnet run --project Wow.Tools -c Release -- migrate-kmbox <旧硬件配置> <新配置文件>
+dotnet run --project Wow.Tools -c Release -- schedule-next examples/schedule.example.json
+dotnet run --project Wow.Tools -c Release -- kmbox-diagnose <硬件配置> examples/kmbox-diagnostics.example.json
+```
+
+主程序支持 `--hardware`、`--discover-devices`、`--device-id`、`--list-processes <名称>`、`--decode-log <输入> <输出>` 和 `--pick-key [当前键位]`。`--worker-start <GUID>`、`--worker-status <GUID>` 和 `--worker-stop <GUID>` 可从命令行验证示例后台。开启授权时，命令行可查询和停止后台。
+
+`kmbox-probe` 只测试连通性。`kmbox-diagnose` 执行 JSON 计划中的真实输入指令并报告指针采样，适用于明确指定的设备和操作窗口。
+
+## 构建和测试
+
+```powershell
+dotnet restore WOWwow.sln
+dotnet build WOWwow.sln -c Release --no-restore
+dotnet run --project Wow.Tests -c Release --no-build
+dotnet run --project Hardware.Dma.Tests -c Release --no-build
+dotnet run --project Hardware.KmBox.Tests -c Release --no-build
+dotnet run --project SkillScheduling.Tests -c Release --no-build
+dotnet run --project Wow.Updater.Tests -c Release --no-build -- --probe-client Wow/bin/Release/net8.0-windows
+```
+
+`.\Build\Test.ps1` 可依次运行全部测试，配合 `-OldClientDirectory` 和 `-NewClientDirectory` 可用两份发布目录测试实际签名升级和回滚。主项目测试支持 `--test-filter <名称片段>`。
+
+启动文件为 `Wow\bin\Release\net8.0-windows\WOWwow.Hardware.exe`。`Build\New-Release.ps1 -Version 1.0.0.0` 在项目的 `artifacts` 目录生成安装目录和 ZIP。签名更新和静态发布的参数见 [更新器文档](Wow.Updater/README.md)，源码对应关系见 [迁移清单](MIGRATION.md)。
+
+原有硬件验证记录为 2026-11-29 实机识别到 8 个 FT601 USB 设备。空闲的 `fpga://devindex=4` 驱动通道打开、关闭成功，同套 KMBox 返回有效协议握手。

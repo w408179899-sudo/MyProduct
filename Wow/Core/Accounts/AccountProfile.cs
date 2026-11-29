@@ -1,0 +1,20 @@
+using Wow.Application.Scheduling;
+
+namespace Wow.Core.Accounts;
+
+internal sealed record AccountProfile(Guid Id, string Name, string CharacterName, Guid? HardwareProfileId)
+{
+    public string GameLoginAccount { get; init; } = "";
+    public string ProtectedGameLoginPassword { get; init; } = "";
+    public bool EnableFileLogging { get; init; } = true;
+    public DailyScheduleSettings? Schedule { get; init; }
+    public string SchemeName { get; init; } = "";
+    public AccountAutomationSettings Automation { get; init; } = new();
+}
+
+internal interface IAccountProfileStore
+{
+    IReadOnlyList<AccountProfile> Load();
+    IReadOnlyList<AccountProfile> Update(Func<IReadOnlyList<AccountProfile>, IReadOnlyList<AccountProfile>> apply,
+        Action? rollback = null);
+}

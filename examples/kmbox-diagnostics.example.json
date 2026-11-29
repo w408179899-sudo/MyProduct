@@ -1,0 +1,7 @@
+{
+  "holdRightButton": false,
+  "steps": [
+    { "action": "relativeMove", "x": 40, "y": 0, "durationMs": 100, "settleMs": 250 },
+    { "action": "relativeMove", "x": -40, "y": 0, "durationMs": 100, "settleMs": 250 }
+  ]
+}

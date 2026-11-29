@@ -1,0 +1,31 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Wow.Infrastructure.WorkerProcesses;
+
+public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed);
+
+internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,
+    DateTimeOffset CreatedAt);
+internal sealed record WorkerDescriptor(Guid Id, int ProcessId, DateTimeOffset StartedAt,
+    string PipeName, string Token);
+
+internal static class WorkerProcessFiles
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static string Identity(string value) => Convert.ToHexString(
+        SHA256.HashData(Encoding.UTF8.GetBytes(value.ToUpperInvariant())));
+    internal static Dictionary<string, object?> Fields(Guid id) => new() { ["workerId"] = id };
+
+    internal static T? Read<T>(string path) where T : class
+    {
+        try
+        {
+            using var stream = Config.AtomicJsonFile.OpenRead(path);
+            return JsonSerializer.Deserialize<T>(stream, Json) ?? throw new InvalidDataException("后台状态文件为空。");
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+}

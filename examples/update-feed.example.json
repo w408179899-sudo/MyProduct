@@ -1,0 +1,4 @@
+{
+  "manifestUrl": "https://updates.example.test/wowwow/latest.json",
+  "publicKeyPem": "<填入对应签名密钥的 PEM 公钥>"
+}

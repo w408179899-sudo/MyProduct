@@ -1,0 +1,85 @@
+namespace Wow.Core.Accounts;
+
+internal enum HuntMode
+{
+    Stationary,
+    Path
+}
+
+internal sealed record AccountAutomationSettings
+{
+    public HuntMode Mode { get; init; }
+    public decimal StationaryRadius { get; init; } = 30;
+    public decimal PathRadius { get; init; } = 30;
+    public decimal TargetAcquireDistance { get; init; } = 29;
+    public bool EnableLoot { get; init; } = true;
+    public bool ContestMonster { get; init; }
+    public bool CounterEnemyRace { get; init; }
+    public bool PreferAggressiveMonster { get; init; }
+    public bool JumpAssist { get; init; }
+    public bool ReturnHomeWhenIdle { get; init; } = true;
+    public bool SitWhenIdle { get; init; }
+    public bool ReturnHomeAfterCombat { get; init; }
+    public decimal ReturnHomeDistance { get; init; } = 5;
+    public int StalledTargetExclusionSeconds { get; init; } = 60;
+    public decimal PathReachDistance { get; init; } = 5;
+    public decimal PathPointSpacing { get; init; } = 5;
+    public IReadOnlyList<string> TargetNames { get; init; } = [];
+    public HuntRouteSettings ReviveRoute { get; init; } = new();
+    public HuntRouteSettings HuntRoute { get; init; } = new();
+    public ObstacleSettings Obstacle { get; init; } = new();
+
+    internal AccountAutomationSettings Normalize() => this with
+    {
+        Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
+        StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
+        PathRadius = Math.Clamp(PathRadius, 1, 500),
+        TargetAcquireDistance = Math.Clamp(TargetAcquireDistance, 1, 500),
+        ReturnHomeDistance = Math.Clamp(ReturnHomeDistance, 1, 500),
+        StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
+        PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
+        PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
+        TargetNames = (TargetNames ?? []).Select(name => name?.Trim())
+            .OfType<string>().Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+        ReviveRoute = (ReviveRoute ?? new()).Normalize(),
+        HuntRoute = (HuntRoute ?? new()).Normalize(),
+        Obstacle = (Obstacle ?? new()).Normalize()
+    };
+}
+
+internal sealed record HuntRouteSettings
+{
+    public string Name { get; init; } = "";
+    public IReadOnlyList<HuntRoutePoint> Points { get; init; } = [];
+    public bool Loop { get; init; } = true;
+    public bool ReverseAtEnd { get; init; }
+    public bool StopOnDeath { get; init; } = true;
+    public bool BindStationaryRadius { get; init; }
+    public decimal StationaryRadius { get; init; } = 30;
+    public decimal ClearThreatRadius { get; init; } = 10;
+
+    internal HuntRouteSettings Normalize() => this with
+    {
+        Name = Name?.Trim() ?? "",
+        Points = (Points ?? []).ToArray(),
+        StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
+        ClearThreatRadius = Math.Clamp(ClearThreatRadius, 1, 500)
+    };
+}
+
+internal readonly record struct HuntRoutePoint(decimal X, decimal Y, decimal Z);
+
+internal sealed record ObstacleSettings
+{
+    public bool Enabled { get; init; }
+    public decimal Precision { get; init; } = 1.70m;
+    public IReadOnlyList<ObstacleSegment> Segments { get; init; } = [];
+
+    internal ObstacleSettings Normalize() => this with
+    {
+        Precision = Math.Clamp(Precision, 0.1m, 100),
+        Segments = (Segments ?? []).ToArray()
+    };
+}
+
+internal readonly record struct ObstacleSegment(decimal X1, decimal Y1, decimal X2, decimal Y2);

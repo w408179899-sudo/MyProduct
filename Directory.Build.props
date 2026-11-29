@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <WowExecutableName Condition="'$(WowExecutableName)' == ''">WOWwow.Hardware</WowExecutableName>
+    <WowUpdaterName Condition="'$(WowUpdaterName)' == ''">Wow.Updater</WowUpdaterName>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+.vs/
+TestResults/
+*.user
+*.suo
+artifacts/
+**/license-private.pem
+**/update-private.pem

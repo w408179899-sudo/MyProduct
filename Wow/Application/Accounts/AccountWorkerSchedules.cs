@@ -1,0 +1,92 @@
+using System.Collections.Concurrent;
+using Wow.Application.Scheduling;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+
+namespace Wow.Application.Accounts;
+
+internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtime, IAppLogger logger, TimeProvider? clock = null)
+{
+    private readonly ConcurrentDictionary<Guid, DailyScheduleRunner> _runners = new();
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    internal Task TickAsync(IReadOnlyList<AccountProfile> profiles, CancellationToken token)
+    {
+        var tasks = new List<Task>();
+        foreach (var profile in profiles)
+        {
+            if (profile.Schedule is { } settings)
+                tasks.Add(TickOneAsync(profile.Id, Runner(profile.Id), settings, token));
+            else if (_runners.TryGetValue(profile.Id, out var runner))
+                tasks.Add(TickOneAsync(profile.Id, runner, new DailyScheduleSettings(), token));
+        }
+        return Task.WhenAll(tasks);
+    }
+
+    internal async Task ManualAsync(AccountProfile profile, bool start, CancellationToken token)
+    {
+        try
+        {
+            if (profile.Schedule is { Enabled: true } settings)
+            {
+                if (start && settings.OnlineEnabled && !DailySchedule.Window(settings, _clock.GetUtcNow()).Online)
+                    throw new InvalidOperationException("当前时间在设置的后台运行窗口之外。");
+                await Runner(profile.Id).SetManualPauseAsync(settings, pause: !start, token).ConfigureAwait(false);
+            }
+            else if (_runners.TryGetValue(profile.Id, out var runner))
+                await runner.SetManualPauseAsync(new DailyScheduleSettings(), pause: false, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!start && error is IOException or InvalidDataException or UnauthorizedAccessException or FormatException)
+        {
+            logger.Error("schedule.pause_failed", error, new Dictionary<string, object?> { ["workerId"] = profile.Id });
+        }
+        if (start) await runtime.StartAsync(profile.Id, token).ConfigureAwait(false);
+        else await runtime.StopAsync(profile.Id, token).ConfigureAwait(false);
+    }
+
+    internal async Task<string[]> RunBatchAsync(IReadOnlyList<AccountProfile> profiles, bool start, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var results = await Task.WhenAll(profiles.Select(ExecuteAsync)).ConfigureAwait(false);
+        return results.OfType<string>().ToArray();
+
+        async Task<string?> ExecuteAsync(AccountProfile profile)
+        {
+            try
+            {
+                await ManualAsync(profile, start, token).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception error) when (!token.IsCancellationRequested)
+            {
+                logger.Error("worker.batch_item_failed", error, new Dictionary<string, object?> { ["workerId"] = profile.Id });
+                return $"{profile.Name}（{error.Message}）";
+            }
+        }
+    }
+
+    internal void Forget(IEnumerable<Guid> profiles)
+    {
+        foreach (var id in profiles) _runners.TryRemove(id, out _);
+    }
+
+    private DailyScheduleRunner Runner(Guid workerId) => _runners.GetOrAdd(workerId, id => new DailyScheduleRunner(
+        Path.Combine(root, id.ToString("N"), "daily-schedule.json"),
+        async (decision, token) =>
+        {
+            if (decision.Action is DailyScheduleAction.Exit or DailyScheduleAction.Restart)
+                await runtime.StopAsync(id, token).ConfigureAwait(false);
+            if (decision.Action is DailyScheduleAction.Start or DailyScheduleAction.Restart)
+                await runtime.StartAsync(id, token).ConfigureAwait(false);
+        }, logger, _clock));
+
+    private async Task TickOneAsync(Guid id, DailyScheduleRunner runner, DailyScheduleSettings settings, CancellationToken token)
+    {
+        try { await runner.TickAsync(settings, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            logger.Error("schedule.state.invalid", error, new Dictionary<string, object?> { ["workerId"] = id });
+        }
+    }
+}

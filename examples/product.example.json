@@ -1,0 +1,16 @@
+{
+  "productName": "WOWwow",
+  "packageId": "WOWwow",
+  "clientExecutable": "WOWwow.Hardware.exe",
+  "clientAssembly": "WOWwow.Hardware.dll",
+  "installerExecutable": "Wow.Updater.exe",
+  "runtimeAssets": [],
+  "dataRoot": null,
+  "requireAuthorization": false,
+  "honorRoadhogHardwareLocks": true,
+  "licenseServerUrl": null,
+  "licenseRequestTimeoutSeconds": 10,
+  "licenseHeartbeatSeconds": 1800,
+  "licenseHeartbeatRetryCount": 3,
+  "licenseHeartbeatRetryDelaySeconds": 5
+}

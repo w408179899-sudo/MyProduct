@@ -1,0 +1,118 @@
+using Wow.Application.Scheduling;
+using Wow.Core.Accounts;
+using Wow.Desktop.Shared;
+
+namespace Wow.Desktop.Accounts;
+
+internal static class AccountEditDialogs
+{
+    public static bool ShowSchedule(IWin32Window owner, AccountProfile account, Action<DailyScheduleSettings> save)
+    {
+        var settings = account.Schedule ?? new DailyScheduleSettings();
+        using var dialog = new EditDialog("后台任务计划", "accountScheduleDialog");
+        var window = new CheckBox { Text = "启用每日运行窗口", Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
+            AutoSize = true };
+        var start = new TextBox { Name = "dailyWindowStart", Text = settings.OnlineStart, MaxLength = 5 };
+        var end = new TextBox { Name = "dailyWindowEnd", Text = settings.OnlineEnd, MaxLength = 5 };
+        var restart = new CheckBox { Text = "启用每日重启", Name = "dailyRestartEnabled", Checked = settings.RestartEnabled,
+            AutoSize = true };
+        var slots = new TextBox { Name = "dailyRestartTimes", Text = string.Join(", ", settings.RestartTimes ?? []),
+            PlaceholderText = "例如 12:00, 18:00", Dock = DockStyle.Fill };
+        var offset = new NumericUpDown
+        {
+            Name = "dailyUtcOffsetMinutes", Minimum = -840, Maximum = 840,
+            Value = Math.Clamp((decimal)settings.UtcOffset.TotalMinutes, -840, 840), Width = 100
+        };
+        dialog.AddField("", window);
+        dialog.AddField("开始 HH:mm", start);
+        dialog.AddField("结束 HH:mm", end);
+        dialog.AddField("", restart);
+        dialog.AddField("重启时间", slots);
+        dialog.AddField("UTC 分钟", offset);
+        window.CheckedChanged += (_, _) => start.Enabled = end.Enabled = window.Checked;
+        restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
+        start.Enabled = end.Enabled = window.Checked;
+        slots.Enabled = restart.Checked;
+        dialog.SetSave(() => save(new DailyScheduleSettings
+        {
+            OnlineEnabled = window.Checked,
+            OnlineStart = start.Text,
+            OnlineEnd = end.Text,
+            RestartEnabled = restart.Checked,
+            RestartTimes = slots.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
+            UtcOffset = TimeSpan.FromMinutes(decimal.ToInt32(offset.Value))
+        }));
+        return OwnedDialogs.Show(dialog, owner) == DialogResult.OK;
+    }
+
+    internal static bool IsSetupError(Exception error) => error is ArgumentException or InvalidOperationException or FormatException
+        or IOException or InvalidDataException or UnauthorizedAccessException or TimeoutException;
+
+    private sealed class EditDialog : Form
+    {
+        private readonly TableLayoutPanel _fields = new()
+        {
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(17, 12, 17, 12)
+        };
+        private readonly Button _save = new() { Name = "saveAccountEdit", Text = "保存", AutoSize = true };
+        private readonly Label _message = new()
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ForeColor = Color.FromArgb(164, 37, 40),
+            Margin = new Padding(3, 2, 3, 2)
+        };
+
+        public EditDialog(string title, string name)
+        {
+            Name = name;
+            Text = title;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            MinimizeBox = MaximizeBox = false;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Microsoft YaHei UI", 10);
+            ClientSize = new Size(484, 130);
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 89));
+            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Controls.Add(_fields);
+        }
+
+        public void AddField(string label, Control field, int height = 38)
+        {
+            var row = _fields.RowCount++;
+            _fields.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            _fields.Controls.Add(new Label
+            {
+                Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
+            }, 0, row);
+            _fields.Controls.Add(field, 1, row);
+        }
+
+        public void SetSave(Action save)
+        {
+            var row = _fields.RowCount++;
+            _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _fields.Controls.Add(_message, 0, row);
+            _fields.SetColumnSpan(_message, 2);
+            var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+            buttons.Controls.AddRange([cancel, _save]);
+            AddField("", buttons);
+            AcceptButton = _save;
+            CancelButton = cancel;
+            _save.Click += (_, _) => Attempt(() =>
+            {
+                save();
+                DialogResult = DialogResult.OK;
+            });
+        }
+
+        public void Attempt(Action work)
+        {
+            try { work(); }
+            catch (Exception error) when (IsSetupError(error)) { _message.Text = error.Message; }
+        }
+    }
+}

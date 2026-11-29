@@ -1,0 +1,973 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using Hardware.Dma;
+using Wow.Application.Accounts;
+using Wow.Application.Hardware;
+using Wow.Core.Accounts;
+using Wow.Core.Hardware;
+using Wow.Desktop.Accounts;
+using Wow.Desktop.Hardware;
+using Wow.Infrastructure.Accounts;
+using Wow.Infrastructure.Config;
+using Wow.Infrastructure.Hardware;
+using Wow.Updater;
+
+namespace Wow.Tests;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args.SequenceEqual(["--discover-live"]))
+            return DiscoverLive();
+        if (args is ["--verify-live", var bindingKey, var endpoint, var ip, var port, var mac]
+            && int.TryParse(port, out var portNumber))
+            return VerifyLive(bindingKey, endpoint, new KmBoxAddress(ip, portNumber, mac));
+        System.Windows.Forms.Application.EnableVisualStyles();
+        (string Name, Action Test)[] tests =
+        [
+            ("配置保存、按 ID 修改和删除", RoundTrip),
+            ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
+            ("设备离线与变更身份", VerifyBindingIdentity),
+            ("DMA 与 KMBox 各自返回结果", IndependentTests),
+            ("取消探测", CancelTest),
+            ("并发修改保留每份配置", ConcurrentUpdates),
+            ("损坏配置保留原内容", CorruptionDoesNotOverwrite),
+            ("联通测试避开活跃 DMA 和锁定 KMBox", ProbeOccupancy),
+            ("USB 设备与读取编号下拉隐藏占用项并随刷新恢复", OccupiedHardwareChoices),
+            ("占用的 USB 或手填编号无法测试和保存", RejectOccupiedHardware),
+            ("WinForms 刷新、测试、状态失效与保存", FormFlow),
+            ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
+            ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
+            ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
+            ("设备与角色修改、离线绑定、冲突和双文件回滚", AccountDeviceRoleSave),
+            ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
+            ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
+            ("账号设置界面切换模式、录入路线绕障、加载方案和重新打开", AccountSettingsFlow),
+            ("魔兽偏移要求构建号和可执行文件 SHA-256 一致", WowClientOffsetTests.ExactIdentity),
+            ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
+            ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
+            ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
+            ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
+            ("日志配置兼容、隔离及最近有效值", ServiceSettingsTests.LoggingPolicy),
+            ("配置旧格式迁移、原子更新与取消", () => RuntimeTests.ConfigurationAsync().GetAwaiter().GetResult()),
+            ("授权 HTTP 实际协议与模拟服务", () => RuntimeTests.LicenseHttpAsync().GetAwaiter().GetResult()),
+            ("WinForms 激活与后台授权状态", RuntimeTests.LicenseForm),
+            ("未授权后台启动在创建文件前被拒绝", () => RuntimeTests.UnauthorizedWorkerStartAsync().GetAwaiter().GetResult()),
+            ("IPC 认证、进度、结果和断开取消", () => RuntimeTests.WorkerRpcAsync().GetAwaiter().GetResult()),
+            ("后台重试和退出清理", () => RuntimeTests.PeriodicWorkAsync().GetAwaiter().GetResult()),
+            ("后台进程启动、重复启动、接管和退出", () => RuntimeTests.WorkerProcessesAsync().GetAwaiter().GetResult()),
+            ("运行中后台即时应用全局和单账号日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),
+            ("进程枚举、身份和资源占用", () => RuntimeTests.ProcessIdentityAsync().GetAwaiter().GetResult()),
+            ("本机依赖并发暂存和损坏恢复", () => RuntimeTests.NativeCacheAsync().GetAwaiter().GetResult()),
+            ("WinForms 键位选择器和三态表头", InputCapabilityTests.WinFormsSelectors)
+        ];
+        tests = [..tests, .. MigratedTests()];
+        if (args is ["--test-filter", var filter])
+            tests = tests.Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (tests.Length == 0)
+        {
+            Console.Error.WriteLine("No tests matched the filter.");
+            return 2;
+        }
+        var failed = 0;
+        foreach (var (name, test) in tests)
+        {
+            try
+            {
+                test();
+                Console.WriteLine($"PASS {name}");
+            }
+            catch (Exception error)
+            {
+                failed++;
+                Console.Error.WriteLine($"FAIL {name}: {error}");
+            }
+        }
+        Console.WriteLine($"{tests.Length - failed}/{tests.Length} passed");
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static int DiscoverLive()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var result = new WindowsHardwareDevices().DiscoverAsync(timeout.Token).GetAwaiter().GetResult();
+        var unique = result.Devices.Select(x => x.BindingKey).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        Console.WriteLine($"DMA USB 设备 {result.Devices.Count}，可绑定 {result.Devices.Count(x => x.CanBind)}，不同绑定键 {unique}。");
+        foreach (var diagnostic in result.Diagnostics)
+            Console.WriteLine(diagnostic);
+        var indices = Ft601TransportProbe.ListDriverIndices();
+        Console.WriteLine($"驱动读取编号 {indices.Count}，占用 {indices.Count(x => x.Opened)}，空闲 {string.Join(", ", indices.Where(x => !x.Opened).Select(x => x.Index))}。");
+        return 0;
+    }
+
+    private static int VerifyLive(string bindingKey, string endpoint, KmBoxAddress kmBox)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var hardware = new WindowsHardwareDevices();
+        var result = hardware.DiscoverAsync(timeout.Token).GetAwaiter().GetResult();
+        var device = result.Devices.Single(x => x.Matches(bindingKey) && x.CanBind);
+        var setup = new HardwareSetup(new JsonHardwareProfileStore(JsonHardwareProfileStore.DefaultPath), hardware);
+        var draft = new HardwareProfile(Guid.Empty, "实机检测", device.BindingKey, device.InstanceId,
+            device.Name, endpoint, kmBox);
+        var tests = setup.CheckAsync(draft, timeout.Token).GetAwaiter().GetResult();
+        Console.WriteLine($"DMA {tests.Dma.Passed}: {tests.Dma.Message}");
+        Console.WriteLine($"KMBox {tests.KmBox.Passed}: {tests.KmBox.Message}");
+        return tests.Dma.Passed && tests.KmBox.Passed ? 0 : 1;
+    }
+
+    private static void RoundTrip()
+    {
+        using var fixture = new Fixture();
+        var first = fixture.Setup.Save(Profile(1) with { Name = "  工作位一  ", DmaReadEndpoint = "  001  " }, fixture.Online).Single();
+        Require(first.Id != Guid.Empty && first.Name == "工作位一" && first.DmaReadEndpoint == "fpga://devindex=1");
+        Require(fixture.NewSetup().Load().Single() == first);
+        var updated = fixture.Setup.Save(first with { Name = "工作位二" }, fixture.Online).Single();
+        Require(updated.Id == first.Id && updated.Name == "工作位二");
+        Require(fixture.Setup.Remove(updated.Id).Count == 0 && fixture.NewSetup().Load().Count == 0);
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(updated, fixture.Online));
+    }
+
+    private static void RejectConflicts()
+    {
+        using var fixture = new Fixture();
+        var first = fixture.Setup.Save(Profile(1), fixture.Online).Single();
+        var second = Profile(2);
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(
+            second with { DmaBindingKey = "alias:1", DmaInstanceId = first.DmaInstanceId }, fixture.Online));
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(
+            second with { DmaReadEndpoint = "fpga://devindex=01" }, fixture.Online));
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(
+            second with { KmBox = first.KmBox with { Port = 1025 } }, fixture.Online));
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(
+            second with { KmBox = first.KmBox with { Mac = "1234ABCD" } }, fixture.Online));
+        Expect<ArgumentException>(() => fixture.Setup.Save(second with { DmaReadEndpoint = "fpga" }, fixture.Online));
+        Require(fixture.Setup.Load().Single() == first);
+    }
+
+    private static void VerifyBindingIdentity()
+    {
+        using var fixture = new Fixture();
+        var first = fixture.Setup.Save(Profile(1), fixture.Online).Single();
+        var changed = new DmaDeviceList([Device(1) with { InstanceId = "changed" }], []);
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(first, changed));
+        var ambiguous = new DmaDeviceList([Device(1), Device(1)], []);
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(first, ambiguous));
+        var offline = new DmaDeviceList([], []);
+        Expect<InvalidOperationException>(() => fixture.Setup.Save(Profile(2), offline));
+        var retained = fixture.Setup.Save(first with { Name = "离线编辑" }, offline).Single();
+        Require(retained.DmaInstanceId == first.DmaInstanceId && retained.Name == "离线编辑");
+    }
+
+    private static void IndependentTests()
+    {
+        using var fixture = new Fixture();
+        var draft = Profile(1);
+        var checks = fixture.Setup.CheckAsync(draft with { DmaInstanceId = "old-id" }, default).GetAwaiter().GetResult();
+        Require(!checks.Dma.Passed && checks.KmBox.Passed && fixture.Devices.DmaProbes == 0);
+        checks = fixture.Setup.CheckAsync(draft with { KmBox = new KmBoxAddress("", 0, "") }, default).GetAwaiter().GetResult();
+        Require(checks.Dma.Passed && !checks.KmBox.Passed && fixture.Devices.DmaProbes == 1);
+        fixture.Devices.FailDma = true;
+        checks = fixture.Setup.CheckAsync(draft, default).GetAwaiter().GetResult();
+        Require(!checks.Dma.Passed && checks.KmBox.Passed);
+    }
+
+    private static void CancelTest()
+    {
+        using var fixture = new Fixture();
+        fixture.Devices.WaitForCancellation = true;
+        using var cancellation = new CancellationTokenSource();
+        var task = fixture.Setup.CheckAsync(Profile(1), cancellation.Token);
+        cancellation.Cancel();
+        Expect<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult());
+    }
+
+    private static void ConcurrentUpdates()
+    {
+        using var fixture = new Fixture();
+        Parallel.For(1, 9, number => fixture.NewSetup().Save(Profile(number), fixture.Online));
+        var profiles = fixture.Setup.Load();
+        Require(profiles.Count == 8 && profiles.Select(x => x.DmaReadEndpoint).Distinct().Count() == 8);
+    }
+
+    private static void CorruptionDoesNotOverwrite()
+    {
+        using var fixture = new Fixture();
+        const string bad = "{ broken";
+        File.WriteAllText(fixture.Path, bad);
+        Expect<InvalidDataException>(() => fixture.Setup.Save(Profile(1), fixture.Online));
+        using var form = new HardwareForm(fixture.Setup) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        PumpUntil(() => Find<Label>(form, "hardwareMessage").Text.Contains("无法解析"));
+        form.Close();
+        Require(File.ReadAllText(fixture.Path) == bad);
+    }
+
+    private static void ProbeOccupancy()
+    {
+        using var fixture = new Fixture();
+        using var process = Process.GetCurrentProcess();
+        var leaseTime = new DateTimeOffset(process.StartTime.ToUniversalTime());
+        var guard = new DeviceProbeGuard(fixture.Path, @"Local\WOWwow.Hardware.Tests." + Guid.NewGuid().ToString("N"));
+        var reachedHardware = false;
+        Task<ConnectionCheck> Probe(CancellationToken token)
+        {
+            reachedHardware = true;
+            return Task.FromResult(new ConnectionCheck(true, "OK"));
+        }
+
+        WriteLease(leaseTime, " Alias:1 ");
+        var before = File.ReadAllText(fixture.Path);
+        var occupied = guard.ReadDmaOccupancyAsync(default).GetAwaiter().GetResult().Single();
+        Require(occupied.HardwareKey == "Alias:1" && occupied.Endpoint == "fpga://devindex=0");
+        Require(File.ReadAllText(fixture.Path) == before);
+        Require(!guard.ForDmaAsync("fpga://devindex=0", Probe, default).GetAwaiter().GetResult().Passed && !reachedHardware);
+        WriteLease(leaseTime.AddSeconds(-1));
+        Require(guard.ReadDmaOccupancyAsync(default).GetAwaiter().GetResult().Count == 0);
+        Require(guard.ForDmaAsync("fpga://devindex=0", Probe, default).GetAwaiter().GetResult().Passed && reachedHardware);
+        WriteLease(leaseTime);
+        Require(guard.ReadDmaOccupancyAsync(default).GetAwaiter().GetResult().Single().HardwareKey is null);
+
+        reachedHardware = false;
+        var address = new KmBoxAddress("127.0.0.160", 40401, Guid.NewGuid().ToString("N")[..8].ToUpperInvariant());
+        using var mutex = new Mutex(false, DeviceProbeGuard.KmBoxMutexName("Roadhog.KmBox.Mac", address.Mac));
+        Require(mutex.WaitOne(0));
+        try { Require(!guard.ForKmBoxAsync(address, Probe, default).GetAwaiter().GetResult().Passed && !reachedHardware); }
+        finally { mutex.ReleaseMutex(); }
+        Require(guard.ForKmBoxAsync(address, Probe, default).GetAwaiter().GetResult().Passed && reachedHardware);
+
+        void WriteLease(DateTimeOffset time, string? hardwareKey = null) => File.WriteAllText(fixture.Path, JsonSerializer.Serialize(new[]
+        {
+            new { ProcessId = process.Id, ProcessStartedAtUtc = time, VmmDeviceName = "fpga", HardwareKey = hardwareKey }
+        }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }));
+    }
+
+    private static void OccupiedHardwareChoices()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var running = accounts.Add(Profile(2), "", fixture.Online);
+        _ = accounts.Add(Profile(3), "", fixture.Online);
+        var runtime = new FakeAccountRuntime();
+        runtime.StartAsync(running, default).GetAwaiter().GetResult();
+        var hardwareStore = new JsonHardwareProfileStore(fixture.Path);
+        var accountStore = new JsonAccountProfileStore(fixture.AccountsPath);
+        var setup = new HardwareSetup(hardwareStore, fixture.Devices,
+            () => AccountSetup.ReadDmaOccupancy(accountStore, hardwareStore, runtime));
+        fixture.Devices.Occupied =
+        [
+            new("ALIAS:1", "fpga"),
+            new(null, "FPGA://DEVINDEX=0005"),
+            new(null, "4", Device(4).InstanceId)
+        ];
+        using var form = new HardwareForm(setup, addAccount: accounts) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var devices = Find<ComboBox>(form, "dmaDevice");
+        var endpoints = Find<ComboBox>(form, "dmaReadEndpoint");
+        var refresh = Find<Button>(form, "refreshDma");
+        PumpUntil(() => devices.Items.Count == 5 && refresh.Enabled);
+        var visible = devices.Items.Cast<object>().Select(item => item.ToString()).ToArray();
+        Require(visible.SequenceEqual(["DMA 3 · USB 3", "DMA 5 · USB 5", "DMA 6 · USB 6", "DMA 7 · USB 7", "DMA 8 · USB 8"]));
+        Require(endpoints.Items.Cast<string>().SequenceEqual(["fpga://devindex=1", "fpga://devindex=3", "fpga://devindex=6", "fpga://devindex=7"]));
+
+        devices.SelectedIndex = 0;
+        Require(endpoints.Text == "fpga://devindex=3");
+        fixture.Devices.Occupied = [..fixture.Devices.Occupied, new("alias:3", "3")];
+        refresh.PerformClick();
+        PumpUntil(() => devices.Items.Count == 4 && refresh.Enabled);
+        Require(devices.SelectedIndex == -1 && !endpoints.Items.Contains("fpga://devindex=3"));
+
+        runtime.StopAsync(running, default).GetAwaiter().GetResult();
+        fixture.Devices.Occupied = [];
+        refresh.PerformClick();
+        PumpUntil(() => devices.Items.Count == 8 && refresh.Enabled);
+        Require(endpoints.Items.Cast<string>().Count() == 8 && endpoints.Items.Contains("fpga://devindex=7"));
+        form.Close();
+    }
+
+    private static void RejectOccupiedHardware()
+    {
+        using var fixture = new Fixture();
+        fixture.Devices.Occupied = [new("alias:1", "6"), new(null, "fpga://devindex=0005")];
+        var discovery = fixture.Setup.DiscoverAsync(default).GetAwaiter().GetResult();
+        var draft = Profile(2) with { DmaReadEndpoint = "005" };
+        var blockedDevice = fixture.Setup.CheckAsync(Profile(1), default).GetAwaiter().GetResult();
+        var blockedEndpoint = fixture.Setup.CheckAsync(draft, default).GetAwaiter().GetResult();
+        Require(!blockedDevice.Dma.Passed && blockedDevice.Dma.Message.Contains("USB 设备正在被占用") &&
+            !blockedEndpoint.Dma.Passed && blockedEndpoint.Dma.Message.Contains("读取编号正在被占用") &&
+            blockedDevice.KmBox.Passed && blockedEndpoint.KmBox.Passed && fixture.Devices.DmaProbes == 0);
+        Expect<InvalidOperationException>(() => fixture.NewAccounts().Add(draft, "", discovery));
+        Require(fixture.Setup.Load().Count == 0 && fixture.NewAccounts().Load().Count == 0);
+    }
+
+    private static void FormFlow()
+    {
+        using var fixture = new Fixture();
+        using var form = new HardwareForm(fixture.Setup) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        System.Windows.Forms.Application.DoEvents();
+        Require(form.Visible);
+        var selector = Find<ComboBox>(form, "dmaDevice");
+        Require(selector.Items.Count == fixture.Online.Devices.Count);
+        selector.SelectedIndex = 0;
+        Find<TextBox>(form, "profileName").Text = "测试配置";
+        Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=3";
+        Find<TextBox>(form, "kmBoxIp").Text = "127.0.0.1";
+        Find<TextBox>(form, "kmBoxPort").Text = "50272";
+        Find<TextBox>(form, "kmBoxMac").Text = "1234ABCD";
+        Find<Button>(form, "checkHardware").PerformClick();
+        PumpUntil(() => Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过");
+        Require(Find<Label>(form, "dmaStatus").Text == "模拟读取编号通过");
+        Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=2";
+        Require(Find<Label>(form, "dmaStatus").Text == "未测试");
+        Require(Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过");
+        Find<Button>(form, "saveProfile").PerformClick();
+        PumpUntil(() => Find<Label>(form, "hardwareMessage").Text == "硬件配置已保存。");
+        var persisted = fixture.NewSetup().Load().Single();
+        Require(persisted.Name == "测试配置" && persisted.DmaReadEndpoint == "fpga://devindex=2");
+        form.Close();
+    }
+
+    private static void AccountProfiles()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var hardware = fixture.Setup.Save(Profile(1), fixture.Online).Single();
+        var a = accounts.Add(Profile(1) with { Name = "  账号一  " }, "  角色一  ", fixture.Online);
+        var b = accounts.Add(Profile(2) with { Name = "账号二" }, "", fixture.Online);
+        Expect<InvalidOperationException>(() => accounts.Add(Profile(3) with { Name = "账号一" }, "", fixture.Online));
+        Expect<InvalidOperationException>(() => accounts.Add(Profile(1) with { Name = "第三个账号" }, "", fixture.Online));
+        Expect<InvalidOperationException>(() => accounts.Bind(b, hardware.Id, "角色二"));
+        Expect<InvalidOperationException>(() => accounts.Bind(b, Guid.NewGuid(), ""));
+        accounts.SaveSettings(b, "账号三", "", null);
+        var loaded = fixture.NewAccounts().Load();
+        Require(loaded.Single(x => x.Id == a) is { Name: "账号一", CharacterName: "角色一", HardwareProfileId: var hardwareId }
+            && hardwareId == hardware.Id);
+        Require(loaded.Single(x => x.Id == b).Name == "账号三");
+        Require(accounts.Remove(new HashSet<Guid> { a, b }) == 2 && fixture.NewAccounts().Load().Count == 0);
+        var retainedHardware = fixture.NewSetup().Load();
+        Require(retainedHardware.Count == 2 && retainedHardware.Contains(hardware));
+    }
+
+    private static void AccountCredentialCompatibility()
+    {
+        using var fixture = new Fixture();
+        var id = Guid.NewGuid();
+        File.WriteAllText(fixture.AccountsPath, JsonSerializer.Serialize(new
+        {
+            version = 1,
+            profiles = new[] { new { id, name = "旧配置", characterName = "", hardwareProfileId = (Guid?)null } }
+        }));
+        var accounts = fixture.NewAccounts();
+        var original = accounts.Load().Single();
+        Require(original.GameLoginAccount == "" && original.ProtectedGameLoginPassword == "");
+        var syntheticPassword = "local-project-test-" + Guid.NewGuid().ToString("N");
+        accounts.SaveSettings(id, "旧配置", "  test-login  ", syntheticPassword);
+        var updated = accounts.Load().Single();
+        Require(updated.GameLoginAccount == "test-login"
+            && updated.ProtectedGameLoginPassword.Length > 0
+            && !File.ReadAllText(fixture.AccountsPath).Contains(syntheticPassword, StringComparison.Ordinal));
+        Require(fixture.Passwords.Unprotect(updated.ProtectedGameLoginPassword) == syntheticPassword);
+        accounts.SaveSettings(id, "改名", "test-login", null);
+        Require(accounts.Load().Single().ProtectedGameLoginPassword == updated.ProtectedGameLoginPassword);
+        accounts.SaveSettings(id, "改名", "test-login", "");
+        Require(accounts.Load().Single().ProtectedGameLoginPassword == "");
+        Expect<InvalidOperationException>(() => fixture.Passwords.Unprotect("invalid-ciphertext"));
+    }
+
+    private static void AccountCreationRollback()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.Setup.Save(Profile(1), fixture.Online).Single();
+        var accountStore = new BlockAccountWriteStore(fixture.AccountsPath);
+        var accounts = new AccountSetup(accountStore, fixture.Setup, fixture.Passwords);
+        foreach (var draft in new[] { Profile(1) with { DmaReadEndpoint = "4" }, Profile(2) })
+        {
+            try
+            {
+                Expect<UnauthorizedAccessException>(() => accounts.Add(draft, "", fixture.Online));
+            }
+            finally
+            {
+                if (Directory.Exists(fixture.AccountsPath))
+                    Directory.Delete(fixture.AccountsPath);
+            }
+            Require(accounts.Load().Count == 0 && fixture.Setup.Load().Single() == original);
+        }
+    }
+
+    private static void AccountDeviceRoleSave()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "原角色", fixture.Online, "test-account", "fixture-password");
+        var originalAccount = accounts.Load().Single();
+        var originalHardware = fixture.Setup.Load().Single();
+        var next = Profile(2) with { DmaReadEndpoint = "5" };
+
+        using (File.Open(fixture.AccountsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Expect<IOException>(() => accounts.SaveDeviceRole(id, "新账号备注", "新角色", "test-account", null,
+                next, fixture.Online));
+        }
+        Require(SameAccount(accounts.Load().Single(), originalAccount) && fixture.Setup.Load().Single() == originalHardware);
+
+        accounts.SaveDeviceRole(id, "新账号备注", "新角色", "test-account", null, next, fixture.Online);
+        var editedHardware = fixture.Setup.Load().Single();
+        var editedAccount = accounts.Load().Single();
+        Require(editedHardware.Id == originalHardware.Id && editedHardware.DmaBindingKey == next.DmaBindingKey
+            && editedHardware.DmaReadEndpoint == "fpga://devindex=5");
+        Require(SameAccount(editedAccount, originalAccount with { Name = "新账号备注", CharacterName = "新角色" }));
+
+        var spare = fixture.Setup.Save(Profile(3), fixture.Online).Single(x => x.Id != editedHardware.Id);
+        var offline = fixture.Online with { Devices = [] };
+        Expect<InvalidOperationException>(() => accounts.Add(spare, "", offline));
+        accounts.SaveDeviceRole(id, editedAccount.Name, "离线角色", editedAccount.GameLoginAccount, null, spare, offline);
+        Require(accounts.Load().Single().HardwareProfileId == spare.Id && fixture.Setup.Load().Contains(editedHardware));
+        var other = accounts.Add(editedHardware with { Name = "另一个账号" }, "", fixture.Online);
+        Expect<InvalidOperationException>(() => accounts.SaveDeviceRole(id, editedAccount.Name, "", "", null,
+            editedHardware, fixture.Online));
+        Require(accounts.Load().Single(x => x.Id == other).HardwareProfileId == editedHardware.Id);
+        accounts.SaveDeviceRole(id, editedAccount.Name, "手填角色", editedAccount.GameLoginAccount, null, null, offline);
+        Require(accounts.Load().Single(x => x.Id == id) is { HardwareProfileId: null, CharacterName: "手填角色" }
+            && fixture.Setup.Load().Contains(spare));
+    }
+
+    private static void AccountSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var source = accounts.Add(Profile(1) with { Name = "账号甲" }, "角色甲", fixture.Online);
+        var destination = accounts.Add(Profile(2) with { Name = "账号乙" }, "角色乙", fixture.Online);
+
+        InSettings(source, dialog =>
+        {
+            var mode = Find<ComboBox>(dialog, "hangupMode");
+            var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
+            var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
+            Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪"])
+                && stationaryRadius.Visible && !pathRadius.Visible);
+            stationaryRadius.Value = 46;
+            mode.SelectedIndex = 1;
+            Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
+            pathRadius.Value = 61;
+            mode.SelectedIndex = 0;
+            Require(stationaryRadius.Value == 46);
+            mode.SelectedIndex = 1;
+            Require(pathRadius.Value == 61);
+            Find<TextBox>(dialog, "accountSchemeName").Text = "离线样例";
+            var huntTabs = Find<TabControl>(dialog, "huntSettingsTabs");
+            huntTabs.SelectedIndex = 1;
+            Find<TextBox>(dialog, "targetNames").Lines = ["  测试目标  ", "测试目标", ""];
+            huntTabs.SelectedIndex = 0;
+
+            var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
+            Find<Button>(dialog, "openReviveRoute").PerformClick();
+            Require(pathTabs.SelectedTab?.Name == "reviveRoutePage");
+            Find<TextBox>(dialog, "reviveRouteName").Text = "复活样例";
+            AddPoint(dialog, "reviveRoute", 0, 0, 0);
+            AddPoint(dialog, "reviveRoute", 3, 4, 12);
+            var points = Find<DataGridView>(dialog, "reviveRoutePoints");
+            Require(points.Rows.Count == 2 && Convert.ToDouble(points.Rows[1].Cells["SegmentDistance"].Value) == 13);
+            pathTabs.SelectedIndex = 1;
+            Find<TextBox>(dialog, "huntRouteName").Text = "巡逻样例";
+            AddPoint(dialog, "huntRoute", 1.25m, 2, 3);
+            Find<Button>(dialog, "openObstacleSettings").PerformClick();
+            Require(pathTabs.SelectedTab?.Name == "obstaclePage");
+            Find<CheckBox>(dialog, "obstacleEnabled").Checked = true;
+            Find<NumericUpDown>(dialog, "obstaclePrecision").Value = 2.45m;
+            var segments = Find<DataGridView>(dialog, "obstacleSegments");
+            Find<Button>(dialog, "obstacleAddSegment").PerformClick();
+            segments.Rows[0].Cells["obstacleEndY"].Value = 3m;
+            Find<Button>(dialog, "obstacleAddSegment").PerformClick();
+            Find<Button>(dialog, "obstacleDeleteSegment").PerformClick();
+            Require(segments.Rows.Count == 1);
+            Save(dialog);
+        });
+
+        var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
+        Require(sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
+            && sourceSettings.TargetNames.SequenceEqual(["测试目标"]));
+        Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
+            && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
+            && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
+            && sourceSettings.Obstacle.Segments.SequenceEqual([new(0, 0, 1, 3)]));
+
+        InSettings(destination, dialog =>
+        {
+            var choices = Find<ComboBox>(dialog, "savedAccountSchemes");
+            Require(choices.Items.Count == 1 && choices.GetItemText(choices.Items[0]) == "离线样例");
+            choices.SelectedIndex = 0;
+            Find<Button>(dialog, "loadAccountScheme").PerformClick();
+            Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
+                && Find<TextBox>(dialog, "accountName").Text == "账号乙"
+                && accounts.Load().Single(x => x.Id == destination).SchemeName == "");
+        });
+        Require(accounts.Load().Single(x => x.Id == destination).Automation.Mode == HuntMode.Stationary);
+        InSettings(destination, dialog =>
+        {
+            Find<ComboBox>(dialog, "savedAccountSchemes").SelectedIndex = 0;
+            Find<Button>(dialog, "loadAccountScheme").PerformClick();
+            Save(dialog);
+        });
+        InSettings(destination, dialog =>
+        {
+            Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
+                && Find<TextBox>(dialog, "accountSchemeName").Text == "离线样例");
+            Find<Button>(dialog, "openHuntRoute").PerformClick();
+            Require(Find<TextBox>(dialog, "huntRouteName").Text == "巡逻样例"
+                && Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);
+            Find<Button>(dialog, "openObstacleSettings").PerformClick();
+            Require(Find<CheckBox>(dialog, "obstacleEnabled").Checked
+                && Find<DataGridView>(dialog, "obstacleSegments").Rows.Count == 1);
+        });
+
+        void InSettings(Guid id, Action<Form> edit)
+        {
+            using var form = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes);
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, edit);
+        }
+
+        static void AddPoint(Form dialog, string prefix, decimal x, decimal y, decimal z)
+        {
+            Find<NumericUpDown>(dialog, prefix + "X").Value = x;
+            Find<NumericUpDown>(dialog, prefix + "Y").Value = y;
+            Find<NumericUpDown>(dialog, prefix + "Z").Value = z;
+            Find<Button>(dialog, prefix + "AddPoint").PerformClick();
+        }
+
+        static void Save(Form dialog)
+        {
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            Require(((AccountSettingsForm)dialog).HasSaved && Find<Label>(dialog, "accountSettingsStatus").Text.Contains("已保存"));
+        }
+    }
+
+    private static void AccountManagerFlow()
+    {
+        using var fixture = new Fixture();
+        fixture.Setup.Save(Profile(1), fixture.Online);
+        var accounts = fixture.NewAccounts();
+        var runtime = new FakeAccountRuntime();
+        var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace)
+        {
+            ShowInTaskbar = false, Opacity = 0, Size = new Size(900, 515)
+        };
+        form.Show();
+        System.Windows.Forms.Application.DoEvents();
+        var grid = Find<DataGridView>(form, "accountList");
+        var start = Find<Button>(form, "startSelected");
+        var stop = Find<Button>(form, "stopSelected");
+        var remove = Find<Button>(form, "removeSelected");
+        var exit = Find<Button>(form, "exitApp");
+        var global = Find<Button>(form, "globalSettings");
+        var add = Find<Button>(form, "addAccount");
+        Require(grid.Rows.Count == 0 && !start.Enabled && !stop.Enabled && !remove.Enabled
+            && exit.Visible && global.Visible && add.Visible && exit.Right <= exit.Parent!.ClientSize.Width);
+
+        DriveDialog(add.PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
+        {
+            Require(Find<Button>(dialog, "checkHardware").Visible && Find<ComboBox>(dialog, "dmaDevice").Visible);
+            dialog.Close();
+        });
+        Require(accounts.Load().Count == 0 && fixture.Setup.Load().Count == 1);
+
+        DriveDialog(add.PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
+        {
+            Find<TextBox>(dialog, "profileName").Text = "主界面实测";
+            Find<ComboBox>(dialog, "dmaDevice").SelectedIndex = 0;
+            Require(Find<ComboBox>(dialog, "dmaReadEndpoint").Text == "fpga://devindex=1"
+                && Find<TextBox>(dialog, "kmBoxIp").Text == "127.0.0.1");
+            Find<TextBox>(dialog, "newCharacterName").Text = "初始角色";
+            Find<TextBox>(dialog, "newGameAccount").Text = "fixture-login";
+            Find<TextBox>(dialog, "newGamePassword").Text = "fixture-password";
+            Find<Button>(dialog, "checkHardware").PerformClick();
+            PumpUntil(() => Find<Label>(dialog, "kmBoxStatus").Text == "模拟握手通过");
+            Require(Find<Label>(dialog, "dmaStatus").Text == "模拟读取编号通过");
+            Find<Button>(dialog, "saveProfile").PerformClick();
+            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
+        });
+        Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["account"].Value is "主界面实测"
+            && grid.Rows[0].Cells["role"].Value is "初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
+        foreach (var column in new[] { "settings", "deviceRole", "schedule", "start", "stop" })
+            Require(grid.Rows[0].Cells[column] is DataGridViewButtonCell { Visible: true, FormattedValue: string { Length: > 0 } });
+
+        DriveDialog(() => RowClick("settings"), dialog => dialog.Name == "accountConfigurationDialog", dialog =>
+        {
+            var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+            tabs.SelectedIndex = 2;
+            Find<TextBox>(dialog, "accountName").Text = "修改账号";
+            Find<CheckBox>(dialog, "enableAccountFileLogging").Checked = false;
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            Require(((AccountSettingsForm)dialog).HasSaved);
+        });
+        var savedAccount = accounts.Load().Single();
+        var savedHardware = accounts.ListHardware().Single();
+        Require(!savedAccount.EnableFileLogging && savedAccount.ProtectedGameLoginPassword.Length > 0);
+        fixture.Devices.Occupied = [new DmaOccupation("port:3", "fpga://devindex=3", "instance:3")];
+        DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
+        {
+            var usb = Find<ComboBox>(dialog, "dmaDevice");
+            var endpoint = Find<ComboBox>(dialog, "dmaReadEndpoint");
+            var role = Find<TextBox>(dialog, "newCharacterName");
+            var ip = Find<TextBox>(dialog, "kmBoxIp");
+            Require(Find<TextBox>(dialog, "profileName").Text == "修改账号" && role.Text == "初始角色"
+                && Find<TextBox>(dialog, "newGameAccount").Text == "fixture-login"
+                && Find<TextBox>(dialog, "newGamePassword").TextLength == 0
+                && usb.Text.Contains("USB 1") && endpoint.Text == "fpga://devindex=1" && ip.Text == "127.0.0.1"
+                && Find<TextBox>(dialog, "kmBoxPort").Text == "50272" && Find<TextBox>(dialog, "kmBoxMac").Text == "00000001");
+            Require(!usb.Items.Cast<object>().Any(item => item.ToString()!.Contains("USB 3"))
+                && !endpoint.Items.Contains("fpga://devindex=3"));
+
+            var refresh = Find<Button>(dialog, "refreshDma");
+            var occupied = fixture.Devices.Occupied;
+            usb.SelectedItem = usb.Items.Cast<object>().Single(item => item.ToString()!.Contains("USB 2"));
+            endpoint.Text = "6";
+            fixture.Devices.Occupied = [.. occupied, new("port:2", "fpga://devindex=2", "instance:2")];
+            refresh.PerformClick();
+            PumpUntil(() => refresh.Enabled && usb.SelectedIndex == -1);
+            refresh.PerformClick();
+            PumpUntil(() => refresh.Enabled && usb.SelectedIndex == -1);
+            fixture.Devices.Occupied = occupied;
+            refresh.PerformClick();
+            PumpUntil(() => refresh.Enabled && usb.Text.Contains("USB 2"));
+            Require(endpoint.Text == "6");
+            usb.SelectedItem = usb.Items.Cast<object>().Single(item => item.ToString()!.Contains("USB 1"));
+
+            role.Text = "角色甲";
+            endpoint.Text = "4";
+            ip.Text = "127.0.0.41";
+            fixture.Devices.FailDma = true;
+            Find<Button>(dialog, "checkHardware").PerformClick();
+            var dmaStatus = Find<Label>(dialog, "dmaStatus");
+            var kmStatus = Find<Label>(dialog, "kmBoxStatus");
+            PumpUntil(() => kmStatus.Text == "模拟握手通过");
+            Require(dmaStatus.Text == "模拟打开读取编号失败" && fixture.Devices.LastDmaEndpoint == "fpga://devindex=4"
+                && fixture.Devices.LastKmBoxAddress?.IpAddress == ip.Text);
+            Require(SameAccount(accounts.Load().Single(), savedAccount) && accounts.ListHardware().Single() == savedHardware);
+
+            endpoint.Text = "5";
+            Require(dmaStatus.Text == "未测试" && kmStatus.Text == "模拟握手通过");
+            fixture.Devices.FailDma = false;
+            Find<Button>(dialog, "checkHardware").PerformClick();
+            PumpUntil(() => dmaStatus.Text == "模拟读取编号通过");
+            Find<Button>(dialog, "saveProfile").PerformClick();
+            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
+        });
+        Require(grid.Rows[0].Cells["account"].Value is "修改账号"
+            && grid.Rows[0].Cells["role"].Value is "角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
+        var editedAccount = accounts.Load().Single();
+        var editedHardware = accounts.ListHardware().Single();
+        Require(SameAccount(editedAccount, savedAccount with { CharacterName = "角色甲" })
+            && editedHardware.Id == savedHardware.Id && editedHardware.KmBox.IpAddress == "127.0.0.41");
+        DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
+        {
+            Find<TextBox>(dialog, "newCharacterName").Text = "取消的角色";
+            Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "6";
+            dialog.Close();
+        });
+        Require(SameAccount(accounts.Load().Single(), editedAccount) && accounts.ListHardware().Single() == editedHardware);
+
+        DriveDialog(() => RowClick("schedule"), dialog => dialog.Name == "accountScheduleDialog", dialog =>
+        {
+            Find<CheckBox>(dialog, "dailyRestartEnabled").Checked = true;
+            Find<TextBox>(dialog, "dailyRestartTimes").Text = "18:00, 12:00，12:00";
+            Find<NumericUpDown>(dialog, "dailyUtcOffsetMinutes").Value = -300;
+            Find<Button>(dialog, "saveAccountEdit").PerformClick();
+        });
+        var schedule = accounts.Load().Single().Schedule;
+        Require(schedule is { RestartEnabled: true } && schedule.UtcOffset == TimeSpan.FromHours(-5) &&
+            schedule.RestartTimes.SequenceEqual(["12:00", "18:00"]));
+        typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(Find<CheckBox>(form, "selectAllAccounts"), [EventArgs.Empty]);
+        Require(start.Enabled && stop.Enabled && remove.Enabled && grid.Rows[0].Cells["checked"].Value is true);
+        start.PerformClick();
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("启动") && grid.Rows[0].Cells["state"].Value is "后台运行中");
+        RowClick("stop");
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("停止"));
+        DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
+        {
+            Find<NumericUpDown>(dialog, "logRetentionHours").Value = 48;
+            Find<Button>(dialog, "saveGlobalSettings").PerformClick();
+        });
+        Require(workspace.Settings.Load().LogRetentionHours == 48);
+        Require(grid.Rows[0].Cells["checked"].Value is true);
+        exit.PerformClick();
+        PumpUntil(() => !form.Visible);
+
+        void RowClick(string column)
+        {
+            var dispatch = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            dispatch.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns[column].Index, 0)]);
+        }
+    }
+
+    private static void AccountManagerShutdownFlow()
+    {
+        using var fixture = new Fixture();
+        var runtime = new FakeAccountRuntime();
+        var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var manager = new AccountManagerForm(fixture.NewAccounts(), fixture.Setup, workspace)
+        {
+            Opacity = 0, ShowInTaskbar = false
+        };
+        manager.Show();
+        System.Windows.Forms.Application.DoEvents();
+
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleaning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = manager.RunConfigurationAsync(async token =>
+        {
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { cleaning.TrySetResult(); await release.Task; }
+        });
+        try
+        {
+            var overlap = false;
+            var rejected = manager.RunConfigurationAsync(_ => { overlap = true; return Task.CompletedTask; });
+            PumpUntil(() => rejected.IsCompleted);
+            Require(!overlap && Find<Label>(manager, "accountStatus").Text.Contains("正在修改配置"));
+
+            using var inner = new Form { Opacity = 0, ShowInTaskbar = false };
+            using var outer = new Form { Opacity = 0, ShowInTaskbar = false };
+            var order = new List<string>();
+            inner.FormClosed += (_, _) => order.Add("inner");
+            outer.FormClosing += (_, e) => e.Cancel = !inner.IsDisposed;
+            outer.FormClosed += (_, _) => order.Add("outer");
+            manager.AddOwnedForm(outer);
+            outer.AddOwnedForm(inner);
+            outer.Show();
+            inner.Show();
+
+            runtime.FailNextStopAll = true;
+            var exit = Find<Button>(manager, "exitApp");
+            exit.PerformClick();
+            PumpUntil(() => cleaning.Task.IsCompleted);
+            Require(manager.Visible && runtime.StopAllCalls == 0 && order.SequenceEqual(["inner", "outer"]));
+            release.TrySetResult();
+            PumpUntil(() => active.IsCompleted && manager.Enabled && runtime.StopAllCalls == 1);
+            Require(manager.Visible);
+            var fresh = manager.RunConfigurationAsync(token =>
+            {
+                Require(!token.IsCancellationRequested);
+                return Task.CompletedTask;
+            });
+            PumpUntil(() => fresh.IsCompleted);
+            exit.PerformClick();
+            PumpUntil(() => !manager.Visible);
+            Require(runtime.StopAllCalls == 2);
+        }
+        finally
+        {
+            release.TrySetResult();
+            PumpUntil(() => active.IsCompleted);
+        }
+    }
+
+    private static void DriveDialog(Action open, Func<Form, bool> match, Action<Form> use)
+    {
+        using var timer = new System.Windows.Forms.Timer { Interval = 20 };
+        var clock = Stopwatch.StartNew();
+        Exception? failure = null;
+        var handled = false;
+        timer.Tick += (_, _) =>
+        {
+            var dialog = System.Windows.Forms.Application.OpenForms.Cast<Form>().FirstOrDefault(match);
+            if (dialog is null && clock.Elapsed < TimeSpan.FromSeconds(3))
+                return;
+            timer.Stop();
+            if (dialog is null)
+            {
+                failure = new TimeoutException("Expected dialog did not open.");
+                System.Windows.Forms.Application.OpenForms.Cast<Form>().FirstOrDefault(x => x.Modal)?.Close();
+                return;
+            }
+            try
+            {
+                dialog.Opacity = 0;
+                use(dialog);
+                handled = true;
+            }
+            catch (Exception error) { failure = error; }
+            finally { if (dialog.Visible) dialog.Close(); }
+        };
+        timer.Start();
+        open();
+        timer.Stop();
+        if (failure is not null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        Require(handled);
+    }
+
+    private static T Find<T>(Form form, string name) where T : Control =>
+        (T)form.Controls.Find(name, searchAllChildren: true).Single();
+
+    private static void PumpUntil(Func<bool> ready)
+    {
+        var timeout = Stopwatch.StartNew();
+        while (!ready() && timeout.Elapsed < TimeSpan.FromSeconds(3))
+        {
+            System.Windows.Forms.Application.DoEvents();
+            Thread.Sleep(1);
+        }
+        Require(ready());
+    }
+
+    private static HardwareProfile Profile(int number) => new(
+        Guid.Empty, $"配置 {number}", $"port:{number}", $"instance:{number}", $"DMA {number}",
+        $"fpga://devindex={number}", new KmBoxAddress($"127.0.0.{number}", 50272, $"{number:X8}"));
+
+    private static DmaDeviceChoice Device(int number) => new(
+        $"port:{number}", $"instance:{number}", $"DMA {number}", $"USB {number}", true, [$"alias:{number}"]);
+
+    private static void Expect<TException>(Action action) where TException : Exception
+    {
+        try { action(); }
+        catch (TException) { return; }
+        throw new InvalidOperationException($"Expected {typeof(TException).Name}.");
+    }
+
+    private static void Require(bool assertion)
+    {
+        if (!assertion)
+            throw new InvalidOperationException("Assertion failed.");
+    }
+
+    private static bool SameAccount(AccountProfile left, AccountProfile right) =>
+        JsonSerializer.Serialize(left) == JsonSerializer.Serialize(right);
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly string _directory = Directory.CreateTempSubdirectory("wow-hardware-tests-").FullName;
+        public string Root => _directory;
+        public DmaDeviceList Online { get; } = new(Enumerable.Range(1, 8).Select(Device).ToArray(), []);
+        public FakeDevices Devices { get; }
+        public HardwareSetup Setup { get; }
+        public WindowsLoginPasswordProtector Passwords { get; } = new();
+        public string Path => System.IO.Path.Combine(_directory, "hardware.json");
+        public string AccountsPath => System.IO.Path.Combine(_directory, "accounts.json");
+
+        public Fixture()
+        {
+            Devices = new FakeDevices(Online);
+            Setup = NewSetup();
+        }
+
+        public HardwareSetup NewSetup() => new(new JsonHardwareProfileStore(Path), Devices);
+        public AccountSetup NewAccounts() => new(new JsonAccountProfileStore(AccountsPath), Setup, Passwords);
+        public void Dispose()
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    private sealed class TestWorkspaceCleanup(ConsoleWorkspace workspace) : IDisposable
+    {
+        public void Dispose() => workspace.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    private sealed class FakeAccountRuntime : IAccountRuntime
+    {
+        private readonly HashSet<Guid> _active = [];
+        public bool FailNextStopAll { get; set; }
+        public int StopAllCalls { get; private set; }
+        public AccountWorkerView Get(Guid id) => _active.Contains(id) ? new("后台运行中", 42, Active: true) : new("未运行");
+        public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
+        public Task StartAsync(Guid id, CancellationToken token) { _active.Add(id); return Task.CompletedTask; }
+        public Task StopAsync(Guid id, CancellationToken token) { _active.Remove(id); return Task.CompletedTask; }
+        public Task StopAllAsync(CancellationToken token)
+        {
+            StopAllCalls++;
+            if (FailNextStopAll)
+            {
+                FailNextStopAll = false;
+                throw new IOException("Simulated worker stop failure.");
+            }
+            _active.Clear();
+            return Task.CompletedTask;
+        }
+    }
+
+    private static IEnumerable<(string Name, Action Test)> MigratedTests()
+    {
+        foreach (var type in new[] { typeof(LicenseTests), typeof(FileLogCodecTests),
+            typeof(FileLogCompactionTests), typeof(DailyScheduleTests), typeof(DailyScheduleRunnerTests),
+            typeof(MainWindowOperationsTests), typeof(InputCapabilityTests), typeof(KmBoxColdResetTests),
+            typeof(ProcessExitReconcilerTests), typeof(RuntimeUtilityTests) })
+        foreach (var test in type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
+            .Where(m => m.ReturnType == typeof(Task) && m.GetParameters().Length == 0))
+            yield return ($"{type.Name}.{test.Name}", () =>
+                Task.Run((Func<Task>)test.CreateDelegate(typeof(Func<Task>))).GetAwaiter().GetResult());
+    }
+
+    private sealed class BlockAccountWriteStore(string path) : IAccountProfileStore
+    {
+        private readonly JsonAccountProfileStore _inner = new(path);
+        public IReadOnlyList<AccountProfile> Load() => _inner.Load();
+        public IReadOnlyList<AccountProfile> Update(Func<IReadOnlyList<AccountProfile>, IReadOnlyList<AccountProfile>> apply,
+            Action? rollback = null) => _inner.Update(current =>
+        {
+            var result = apply(current);
+            Directory.CreateDirectory(path);
+            return result;
+        }, rollback);
+    }
+
+    private sealed class FakeDevices(DmaDeviceList online) : IHardwareDevices
+    {
+        public int DmaProbes { get; private set; }
+        public string? LastDmaEndpoint { get; private set; }
+        public KmBoxAddress? LastKmBoxAddress { get; private set; }
+        public bool FailDma { get; set; }
+        public bool WaitForCancellation { get; set; }
+        public IReadOnlyList<DmaOccupation> Occupied { get; set; } = online.Occupied;
+
+        public Task<DmaDeviceList> DiscoverAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(online with { Occupied = Occupied });
+        }
+
+        public string NormalizeDmaReadEndpoint(string endpoint)
+        {
+            var candidate = endpoint.Trim();
+            const string prefix = "fpga://devindex=";
+            if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                candidate = candidate[prefix.Length..];
+            if (!int.TryParse(candidate, out var index) || index < 0)
+                throw new ArgumentException("读取编号无效。");
+            return prefix + index;
+        }
+
+        public KmBoxAddress NormalizeKmBoxAddress(KmBoxAddress address)
+        {
+            if (address.IpAddress.Length == 0 || address.Port <= 0 || address.Mac.Length != 8)
+                throw new ArgumentException("KMBox 地址无效。");
+            return address;
+        }
+
+        public async Task<ConnectionCheck> CheckDmaAsync(string endpoint, CancellationToken token)
+        {
+            DmaProbes++;
+            LastDmaEndpoint = endpoint;
+            if (WaitForCancellation)
+                await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            return new ConnectionCheck(!FailDma, FailDma ? "模拟打开读取编号失败" : "模拟读取编号通过");
+        }
+
+        public Task<ConnectionCheck> CheckKmBoxAsync(KmBoxAddress address, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            LastKmBoxAddress = address;
+            return Task.FromResult(new ConnectionCheck(true, "模拟握手通过"));
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "onlineEnabled": true,
+  "onlineStart": "08:00",
+  "onlineEnd": "22:00",
+  "restartEnabled": true,
+  "restartTimes": ["12:00", "18:00"],
+  "utcOffset": "08:00:00"
+}
