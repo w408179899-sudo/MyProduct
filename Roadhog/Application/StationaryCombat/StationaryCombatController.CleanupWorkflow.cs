@@ -118,11 +118,7 @@ public sealed partial class StationaryCombatController
             });
             // A cleanup trip can change maps/position. Resume from a fresh position rather
             // than carrying the old point index into the town-return callback or next tick.
-            state.DeathRecovery.RevivePathName = string.Empty;
-            state.DeathRecovery.RevivePathPoints = Array.Empty<Vector3Snapshot>();
-            state.DeathRecovery.RevivePathPointIndex = -1;
-            state.DeathRecovery.ClearRevivePathLeaderSiphon();
-            state.DeathRecovery.ResetRevivePathStuckTracking();
+            state.DeathRecovery.PauseRevivePath();
         }
         if (!preserveStartupRecovery || !state.StartupRecoveryActive) state.ClearStartupRecovery();
         state.ClearTarget(); state.ClearLootAfterKill(); state.Gather.Reset();

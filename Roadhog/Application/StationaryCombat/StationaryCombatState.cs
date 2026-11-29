@@ -1563,6 +1563,8 @@ public sealed class StationaryCombatDeathRecoveryState
 
     public IReadOnlyList<Vector3Snapshot> RevivePathPoints { get; set; } = Array.Empty<Vector3Snapshot>();
 
+    public bool ResumeRevivePathFromCurrentPosition { get; private set; }
+
     public int RevivePathStuckPointIndex { get; private set; } = -1;
 
     public Vector3Snapshot? RevivePathLastProgressPosition { get; private set; }
@@ -1581,13 +1583,14 @@ public sealed class StationaryCombatDeathRecoveryState
 
     public void Start(DateTimeOffset now)
     {
-        Step = StationaryCombatDeathRecoveryStep.StopInput;
+        Reset();
         StartedAt = now;
         StepStartedAt = now;
-        ReviveClicked = false;
-        LastReviveClickAt = DateTimeOffset.MinValue;
-        ReviveClickCount = 0;
-        PostReviveScrollsSent = 0;
+    }
+
+    public void PauseRevivePath()
+    {
+        ResumeRevivePathFromCurrentPosition |= RevivePathPoints.Count > 0;
         RevivePathName = string.Empty;
         RevivePathPointIndex = -1;
         RevivePathPoints = Array.Empty<Vector3Snapshot>();
@@ -1673,6 +1676,7 @@ public sealed class StationaryCombatDeathRecoveryState
         RevivePathName = string.Empty;
         RevivePathPointIndex = -1;
         RevivePathPoints = Array.Empty<Vector3Snapshot>();
+        ResumeRevivePathFromCurrentPosition = false;
         ClearRevivePathLeaderSiphon();
         ResetRevivePathStuckTracking();
     }

@@ -131,6 +131,70 @@ internal static partial class TownReturnTests
         }
     }
 
+    public static async Task DeathRevivePathRestartsAtFirstPointAsync()
+    {
+        using var h = new Harness(globalSettings: () => new RoadhogGlobalSettings { ReviveDelaySeconds = 10 });
+        h.Path.Points.Insert(1, new() { X = 50 });
+        await h.Paths.SaveAsync(h.Path);
+        h.Context.Config.ScriptSettings!.Combat.PathFollowReachDistance = 1;
+
+        foreach (var landingX in new[] { -10f, 45f })
+        {
+            h.Api.Player = Scene(25, hp: 0).Player!;
+            await TickReviveLifeGuardAsync(h);
+            Check(h.State.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.WaitBeforeReviveClick &&
+                !h.State.IsMovingForward, "death stops travel and waits for revival");
+
+            h.Api.Player = Scene(landingX).Player!;
+            await TickReviveLifeGuardAsync(h);
+            Check(h.State.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.FollowRevivePath &&
+                h.State.DeathRecovery.RevivePathPointIndex == 0,
+                $"revival at X={landingX} must target the first route point, got index {h.State.DeathRecovery.RevivePathPointIndex}");
+
+            h.Api.Player = Scene(0).Player!;
+            await TickReviveLifeGuardAsync(h);
+            Check(h.State.DeathRecovery.RevivePathPointIndex == 1 && h.State.IsMovingForward,
+                "reaching the first route point starts travel toward the second point");
+        }
+    }
+
+    public static async Task AutomaticRevivalAtPoint21RestartsRevivePathAsync()
+    {
+        using var h = new Harness(globalSettings: () => new RoadhogGlobalSettings { ReviveDelaySeconds = 30 });
+        h.Context.Config.ScriptSettings!.Combat.PathFollowReachDistance = 1;
+        h.Path.Points.Clear();
+        for (var index = 0; index < 23; index++)
+        {
+            h.Path.Points.Add(new() { X = index * 10 });
+        }
+        await h.Paths.SaveAsync(h.Path);
+
+        EnterDeathRevivePath(h, DateTimeOffset.Now, pointIndex: 20);
+        h.Api.Player = Scene(195).Player!;
+        await h.Tick();
+        Check(h.State.DeathRecovery.RevivePathPointIndex == 20 && h.State.IsMovingForward,
+            "the player was following the revive route toward point 21");
+
+        h.Api.Player = Scene(195, hp: 0).Player!;
+        await h.Tick();
+        Check(!h.State.IsMovingForward && h.Input.KeyUps.Contains("W") &&
+            h.State.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.WaitBeforeReviveClick,
+            "a fall during travel releases the old movement on the same tick");
+
+        h.Api.Player = Scene(8).Player!;
+        await h.Tick();
+        Check(h.State.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.FollowRevivePath &&
+            h.State.DeathRecovery.RevivePathPointIndex == 0 && !h.Input.MouseCommands.Contains("down:Left"),
+            "automatic revival starts toward point 1 without waiting for or clicking the revive button");
+
+        h.Api.Player = Scene(0).Player!;
+        await h.Tick();
+        Check(h.State.DeathRecovery.RevivePathPointIndex == 1 &&
+            h.Logger.Entries.Any(entry => entry.EventName == "stationary_combat.death_recovery.path_point_reached" &&
+                Equals(entry.Fields["pointNumber"], 1)),
+            "arriving at point 1 advances to point 2");
+    }
+
     public static async Task DeathResetsPetHealBeforeRevivePathAsync()
     {
         using var h = new Harness();
@@ -244,7 +308,7 @@ internal static partial class TownReturnTests
             "cooldown calibration and the observed game cooldown survive death");
     }
 
-    private static void EnterDeathRevivePath(Harness h, DateTimeOffset startedAt)
+    private static void EnterDeathRevivePath(Harness h, DateTimeOffset startedAt, int pointIndex = 1)
     {
         h.Api.Player = Scene(50).Player!;
         h.Api.TransitionRead = () => Scene(50);
@@ -253,7 +317,7 @@ internal static partial class TownReturnTests
             h.State.DeathRecovery.Advance(startedAt);
         h.State.DeathRecovery.RevivePathName = h.Path.Name;
         h.State.DeathRecovery.RevivePathPoints = h.Path.Points.Select(point => point.ToVector3()).ToArray();
-        h.State.DeathRecovery.RevivePathPointIndex = 1;
+        h.State.DeathRecovery.RevivePathPointIndex = pointIndex;
     }
 
     private static Task TickReviveLifeGuardAsync(Harness h) =>

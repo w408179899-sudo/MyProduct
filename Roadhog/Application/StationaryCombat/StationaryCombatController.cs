@@ -520,6 +520,11 @@ public sealed partial class StationaryCombatController : ITeamTacticalTargetRang
         double playerDistanceFromHome,
         bool followRevivePath)
     {
+        if (player.IsDead && state.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.FollowRevivePath)
+        {
+            state.EnterDeathRecovery(DateTimeOffset.Now);
+        }
+
         while (!context.StopToken.IsCancellationRequested)
         {
             if (state.DeathRecovery.Step == StationaryCombatDeathRecoveryStep.Complete)
@@ -965,13 +970,6 @@ public sealed partial class StationaryCombatController : ITeamTacticalTargetRang
         Vector3Snapshot home,
         double playerDistanceFromHome)
     {
-        if (player.IsDead)
-        {
-            StopPathFollowPoller(state);
-            state.EnterDeathRecovery(DateTimeOffset.Now);
-            return StationaryCombatBehaviorStatus.Running;
-        }
-
         var leaderSiphon = await TryUpdateDeathRecoveryRevivePathLeaderSiphonAsync(
                 context,
                 state)
@@ -1431,8 +1429,10 @@ public sealed partial class StationaryCombatController : ITeamTacticalTargetRang
             .Select(point => point.ToVector3())
             .ToArray();
         state.SetStationaryHomeFromRevivePath(revivePathName, revivePoints[^1], revivePoints.Length);
-        var nearestPointIndex = FindNearestPathPointIndex(playerPosition, revivePoints, playerDistanceFromHome);
-        if (nearestPointIndex < 0)
+        var startPointIndex = state.DeathRecovery.ResumeRevivePathFromCurrentPosition
+            ? FindNearestPathPointIndex(playerPosition, revivePoints, playerDistanceFromHome)
+            : 0;
+        if (startPointIndex < 0)
         {
             context.Logger.Info("stationary_combat.death_recovery.path_home_nearest", new Dictionary<string, object?>
             {
@@ -1444,12 +1444,12 @@ public sealed partial class StationaryCombatController : ITeamTacticalTargetRang
             return false;
         }
 
-        var nearestDistance = StationaryCombatTargetSelector.HorizontalDistance(
+        var startPointDistance = StationaryCombatTargetSelector.HorizontalDistance(
             playerPosition,
-            revivePoints[nearestPointIndex]);
+            revivePoints[startPointIndex]);
         state.DeathRecovery.RevivePathName = revivePathName;
         state.DeathRecovery.RevivePathPoints = revivePoints;
-        state.DeathRecovery.RevivePathPointIndex = nearestPointIndex;
+        state.DeathRecovery.RevivePathPointIndex = startPointIndex;
         state.DeathRecovery.ResetRevivePathStuckTracking();
         state.ReturningHome = false;
         state.ClearTarget();
@@ -1457,10 +1457,10 @@ public sealed partial class StationaryCombatController : ITeamTacticalTargetRang
         {
             ["account"] = context.Config.AccountName,
             ["pathName"] = revivePathName,
-            ["startPointIndex"] = nearestPointIndex,
-            ["startPointNumber"] = nearestPointIndex + 1,
+            ["startPointIndex"] = startPointIndex,
+            ["startPointNumber"] = startPointIndex + 1,
             ["pathPointCount"] = revivePoints.Length,
-            ["pathPointDistance"] = Math.Round(nearestDistance, 2),
+            ["pathPointDistance"] = Math.Round(startPointDistance, 2),
             ["homeDistance"] = Math.Round(playerDistanceFromHome, 2)
         });
         return true;
