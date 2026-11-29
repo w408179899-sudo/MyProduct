@@ -423,6 +423,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("skill audit elemental all ranks final player HP and death guard", SpiritmasterElementalRankTests.EveryOfficialRankRechecksPlayerHpAfterPetReadAsync),
     ("skill audit elemental configured identity uses common pet HP rules", SpiritmasterElementalRankTests.EveryConfiguredIdentityUsesTheSamePetHpRulesAsync),
     ("worker read budget submitted channel transition keeps loading hold", ChannelPeaceTests.ReadBudgetPreservesSubmittedTransitionAsync),
+    ("worker read budget submitted channel transition precedes recovery reads", ChannelPeaceTests.WorkerSubmittedTransitionOwnsRecoveryAfterReadBudgetAsync),
     ("worker read budget independent opening entry", WorkerReadBudgetTests.OpeningEntryUsesBudgetAsync),
     ("worker read budget cleanup failure resumes main loop without replay", CleanupWorkflowTests.WorkerReadBudgetDoesNotReplayCleanupAsync),
     ("worker read budget queued cleanup yields without termination", WorkerReadBudgetTests.QueuedCleanupYieldDoesNotTerminateAsync),

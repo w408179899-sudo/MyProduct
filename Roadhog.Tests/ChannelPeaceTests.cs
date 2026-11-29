@@ -4,6 +4,7 @@ using Roadhog.Application.SemiAuto;
 using Roadhog.Application.StationaryCombat;
 using Roadhog.Application.Workers;
 using Roadhog.Core.Accounts;
+using Roadhog.Core.Api;
 using Roadhog.Core.Common;
 using Roadhog.Core.Diagnostics;
 using Roadhog.Core.Model;
@@ -28,6 +29,82 @@ internal static class ChannelPeaceTests
             var resumed = await controller.TickAsync(h.Context, h.Settings, h.Channel, h.Combat, () => Task.CompletedTask);
             Require(resumed == null && !h.Channel.AwaitingConfirmation && h.Executor.Requests.Count == 0 &&
                 (died || h.Channel.Completed), "world-ready death yields to revival; arrival completes without a duplicate click");
+        }
+    }
+
+    public static async Task WorkerSubmittedTransitionOwnsRecoveryAfterReadBudgetAsync()
+    {
+        foreach (var died in new[] { false, true })
+        {
+            var h = new Harness();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var context = new AccountWorkerContext(h.Context.Config, h.Api, h.Logger, new AccountRuntimeManager(h.Logger),
+                new AccountWorkerOptions { TickInterval = TimeSpan.FromMilliseconds(10) }, stop.Token);
+            var semi = new SemiAutoCombatController(h.Input);
+            var stationary = new StationaryCombatController(h.Input, semi);
+            var worker = new DefaultAccountWorkerLoop(h.Input, semi, stationary,
+                fixedChannel: new FixedChannelController(h.Executor, h.Clock));
+            var loadingHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var arrival = new TaskCompletionSource<ChannelTransitionSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var loadingReads = 0;
+            var playerReadsAtSubmit = 0;
+            var worldReadsAtSubmit = 0;
+            var inputAtSubmit = 0;
+            int ActiveInputCount() => h.Input.Keys.Count + h.Input.KeyDowns.Count +
+                h.Input.MouseCommands.Count(command => !command.StartsWith("up:", StringComparison.Ordinal));
+
+            h.Executor.BeforeReturn = _ =>
+            {
+                if (h.Executor.Requests.Count != 1) return;
+                playerReadsAtSubmit = h.Api.PlayerReadCount;
+                worldReadsAtSubmit = h.Api.WorldObjectReadCount;
+                inputAtSubmit = ActiveInputCount();
+                h.Api.TransitionReadAsync = token =>
+                {
+                    if (Interlocked.Increment(ref loadingReads) == 1)
+                        return Task.FromResult(new ChannelTransitionSnapshot(false, null, null, DateTimeOffset.UtcNow));
+                    loadingHeld.TrySetResult();
+                    return arrival.Task.WaitAsync(token);
+                };
+            };
+            h.Executor.ExceptionToThrow = new SnapshotReadBudgetExceededException("channel_transition");
+            var work = worker.RunAsync(context);
+            try
+            {
+                bool Saw(string name) => h.Logger.Entries.Any(entry => entry.EventName == name);
+                async Task Until(Func<bool> ready)
+                {
+                    while (!ready())
+                    {
+                        if (work.IsCompleted) await work;
+                        await Task.Delay(10, stop.Token);
+                    }
+                }
+
+                await Until(() => Saw("fixed_channel.wait.peace"));
+                h.Clock.Advance(FixedChannelController.RequiredPeaceDuration);
+                await loadingHeld.Task.WaitAsync(stop.Token);
+                Require(Saw("worker.read_budget.yield") && h.Executor.Requests.Count == 1,
+                    "one attempted submission yields and continues observing the loading scene");
+                Require(h.Api.PlayerReadCount == playerReadsAtSubmit && h.Api.WorldObjectReadCount == worldReadsAtSubmit,
+                    "life guard and normal work cannot read the old scene while channel confirmation owns the worker");
+                Require(ActiveInputCount() == inputAtSubmit,
+                    "loading preserves the input hold after the budget yield");
+
+                h.Api.Channel = h.Api.Channel with { Index = 2 };
+                if (died) h.Api.Player = h.Api.Player with { CurrentHp = 0 };
+                arrival.SetResult(new(true, h.Api.Player, h.Api.Channel, DateTimeOffset.UtcNow));
+                await Until(() => died ? Saw("player_life.death.detected") :
+                    Saw("fixed_channel.target_confirmed") && h.Api.PlayerReadCount > playerReadsAtSubmit);
+                Require(h.Executor.Requests.Count == 1 && (!died || !Saw("fixed_channel.target_confirmed")),
+                    "ready death hands off to revival; ready arrival resumes normal work after exactly one submission");
+            }
+            finally
+            {
+                stop.Cancel();
+                try { await work.WaitAsync(TimeSpan.FromSeconds(3)); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            }
         }
     }
 
