@@ -1,5 +1,6 @@
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
+using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -7,6 +8,7 @@ using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Shell;
 
 namespace Wow.Desktop.Accounts;
 
@@ -17,6 +19,7 @@ internal sealed partial class AccountManagerForm : Form
 
     private readonly AccountSetup _accounts;
     private readonly HardwareSetup _hardware;
+    private readonly IFolderLauncher _folders;
     private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readRoutePosition;
     private readonly Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? _runRoute;
     private readonly Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? _readMonsters;
@@ -41,6 +44,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Button _startSelected = Button("启动所选", "startSelected");
     private readonly Button _stopSelected = Button("停止所选", "stopSelected");
     private readonly Button _removeSelected = Button("删除所选", "removeSelected");
+    private readonly Button _openAccountLogs = Button("账号日志", "openAccountLogs", primary: true);
     private GridSelectionHeader _selectionHeader = null!;
     private bool _filling;
 
@@ -48,11 +52,13 @@ internal sealed partial class AccountManagerForm : Form
         Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readRoutePosition = null,
         Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? runRoute = null,
         Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? readMonsters = null,
-        Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? readSkills = null)
+        Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? readSkills = null,
+        IFolderLauncher? folders = null)
     {
         _accounts = accounts;
         _hardware = hardware;
         _workspace = workspace;
+        _folders = folders ?? new WindowsFolderLauncher();
         _readRoutePosition = readRoutePosition;
         _runRoute = runRoute;
         _readMonsters = readMonsters;
@@ -72,6 +78,8 @@ internal sealed partial class AccountManagerForm : Form
         _startSelected.Click += async (_, _) => await RunWorkersAsync(CheckedIds(), start: true);
         _stopSelected.Click += async (_, _) => await RunWorkersAsync(CheckedIds(), start: false);
         _removeSelected.Click += async (_, _) => await RemoveSelectedAsync();
+        _openAccountLogs.Click += async (_, _) => await OpenAccountLogsAsync();
+        _grid.SelectionChanged += (_, _) => UpdateAccountLogButton();
         _selectionHeader.Click += (_, _) => UpdateSelection();
         _grid.CellValueChanged += (_, e) =>
         {
@@ -81,6 +89,7 @@ internal sealed partial class AccountManagerForm : Form
         };
         _grid.CellContentClick += async (_, e) => await RowActionAsync(e);
         UpdateSelection();
+        UpdateAccountLogButton();
         BindRuntimeEvents();
     }
 
@@ -126,7 +135,14 @@ internal sealed partial class AccountManagerForm : Form
         });
         root.Controls.Add(Buttons(add, _startSelected, _stopSelected, _removeSelected), 0, 1);
         root.Controls.Add(DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 2);
-        root.Controls.Add(_status, 0, 3);
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(3, 0, 3, 0) };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _openAccountLogs.Anchor = AnchorStyles.Right;
+        _openAccountLogs.Margin = new Padding(10, 0, 0, 0);
+        footer.Controls.Add(_status, 0, 0);
+        footer.Controls.Add(_openAccountLogs, 1, 0);
+        root.Controls.Add(footer, 0, 3);
     }
 
     private void ConfigureGrid()
@@ -195,6 +211,7 @@ internal sealed partial class AccountManagerForm : Form
         }
         finally { _filling = false; }
         UpdateSelection();
+        UpdateAccountLogButton();
     }
 
     private Task RowActionAsync(DataGridViewCellEventArgs e)
@@ -305,6 +322,11 @@ internal sealed partial class AccountManagerForm : Form
         _startSelected.Enabled = _stopSelected.Enabled = _removeSelected.Enabled = count > 0;
         _summary.Text = $"{_grid.Rows.Count} 个账号  ·  已选 {count}";
     }
+
+    private AccountProfile? SelectedAccount => _grid.SelectedRows.Count == 0
+        ? null : _grid.SelectedRows[0].Tag as AccountProfile;
+
+    private void UpdateAccountLogButton() => _openAccountLogs.Enabled = SelectedAccount is not null;
 
     private static FlowLayoutPanel Buttons(params Control[] controls)
     {

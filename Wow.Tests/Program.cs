@@ -5,7 +5,9 @@ using System.Text.Json;
 using Hardware.Dma;
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
+using Wow.Application.Shell;
 using Wow.Core.Accounts;
+using Wow.Core.Common;
 using Wow.Core.Hardware;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -103,6 +105,7 @@ internal static class Program
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
             ("挂机与技能业务层只消费类型化快照", HuntTests.TypedSnapshotBoundary),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
+            ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
             ("日志配置兼容、隔离及最近有效值", ServiceSettingsTests.LoggingPolicy),
@@ -998,6 +1001,44 @@ internal static class Program
         }
     }
 
+    private static void AccountLogsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var checkedId = accounts.Add(Profile(1), "", fixture.Online);
+        var selectedId = accounts.Add(Profile(2), "", fixture.Online);
+        var customLogRoot = Path.Combine(fixture.Root, "custom-logs");
+        var paths = new WowDataPaths(fixture.Root) { LogDirectory = customLogRoot };
+        var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), new FakeAccountRuntime());
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        var folders = new RecordingFolderLauncher();
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace, folders: folders)
+        {
+            ShowInTaskbar = false, Opacity = 0
+        };
+        form.Show();
+        var grid = Find<DataGridView>(form, "accountList");
+        var logs = Find<Button>(form, "openAccountLogs");
+        PumpUntil(() => grid.Rows.Count == 2 && logs.Enabled);
+        var gridBounds = grid.RectangleToScreen(grid.ClientRectangle);
+        var logsBounds = logs.RectangleToScreen(logs.ClientRectangle);
+        Require(logs.Visible && logs.Text == "账号日志" && logsBounds.Top >= gridBounds.Bottom &&
+            Math.Abs(logsBounds.Right - gridBounds.Right) <= 6);
+
+        grid.Rows.Cast<DataGridViewRow>().Single(row => ((AccountProfile)row.Tag!).Id == checkedId)
+            .Cells["checked"].Value = true;
+        grid.ClearSelection();
+        Require(!logs.Enabled && Find<Button>(form, "startSelected").Enabled);
+        grid.CurrentCell = grid.Rows.Cast<DataGridViewRow>().Single(row => ((AccountProfile)row.Tag!).Id == selectedId)
+            .Cells["account"];
+        Require(logs.Enabled);
+        logs.PerformClick();
+        PumpUntil(() => folders.Opened.Task.IsCompleted);
+        var opened = folders.Opened.Task.GetAwaiter().GetResult();
+        Require(opened.Directory == Path.Combine(customLogRoot, "workers", selectedId.ToString("N")) &&
+            opened.ThreadId != Environment.CurrentManagedThreadId);
+    }
+
     private static void AccountManagerFlow()
     {
         using var fixture = new Fixture();
@@ -1337,6 +1378,17 @@ internal static class Program
     private sealed class TestWorkspaceCleanup(ConsoleWorkspace workspace) : IDisposable
     {
         public void Dispose() => workspace.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    private sealed class RecordingFolderLauncher : IFolderLauncher
+    {
+        public TaskCompletionSource<(string Directory, int ThreadId)> Opened { get; } = new();
+
+        public OperationResult Open(string directory)
+        {
+            Opened.TrySetResult((directory, Environment.CurrentManagedThreadId));
+            return OperationResult.Ok();
+        }
     }
 
     private sealed class FakeAccountRuntime : IAccountRuntime

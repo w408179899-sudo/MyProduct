@@ -2,7 +2,6 @@ using Wow.Application.Licensing;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Desktop.Shared;
-using Wow.Infrastructure.Shell;
 using Wow.Updater;
 
 namespace Wow.Desktop.Accounts;
@@ -158,9 +157,21 @@ internal sealed partial class AccountManagerForm
         catch (InvalidOperationException) when (IsDisposed || !IsHandleCreated) { }
     }
 
+    private Task OpenAccountLogsAsync()
+    {
+        if (SelectedAccount is not { } account) return Task.CompletedTask;
+        var directory = _workspace.Paths.WorkerLogs(account.Id);
+        return RunUiAsync(token => Task.Run(() => OpenFolder(directory), token));
+    }
+
+    private void OpenFolder(string directory)
+    {
+        var result = _folders.Open(directory);
+        if (!result.Success) throw new InvalidOperationException(result.Error);
+    }
+
     private async Task ShowGlobalSettings(CancellationToken token)
     {
-        var folders = new WindowsFolderLauncher();
         var hardwareOpened = false;
         using var settings = new GlobalSettingsDialog(_workspace.Product.ProductName, _workspace.CurrentSettings,
             owner => { ManageHardware(owner); hardwareOpened = true; },
@@ -178,12 +189,6 @@ internal sealed partial class AccountManagerForm
             }, _workspace.SaveSettings);
         OwnedDialogs.Show(settings, this);
         if (hardwareOpened) await ReloadAsync(token);
-
-        void OpenFolder(string directory)
-        {
-            var result = folders.Open(directory);
-            if (!result.Success) throw new InvalidOperationException(result.Error);
-        }
     }
 
     private async Task CheckForUpdateAsync()

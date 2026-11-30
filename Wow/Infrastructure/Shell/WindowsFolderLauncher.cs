@@ -13,8 +13,9 @@ internal sealed class WindowsFolderLauncher : IFolderLauncher
         {
             var path = Directory.CreateDirectory(Path.GetFullPath(
                 Environment.ExpandEnvironmentVariables(directory))).FullName;
+            // Explorer can open the folder in an existing process and return no process handle.
             using var window = Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
-            return window is null ? OperationResult.Fail("无法打开文件资源管理器。") : OperationResult.Ok();
+            return OperationResult.Ok();
         }
         catch (Exception error) when (error is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
         {
