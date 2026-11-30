@@ -38,23 +38,39 @@ namespace Wow.Desktop.Shared
                 (from.B * inverse + to.B * amount) / 255);
         }
 
-        public static void DrawButton(Graphics graphics, RectangleF bounds, float radius, Color color, Color outline,
-            bool hovered = false, bool pressed = false)
+        public static Rectangle DrawButton(Graphics graphics, RectangleF bounds, float radius, float scale,
+            Color color, Color outline, ButtonFrame frame, float shadowDepth)
         {
-            var top = Blend(color, pressed ? SettingsPalette.Border : Color.White, pressed ? 18 : hovered ? 38 : 20);
-            var bottom = Blend(color, pressed ? SettingsPalette.Border : Color.White, pressed ? 32 : hovered ? 20 : 0);
+            var inset = Math.Min(1.5f * scale, Math.Min(bounds.Width, bounds.Height) / 4) * frame.Press;
+            bounds.Inflate(-inset, -inset / 3);
+            bounds.Offset(0, 2f * scale * frame.Press);
+            var shadow = bounds;
+            shadow.Offset(0, shadowDepth * scale * (1 - frame.Press));
+            using (var shadowPath = RoundedRect(shadow, radius))
+            using (var shadowFill = new SolidBrush(Color.FromArgb(26 - (int)(17 * frame.Press), SettingsPalette.Border)))
+                graphics.FillPath(shadowFill, shadowPath);
+
+            var top = Blend(Blend(color, Color.White, (int)(20 + 19 * frame.Hover)),
+                SettingsPalette.Border, (int)(48 * frame.Press));
+            var bottom = Blend(Blend(color, Color.White, (int)(21 * frame.Hover)),
+                SettingsPalette.Border, (int)(66 * frame.Press));
             using var path = RoundedRect(bounds, radius);
             using var fill = new LinearGradientBrush(bounds, top, bottom, LinearGradientMode.Vertical);
             using var border = new Pen(outline);
             graphics.FillPath(fill, path);
             graphics.DrawPath(border, path);
+            return Rectangle.Round(bounds);
         }
     }
 
     internal sealed class RoundedButton : Button
     {
         private bool _hovered;
-        private bool _pressed;
+        private bool _mouseDown;
+        private bool _keyDown;
+        private ButtonMotion? _motion;
+
+        private ButtonMotion Motion => _motion ??= new(Invalidate);
 
         public RoundedButton()
         {
@@ -82,15 +98,14 @@ namespace Wow.Desktop.Shared
         protected override void OnMouseEnter(EventArgs e)
         {
             _hovered = true;
-            Invalidate();
+            UpdateMotion();
             base.OnMouseEnter(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             _hovered = false;
-            _pressed = false;
-            Invalidate();
+            UpdateMotion();
             base.OnMouseLeave(e);
         }
 
@@ -98,8 +113,9 @@ namespace Wow.Desktop.Shared
         {
             if (e.Button == MouseButtons.Left)
             {
-                _pressed = true;
-                Invalidate();
+                _hovered = ClientRectangle.Contains(e.Location);
+                _mouseDown = true;
+                UpdateMotion();
             }
 
             base.OnMouseDown(e);
@@ -107,9 +123,85 @@ namespace Wow.Desktop.Shared
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            _pressed = false;
-            Invalidate();
+            if (e.Button == MouseButtons.Left)
+            {
+                _mouseDown = false;
+                UpdateMotion();
+            }
             base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            if (!Capture && _mouseDown)
+            {
+                _mouseDown = false;
+                UpdateMotion();
+            }
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyData == Keys.Space)
+            {
+                _keyDown = true;
+                UpdateMotion();
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space)
+            {
+                _keyDown = false;
+                UpdateMotion();
+            }
+            base.OnKeyUp(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            _keyDown = false;
+            UpdateMotion();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            if (Enabled && Visible) Motion.Activate();
+            base.OnClick(e);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            if (!Enabled) ResetMotion();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            if (!Visible) ResetMotion();
+            base.OnVisibleChanged(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _motion?.Reset();
+            base.Dispose(disposing);
+        }
+
+        private void UpdateMotion()
+        {
+            if (Enabled && Visible)
+                Motion.SetState(_hovered, _keyDown || _hovered && _mouseDown);
+        }
+
+        private void ResetMotion()
+        {
+            _hovered = _mouseDown = _keyDown = false;
+            _motion?.Reset();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -124,27 +216,12 @@ namespace Wow.Desktop.Shared
             }
 
             var scale = DeviceDpi / 96f;
-            var shadowDepth = (_pressed ? 1 : ShadowDepth) * scale;
-            var offset = _pressed ? scale : 0;
             var radius = CornerRadius * scale;
-            var buttonBounds = new RectangleF(1, offset, Width - 3, Height - shadowDepth - offset - 1);
-            var shadowBounds = new RectangleF(2, shadowDepth + 1, Width - 4, Height - shadowDepth - 1);
+            var buttonBounds = new RectangleF(1, 0, Width - 3, Height - Math.Max(ShadowDepth, 2) * scale - 1);
             if (buttonBounds.Height <= 0) return;
             var baseColor = Enabled ? BackColor : SettingsPalette.Disabled;
-            using (var shadowPath = UiChrome.RoundedRect(shadowBounds, radius))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(Enabled ? 28 : 10, SettingsPalette.Border)))
-            {
-                e.Graphics.FillPath(shadowBrush, shadowPath);
-            }
-
-            UiChrome.DrawButton(e.Graphics, buttonBounds, radius, baseColor,
-                Enabled ? BorderColor : SettingsPalette.Outline, Enabled && _hovered, Enabled && _pressed);
-
-            var textBounds = Rectangle.Round(buttonBounds);
-            if (_pressed)
-            {
-                textBounds.Offset(0, 1);
-            }
+            var textBounds = UiChrome.DrawButton(e.Graphics, buttonBounds, radius, scale, baseColor,
+                Enabled ? BorderColor : SettingsPalette.Outline, Enabled ? _motion?.Frame ?? default : default, ShadowDepth);
 
             TextRenderer.DrawText(
                 e.Graphics,

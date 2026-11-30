@@ -149,6 +149,7 @@ internal sealed partial class AccountManagerForm : Form
         AddAction("schedule", "计划", 64);
         AddAction("start", "启动", 64);
         AddAction("stop", "停止", 64);
+        SettingsActionCell.EnableMotion(_grid);
         return;
 
         void AddText(string name, string label, int width) => _grid.Columns.Add(new DataGridViewTextBoxColumn
