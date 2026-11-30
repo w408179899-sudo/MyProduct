@@ -1,4 +1,4 @@
-﻿using Wow.Application.Paths;
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Hunting;
@@ -47,10 +47,9 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             return HuntMove.Arrived;
         }, token).ConfigureAwait(false);
 
-    public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, CancellationToken token) =>
-        RunMovementAsync(expected,
-            (current, _) => Task.FromResult(current.Target.Id == expected.Target.Id &&
-                current.Target is { Eligible: true, Health: > 0, Position: { } position } && RouteFollower.Distance(position, target) < 3),
+    public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token) =>
+        RunMovementAsync(expected, keepFacing,
             async (follower, cancellation) => await follower.FaceAsync(target, cancellation).ConfigureAwait(false)
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 

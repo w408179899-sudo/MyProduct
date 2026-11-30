@@ -1,4 +1,4 @@
-﻿using Wow.Application.Paths;
+using Wow.Application.Paths;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -14,6 +14,7 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan TargetTimeout = TimeSpan.FromSeconds(9);
     private static readonly TimeSpan InputWait = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan MovingScanInterval = TimeSpan.FromMilliseconds(700);
     private static readonly TimeSpan ReviveRetry = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromMilliseconds(600);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
@@ -47,7 +48,16 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
     {
         using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(token);
         var check = MonitorAuthorizationAsync(lifecycle);
-        try { await RunLoopAsync(lifecycle.Token).ConfigureAwait(false); }
+        try
+        {
+            logger.Info("hunt.started", new Dictionary<string, object?>
+            {
+                ["mode"] = settings.Mode.ToString(),
+                ["radius"] = settings.Mode == HuntMode.Stationary ? settings.EffectiveStationaryRadius : settings.PathRadius,
+                ["targetAcquireDistance"] = settings.TargetAcquireDistance
+            });
+            await RunLoopAsync(lifecycle.Token).ConfigureAwait(false);
+        }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && lifecycle.IsCancellationRequested)
         {
             throw new InvalidOperationException("主界面的授权会话已结束。");
@@ -146,9 +156,8 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
         }
 
         var candidate = await NominateAsync(frame, token).ConfigureAwait(false);
-        if (candidate is { } unit)
+        if (candidate is { Position: { } position } unit)
         {
-            SetState(HuntState.Acquire);
             if (_nominated != unit.Id)
             {
                 _nominated = unit.Id;
@@ -159,10 +168,7 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
                 Exclude(unit.Id);
                 return;
             }
-            if (await game.TryInputAsync(frame, HuntInput.SelectEnemy, token).ConfigureAwait(false))
-                _selectedAt = _clock.GetUtcNow();
-            else
-                Exclude(unit.Id);
+            await ApproachOrSelectAsync(frame, unit.Id, position, token).ConfigureAwait(false);
             return;
         }
 
@@ -173,6 +179,51 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
             await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token).ConfigureAwait(false);
         else
             SetState(HuntState.Acquire);
+    }
+
+    private async Task ApproachOrSelectAsync(HuntWorld frame, Guid candidate, HuntRoutePoint position, CancellationToken token)
+    {
+        var closestDistance = RouteFollower.Distance(frame.Position.Point, position);
+        var acquireDistance = (double)settings.TargetAcquireDistance;
+        var nextScan = _clock.GetUtcNow() + MovingScanInterval;
+        if (closestDistance > acquireDistance)
+        {
+            SetState(HuntState.Approach);
+            var moved = await MoveAsync(frame, SinglePoint(frame, position, settings.TargetAcquireDistance),
+                MaintainCandidateAsync, token).ConfigureAwait(false);
+            if (moved == HuntMove.Arrived) _lastProgress = _clock.GetUtcNow();
+            return;
+        }
+
+        SetState(HuntState.Acquire);
+        var faced = await game.FaceAsync(frame, position, MaintainCandidateAsync, token).ConfigureAwait(false);
+        if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+        if (faced != HuntMove.Arrived) return;
+
+        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
+            RouteFollower.Distance(current.Position.Point, position) > acquireDistance ||
+            !await MaintainCandidateAsync(current, token).ConfigureAwait(false)) return;
+        if (await game.TryInputAsync(current, HuntInput.SelectEnemy, token).ConfigureAwait(false))
+            _selectedAt = _clock.GetUtcNow();
+        else
+            Exclude(candidate);
+
+        async Task<bool> MaintainCandidateAsync(HuntWorld current, CancellationToken cancellation)
+        {
+            var now = _clock.GetUtcNow();
+            var remaining = RouteFollower.Distance(current.Position.Point, position);
+            if (closestDistance - remaining >= 0.5)
+            {
+                closestDistance = remaining;
+                _lastProgress = now;
+            }
+            if (now < nextScan) return true;
+            nextScan = now + MovingScanInterval;
+            var snapshot = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
+            return snapshot.Session == current.Session && snapshot.Units.Any(unit => unit.Id == candidate &&
+                IsSelectable(current, unit) && RouteFollower.Distance(unit.Position!.Value, position) < 3);
+        }
     }
 
     private async Task<bool> ContinueCombatAsync(HuntWorld frame, CancellationToken token)
@@ -205,7 +256,10 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
             SetState(HuntState.Fight);
             if (!combat.Busy && !_skills.HasPendingAction && frame.Target.Position is { } face)
             {
-                var faced = await game.FaceAsync(frame, face, token).ConfigureAwait(false);
+                var faced = await game.FaceAsync(frame, face,
+                    (current, _) => Task.FromResult(current.Target.Id == frame.Target.Id &&
+                        current.Target is { Eligible: true, Health: > 0, Position: { } position } &&
+                        RouteFollower.Distance(position, face) < 3), token).ConfigureAwait(false);
                 if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
                 if (faced != HuntMove.Arrived) return true;
             }
@@ -261,22 +315,20 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
             _skipped.Remove(id);
         var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
         if (snapshot.Session != frame.Session) return null;
-        var byDistance = snapshot.Units.Where(unit => unit.Position is { } position &&
-                (!unit.Tapped || settings.ContestMonster) && !_skipped.ContainsKey(unit.Id) &&
-                InsideHuntArea(frame, position) &&
-                RouteFollower.Distance(frame.Position.Point, position) <= (double)settings.TargetAcquireDistance)
+        var byDistance = snapshot.Units.Where(unit => IsSelectable(frame, unit))
             .OrderBy(unit => RouteFollower.Distance(frame.Position.Point, unit.Position!.Value)).ToArray();
         var name = MonsterSelection.OrderEligible(byDistance.Select(unit => unit.Name), _excludedNames,
             priorities, settings.TargetNames).FirstOrDefault();
         return name is null ? null : byDistance.First(unit => MonsterSelection.Names.Equals(unit.Name, name));
     }
 
+    private bool IsSelectable(HuntWorld frame, NearbyMonster unit) => unit.Position is { } position &&
+        (!unit.Tapped || settings.ContestMonster) && !_skipped.ContainsKey(unit.Id) && InsideHuntArea(frame, position);
+
     private bool InsideHuntArea(HuntWorld frame, HuntRoutePoint position)
     {
         var center = settings.Mode == HuntMode.Stationary ? _home ?? frame.Position.Point : frame.Position.Point;
-        var radius = settings.Mode == HuntMode.Stationary
-            ? settings.ReviveRoute.BindStationaryRadius ? settings.ReviveRoute.StationaryRadius : settings.StationaryRadius
-            : settings.PathRadius;
+        var radius = settings.Mode == HuntMode.Stationary ? settings.EffectiveStationaryRadius : settings.PathRadius;
         return RouteFollower.Distance(center, position) <= (double)radius;
     }
 
@@ -291,12 +343,12 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
         var point = _pathPoint ??= Enumerable.Range(0, route.Points.Count)
             .MinBy(index => RouteFollower.Distance(frame.Position.Point, route.Points[index]));
         SetState(HuntState.Patrol);
-        var nextScan = _clock.GetUtcNow().AddMilliseconds(700);
+        var nextScan = _clock.GetUtcNow() + MovingScanInterval;
         var moved = await MoveAsync(frame, SinglePoint(frame, route.Points[point], settings.PathReachDistance),
             async (next, cancellation) =>
             {
                 if (_clock.GetUtcNow() < nextScan) return true;
-                nextScan = _clock.GetUtcNow().AddMilliseconds(700);
+                nextScan = _clock.GetUtcNow() + MovingScanInterval;
                 return await NominateAsync(next, cancellation).ConfigureAwait(false) is null;
             }, token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return;

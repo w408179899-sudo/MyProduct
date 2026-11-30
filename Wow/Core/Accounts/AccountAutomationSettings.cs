@@ -33,6 +33,9 @@ internal sealed record AccountAutomationSettings
     public ObstacleSettings Obstacle { get; init; } = new();
     public AccountSkillSettings Skills { get; init; } = new();
 
+    internal decimal EffectiveStationaryRadius => ReviveRoute.BindStationaryRadius ? ReviveRoute.StationaryRadius
+        : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
+
     internal AccountAutomationSettings Normalize() => this with
     {
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
@@ -62,6 +65,9 @@ internal sealed record HuntRouteSettings
     public bool BindStationaryRadius { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal ClearThreatRadius { get; init; } = 10;
+
+    internal HuntRouteSettings WithSharedStationaryRadius(decimal? radius) => radius is { } value && value is >= 1 and <= 500
+        ? this with { BindStationaryRadius = true, StationaryRadius = value } : this;
 
     internal HuntRouteSettings Normalize() => this with
     {

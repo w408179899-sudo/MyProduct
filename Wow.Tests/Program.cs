@@ -95,6 +95,7 @@ internal static class Program
             ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
+            ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
             ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
             ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),

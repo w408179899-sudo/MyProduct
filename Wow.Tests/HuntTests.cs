@@ -1,4 +1,4 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Buffers.Binary;
 using Wow.Application.Hunting;
@@ -48,7 +48,7 @@ internal static class HuntTests
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [excluded.Name], [preferred.Name], clock);
 
         await bot.TickAsync(default);
-        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "进入选怪");
+        Check(game.Faces == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "转向后进入选怪");
         game.World = game.World with { Target = new(other.Id, 60, true, false, other.Position) };
         await bot.TickAsync(default);
         Check(game.Spells.Count == 0, "拒绝错误 GUID");
@@ -60,9 +60,10 @@ internal static class HuntTests
         Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == preferred.Position && game.Spells.Count == 0,
             "射程外先接近");
 
+        var facesBeforeCombat = game.Faces;
         game.Combat = Frame(preferred.Id);
         await bot.TickAsync(default);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Faces == 1, "确认锁定后先转向，再释放起手");
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Faces == facesBeforeCombat + 1, "确认锁定后复核朝向，再释放起手");
         game.Combat = Frame(preferred.Id, 200, Opening.SpellId);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
@@ -82,6 +83,61 @@ internal static class HuntTests
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.Inputs[^1] == HuntInput.SelectEnemy, "拾取结束继续选下一只");
+    }
+
+    internal static async Task ApproachWithinBoundPathRadiusAsync()
+    {
+        var candidate = new NearbyMonster(Guid.NewGuid(), 111, "范围内怪", new(60, 0, 0));
+        var outside = new NearbyMonster(Guid.NewGuid(), 112, "范围外怪", new(-101, 0, 0));
+        var clock = new Clock();
+        var game = new Fake { Monsters = new(Scope, [outside, candidate]), OnMove = () => clock.Advance(12000) };
+        var revive = new HuntRouteSettings { MapId = Scope.Map, Points = [Start], BindStationaryRadius = true, StationaryRadius = 100 };
+        var combat = new HuntRouteSettings { BindStationaryRadius = true, StationaryRadius = 20 };
+        var settings = Settings with { StationaryRadius = 30, TargetAcquireDistance = 29, ReviveRoute = revive, HuntRoute = combat };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [outside.Name], clock);
+
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == candidate.Position &&
+            game.Moves.Single().ReachDistance == 29 && game.Inputs.Count == 0, "复活路径 100 米内的远怪应先接近到 29 米再锁定");
+        game.World = game.World with { Position = Position(new(31, 0, 0)) };
+        game.OnMove = null;
+        await bot.TickAsync(default);
+        Check(game.Faces == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Spells.Count == 0,
+            "走进锁怪范围并转向后才按选敌键");
+        game.World = game.World with { Target = new(candidate.Id, 60, true, false, candidate.Position) };
+        game.Combat = Frame(candidate.Id);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "只有锁定同一只候选才放技能");
+
+        var fallback = settings with { ReviveRoute = revive with { BindStationaryRadius = false },
+            HuntRoute = combat with { StationaryRadius = 100 } };
+        var fallbackGame = new Fake { Monsters = game.Monsters };
+        await NewBot(fallbackGame, new Clock(), fallback).TickAsync(default);
+        Check(fallbackGame.Moves.Count == 1, "复活路线未绑定时优先用打怪路线的半径");
+
+        var unboundGame = new Fake { Monsters = game.Monsters };
+        await NewBot(unboundGame, new Clock(), fallback with { HuntRoute = new() }).TickAsync(default);
+        Check(unboundGame.Moves.Count == 0 && unboundGame.Inputs.Count == 0, "两条路线均未绑定时使用账号半径");
+
+        var sharedSettings = settings with { ReviveRoute = revive.WithSharedStationaryRadius(55) };
+        Check(sharedSettings.EffectiveStationaryRadius == 55 && revive.WithSharedStationaryRadius(null) == revive,
+            "共享路径有绑定时优先使用共享值，空绑定保留账号保存的路径值");
+
+        var lostClock = new Clock();
+        var lostGame = new Fake { Monsters = game.Monsters };
+        lostGame.OnMove = () =>
+        {
+            lostClock.Advance(800);
+            lostGame.Monsters = new(Scope, []);
+        };
+        await NewBot(lostGame, lostClock, settings).TickAsync(default);
+        Check(lostGame.World.Position.Point == Start && lostGame.Inputs.Count == 0,
+            "途中正式怪物快照移除候选时中断接近");
+
+        var interrupted = new Fake { Monsters = game.Monsters, FaceOutcome = HuntMove.Interrupted };
+        interrupted.World = interrupted.World with { Position = Position(new(35, 0, 0)) };
+        await NewBot(interrupted, new Clock(), settings).TickAsync(default);
+        Check(interrupted.Faces == 1 && interrupted.Inputs.Count == 0, "转向未完成时不发送选敌键");
     }
 
     internal static async Task DeathAndGhostAsync()
@@ -372,6 +428,8 @@ internal static class HuntTests
         internal readonly List<RouteExecutionRequest> Moves = [];
         internal readonly List<uint> Spells = [];
         internal HuntMove MoveOutcome = HuntMove.Arrived;
+        internal HuntMove FaceOutcome = HuntMove.Arrived;
+        internal Action? OnMove;
         internal int Faces;
         internal int Releases;
 
@@ -395,14 +453,16 @@ internal static class HuntTests
             var outcome = MoveOutcome;
             MoveOutcome = HuntMove.Arrived;
             if (outcome != HuntMove.Arrived) return outcome;
+            OnMove?.Invoke();
             if (!await keepMoving(World, token)) return HuntMove.Interrupted;
             World = World with { Position = Position(request.Route.Points[^1]) };
             return HuntMove.Arrived;
         }
-        public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, CancellationToken token)
+        public async Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
+            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token)
         {
             Faces++;
-            return Task.FromResult(HuntMove.Arrived);
+            return await keepFacing(World, token) ? FaceOutcome : HuntMove.Interrupted;
         }
         public Task ReleaseAsync(CancellationToken token)
         {

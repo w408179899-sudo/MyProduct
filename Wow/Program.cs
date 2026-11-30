@@ -196,9 +196,18 @@ internal static class Program
                     var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
                         ?? throw new InvalidOperationException("请先为这个账号绑定 DMA 和 KMBox。");
                     var excluded = automation.AutoHuntEnabled ? new JsonSharedMonsterFilters(paths.SharedMonsterFilters).Load() : [];
-                    var route = automation.AutoHuntEnabled ? new JsonSharedRouteStore(paths.SharedRoutes).Load()
-                        .FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.ReviveRoute.Name)) : null;
-                    return worker.RunAsync(automation, binding, Authorized, excluded, route?.MonsterKillPriorities ?? [], token);
+                    var routes = automation.AutoHuntEnabled ? new JsonSharedRouteStore(paths.SharedRoutes).Load() : [];
+                    var revive = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.ReviveRoute.Name));
+                    if (automation.AutoHuntEnabled && automation.Mode == HuntMode.Stationary)
+                    {
+                        var hunt = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.HuntRoute.Name));
+                        automation = automation with
+                        {
+                            ReviveRoute = automation.ReviveRoute.WithSharedStationaryRadius(revive?.BoundStationaryRadius),
+                            HuntRoute = automation.HuntRoute.WithSharedStationaryRadius(hunt?.BoundStationaryRadius)
+                        };
+                    }
+                    return worker.RunAsync(automation, binding, Authorized, excluded, revive?.MonsterKillPriorities ?? [], token);
                 }
                 return Task.Delay(100, token);
             }, logger,

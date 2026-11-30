@@ -1,4 +1,4 @@
-﻿using Wow.Core.Accounts;
+using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
@@ -21,6 +21,7 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
-    Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, CancellationToken token);
+    Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
+        CancellationToken token);
     Task ReleaseAsync(CancellationToken token);
 }
