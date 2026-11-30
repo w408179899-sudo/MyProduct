@@ -124,6 +124,69 @@ internal static class FileLogCompactionTests
         return Task.CompletedTask;
     }
 
+    public static Task ReadQualityVolumeAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            const int repeats = 100;
+            const string eventName = "skill.snapshot.read";
+            var clock = new Clock();
+            using var logger = new FileAppLogger(root, timeProvider: clock);
+            var fields = new Dictionary<string, object?>
+                { ["channel"] = "skills", ["processId"] = 7, ["reason"] = "incomplete read" };
+            for (var i = 0; i < repeats; i++) logger.Warn(eventName, fields);
+            logger.Warn(eventName, new Dictionary<string, object?>(fields) { ["channel"] = "cooldowns" });
+            logger.Warn(eventName, new Dictionary<string, object?>(fields) { ["reason"] = "unavailable" });
+            logger.Info("worker.loop.exit");
+
+            var rows = Read(root);
+            var warnings = rows.Where(row => row.GetProperty("EventName").GetString() == eventName)
+                .Select(row => row.GetProperty("Fields")).ToArray();
+            Require(warnings.Length == 4 && warnings.Count(warn => warn.TryGetProperty("suppressedCount", out _)) == 1 &&
+                warnings.Single(warn => warn.TryGetProperty("suppressedCount", out _))
+                    .GetProperty("suppressedCount").GetInt32() == repeats - 1,
+                "unchanged snapshots aggregate while another channel and a changed cause each get their own record");
+            Require(rows[^1].GetProperty("EventName").GetString() == "worker.loop.exit", "shutdown preserves the final summary");
+            var uncompressedLine = FileLogCodec.Encode(new(clock.GetLocalNow(), "warn", eventName, fields, null));
+            var uncompressedBytes = repeats * System.Text.Encoding.UTF8.GetByteCount(uncompressedLine + Environment.NewLine);
+            var actualBytes = new FileInfo(Path.Combine(root, "latest.log")).Length;
+            Require(actualBytes < uncompressedBytes / 10, "repeated read-quality warnings must use at least 90% fewer bytes");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task RoadhogOutputPolicyAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            var clock = new Clock();
+            using var logger = new FileAppLogger(root, timeProvider: clock);
+            const string keyEvent = "quickbar_skill.key.pressed";
+            var key = new Dictionary<string, object?> { ["skillId"] = 7, ["key"] = "5" };
+            for (var i = 0; i < 4; i++) logger.Info(keyEvent, key);
+            logger.Info(keyEvent, new Dictionary<string, object?>(key) { ["skillId"] = 8 });
+            logger.Info("semi_auto.opening_skill.input_sent", new Dictionary<string, object?> { ["pressCount"] = 1 });
+            logger.Info("semi_auto.opening_skill.input_sent", new Dictionary<string, object?> { ["pressCount"] = 2 });
+            logger.Info("semi_auto.opening_skill.entry_finished", new Dictionary<string, object?> { ["pressCount"] = 2 });
+            logger.Info("account.stop_requested");
+
+            var rows = Read(root);
+            var presses = rows.Where(row => row.GetProperty("EventName").GetString() == keyEvent)
+                .Select(row => row.GetProperty("Fields")).ToArray();
+            Require(presses.Length == 3 && presses[1].GetProperty("skillId").GetInt32() == 8 &&
+                presses[2].GetProperty("suppressedCount").GetInt32() == 3, "individual skill keys and the stop summary remain traceable");
+            Require(rows.Count(row => row.GetProperty("EventName").GetString() == "semi_auto.opening_skill.input_sent") == 1 &&
+                rows.Any(row => row.GetProperty("EventName").GetString() == "semi_auto.opening_skill.entry_finished" &&
+                    row.GetProperty("Fields").GetProperty("pressCount").GetInt32() == 2),
+                "only the first opening press is written when the final event already reports the total");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
     public static Task OversizedErrorAsync()
     {
         var root = NewRoot();
