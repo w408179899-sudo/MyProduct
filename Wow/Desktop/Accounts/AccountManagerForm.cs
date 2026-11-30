@@ -2,6 +2,7 @@ using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Accounts;
@@ -11,6 +12,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed partial class AccountManagerForm : Form
 {
+    private readonly Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? _readSkills;
     private const string CheckedColumn = "checked";
 
     private readonly AccountSetup _accounts;
@@ -45,7 +47,8 @@ internal sealed partial class AccountManagerForm : Form
     public AccountManagerForm(AccountSetup accounts, HardwareSetup hardware, ConsoleWorkspace workspace,
         Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readRoutePosition = null,
         Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? runRoute = null,
-        Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
+        Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? readMonsters = null,
+        Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? readSkills = null)
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -53,13 +56,15 @@ internal sealed partial class AccountManagerForm : Form
         _readRoutePosition = readRoutePosition;
         _runRoute = runRoute;
         _readMonsters = readMonsters;
+        _readSkills = readSkills;
         Name = "accountManager";
         Text = workspace.Product.ProductName + " · 账号管理";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        ClientSize = new Size(1008, 560);
-        MinimumSize = new Size(855, 455);
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        MaximizeBox = false;
+        Size = MinimumSize = MaximumSize = new Size(1363, 784);
         BuildLayout();
         ConfigureGrid();
         DesktopTheme.Apply(this);
@@ -76,11 +81,6 @@ internal sealed partial class AccountManagerForm : Form
         };
         _grid.CellContentClick += async (_, e) => await RowActionAsync(e);
         UpdateSelection();
-        Shown += (_, _) => Attempt(() =>
-        {
-            Reload();
-            _status.Text = _grid.Rows.Count == 0 ? "点击「添加账号」创建第一条配置。" : "账号配置已载入。";
-        });
         BindRuntimeEvents();
     }
 
@@ -115,14 +115,14 @@ internal sealed partial class AccountManagerForm : Form
         root.Controls.Add(top, 0, 0);
 
         var add = Button("添加账号", "addAccount", primary: true);
-        add.Click += async (_, _) => await RunConfigurationAsync(() =>
+        add.Click += async (_, _) => await ConfigureAndReportAsync(async token =>
         {
             using var form = new HardwareForm(_hardware, addAccount: _accounts)
             { Text = _workspace.Product.ProductName + " · 添加账号" };
             if (OwnedDialogs.Show(form, this) != DialogResult.OK || form.CreatedAccountId is not Guid created)
-                return;
-            Reload(created);
-            _status.Text = "账号已添加。";
+                return null;
+            await ReloadAsync(token, created);
+            return "账号已添加。";
         });
         root.Controls.Add(Buttons(add, _startSelected, _stopSelected, _removeSelected), 0, 1);
         root.Controls.Add(DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 2);
@@ -149,7 +149,11 @@ internal sealed partial class AccountManagerForm : Form
         AddAction("schedule", "计划", 64);
         AddAction("start", "启动", 64);
         AddAction("stop", "停止", 64);
-        SettingsActionCell.EnableMotion(_grid);
+        SettingsActionCell.TrackInteraction(_grid);
+        var actionFont = new Font(Font, FontStyle.Bold);
+        foreach (var column in _grid.Columns.Cast<DataGridViewColumn>().OfType<DataGridViewButtonColumn>())
+            column.DefaultCellStyle.Font = actionFont;
+        Disposed += (_, _) => actionFont.Dispose();
         return;
 
         void AddText(string name, string label, int width) => _grid.Columns.Add(new DataGridViewTextBoxColumn
@@ -166,10 +170,11 @@ internal sealed partial class AccountManagerForm : Form
         });
     }
 
-    private void Reload(Guid? focus = null)
+    private async Task ReloadAsync(CancellationToken token, Guid? focus = null)
     {
-        var profiles = _accounts.Load();
-        var devices = _accounts.ListHardware().ToDictionary(x => x.Id);
+        var (profiles, devices) = await Task.Run(() =>
+            (_accounts.Load(), _accounts.ListHardware().ToDictionary(device => device.Id)), token);
+        token.ThrowIfCancellationRequested();
         var checkedIds = CheckedIds();
         _filling = true;
         try
@@ -194,31 +199,33 @@ internal sealed partial class AccountManagerForm : Form
 
     private Task RowActionAsync(DataGridViewCellEventArgs e)
     {
-        if (e.RowIndex < 0 || e.ColumnIndex < 0 || _grid.Rows[e.RowIndex].Tag is not AccountProfile account)
+        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.ColumnIndex < 0 ||
+            _grid.Rows[e.RowIndex].Tag is not AccountProfile account)
             return Task.CompletedTask;
         return _grid.Columns[e.ColumnIndex].Name switch
         {
-            "settings" => RunConfigurationAsync(() =>
+            "settings" => ConfigureAndReportAsync(async token =>
             {
                 using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
                     _readRoutePosition is null ? null : token => _readRoutePosition(account, token),
                     new JsonSharedRouteStore(_workspace.Paths.SharedRoutes), _workspace.Paths.Config,
                     _runRoute is null ? null : (request, progress, token) => _runRoute(account, request, progress, token),
                     new JsonSharedMonsterFilters(_workspace.Paths.SharedMonsterFilters),
-                    _readMonsters is null ? null : token => _readMonsters(account, token));
+                    _readMonsters is null ? null : token => _readMonsters(account, token),
+                    _readSkills is null ? null : token => _readSkills(account, token));
                 OwnedDialogs.Show(form, this);
                 if (!form.HasSaved)
-                    return;
-                Reload(account.Id);
-                _status.Text = "账号设置已保存。";
+                    return null;
+                await ReloadAsync(token, account.Id);
+                return "账号设置已保存。";
             }),
-            "deviceRole" => RunConfigurationAsync(token => EditDeviceRoleAsync(account, token)),
-            "schedule" => RunConfigurationAsync(() =>
+            "deviceRole" => ConfigureAndReportAsync(token => EditDeviceRoleAsync(account, token)),
+            "schedule" => ConfigureAndReportAsync(async token =>
             {
                 if (!AccountEditDialogs.ShowSchedule(this, account, settings => _accounts.SaveSchedule(account.Id, settings)))
-                    return;
-                Reload(account.Id);
-                _status.Text = "后台任务计划已保存。";
+                    return null;
+                await ReloadAsync(token, account.Id);
+                return "后台任务计划已保存。";
             }),
             "start" => RunWorkersAsync([account.Id], start: true),
             "stop" => RunWorkersAsync([account.Id], start: false),
@@ -226,36 +233,42 @@ internal sealed partial class AccountManagerForm : Form
         };
     }
 
-    private async Task EditDeviceRoleAsync(AccountProfile account, CancellationToken token)
+    private async Task<string?> EditDeviceRoleAsync(AccountProfile account, CancellationToken token)
     {
         _hardwareEditorAccountId = account.Id;
         try
         {
-            await _workspace.Runtime.RefreshAsync(account.Id, token);
-            var worker = _workspace.Runtime.Get(account.Id);
-            if (worker.Active || worker.ProcessId.HasValue)
-            {
-                if (worker.Active && ThemedMessage.Show(this,
-                    $"需要先停止「{account.Name}」才能编辑设备和进行联通测试。现在停止并打开设备设置？",
-                    "设备/角色", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                    return;
-                await _workspace.Schedules.ManualAsync(account, start: false, token);
-                RefreshWorkerRows();
-                var remaining = _workspace.Runtime.Get(account.Id);
-                if (remaining.Active || remaining.ProcessId.HasValue)
-                    throw new InvalidOperationException("后台任务尚未退出，请停止后再编辑设备。");
-            }
-            token.ThrowIfCancellationRequested();
-            using var form = new HardwareForm(_hardware, _accounts, account)
+            using var form = new HardwareForm(_hardware, _accounts, account, PrepareAsync)
             {
                 Text = $"{_workspace.Product.ProductName} · 设备/角色"
             };
             if (OwnedDialogs.Show(form, this) != DialogResult.OK)
-                return;
-            Reload(account.Id);
-            _status.Text = "设备与角色配置已保存。";
+                return null;
+            await ReloadAsync(token, account.Id);
+            return "设备与角色配置已保存。";
         }
         finally { _hardwareEditorAccountId = null; }
+
+        async Task<bool> PrepareAsync(IWin32Window owner, CancellationToken formToken)
+        {
+            using var check = CancellationTokenSource.CreateLinkedTokenSource(formToken, token);
+            var cancellation = check.Token;
+            await Task.Run(() => _workspace.Runtime.RefreshAsync(account.Id, cancellation), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            var worker = _workspace.Runtime.Get(account.Id);
+            if (!worker.Active && !worker.ProcessId.HasValue) return true;
+            if (worker.Active && ThemedMessage.Show(owner,
+                $"需要先停止「{account.Name}」才能编辑设备和进行联通测试。现在停止后台任务？",
+                "设备/角色", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return false;
+            await Task.Run(() => _workspace.Schedules.ManualAsync(account, start: false, cancellation), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            RefreshWorkerRows();
+            var remaining = _workspace.Runtime.Get(account.Id);
+            if (remaining.Active || remaining.ProcessId.HasValue)
+                throw new InvalidOperationException("后台任务尚未退出，请停止后再编辑设备。");
+            return true;
+        }
     }
 
     private void ManageHardware(IWin32Window owner)
@@ -264,18 +277,23 @@ internal sealed partial class AccountManagerForm : Form
         OwnedDialogs.Show(form, owner);
     }
 
-    private Task RemoveSelectedAsync() => RunConfigurationAsync(async token =>
+    private Task RemoveSelectedAsync() => ConfigureAndReportAsync(async token =>
     {
         var ids = CheckedIds();
         if (ids.Count == 0 || ThemedMessage.Show(this, $"删除已勾选的 {ids.Count} 条账号配置？", Text,
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
-            return;
-        foreach (var profile in ProfilesOnScreen().Where(profile => ids.Contains(profile.Id)))
-            await _workspace.Schedules.ManualAsync(profile, start: false, token);
-        var count = _accounts.Remove(ids);
+            return null;
+        _status.Text = "正在删除所选账号…";
+        var profiles = ProfilesOnScreen().Where(profile => ids.Contains(profile.Id)).ToArray();
+        var count = await Task.Run(async () =>
+        {
+            foreach (var profile in profiles)
+                await _workspace.Schedules.ManualAsync(profile, start: false, token).ConfigureAwait(false);
+            return _accounts.Remove(ids);
+        }, token);
         _workspace.Schedules.Forget(ids);
-        Reload();
-        _status.Text = $"已删除 {count} 条账号配置。";
+        await ReloadAsync(token);
+        return $"已删除 {count} 条账号配置。";
     });
 
     private HashSet<Guid> CheckedIds() => _grid.Rows.Cast<DataGridViewRow>()
@@ -286,12 +304,6 @@ internal sealed partial class AccountManagerForm : Form
         var count = CheckedIds().Count;
         _startSelected.Enabled = _stopSelected.Enabled = _removeSelected.Enabled = count > 0;
         _summary.Text = $"{_grid.Rows.Count} 个账号  ·  已选 {count}";
-    }
-
-    private void Attempt(Action action)
-    {
-        try { action(); }
-        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = error.Message; }
     }
 
     private static FlowLayoutPanel Buttons(params Control[] controls)

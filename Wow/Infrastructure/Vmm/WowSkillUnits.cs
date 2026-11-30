@@ -1,0 +1,202 @@
+using System.Numerics;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Core.Skills;
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed class WowSkillUnits(WowSkillMemory memory)
+{
+    private UnitRef? _player;
+    private UnitRef? _target;
+
+    internal (Guid Target, bool CanFight, uint Casting, uint CastStart, uint CastEnd, uint Channel, uint ChannelStart,
+        uint ChannelEnd, float Distance, float Reach) Read(
+        SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null)
+    {
+        var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
+        var target = new Guid(selector.AsSpan(0, 16));
+        var type = ReadUInt64LittleEndian(selector.AsSpan(8)) >> 58;
+        var group = ReadUInt32LittleEndian(selector.AsSpan(16));
+        if (group == 4 || target == Guid.Empty || type is not (8 or 10))
+        {
+            _target = null;
+            return (Guid.Empty, false, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var unit = Resolve(ref _target, manager, 0x88, target, token);
+        var hit = Health(unit.Object).Alive;
+        var life = Health(player.Object).Alive && (hunt is null || !IsGhost(player.Object, hunt));
+        var tag = memory.Read(unit.Object, 0x98);
+        var entry = ReadUInt32LittleEndian(tag.AsSpan(0x90));
+        var kind = tag[0x24];
+        Require(kind < 14 && entry != 0 && entry == ((ReadUInt64LittleEndian(selector.AsSpan(8)) >> 6) & 0x7FFFFF),
+            "选中怪物身份未通过校验。");
+        var typeMask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
+        var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
+        var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
+        var canFight = (typeMask & 0x60) == 0x20 && !owned && npc == 0 && hit && life &&
+            (hunt is null || CanAttack(unit.Object, hunt, contest, tag[(int)hunt.DynamicFlagsOffset]));
+        var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4));
+        var castTimes = casting == 0 ? new byte[8] : memory.Read(player.Object + 0x418, 8);
+        var channel = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4));
+        var channelTimes = channel == 0 ? new byte[8] : memory.Read(player.Object + 0x430, 8);
+        var distance = canFight ? Vector3.Distance(Position(player), Position(unit)) : 0;
+        var reach = canFight ? CombatReach(player.Object) + CombatReach(unit.Object) : 0;
+        Require(Valid(player) && Valid(unit) &&
+            memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
+            Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
+            "监测期间锁定目标发生变化。");
+        return (target, canFight, casting, ReadUInt32LittleEndian(castTimes), ReadUInt32LittleEndian(castTimes.AsSpan(4)),
+            channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach);
+    }
+
+    internal HuntWorld ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
+        bool contest, CancellationToken token)
+    {
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var life = IsGhost(player.Object, layout)
+            ? HuntLife.Ghost : Health(player.Object).Alive ? HuntLife.Alive : HuntLife.Dead;
+        var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
+        var target = new HuntTarget(Guid.Empty, 0, false, false);
+        var id = new Guid(selector.AsSpan(0, 16));
+        var type = ReadUInt64LittleEndian(selector.AsSpan(8)) >> 58;
+        if (life == HuntLife.Alive && type is (8 or 10) && ReadUInt32LittleEndian(selector.AsSpan(16)) != 4 &&
+            Find(ref _target, manager, 0x88, id, token) is { } unit)
+        {
+            var hp = Health(unit.Object);
+            var flags = memory.Read(unit.Object + layout.DynamicFlagsOffset, 1)[0];
+            var kind = memory.Read(unit.Object + 0x24, 1)[0];
+            Require(kind < 14, "挂机目标类型下标无效。");
+            var mask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
+            var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
+            var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
+            var eligible = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout, contest, flags);
+            var lootable = hp.Current == 0 && (flags & (layout.TapDeniedMask | layout.LootableMask)) == layout.LootableMask;
+            target = new(id, hp.Alive ? hp.Current : 0, eligible, lootable,
+                eligible || lootable ? ToPoint(Position(unit)) : null);
+            Require(Valid(unit), "挂机目标对象已变化。");
+        }
+        var now = DateTimeOffset.UtcNow;
+        var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
+            life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
+            life == HuntLife.Alive ? bindings.GetCommandKey("TARGETNEARESTENEMY", "TAB", token) : null,
+            life == HuntLife.Alive && target.Lootable ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null);
+        Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
+            && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
+        return result;
+    }
+
+    private static Wow.Core.Accounts.HuntRoutePoint ToPoint(Vector3 point) =>
+        new((decimal)point.X, (decimal)point.Y, (decimal)point.Z);
+
+    private bool IsGhost(ulong obj, WowHuntLayout layout) =>
+        (memory.Read(obj + layout.GhostOffset, 1)[0] & layout.GhostMask) != 0;
+
+    private bool CanAttack(ulong obj, WowHuntLayout layout, bool contest, byte flags)
+    {
+        const uint blocked = 0x02000102; // NotSelectable, ImmuneToPc, NonAttackable.
+        var unitFlags = ReadUInt32LittleEndian(memory.Read(obj + layout.CombatFlagsOffset, 4));
+        return (unitFlags & blocked) == 0 && (contest || (flags & layout.TapDeniedMask) == 0);
+    }
+
+    private UnitRef Resolve(ref UnitRef? cached, ulong manager, uint tableOffset, Guid guid, CancellationToken token)
+        => Find(ref cached, manager, tableOffset, guid, token)
+            ?? throw new InvalidDataException("锁定单位尚未进入场景对象表。");
+
+    private UnitRef? Find(ref UnitRef? cached, ulong manager, uint tableOffset, Guid guid, CancellationToken token)
+    {
+        if (cached is { } previous && previous.Manager == manager && previous.Guid == guid && Valid(previous))
+            return previous;
+        cached = null;
+        var table = manager + tableOffset;
+        var header = memory.Read(table, 16);
+        var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
+        Require(count > 0, "场景对象表尚未初始化。");
+        var rows = Pointer(header.AsSpan(8));
+        var entries = memory.Read(rows, count * 32);
+        Span<byte> identifier = stackalloc byte[16];
+        guid.TryWriteBytes(identifier);
+        var slot = -1;
+        for (var index = 0; index < entries.Length; index += 32)
+        {
+            if ((index & 0xFFF) == 0) token.ThrowIfCancellationRequested();
+            if (!entries.AsSpan(index, 16).SequenceEqual(identifier)) continue;
+            Require(slot == -1, "场景对象表出现重复的目标。");
+            slot = index;
+        }
+        if (slot < 0)
+        {
+            Require(memory.Read(table, 16).AsSpan().SequenceEqual(header), "场景对象表在读取期间变化。");
+            return null;
+        }
+        var entity = Pointer(entries.AsSpan(slot + 24));
+        var archetype = Pointer(memory.Read(entity + 8, 8));
+        var descriptor = ReadInt32LittleEndian(memory.Read(archetype + 0x34, 4));
+        var address = Component(entity, archetype, descriptor);
+        var obj = Pointer(memory.Read(address, 8));
+        var unit = new UnitRef(manager, guid, entity, archetype, address, obj);
+        Require(Valid(unit) && memory.Read(table, 16).AsSpan().SequenceEqual(header) &&
+            memory.Read(rows + (uint)slot, 32).AsSpan().SequenceEqual(entries.AsSpan(slot, 32)),
+            "锁定单位对象身份已变化。");
+        cached = unit;
+        return unit;
+    }
+
+    private bool Valid(UnitRef unit)
+    {
+        var header = memory.Read(unit.Object + 8, 24);
+        return (ReadUInt64LittleEndian(header) & ~1UL) == unit.Entity &&
+            new Guid(header.AsSpan(8, 16)) == unit.Guid && memory.UInt64(unit.Slot) == unit.Object &&
+            memory.UInt64(unit.Entity + 8) == unit.Archetype;
+    }
+
+    private Vector3 Position(UnitRef unit)
+    {
+        var descriptor = ReadInt32LittleEndian(memory.Read(unit.Archetype + 0x30, 4));
+        var position = Component(unit.Entity, unit.Archetype, descriptor);
+        var coordinates = memory.Read(position + 0x7C, 12);
+        Require((ReadUInt32LittleEndian(memory.Read(position + 0x20, 4)) & 0x40) == 0, "战斗坐标尚未更新。");
+        var value = new Vector3(ReadSingleLittleEndian(coordinates), ReadSingleLittleEndian(coordinates.AsSpan(4)),
+            ReadSingleLittleEndian(coordinates.AsSpan(8)));
+        Require(float.IsFinite(value.LengthSquared()) && value.LengthSquared() < 1e12f, "战斗坐标无效。");
+        return value;
+    }
+
+    private (long Current, bool Alive) Health(ulong obj)
+    {
+        var layout = memory.Layout.World;
+        var data = memory.Read(obj + layout.HealthOffset, 16);
+        var hp = ReadInt64LittleEndian(data);
+        var max = ReadInt64LittleEndian(data.AsSpan(8));
+        Require(hp >= 0 && max > 0 && hp <= max, "战斗单位血量无效。");
+        var dead = ReadUInt32LittleEndian(memory.Read(obj + layout.DeathFlagsOffset, 4));
+        return (hp, hp > 0 && (dead & layout.DeadMask) == 0);
+    }
+
+    private float CombatReach(ulong obj)
+    {
+        var value = ReadSingleLittleEndian(memory.Read(obj + 0x1E74, 4));
+        Require(float.IsFinite(value) && value is >= 0 and <= 100, "战斗碰撞半径无效。");
+        return value;
+    }
+
+    private ulong Component(ulong entity, ulong archetype, int descriptor)
+    {
+        if (descriptor is >= 0 and < 0x100000) return entity + (uint)descriptor;
+        Require(descriptor < -1, "战斗单位组件偏移无效。");
+        var component = (uint)descriptor & 0x7FFFFFFF;
+        var index = ReadUInt32LittleEndian(memory.Read(entity + 0x10, 4));
+        Require(index < 0x100000 && component < 0x1000, "战斗单位间接组件索引无效。");
+        var table = Pointer(memory.Read(archetype + 0x448, 8));
+        var row = Pointer(memory.Read(table + index * 0x30UL + 0x18, 8));
+        return row + component * 0x10UL;
+    }
+
+    private sealed record UnitRef(ulong Manager, Guid Guid, ulong Entity, ulong Archetype, ulong Slot, ulong Object);
+}

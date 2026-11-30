@@ -33,20 +33,65 @@ internal static class AccountEditDialogs
         restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
         start.Enabled = end.Enabled = window.Checked;
         slots.Enabled = restart.Checked;
-        dialog.SetSave(() => save(new DailyScheduleSettings
+        dialog.SetSave(() =>
         {
-            OnlineEnabled = window.Checked,
-            OnlineStart = start.Text,
-            OnlineEnd = end.Text,
-            RestartEnabled = restart.Checked,
-            RestartTimes = slots.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
-            UtcOffset = TimeSpan.FromMinutes(decimal.ToInt32(offset.Value))
-        }));
+            var draft = new DailyScheduleSettings
+            {
+                OnlineEnabled = window.Checked,
+                OnlineStart = start.Text,
+                OnlineEnd = end.Text,
+                RestartEnabled = restart.Checked,
+                RestartTimes = slots.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
+                UtcOffset = TimeSpan.FromMinutes(decimal.ToInt32(offset.Value))
+            };
+            return () => save(draft);
+        });
         return OwnedDialogs.Show(dialog, owner) == DialogResult.OK;
     }
 
     internal static bool IsSetupError(Exception error) => error is ArgumentException or InvalidOperationException or FormatException
         or IOException or InvalidDataException or UnauthorizedAccessException or TimeoutException;
+
+    internal static void BindSave(Form dialog, Button submit, Label status, Func<Action> capture)
+    {
+        var saving = false;
+        var closeAfterSave = false;
+        dialog.FormClosing += (_, args) =>
+        {
+            if (!saving) return;
+            closeAfterSave = true;
+            args.Cancel = true;
+        };
+        submit.Click += async (_, _) =>
+        {
+            if (saving) return;
+            saving = true;
+            submit.Enabled = false;
+            status.Text = "正在保存…";
+            try
+            {
+                var commit = capture();
+                if (dialog.CancelButton is Control cancel) cancel.Enabled = false;
+                await Task.Run(commit);
+                saving = false;
+                dialog.DialogResult = DialogResult.OK;
+            }
+            catch (Exception error) when (IsSetupError(error))
+            {
+                if (!dialog.IsDisposed) status.Text = error.Message;
+            }
+            finally
+            {
+                saving = false;
+                if (!dialog.IsDisposed)
+                {
+                    submit.Enabled = true;
+                    if (dialog.CancelButton is Control cancel) cancel.Enabled = true;
+                    if (closeAfterSave && dialog.DialogResult != DialogResult.OK) dialog.BeginInvoke(dialog.Close);
+                }
+            }
+        };
+    }
 
     private sealed class EditDialog : Form
     {
@@ -74,6 +119,7 @@ internal static class AccountEditDialogs
             ClientSize = new Size(484, 130);
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _fields.SuspendLayout();
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 89));
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(_fields);
@@ -90,7 +136,7 @@ internal static class AccountEditDialogs
             _fields.Controls.Add(field, 1, row);
         }
 
-        public void SetSave(Action save)
+        public void SetSave(Func<Action> capture)
         {
             var row = _fields.RowCount++;
             _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -103,18 +149,9 @@ internal static class AccountEditDialogs
             AddField("", buttons);
             AcceptButton = _save;
             CancelButton = cancel;
+            _fields.ResumeLayout(false);
             DesktopTheme.Apply(this);
-            _save.Click += (_, _) => Attempt(() =>
-            {
-                save();
-                DialogResult = DialogResult.OK;
-            });
-        }
-
-        public void Attempt(Action work)
-        {
-            try { work(); }
-            catch (Exception error) when (IsSetupError(error)) { _message.Text = error.Message; }
+            BindSave(this, _save, _message, capture);
         }
     }
 }

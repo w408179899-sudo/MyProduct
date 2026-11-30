@@ -1,0 +1,41 @@
+using System.Text.Json;
+using Hardware.Dma;
+using Vmmsharp;
+using Wow.Core.Diagnostics;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal static class WowSkillProbe
+{
+    internal const string Command = "--capture-skill-catalog";
+
+    internal static int Run(string endpoint)
+    {
+        try
+        {
+            using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(endpoint).ToString());
+            using var provider = new WowSkillSnapshotProvider(new WowSkillReader(vmm), new ProbeLog());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var value = provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult();
+            Console.WriteLine(JsonSerializer.Serialize(value));
+            return 0;
+        }
+        catch (OperationCanceledException) { return 2; }
+        catch (Exception error) when (error is IOException or InvalidOperationException or InvalidDataException or
+            ArgumentException or VmmException or DllNotFoundException or BadImageFormatException)
+        {
+            Console.Error.WriteLine(error is DllNotFoundException or BadImageFormatException
+                ? WowRoutePositionProbe.MissingRuntime : error.Message);
+            return 1;
+        }
+    }
+
+    private sealed class ProbeLog : IAppLogger
+    {
+        public void Info(string eventName, IReadOnlyDictionary<string, object?>? fields = null) { }
+        public void Warn(string eventName, IReadOnlyDictionary<string, object?>? fields = null) =>
+            Console.Error.WriteLine(fields?.GetValueOrDefault("reason") ?? eventName);
+        public void Error(string eventName, Exception exception, IReadOnlyDictionary<string, object?>? fields = null) =>
+            Console.Error.WriteLine(exception.Message);
+    }
+}

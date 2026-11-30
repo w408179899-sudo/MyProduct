@@ -3,6 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Wow.Desktop.Shared
 {
+    internal readonly record struct ButtonFrame(float Hover, float Press);
+
     internal static class UiChrome
     {
         public static GraphicsPath RoundedRect(RectangleF bounds, float radius)
@@ -68,9 +70,6 @@ namespace Wow.Desktop.Shared
         private bool _hovered;
         private bool _mouseDown;
         private bool _keyDown;
-        private ButtonMotion? _motion;
-
-        private ButtonMotion Motion => _motion ??= new(Invalidate);
 
         public RoundedButton()
         {
@@ -98,14 +97,14 @@ namespace Wow.Desktop.Shared
         protected override void OnMouseEnter(EventArgs e)
         {
             _hovered = true;
-            UpdateMotion();
+            Invalidate();
             base.OnMouseEnter(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             _hovered = false;
-            UpdateMotion();
+            Invalidate();
             base.OnMouseLeave(e);
         }
 
@@ -115,7 +114,7 @@ namespace Wow.Desktop.Shared
             {
                 _hovered = ClientRectangle.Contains(e.Location);
                 _mouseDown = true;
-                UpdateMotion();
+                Invalidate();
             }
 
             base.OnMouseDown(e);
@@ -126,7 +125,7 @@ namespace Wow.Desktop.Shared
             if (e.Button == MouseButtons.Left)
             {
                 _mouseDown = false;
-                UpdateMotion();
+                Invalidate();
             }
             base.OnMouseUp(e);
         }
@@ -136,7 +135,7 @@ namespace Wow.Desktop.Shared
             if (!Capture && _mouseDown)
             {
                 _mouseDown = false;
-                UpdateMotion();
+                Invalidate();
             }
             base.OnMouseCaptureChanged(e);
         }
@@ -146,7 +145,7 @@ namespace Wow.Desktop.Shared
             if (e.KeyData == Keys.Space)
             {
                 _keyDown = true;
-                UpdateMotion();
+                Invalidate();
             }
             base.OnKeyDown(e);
         }
@@ -156,7 +155,7 @@ namespace Wow.Desktop.Shared
             if (e.KeyCode == Keys.Space)
             {
                 _keyDown = false;
-                UpdateMotion();
+                Invalidate();
             }
             base.OnKeyUp(e);
         }
@@ -164,14 +163,8 @@ namespace Wow.Desktop.Shared
         protected override void OnLostFocus(EventArgs e)
         {
             _keyDown = false;
-            UpdateMotion();
+            Invalidate();
             base.OnLostFocus(e);
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            if (Enabled && Visible) Motion.Activate();
-            base.OnClick(e);
         }
 
         protected override void OnEnabledChanged(EventArgs e)
@@ -186,22 +179,10 @@ namespace Wow.Desktop.Shared
             base.OnVisibleChanged(e);
         }
 
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing) _motion?.Reset();
-            base.Dispose(disposing);
-        }
-
-        private void UpdateMotion()
-        {
-            if (Enabled && Visible)
-                Motion.SetState(_hovered, _keyDown || _hovered && _mouseDown);
-        }
-
         private void ResetMotion()
         {
             _hovered = _mouseDown = _keyDown = false;
-            _motion?.Reset();
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -220,8 +201,9 @@ namespace Wow.Desktop.Shared
             var buttonBounds = new RectangleF(1, 0, Width - 3, Height - Math.Max(ShadowDepth, 2) * scale - 1);
             if (buttonBounds.Height <= 0) return;
             var baseColor = Enabled ? BackColor : SettingsPalette.Disabled;
+            var frame = Enabled ? new ButtonFrame(_hovered ? 1 : 0, _keyDown || _hovered && _mouseDown ? 1 : 0) : default;
             var textBounds = UiChrome.DrawButton(e.Graphics, buttonBounds, radius, scale, baseColor,
-                Enabled ? BorderColor : SettingsPalette.Outline, Enabled ? _motion?.Frame ?? default : default, ShadowDepth);
+                Enabled ? BorderColor : SettingsPalette.Outline, frame, ShadowDepth);
 
             TextRenderer.DrawText(
                 e.Graphics,

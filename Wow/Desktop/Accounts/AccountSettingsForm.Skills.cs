@@ -1,0 +1,239 @@
+using Wow.Core.Skills;
+using Wow.Desktop.Shared;
+
+namespace Wow.Desktop.Accounts;
+
+internal sealed partial class AccountSettingsForm
+{
+    private readonly Func<CancellationToken, Task<SkillCatalog>>? _readSkills;
+    private readonly CheckBox _skillEnabled = Check("启用技能释放", "skillRotationEnabled");
+    private readonly CheckBox _openingEnabled = Check("启用起手技能", "openingSkillsEnabled");
+    private readonly CheckBox _openingAll = Check("依次释放全部", "openingReleaseAll");
+    private readonly ListBox _skillPriority = new() { Name = "skillPriorityList", Dock = DockStyle.Fill, FormattingEnabled = true };
+    private readonly ListBox _skillOpening = new() { Name = "skillOpeningList", Dock = DockStyle.Fill, FormattingEnabled = true };
+    private readonly TreeView _skillCandidates = new() { Name = "skillCandidates", Dock = DockStyle.Fill, HideSelection = false };
+    private readonly Button _refreshSkills = Button("刷新技能栏", "refreshSkills", primary: true);
+    private readonly Button _refreshConfiguredSkills = Button("刷新全部已配置技能", "refreshConfiguredSkills");
+    private readonly Label _skillReadStatus = Caption("刷新后可查看技能和绑定。");
+    private CancellationTokenSource? _skillRefresh;
+    private SkillCatalog? _skillCatalog;
+
+    private void PopulateSkillPage(TabPage page)
+    {
+        var body = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(12)
+        };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var tools = Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills);
+        body.Controls.Add(tools, 0, 0);
+        body.SetColumnSpan(tools, 2);
+        var candidates = new GroupBox { Text = "角色与宝宝技能", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        candidates.Controls.Add(_skillCandidates);
+        body.Controls.Add(candidates, 0, 1);
+
+        var editor = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(4) };
+        editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        editor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        editor.Controls.Add(SkillList("技能执行顺序", _skillPriority, "priority"), 0, 0);
+        editor.Controls.Add(Row(_openingEnabled, _openingAll), 0, 1);
+        editor.Controls.Add(SkillList("起手技能", _skillOpening, "opening"), 0, 2);
+        body.Controls.Add(editor, 1, 1);
+        _skillReadStatus.AutoSize = true;
+        body.Controls.Add(_skillReadStatus, 0, 2);
+        body.SetColumnSpan(_skillReadStatus, 2);
+        page.Controls.Add(body);
+
+        _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = _readSkills is not null;
+        _refreshSkills.Click += async (_, _) => await RefreshSkillCatalogAsync(updateConfigured: false);
+        _refreshConfiguredSkills.Click += async (_, _) => await RefreshSkillCatalogAsync(updateConfigured: true);
+        _skillCandidates.NodeMouseDoubleClick += (_, _) => AddSkill(_skillPriority);
+        _skillPriority.Format += FormatConfiguredSkill;
+        _skillOpening.Format += FormatConfiguredSkill;
+        _openingEnabled.CheckedChanged += (_, _) => _openingAll.Enabled = _openingEnabled.Checked;
+        TrackChanges(_skillEnabled, _openingEnabled, _openingAll);
+    }
+
+    private Control SkillList(string title, ListBox list, string prefix)
+    {
+        var group = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        content.Controls.Add(list, 0, 0);
+
+        Button Command(string text, string suffix, Action action)
+        {
+            var button = Button(text, prefix + suffix);
+            button.Click += (_, _) => action();
+            return button;
+        }
+        content.Controls.Add(Row(
+            Command("添加", "AddSkill", () => AddSkill(list)),
+            Command("置顶", "TopSkill", () => MoveSkill(list, 0)),
+            Command("上移", "UpSkill", () => MoveSkill(list, list.SelectedIndex - 1)),
+            Command("下移", "DownSkill", () => MoveSkill(list, list.SelectedIndex + 1)),
+            Command("置底", "BottomSkill", () => MoveSkill(list, list.Items.Count - 1)),
+            Command("移除", "RemoveSkill", () => RemoveSkill(list)),
+            Command("清空", "ClearSkills", () =>
+            {
+                if (list.Items.Count == 0) return;
+                list.Items.Clear();
+                MarkDirty();
+            })), 0, 1);
+        group.Controls.Add(content);
+        return group;
+    }
+
+    private void AddSkill(ListBox list)
+    {
+        if (_skillCandidates.SelectedNode?.Tag is not LearnedSkill { Pet: false } selected) return;
+        if (list.Items.Cast<ConfiguredSkill>().Any(item => item.SpellId == selected.SpellId)) return;
+        list.SelectedIndex = list.Items.Add(new ConfiguredSkill(selected.SpellId, selected.Name));
+        MarkDirty();
+    }
+
+    private void MoveSkill(ListBox list, int to)
+    {
+        var from = list.SelectedIndex;
+        if (from < 0 || to < 0 || to >= list.Items.Count || from == to) return;
+        var item = list.Items[from];
+        list.Items.RemoveAt(from);
+        list.Items.Insert(to, item);
+        list.SelectedIndex = to;
+        MarkDirty();
+    }
+
+    private void RemoveSkill(ListBox list)
+    {
+        var index = list.SelectedIndex;
+        if (index < 0) return;
+        list.Items.RemoveAt(index);
+        list.SelectedIndex = Math.Min(index, list.Items.Count - 1);
+        MarkDirty();
+    }
+
+    private AccountSkillSettings ReadSkillSettings() => new AccountSkillSettings
+    {
+        Enabled = _skillEnabled.Checked,
+        OpeningEnabled = _openingEnabled.Checked,
+        ReleaseAllOpening = _openingAll.Checked,
+        Priority = _skillPriority.Items.Cast<ConfiguredSkill>().ToArray(),
+        Opening = _skillOpening.Items.Cast<ConfiguredSkill>().ToArray()
+    }.Normalize();
+
+    private void ApplySkillSettings(AccountSkillSettings settings)
+    {
+        _skillRefresh?.Cancel();
+        _skillCatalog = null;
+        _skillCandidates.Nodes.Clear();
+        _skillReadStatus.Text = "刷新后可查看技能和绑定。";
+        _skillEnabled.Checked = settings.Enabled;
+        _openingEnabled.Checked = settings.OpeningEnabled;
+        _openingAll.Checked = settings.ReleaseAllOpening;
+        _openingAll.Enabled = settings.OpeningEnabled;
+        SetList(_skillPriority, settings.Priority);
+        SetList(_skillOpening, settings.Opening);
+    }
+
+    private async Task RefreshSkillCatalogAsync(bool updateConfigured)
+    {
+        if (_readSkills is null || _skillRefresh is not null) return;
+        using var refresh = new CancellationTokenSource();
+        _skillRefresh = refresh;
+        _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = false;
+        _skillReadStatus.Text = "正在读取当前技能栏…";
+        try
+        {
+            var result = await _readSkills(refresh.Token);
+            if (refresh.IsCancellationRequested || IsDisposed) return;
+            _skillCatalog = result;
+            FillSkillCandidates(result);
+            if (updateConfigured)
+            {
+                SetList(_skillPriority, RefreshConfigured(_skillPriority.Items.Cast<ConfiguredSkill>(), result));
+                SetList(_skillOpening, RefreshConfigured(_skillOpening.Items.Cast<ConfiguredSkill>(), result));
+                MarkDirty();
+            }
+            _skillReadStatus.Text = $"当前动作页 {result.MainPage} · 已读 {result.Learned.Length} 条技能 · " +
+                (updateConfigured ? "配置已更新，点击保存账号设置。" : "启动后台时重新匹配键位。");
+        }
+        catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) _skillReadStatus.Text = "等待技能栏读取超时。"; }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or TimeoutException)
+        {
+            if (!IsDisposed && !refresh.IsCancellationRequested) _skillReadStatus.Text = error.Message;
+        }
+        finally
+        {
+            _skillRefresh = null;
+            if (!IsDisposed) _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = true;
+        }
+    }
+
+    private void FillSkillCandidates(SkillCatalog catalog)
+    {
+        _skillCandidates.BeginUpdate();
+        try
+        {
+            _skillCandidates.Nodes.Clear();
+            var onBar = _skillCandidates.Nodes.Add("已放入快捷栏");
+            var others = _skillCandidates.Nodes.Add("其他已学技能");
+            var pets = _skillCandidates.Nodes.Add("宝宝已学技能");
+            foreach (var skill in catalog.Learned.OrderBy(skill => skill.Name, StringComparer.CurrentCulture))
+            {
+                var slots = MatchingSlots(skill.SpellId, skill.Pet).ToArray();
+                var parent = skill.Pet ? pets : slots.Length != 0 ? onBar : others;
+                var node = parent.Nodes.Add($"{skill.Name}  #{skill.SpellId}{KeyText(slots)}");
+                node.Tag = skill;
+            }
+            onBar.Expand();
+        }
+        finally { _skillCandidates.EndUpdate(); }
+        _skillPriority.Invalidate();
+        _skillOpening.Invalidate();
+    }
+
+    private IEnumerable<SkillBarEntry> MatchingSlots(uint id, bool pet) =>
+        _skillCatalog?.Slots.Where(slot => slot.Id == id && slot.Kind == (pet ? SkillBarActionKind.PetSpell : SkillBarActionKind.Spell)) ?? [];
+
+    private static string KeyText(IEnumerable<SkillBarEntry> slots)
+    {
+        var keys = slots.SelectMany(slot => slot.Keys).Distinct().Select(key => key.Length is 2 or > 3 &&
+            key[^2] == 'D' && char.IsAsciiDigit(key[^1]) ? key.Remove(key.Length - 2, 1) : key).ToArray();
+        return keys.Length == 0 ? "" : $"  [{string.Join(" / ", keys)}]";
+    }
+
+    private void FormatConfiguredSkill(object? sender, ListControlConvertEventArgs args)
+    {
+        if (args.ListItem is not ConfiguredSkill skill) return;
+        var suffix = KeyText(MatchingSlots(skill.SpellId, false));
+        args.Value = skill.ToString() + (_skillCatalog is not null && suffix.Length == 0 ? "  [未匹配键位]" : suffix);
+    }
+
+    internal static ConfiguredSkill[] RefreshConfigured(IEnumerable<ConfiguredSkill> settings, SkillCatalog catalog)
+    {
+        var placed = catalog.Slots.Where(slot => slot.Kind == SkillBarActionKind.Spell).Select(slot => slot.Id).ToHashSet();
+        var choices = catalog.Learned.Where(skill => !skill.Pet && placed.Contains(skill.SpellId)).ToArray();
+        return settings.Select(configured =>
+        {
+            var exact = choices.FirstOrDefault(skill => skill.SpellId == configured.SpellId);
+            var sameName = choices.Where(skill => skill.Name == configured.Name).Take(2).ToArray();
+            var replacement = exact ?? (sameName.Length == 1 ? sameName[0] : null);
+            return replacement is not null && !replacement.Name.StartsWith("技能 #", StringComparison.Ordinal)
+                ? new ConfiguredSkill(replacement.SpellId, replacement.Name) : configured;
+        }).DistinctBy(skill => skill.SpellId).ToArray();
+    }
+
+    private static void SetList(ListBox target, IEnumerable<ConfiguredSkill> values)
+    {
+        var items = values.Cast<object>().ToArray();
+        target.Items.Clear();
+        target.Items.AddRange(items);
+    }
+}

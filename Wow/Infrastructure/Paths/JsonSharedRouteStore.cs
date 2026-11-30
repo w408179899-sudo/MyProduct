@@ -14,7 +14,7 @@ internal sealed class JsonSharedRouteStore(string path) : ISharedRouteStore
             && route.MonsterKillPriorities.SequenceEqual(MonsterSelection.NormalizeNames(route.MonsterKillPriorities)))
             && routes.Select(route => route.Name).Distinct(Names).Count() == routes.Length);
 
-    public IReadOnlyList<SharedRoute> Load() => _routes.Load().OrderBy(route => route.Name, Names).ToArray();
+    public IReadOnlyList<SharedRoute> Load() => _routes.ReadPublished().OrderBy(route => route.Name, Names).ToArray();
 
     public SharedRoute Save(SharedRoute draft, SharedRoute? loaded)
     {

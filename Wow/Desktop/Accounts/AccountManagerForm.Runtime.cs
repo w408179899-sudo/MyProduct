@@ -30,11 +30,16 @@ internal sealed partial class AccountManagerForm
         _schedulePoll.Tick += async (_, _) => await TickSchedulesAsync();
         Shown += async (_, _) =>
         {
+            await ConfigureAndReportAsync(async token =>
+            {
+                await ReloadAsync(token);
+                return _grid.Rows.Count == 0 ? "点击「添加账号」创建第一条配置。" : "账号配置已载入。";
+            });
             await RunUiAsync(async token =>
             {
-                var result = UpdateClient.TakeResult(_workspace.InstallRoot);
+                var result = await Task.Run(() => UpdateClient.TakeResult(_workspace.InstallRoot), token);
                 if (result is not null) _status.Text = result;
-                var state = await _workspace.License.InitializeAsync(token);
+                var state = await Task.Run(() => _workspace.License.InitializeAsync(token), token);
                 if (_workspace.Product.RequireAuthorization && state.RequiresStop)
                     await _workspace.Runtime.StopAllAsync(token);
             });
@@ -66,16 +71,20 @@ internal sealed partial class AccountManagerForm
         {
             var selection = ids.ToHashSet();
             var profiles = ProfilesOnScreen().Where(profile => selection.Contains(profile.Id)).ToArray();
-            var errors = await _workspace.Schedules.RunBatchAsync(profiles, start, token);
+            if (profiles.Length == 0) return;
+            _status.Text = start ? "正在启动后台任务…" : "正在停止后台任务…";
+            var errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
             RefreshWorkerRows();
             _status.Text = errors.Length > 0 ? "部分任务未完成。 " + string.Join("；", errors)
                 : start ? "后台任务已启动。" : "后台任务已停止。";
         });
     }
 
-    private Task TickSchedulesAsync() =>
-        RunUiAsync(token => _workspace.Schedules.TickAsync(
-            ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId).ToArray(), token));
+    private Task TickSchedulesAsync() => RunUiAsync(token =>
+    {
+        var profiles = ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId).ToArray();
+        return Task.Run(() => _workspace.Schedules.TickAsync(profiles, token), token);
+    });
 
     private AccountProfile[] ProfilesOnScreen() => _grid.Rows.Cast<DataGridViewRow>()
         .Select(row => (AccountProfile)row.Tag!).ToArray();
@@ -85,8 +94,13 @@ internal sealed partial class AccountManagerForm
         _poll.Stop();
         await RunUiAsync(async token =>
         {
-            foreach (var profile in ProfilesOnScreen())
-                await _workspace.Runtime.RefreshAsync(profile.Id, token);
+            var profiles = ProfilesOnScreen();
+            if (profiles.Length == 0) return;
+            await Task.Run(async () =>
+            {
+                foreach (var profile in profiles)
+                    await _workspace.Runtime.RefreshAsync(profile.Id, token).ConfigureAwait(false);
+            }, token);
             RefreshWorkerRows();
         });
         if (!_closing && !IsDisposed) _poll.Start();
@@ -96,7 +110,10 @@ internal sealed partial class AccountManagerForm
     {
         foreach (DataGridViewRow row in _grid.Rows)
             if (row.Tag is AccountProfile account)
-                row.Cells["state"].Value = _workspace.Runtime.Get(account.Id).Status;
+            {
+                var status = _workspace.Runtime.Get(account.Id).Status;
+                if (!Equals(row.Cells["state"].Value, status)) row.Cells["state"].Value = status;
+            }
     }
 
     private async Task RunUiAsync(Func<CancellationToken, Task> action)
@@ -110,15 +127,20 @@ internal sealed partial class AccountManagerForm
         }
     }
 
-    private Task RunConfigurationAsync(Action action) =>
-        RunConfigurationAsync(_ => { action(); return Task.CompletedTask; });
+    internal Task RunConfigurationAsync(Func<CancellationToken, Task> action) => ConfigureAndReportAsync(async token =>
+    {
+        await action(token);
+        return null;
+    });
 
-    internal Task RunConfigurationAsync(Func<CancellationToken, Task> action) => RunUiAsync(async token =>
+    private Task ConfigureAndReportAsync(Func<CancellationToken, Task<string?>> action) => RunUiAsync(async token =>
     {
         if (!await _configurationGate.WaitAsync(0, token))
             throw new InvalidOperationException("正在修改配置，请完成当前操作后再试。");
-        try { await action(token); }
+        string? result;
+        try { result = await action(token); }
         finally { _configurationGate.Release(); }
+        if (result is not null && !IsDisposed) _status.Text = result;
     });
 
     private void LicenseChanged(object? sender, LicenseStateChangedEventArgs e)
@@ -136,11 +158,12 @@ internal sealed partial class AccountManagerForm
         catch (InvalidOperationException) when (IsDisposed || !IsHandleCreated) { }
     }
 
-    private void ShowGlobalSettings()
+    private async Task ShowGlobalSettings(CancellationToken token)
     {
         var folders = new WindowsFolderLauncher();
+        var hardwareOpened = false;
         using var settings = new GlobalSettingsDialog(_workspace.Product.ProductName, _workspace.CurrentSettings,
-            owner => { ManageHardware(owner); Reload(); },
+            owner => { ManageHardware(owner); hardwareOpened = true; },
             () => OpenFolder(_workspace.Paths.Config), () => OpenFolder(_workspace.Paths.Logs),
             owner =>
             {
@@ -154,6 +177,7 @@ internal sealed partial class AccountManagerForm
                 }
             }, _workspace.SaveSettings);
         OwnedDialogs.Show(settings, this);
+        if (hardwareOpened) await ReloadAsync(token);
 
         void OpenFolder(string directory)
         {
@@ -166,13 +190,14 @@ internal sealed partial class AccountManagerForm
     {
         if (_checkingUpdate || _closing) return;
         _checkingUpdate = true;
+        _status.Text = "正在检查更新…";
         try
         {
             await RunUiAsync(async token =>
             {
                 var progress = new Progress<string>(message => { if (!IsDisposed) _status.Text = message; });
-                _prepared = await UpdateClient.PrepareAsync(_workspace.InstallRoot, _workspace.AssemblyVersion,
-                    ((IProgress<string>)progress).Report, token);
+                _prepared = await Task.Run(() => UpdateClient.PrepareAsync(_workspace.InstallRoot, _workspace.AssemblyVersion,
+                    ((IProgress<string>)progress).Report, token), token);
                 if (_prepared is not { } update) { _status.Text = "当前已经是最新版本。"; return; }
                 if (ThemedMessage.Show(this, $"安装版本 {update.Version}？安装前会关闭后台任务，安装后会重新打开主界面。",
                         _workspace.Product.ProductName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
@@ -203,6 +228,7 @@ internal sealed partial class AccountManagerForm
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
+        _status.Text = "正在退出程序…";
         Enabled = false;
         _poll.Stop();
         _schedulePoll.Stop();
@@ -212,7 +238,7 @@ internal sealed partial class AccountManagerForm
             OwnedDialogs.CloseDescendants(this);
             await _operations.DrainAsync().WaitAsync(TimeSpan.FromSeconds(15));
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await _workspace.Runtime.StopAllAsync(deadline.Token);
+            await Task.Run(() => _workspace.Runtime.StopAllAsync(deadline.Token), deadline.Token);
             if (_prepared is { } update)
             {
                 UpdateClient.LaunchInstaller(_workspace.InstallRoot, update, _workspace.AssemblyVersion);
@@ -249,7 +275,7 @@ internal sealed partial class AccountManagerForm
     {
         if (_tray is null)
         {
-            _tray = new NotifyIcon { Icon = SystemIcons.Application,
+            _tray = new NotifyIcon { Icon = DesktopTheme.ApplicationIcon,
                 Text = _workspace.Product.ProductName[..Math.Min(_workspace.Product.ProductName.Length, 63)] };
             var menu = DesktopTheme.Menu();
             menu.Items.Add("还原窗口", null, (_, _) => RestoreFromTray());

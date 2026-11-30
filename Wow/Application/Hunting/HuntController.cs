@@ -1,0 +1,431 @@
+﻿using Wow.Application.Paths;
+using Wow.Application.Skills;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Core.Skills;
+
+namespace Wow.Application.Hunting;
+
+internal sealed class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
+    IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null)
+{
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
+    private static readonly TimeSpan TargetTimeout = TimeSpan.FromSeconds(9);
+    private static readonly TimeSpan InputWait = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan ReviveRetry = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan ReleaseDelay = TimeSpan.FromMilliseconds(600);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider);
+    private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
+    private readonly Dictionary<Guid, DateTimeOffset> _skipped = [];
+    private (uint Pid, ulong Module, Guid Player)? _actor;
+    private SkillGameSession? _scope;
+    private HuntRoutePoint? _home;
+    private uint _homeMap;
+    private bool _recovering;
+    private bool _reviveTravelActive;
+    private bool _returnAfterFight;
+    private Guid _engaged;
+    private long _health;
+    private DateTimeOffset _lastProgress;
+    private Guid _nominated;
+    private DateTimeOffset? _selectedAt;
+    private DateTimeOffset _nextInput;
+    private Guid _lastLoot;
+    private DateTimeOffset? _killedAt;
+    private DateTimeOffset? _lootRequested;
+    private int? _pathPoint;
+    private int _revivePoint;
+    private int _direction = 1;
+    private bool _patrolFinished;
+
+    internal HuntState State { get; private set; }
+
+    internal async Task RunAsync(Func<bool> authorized, CancellationToken token)
+    {
+        using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var check = MonitorAuthorizationAsync(lifecycle);
+        try { await RunLoopAsync(lifecycle.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && lifecycle.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("主界面的授权会话已结束。");
+        }
+        finally
+        {
+            lifecycle.Cancel();
+            await check.ConfigureAwait(false);
+        }
+
+        async Task MonitorAuthorizationAsync(CancellationTokenSource owner)
+        {
+            try
+            {
+                while (authorized())
+                    await Task.Delay(TimeSpan.FromSeconds(1), _clock, owner.Token).ConfigureAwait(false);
+                owner.Cancel();
+            }
+            catch (OperationCanceledException) when (owner.IsCancellationRequested) { }
+        }
+    }
+
+    private async Task RunLoopAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            using var tick = CancellationTokenSource.CreateLinkedTokenSource(token);
+            tick.CancelAfter(TimeSpan.FromSeconds(45));
+            try { await TickAsync(tick.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && tick.IsCancellationRequested)
+            {
+                logger.Warn("hunt.step.timeout", new Dictionary<string, object?> { ["state"] = State });
+            }
+            catch (InvalidOperationException error) when (!token.IsCancellationRequested)
+            {
+                logger.Warn("hunt.step.failed", new Dictionary<string, object?> { ["state"] = State, ["reason"] = error.Message });
+                await Task.Delay(TimeSpan.FromMilliseconds(500), _clock, token).ConfigureAwait(false);
+            }
+            await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task TickAsync(CancellationToken token)
+    {
+        var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var actor = (frame.Session.ProcessId, frame.Session.Module, frame.Session.Player);
+        if (_actor != actor)
+        {
+            _actor = actor;
+            _home = null;
+            _recovering = false;
+            _reviveTravelActive = false;
+            _returnAfterFight = false;
+            _skipped.Clear();
+            _pathPoint = null;
+            _direction = 1;
+            _patrolFinished = false;
+            _lastLoot = Guid.Empty;
+            ResetEngagement();
+        }
+        if (_scope != frame.Session)
+        {
+            _scope = frame.Session;
+            ResetEngagement();
+        }
+
+        if (frame.Life != HuntLife.Alive || _recovering)
+        {
+            await RecoverAsync(frame, token).ConfigureAwait(false);
+            return;
+        }
+
+        var route = settings.Mode == HuntMode.Path ? settings.HuntRoute : settings.ReviveRoute;
+        if (route.Points.Count > 0 && route.MapId is { } assignedMap && assignedMap != frame.Position.MapId)
+            return;
+        SetHome(frame);
+        if (_homeMap != frame.Position.MapId) return;
+        if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return;
+        if (_returnAfterFight && await ReturnHomeAsync(frame, (double)settings.ReturnHomeDistance, token).ConfigureAwait(false)) return;
+        _returnAfterFight = false;
+
+        if (_selectedAt is { } pressed)
+        {
+            if (frame.Target.Id == _nominated && frame.Target is { Eligible: true, Health: > 0 })
+            {
+                _engaged = _nominated;
+                _health = frame.Target.Health;
+                _lastProgress = _clock.GetUtcNow();
+                _selectedAt = null;
+                await ContinueCombatAsync(frame, token).ConfigureAwait(false);
+                return;
+            }
+            if (_clock.GetUtcNow() - pressed < InputWait) return;
+            _selectedAt = null;
+        }
+
+        var candidate = await NominateAsync(frame, token).ConfigureAwait(false);
+        if (candidate is { } unit)
+        {
+            SetState(HuntState.Acquire);
+            if (_nominated != unit.Id)
+            {
+                _nominated = unit.Id;
+                _lastProgress = _clock.GetUtcNow();
+            }
+            if (_clock.GetUtcNow() - _lastProgress >= TargetTimeout)
+            {
+                Exclude(unit.Id);
+                return;
+            }
+            if (await game.TryInputAsync(frame, HuntInput.SelectEnemy, token).ConfigureAwait(false))
+                _selectedAt = _clock.GetUtcNow();
+            else
+                Exclude(unit.Id);
+            return;
+        }
+
+        _nominated = Guid.Empty;
+        if (settings.Mode == HuntMode.Path)
+            await PatrolAsync(frame, token).ConfigureAwait(false);
+        else if (settings.ReturnHomeWhenIdle)
+            await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token).ConfigureAwait(false);
+        else
+            SetState(HuntState.Acquire);
+    }
+
+    private async Task<bool> ContinueCombatAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (frame.Target.Id != _engaged || !frame.Target.Eligible || frame.Target.Health == 0)
+        {
+            var dead = frame.Target.Id == _engaged && frame.Target.Health == 0;
+            if (dead && settings.EnableLoot && await LootAsync(frame, token).ConfigureAwait(false))
+                return true;
+            if (!dead && frame.Target.Id == _engaged)
+                Exclude(_engaged);
+            ResetEngagement();
+            _returnAfterFight = dead && settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
+            return dead;
+        }
+
+        if (frame.Target.Health < _health)
+            _lastProgress = _clock.GetUtcNow();
+        _health = frame.Target.Health;
+        if (_clock.GetUtcNow() - _lastProgress >= TargetTimeout)
+        {
+            Exclude(_engaged);
+            return true;
+        }
+
+        var combat = await game.ReadAsync(token).ConfigureAwait(false);
+        if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight) return true;
+        if (combat.Busy || combat.Keys.Values.Any(key => key is not null) || _skills.HasPendingAction)
+        {
+            SetState(HuntState.Fight);
+            if (!combat.Busy && !_skills.HasPendingAction && frame.Target.Position is { } face)
+            {
+                var faced = await game.FaceAsync(frame, face, token).ConfigureAwait(false);
+                if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+                if (faced != HuntMove.Arrived) return true;
+            }
+            await _skills.TickAsync(combat, token).ConfigureAwait(false);
+            return true;
+        }
+
+        if (frame.Target.Position is not { } position || !InsideHuntArea(frame, position) ||
+            RouteFollower.Distance(frame.Position.Point, position) <= 2.5) return true;
+        if (combat.ShouldApproach is false) return true;
+
+        SetState(HuntState.Approach);
+        await MoveAsync(frame, SinglePoint(frame, position, 2.5m), async (next, cancellation) =>
+        {
+            if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
+                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3) return false;
+            var skill = await game.ReadAsync(cancellation).ConfigureAwait(false);
+            return skill.Session == next.Session && skill.Target == _engaged && !skill.Busy && skill.ShouldApproach;
+        }, token).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task<bool> LootAsync(HuntWorld frame, CancellationToken token)
+    {
+        SetState(HuntState.Loot);
+        var now = _clock.GetUtcNow();
+        _killedAt ??= now;
+        if (!frame.Target.Lootable)
+            return _lootRequested is null && now - _killedAt < TimeSpan.FromMilliseconds(600);
+        if (_lootRequested is { } sent)
+            return now - sent < TimeSpan.FromSeconds(2);
+        if (_lastLoot == frame.Target.Id || frame.InteractKey is null) return false;
+        if (frame.Target.Position is { } corpse && RouteFollower.Distance(frame.Position.Point, corpse) > 3)
+        {
+            var moved = await MoveAsync(frame, SinglePoint(frame, corpse, 3),
+                (next, _) => Task.FromResult(next.Target.Id == frame.Target.Id && next.Target.Lootable), token)
+                .ConfigureAwait(false);
+            return moved == HuntMove.Died || moved == HuntMove.Arrived;
+        }
+        _lastLoot = frame.Target.Id;
+        if (await game.TryInputAsync(frame, HuntInput.Loot, token).ConfigureAwait(false))
+        {
+            _lootRequested = _clock.GetUtcNow();
+            return true;
+        }
+        return false;
+    }
+
+    private async Task<NearbyMonster?> NominateAsync(HuntWorld frame, CancellationToken token)
+    {
+        var now = _clock.GetUtcNow();
+        foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
+            _skipped.Remove(id);
+        var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
+        if (snapshot.Session != frame.Session) return null;
+        var byDistance = snapshot.Units.Where(unit => unit.Position is { } position &&
+                (!unit.Tapped || settings.ContestMonster) && !_skipped.ContainsKey(unit.Id) &&
+                InsideHuntArea(frame, position) &&
+                RouteFollower.Distance(frame.Position.Point, position) <= (double)settings.TargetAcquireDistance)
+            .OrderBy(unit => RouteFollower.Distance(frame.Position.Point, unit.Position!.Value)).ToArray();
+        var name = MonsterSelection.OrderEligible(byDistance.Select(unit => unit.Name), _excludedNames,
+            priorities, settings.TargetNames).FirstOrDefault();
+        return name is null ? null : byDistance.First(unit => MonsterSelection.Names.Equals(unit.Name, name));
+    }
+
+    private bool InsideHuntArea(HuntWorld frame, HuntRoutePoint position)
+    {
+        var center = settings.Mode == HuntMode.Stationary ? _home ?? frame.Position.Point : frame.Position.Point;
+        var radius = settings.Mode == HuntMode.Stationary
+            ? settings.ReviveRoute.BindStationaryRadius ? settings.ReviveRoute.StationaryRadius : settings.StationaryRadius
+            : settings.PathRadius;
+        return RouteFollower.Distance(center, position) <= (double)radius;
+    }
+
+    private async Task PatrolAsync(HuntWorld frame, CancellationToken token)
+    {
+        var route = settings.HuntRoute;
+        if (_patrolFinished || route.Points.Count == 0 || (route.MapId ?? frame.Position.MapId) != frame.Position.MapId)
+        {
+            SetState(HuntState.Acquire);
+            return;
+        }
+        var point = _pathPoint ??= Enumerable.Range(0, route.Points.Count)
+            .MinBy(index => RouteFollower.Distance(frame.Position.Point, route.Points[index]));
+        SetState(HuntState.Patrol);
+        var nextScan = _clock.GetUtcNow().AddMilliseconds(700);
+        var moved = await MoveAsync(frame, SinglePoint(frame, route.Points[point], settings.PathReachDistance),
+            async (next, cancellation) =>
+            {
+                if (_clock.GetUtcNow() < nextScan) return true;
+                nextScan = _clock.GetUtcNow().AddMilliseconds(700);
+                return await NominateAsync(next, cancellation).ConfigureAwait(false) is null;
+            }, token).ConfigureAwait(false);
+        if (moved != HuntMove.Arrived) return;
+        var subsequent = point + _direction;
+        if (subsequent >= 0 && subsequent < route.Points.Count) _pathPoint = subsequent;
+        else if (!route.Loop || route.Points.Count == 1) _patrolFinished = true;
+        else if (route.ReverseAtEnd) _pathPoint = point + (_direction = -_direction);
+        else _pathPoint = 0;
+    }
+
+    private async Task<bool> ReturnHomeAsync(HuntWorld frame, double threshold, CancellationToken token)
+    {
+        if (_home is not { } point || RouteFollower.Distance(frame.Position.Point, point) <= threshold) return false;
+        SetState(HuntState.ReturnHome);
+        await MoveAsync(frame, SinglePoint(frame, point, (decimal)threshold), KeepMoving, token).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task RecoverAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (!_recovering || _reviveTravelActive && frame.Life != HuntLife.Alive)
+            await BeginRecoveryAsync(token).ConfigureAwait(false);
+
+        if (frame.Life == HuntLife.Dead)
+        {
+            SetState(HuntState.ReleaseSpirit);
+            await ReviveInputAsync(frame, HuntInput.ReleaseSpirit, token).ConfigureAwait(false);
+            return;
+        }
+        if (frame.Life == HuntLife.Ghost)
+        {
+            if (frame.Corpse is not { } corpse || corpse.MapId != frame.Position.MapId)
+            {
+                SetState(HuntState.ReachCorpse);
+                return;
+            }
+            const decimal minimumReach = 5;
+            if (RouteFollower.Distance(frame.Position.Point, corpse.Point) > (double)minimumReach)
+            {
+                SetState(HuntState.ReachCorpse);
+                await MoveAsync(frame, SinglePoint(frame, corpse.Point, minimumReach), KeepMoving, token).ConfigureAwait(false);
+                return;
+            }
+            SetState(HuntState.ReclaimCorpse);
+            await ReviveInputAsync(frame, HuntInput.ReclaimCorpse, token).ConfigureAwait(false);
+            return;
+        }
+
+        _reviveTravelActive = true;
+        var route = settings.ReviveRoute;
+        if (route.Points.Count > 0)
+        {
+            SetState(HuntState.ReviveReturn);
+            if ((route.MapId ?? frame.Position.MapId) != frame.Position.MapId) return;
+            var request = SinglePoint(frame, route.Points[_revivePoint], settings.PathReachDistance);
+            if (await MoveAsync(frame, request, KeepMoving, token).ConfigureAwait(false) != HuntMove.Arrived) return;
+            if (++_revivePoint < route.Points.Count) return;
+        }
+        else if (_home is not null && _homeMap == frame.Position.MapId &&
+            await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token).ConfigureAwait(false)) return;
+        _recovering = false;
+        _reviveTravelActive = false;
+        _pathPoint = null;
+        _direction = 1;
+        _patrolFinished = false;
+        SetHome(frame);
+        SetState(HuntState.Acquire);
+    }
+
+    private async Task BeginRecoveryAsync(CancellationToken token)
+    {
+        _recovering = true;
+        _reviveTravelActive = false;
+        _revivePoint = 0;
+        _nextInput = _clock.GetUtcNow() + ReleaseDelay;
+        _returnAfterFight = false;
+        ResetEngagement();
+        logger.Info("hunt.death.observed");
+        await game.ReleaseAsync(token).ConfigureAwait(false);
+    }
+
+    private async Task ReviveInputAsync(HuntWorld frame, HuntInput action, CancellationToken token)
+    {
+        if (_clock.GetUtcNow() < _nextInput) return;
+        _nextInput = _clock.GetUtcNow() + ReviveRetry;
+        if (await game.TryInputAsync(frame, action, token).ConfigureAwait(false))
+            logger.Info(action == HuntInput.ReleaseSpirit ? "hunt.spirit.request" : "hunt.revive.request");
+    }
+
+    private async Task<HuntMove> MoveAsync(HuntWorld frame, RouteExecutionRequest request,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+    {
+        var result = await game.MoveAsync(frame, request, keepMoving, token).ConfigureAwait(false);
+        if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+        return result;
+    }
+
+    private static Task<bool> KeepMoving(HuntWorld _, CancellationToken __) => Task.FromResult(true);
+    private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>
+        new(new() { MapId = frame.Position.MapId, Points = [point], Loop = false }, distance, FromStart: true);
+
+    private void SetHome(HuntWorld frame)
+    {
+        if (_home is not null) return;
+        var route = settings.ReviveRoute;
+        _home = route.Points.Count > 0 && (route.MapId ?? frame.Position.MapId) == frame.Position.MapId
+            ? route.Points[^1] : frame.Position.Point;
+        _homeMap = frame.Position.MapId;
+    }
+
+    private void Exclude(Guid target)
+    {
+        _skipped[target] = _clock.GetUtcNow().AddSeconds(settings.StalledTargetExclusionSeconds);
+        ResetEngagement();
+    }
+
+    private void ResetEngagement()
+    {
+        _engaged = _nominated = Guid.Empty;
+        _selectedAt = null;
+        _killedAt = null;
+        _lootRequested = null;
+        _skills.Reset();
+    }
+
+    private void SetState(HuntState state)
+    {
+        if (State == state) return;
+        State = state;
+        logger.Info("hunt.state", new Dictionary<string, object?> { ["state"] = state.ToString() });
+    }
+}

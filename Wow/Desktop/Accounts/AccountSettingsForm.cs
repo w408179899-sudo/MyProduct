@@ -1,6 +1,7 @@
 using Wow.Application.Accounts;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
@@ -15,9 +16,12 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly TabControl _tabs = new SkyTabs { Name = "accountSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabControl _pathTabs = new SkyTabs { Name = "pathSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabPage _pathPage = Page("路径", "pathSettingsPage");
-    private readonly RouteSettingsEditor _reviveRoute;
-    private readonly RouteSettingsEditor _huntRoute;
-    private readonly ObstacleSettingsEditor _obstacle = new();
+    private readonly TabPage _skillPage = Page("技能", "skillSettingsPage");
+    private readonly TabPage _identityPage = Page("账号", "identitySettingsPage");
+    private RouteSettingsEditor? _reviveRoute;
+    private RouteSettingsEditor? _huntRoute;
+    private ObstacleSettingsEditor? _obstacle;
+    private AccountAutomationSettings _settings = new();
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
     private readonly TextBox _targetNames = new()
     {
@@ -30,7 +34,11 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly CheckBox _clearPassword = Check("清除已保存密码", "clearSavedPassword");
     private readonly CheckBox _logging = Check("保存此后台的诊断日志", "enableAccountFileLogging");
     private bool _loading;
+    private bool _editingSettings;
+    private bool _closeAfterEdit;
     private bool _closeAfterExecution;
+    private bool _draftCloseConfirmed;
+    private int _schemeLoadVersion;
     private string _accountName;
 
     public bool HasSaved { get; private set; }
@@ -38,7 +46,8 @@ internal sealed partial class AccountSettingsForm : Form
     public AccountSettingsForm(AccountProfile account, AccountSetup accounts, IAccountSchemeStore schemes,
         Func<CancellationToken, Task<RoutePosition>>? readRoutePosition = null, ISharedRouteStore? sharedRoutes = null,
         string? routesFolder = null, ExecuteRoute? runRoute = null, ISharedMonsterFilters? monsterFilters = null,
-        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
+        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null,
+        Func<CancellationToken, Task<SkillCatalog>>? readSkills = null)
     {
         _account = account;
         _accounts = accounts;
@@ -46,10 +55,7 @@ internal sealed partial class AccountSettingsForm : Form
         _monsterRoutes = sharedRoutes;
         _monsterFilters = monsterFilters;
         _readMonsters = readMonsters;
-        _reviveRoute = new("reviveRoute", true, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
-            runRoute, () => _reachDistance.Value);
-        _huntRoute = new("huntRoute", false, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
-            runRoute, () => _reachDistance.Value);
+        _readSkills = readSkills;
         _accountName = account.Name;
         Name = "accountConfigurationDialog";
         Text = $"账号设置 - {account.Name}";
@@ -61,6 +67,7 @@ internal sealed partial class AccountSettingsForm : Form
         MinimumSize = new Size(770, 560);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(8) };
+        root.SuspendLayout();
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = SettingsPalette.Input };
@@ -70,71 +77,137 @@ internal sealed partial class AccountSettingsForm : Form
         header.Controls.Add(_save, 1, 0);
         root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Input, new Padding(8, 3, 6, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
+        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _skillPage, _identityPage]);
+        root.ResumeLayout(false);
         Controls.Add(root);
-        _tabs.TabPages.AddRange([CreateHuntPage(), CreatePathPage(), CreateIdentityPage()]);
-        DesktopTheme.Apply(this);
 
         _loading = true;
         try
         {
-            _name.Text = account.Name;
-            _login.Text = account.GameLoginAccount;
-            _clearPassword.Enabled = account.ProtectedGameLoginPassword.Length > 0;
-            _logging.Checked = account.EnableFileLogging;
-            var schemeName = account.SchemeName ?? "";
-            _schemeName.Text = schemeName;
-            _currentScheme.Text = SchemeCaption(schemeName);
-            ApplySettings(account.Automation ?? new());
-            _status.Text = $"{_accountName} · 无未保存修改";
-            Attempt(() => RefreshSchemes(schemeName));
+            DesktopTheme.Apply(this, () =>
+            {
+                _name.Text = account.Name;
+                _login.Text = account.GameLoginAccount;
+                _clearPassword.Enabled = account.ProtectedGameLoginPassword.Length > 0;
+                _logging.Checked = account.EnableFileLogging;
+                var schemeName = account.SchemeName ?? "";
+                _schemeName.Text = schemeName;
+                _currentScheme.Text = SchemeCaption(schemeName);
+                ApplySettings(account.Automation ?? new());
+                _status.Text = $"{_accountName} · 无未保存修改";
+            });
         }
         finally { _loading = false; }
 
-        _save.Click += (_, _) => Attempt(Save);
-        _reviveRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
-        _huntRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
-        _obstacle.SettingsChanged += (_, _) => MarkDirty();
-        _reviveRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
-        _huntRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
-        _tabs.Selecting += (_, args) => args.Cancel = RouteRunning;
-        _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning;
-        _reviveRoute.ExecutionFinished += CloseAfterRouteExecution;
-        _huntRoute.ExecutionFinished += CloseAfterRouteExecution;
-        Shown += (_, _) => RefreshRouteLibraries();
-        FormClosing += (_, args) =>
+        Shown += async (_, _) =>
         {
-            if (RouteRunning)
+            try { await RefreshSchemesAsync(account.SchemeName ?? ""); }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error) && !IsDisposed)
+            {
+                _status.Text = error.Message;
+            }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error) && IsDisposed) { }
+        };
+        _save.Click += async (_, _) => await EditSettingsAsync(SaveAsync);
+        _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
+        BuildOnSelection(_tabs, _pathPage, () => PopulatePathPage(readRoutePosition, sharedRoutes, routesFolder, runRoute));
+        BuildOnSelection(_tabs, _skillPage, () =>
+        {
+            PopulateSkillPage(_skillPage);
+            ApplySkillSettings(_settings.Skills);
+        });
+        BuildOnSelection(_tabs, _identityPage, PopulateIdentityPage);
+        _tabs.Selected += (_, _) => RefreshRouteLibraries();
+        _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
+        FormClosing += async (_, args) =>
+        {
+            if (_editingSettings)
+            {
+                _closeAfterEdit = true;
+                args.Cancel = true;
+                return;
+            }
+            if (RouteRunning || RouteEditing)
             {
                 _closeAfterExecution = true;
-                _reviveRoute.CancelExecution();
-                _huntRoute.CancelExecution();
+                _reviveRoute?.CancelExecution();
+                _huntRoute?.CancelExecution();
                 args.Cancel = true;
                 return;
             }
-            if (args.CloseReason == CloseReason.UserClosing && !_reviveRoute.IsReading && !_huntRoute.IsReading
-                && (!_reviveRoute.ResolveDraft() || !_huntRoute.ResolveDraft()))
+            if (args.CloseReason == CloseReason.UserClosing && !RouteReading && !_draftCloseConfirmed &&
+                (_reviveRoute?.HasUnsavedDraft == true || _huntRoute?.HasUnsavedDraft == true))
             {
                 args.Cancel = true;
+                await EditSettingsAsync(async () =>
+                {
+                    _draftCloseConfirmed = await ResolveRouteDraftsAsync();
+                    _closeAfterEdit = _draftCloseConfirmed;
+                });
                 return;
             }
-            _reviveRoute.CancelPositionRead();
-            _huntRoute.CancelPositionRead();
+            _reviveRoute?.CancelPositionRead();
+            _huntRoute?.CancelPositionRead();
             _monsterRefresh?.Cancel();
+            _skillRefresh?.Cancel();
         };
         TrackChanges(_pointSpacing, _targetNames, _name, _login, _password, _clearPassword, _logging);
+    }
+
+    private void BuildOnSelection(TabControl tabs, TabPage page, Action build)
+    {
+        tabs.Selecting += Initialize;
+        void Initialize(object? sender, TabControlCancelEventArgs args)
+        {
+            if (args.Cancel || args.TabPage != page) return;
+            var loading = _loading;
+            _loading = true;
+            page.SuspendLayout();
+            try
+            {
+                build();
+                DesktopTheme.BatchLayout(page, () => DesktopTheme.ApplyChildren(page));
+                tabs.Selecting -= Initialize;
+            }
+            finally
+            {
+                page.ResumeLayout();
+                _loading = loading;
+            }
+        }
     }
 
     private TabPage CreateHuntPage()
     {
         var page = Page("挂机", "huntSettingsPage");
         var tabs = new SkyTabs { Name = "huntSettingsTabs", Dock = DockStyle.Fill };
-        tabs.TabPages.AddRange([CreateBasicPage(), CreateTargetsPage()]);
+        var targets = Page("打哪些怪", "targetSettingsPage");
+        tabs.TabPages.AddRange([CreateBasicPage(), targets]);
+        BuildOnSelection(tabs, targets, () => PopulateTargetsPage(targets));
         page.Controls.Add(tabs);
         return page;
     }
 
-    private TabPage CreatePathPage()
+    private void PopulatePathPage(Func<CancellationToken, Task<RoutePosition>>? readRoutePosition,
+        ISharedRouteStore? sharedRoutes, string? routesFolder, ExecuteRoute? runRoute)
     {
+        _reviveRoute = new("reviveRoute", true, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
+            runRoute, () => _reachDistance.Value);
+        _huntRoute = new("huntRoute", false, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
+            runRoute, () => _reachDistance.Value);
+        _obstacle = new();
+        _reviveRoute.LoadSettings(_settings.ReviveRoute);
+        _huntRoute.LoadSettings(_settings.HuntRoute);
+        _obstacle.LoadSettings(_settings.Obstacle);
+        _reviveRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
+        _huntRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
+        _obstacle.SettingsChanged += (_, _) => MarkDirty();
+        _reviveRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
+        _huntRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
+        _reviveRoute.ExecutionFinished += CloseAfterRouteExecution;
+        _huntRoute.ExecutionFinished += CloseAfterRouteExecution;
+        _reviveRoute.LibraryEditFinished += CloseAfterRouteExecution;
+        _huntRoute.LibraryEditFinished += CloseAfterRouteExecution;
         _pathTabs.TabPages.AddRange([
             EditorTab("复活路径", "reviveRoutePage", _reviveRoute),
             EditorTab("打怪路径", "huntRoutePage", _huntRoute),
@@ -142,43 +215,45 @@ internal sealed partial class AccountSettingsForm : Form
         ]);
         var obstacle = Button("绕障设置", "openObstacleSettings");
         obstacle.Click += (_, _) => _pathTabs.SelectedIndex = 2;
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(6) };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.Controls.Add(Row(Caption("末尾加点间距"), _pointSpacing, Caption("米"), obstacle), 0, 0);
-        layout.Controls.Add(_pathTabs, 0, 1);
+        var layout = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 0) };
+        var toolbar = Row(Caption("末尾加点间距"), _pointSpacing, Caption("米"), obstacle);
+        toolbar.AutoSize = false;
+        toolbar.Height = 38;
+        layout.Controls.Add(_pathTabs);
+        layout.Controls.Add(toolbar);
         _pathPage.Controls.Add(layout);
-        return _pathPage;
     }
 
-    private TabPage CreateIdentityPage()
+    private void PopulateIdentityPage()
     {
-        var page = Page("账号", "identitySettingsPage");
         _name.Width = _login.Width = _password.Width = 300;
         _password.UseSystemPasswordChar = true;
         _password.PlaceholderText = "留空保留已保存的密码";
         _clearPassword.CheckedChanged += (_, _) => _password.Enabled = !_clearPassword.Checked;
         var body = Stack();
+        body.SuspendLayout();
         Section(body, "账号信息",
             Row(Caption("账号名称"), _name), Row(Caption("游戏账号"), _login), Row(Caption("游戏密码"), _password),
             Row(_clearPassword), Row(_logging));
-        page.Controls.Add(body);
-        return page;
+        body.ResumeLayout(false);
+        _identityPage.Controls.Add(body);
     }
 
     private void ApplySettings(AccountAutomationSettings settings)
     {
         var normalized = settings.Normalize();
+        _settings = normalized;
         ApplyHuntSettings(normalized);
         _pointSpacing.Value = normalized.PathPointSpacing;
         _targetNames.Lines = normalized.TargetNames.ToArray();
-        _reviveRoute.LoadSettings(normalized.ReviveRoute);
-        _huntRoute.LoadSettings(normalized.HuntRoute);
-        _obstacle.LoadSettings(normalized.Obstacle);
+        _reviveRoute?.LoadSettings(normalized.ReviveRoute);
+        _huntRoute?.LoadSettings(normalized.HuntRoute);
+        _obstacle?.LoadSettings(normalized.Obstacle);
+        if (_skillPage.HasChildren) ApplySkillSettings(normalized.Skills);
         UpdateRouteLinks();
     }
 
-    private void Save()
+    private async Task SaveAsync()
     {
         RequireIdleRoutes();
         var name = AccountScheme.NormalizeName(_schemeName.Text);
@@ -186,21 +261,26 @@ internal sealed partial class AccountSettingsForm : Form
         {
             PathPointSpacing = _pointSpacing.Value,
             TargetNames = _targetNames.Lines,
-            ReviveRoute = _reviveRoute.ReadSettings(),
-            HuntRoute = _huntRoute.ReadSettings(),
-            Obstacle = _obstacle.ReadSettings()
+            ReviveRoute = CurrentReviveRoute,
+            HuntRoute = CurrentHuntRoute,
+            Obstacle = _obstacle?.ReadSettings() ?? _settings.Obstacle,
+            Skills = _skillPage.HasChildren ? ReadSkillSettings() : _settings.Skills
         };
         var password = _clearPassword.Checked ? "" : _password.TextLength > 0 ? _password.Text : null;
-        _accounts.SaveConfiguration(_account.Id, _name.Text, _login.Text, password, _logging.Checked,
-            name, settings, _schemes);
+        var accountName = _name.Text;
+        var login = _login.Text;
+        var logging = _logging.Checked;
+        _status.Text = "正在保存账号设置…";
+        await Task.Run(() => _accounts.SaveConfiguration(_account.Id, accountName, login, password, logging,
+            name, settings, _schemes));
 
         HasSaved = true;
-        _reviveRoute.MarkDraftSaved();
-        _huntRoute.MarkDraftSaved();
+        _reviveRoute?.MarkDraftSaved();
+        _huntRoute?.MarkDraftSaved();
         _loading = true;
         try
         {
-            _accountName = _name.Text.Trim();
+            _accountName = accountName.Trim();
             Text = $"账号设置 - {_accountName}";
             if (password is not null)
                 _clearPassword.Enabled = password.Length > 0;
@@ -209,17 +289,18 @@ internal sealed partial class AccountSettingsForm : Form
             _schemeName.Text = name;
             _currentScheme.Text = SchemeCaption(name);
             _status.Text = name.Length == 0 ? "账号设置已保存。" : $"账号设置和方案「{name}」已保存。";
-            RefreshSchemes(name);
         }
         finally { _loading = false; }
+        await RefreshSchemesAsync(name);
     }
 
-    private void LoadScheme()
+    private async Task LoadSchemeAsync()
     {
         RequireIdleRoutes();
         if (_savedSchemes.SelectedItem is not AccountScheme selection) return;
-        if (!_reviveRoute.ResolveDraft() || !_huntRoute.ResolveDraft()) return;
-        var scheme = _schemes.Load().SingleOrDefault(x => AccountScheme.NameComparer.Equals(x.Name, selection.Name))
+        if (!await ResolveRouteDraftsAsync()) return;
+        _status.Text = "正在加载方案…";
+        var scheme = (await Task.Run(_schemes.Load)).SingleOrDefault(x => AccountScheme.NameComparer.Equals(x.Name, selection.Name))
             ?? throw new InvalidOperationException("此方案已删除，请重新选择。");
         _loading = true;
         try
@@ -236,54 +317,78 @@ internal sealed partial class AccountSettingsForm : Form
     private void RequireIdleRoutes()
     {
         if (RouteRunning) throw new InvalidOperationException("请先停止路径或等待执行完成。");
-        if (_reviveRoute.IsReading || _huntRoute.IsReading)
+        if (RouteReading)
             throw new InvalidOperationException("请等待当前位置读取完成，或取消本次读取。");
+        if (RouteEditing) throw new InvalidOperationException("请等待当前路径操作完成。");
     }
 
-    private bool RouteRunning => _reviveRoute.IsExecuting || _huntRoute.IsExecuting;
+    private bool RouteRunning => _reviveRoute?.IsExecuting == true || _huntRoute?.IsExecuting == true;
+    private bool RouteReading => _reviveRoute?.IsReading == true || _huntRoute?.IsReading == true;
+    private bool RouteEditing => _reviveRoute?.IsEditingLibrary == true || _huntRoute?.IsEditingLibrary == true;
+    private async Task<bool> ResolveRouteDraftsAsync() =>
+        (_reviveRoute is null || await _reviveRoute.ResolveDraftAsync()) &&
+        (_huntRoute is null || await _huntRoute.ResolveDraftAsync());
+    private HuntRouteSettings CurrentReviveRoute => _reviveRoute?.ReadSettings() ?? _settings.ReviveRoute;
+    private HuntRouteSettings CurrentHuntRoute => _huntRoute?.ReadSettings() ?? _settings.HuntRoute;
 
     private void CloseAfterRouteExecution(object? sender, EventArgs args)
     {
-        if (!_closeAfterExecution) return;
+        if (!_closeAfterExecution || RouteRunning || RouteEditing) return;
         _closeAfterExecution = false;
         BeginInvoke(Close);
     }
 
     private void RefreshRouteLibraries()
     {
-        _reviveRoute.RefreshLibrary();
-        _huntRoute.RefreshLibrary();
+        if (_tabs.SelectedTab != _pathPage) return;
+        _reviveRoute?.RefreshLibrary();
+        _huntRoute?.RefreshLibrary();
     }
 
-    private void DeleteScheme()
+    private async Task DeleteSchemeAsync()
     {
         if (_savedSchemes.SelectedItem is not AccountScheme scheme) return;
         if (ThemedMessage.Show(this, $"删除共享方案「{scheme.Name}」？", "删除方案",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
-        _status.Text = _schemes.Delete(scheme.Name) ? $"已删除方案「{scheme.Name}」。" : "此方案已删除。";
+        _status.Text = "正在删除方案…";
+        _status.Text = await Task.Run(() => _schemes.Delete(scheme.Name)) ? $"已删除方案「{scheme.Name}」。" : "此方案已删除。";
         if (AccountScheme.NameComparer.Equals(_schemeName.Text.Trim(), scheme.Name))
         {
             _schemeName.Clear();
             _currentScheme.Text = SchemeCaption("");
             _status.Text = $"已删除方案「{scheme.Name}」。";
         }
-        RefreshSchemes("");
+        await RefreshSchemesAsync("");
     }
 
-    private void RefreshSchemes(string select)
+    private async Task RefreshSchemesAsync(string select)
     {
-        var schemes = _schemes.Load();
+        var version = ++_schemeLoadVersion;
+        var schemes = await Task.Run(_schemes.Load);
+        if (IsDisposed || version != _schemeLoadVersion) return;
         _savedSchemes.Items.Clear();
         _savedSchemes.Items.AddRange(schemes.Cast<object>().ToArray());
         _savedSchemes.SelectedItem = schemes.SingleOrDefault(x => AccountScheme.NameComparer.Equals(x.Name, select));
         UpdateSchemeActions();
     }
 
-    private void Attempt(Action action)
+    private async Task EditSettingsAsync(Func<Task> action)
     {
-        try { action(); }
+        if (_editingSettings) return;
+        _editingSettings = true;
+        _save.Enabled = _tabs.Enabled = false;
+        try { await action(); }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = error.Message; }
+        finally
+        {
+            _editingSettings = false;
+            if (!IsDisposed)
+            {
+                _save.Enabled = _tabs.Enabled = true;
+                if (_closeAfterEdit) BeginInvoke(Close);
+            }
+        }
     }
 
     private void MarkDirty()
@@ -332,12 +437,12 @@ internal sealed partial class AccountSettingsForm : Form
         return row;
     }
 
-    private static TableLayoutPanel Stack() => new()
+    private static Panel Stack() => new()
     {
-        Dock = DockStyle.Fill, AutoScroll = true, ColumnCount = 1, Padding = new Padding(12, 8, 12, 8)
+        Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 8, 12, 8)
     };
 
-    private static void Section(TableLayoutPanel page, string title, params Control[] rows)
+    private static void Section(Panel page, string title, params Control[] rows)
     {
         var heading = Caption(title);
         heading.Dock = DockStyle.Top;
@@ -348,9 +453,12 @@ internal sealed partial class AccountSettingsForm : Form
 
         void AddRow(Control control)
         {
-            var index = page.RowCount++;
-            page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            page.Controls.Add(control, 0, index);
+            if (control is FlowLayoutPanel row)
+                row.Padding = new Padding(0, row.Margin.Top, 0, row.Margin.Bottom);
+            control.Dock = DockStyle.Top;
+            page.Controls.Add(control);
+            // Dock layout visits siblings from the back of the z-order.
+            page.Controls.SetChildIndex(control, 0);
         }
     }
 }

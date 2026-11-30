@@ -32,6 +32,7 @@ public static class InputKeyMap
             ["Y"] = 0x1C,
             ["Z"] = 0x1D,
             ["Space"] = 0x2C,
+            ["Enter"] = 0x28,
             ["Escape"] = 0x29,
             ["Back"] = 0x2A,
             ["ControlKey"] = 0xE0,

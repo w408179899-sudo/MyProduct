@@ -5,6 +5,8 @@ namespace Wow.Desktop.Shared;
 
 internal static class DesktopTheme
 {
+    internal static Icon ApplicationIcon { get; } = new(typeof(DesktopTheme), "ApplicationIcon.ico");
+
     public static RoundedButton Button(string text, string name = "", bool primary = false) => new()
     {
         Name = name, Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -30,19 +32,44 @@ internal static class DesktopTheme
         return panel;
     }
 
-    public static void Apply(Form form)
+    public static void Apply(Form form, Action? initialize = null)
     {
-        form.BackColor = SettingsPalette.Page;
-        form.ForeColor = SettingsPalette.Text;
-        ApplyChildren(form);
-        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+        BatchLayout(form, () =>
         {
-            form.HandleCreated += (_, _) => ApplyWindowFrame(form);
-            if (form.IsHandleCreated) ApplyWindowFrame(form);
+            form.Icon = ApplicationIcon;
+            form.BackColor = SettingsPalette.Page;
+            form.ForeColor = SettingsPalette.Text;
+            ApplyChildren(form);
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            {
+                form.HandleCreated += (_, _) => ApplyWindowFrame(form);
+                if (form.IsHandleCreated) ApplyWindowFrame(form);
+            }
+            else
+            {
+                Round(form, 11);
+            }
+            initialize?.Invoke();
+        });
+    }
+
+    internal static void BatchLayout(Control root, Action update)
+    {
+        var suspended = new List<Control>();
+        Suspend(root);
+        try { update(); }
+        finally
+        {
+            for (var index = suspended.Count - 1; index >= 0; index--)
+                suspended[index].ResumeLayout(false);
         }
-        else
+
+        void Suspend(Control control)
         {
-            Round(form, 11);
+            if (!control.HasChildren || control is NumericUpDown or DataGridView) return;
+            control.SuspendLayout();
+            suspended.Add(control);
+            foreach (Control child in control.Controls) Suspend(child);
         }
     }
 
@@ -70,7 +97,7 @@ internal static class DesktopTheme
         Renderer = new ToolStripProfessionalRenderer(new MenuColors()) { RoundedEdges = true }
     };
 
-    private static void ApplyChildren(Control parent)
+    internal static void ApplyChildren(Control parent)
     {
         foreach (Control control in parent.Controls)
         {

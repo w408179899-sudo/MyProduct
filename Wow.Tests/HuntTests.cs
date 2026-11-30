@@ -1,0 +1,459 @@
+﻿using System.Collections.Immutable;
+using System.Reflection;
+using System.Buffers.Binary;
+using Wow.Application.Hunting;
+using Wow.Application.Skills;
+using Wow.Core.Accounts;
+using Wow.Core.Common;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Input;
+using Wow.Core.Paths;
+using Wow.Core.Skills;
+using Wow.Infrastructure.Vmm;
+using Wow.Infrastructure.Input;
+
+namespace Wow.Tests;
+
+internal static class HuntTests
+{
+    private static readonly SkillGameSession Scope = new(123, 0x10000, 0x20000, Guid.Parse("0e8f21ed-c79f-4e00-861e-7406100c0334"), 1);
+    private static readonly ConfiguredSkill Opening = new(11, "起手");
+    private static readonly ConfiguredSkill First = new(12, "优先");
+    private static readonly ConfiguredSkill Second = new(13, "后续");
+    private static readonly HuntRoutePoint Start = new(0, 0, 0);
+    private static readonly HuntRoutePoint Point1 = new(2, 0, 0);
+    private static readonly HuntRoutePoint Point2 = new(15, 5, 0);
+    private static readonly HuntRoutePoint Point3 = new(28, 10, 0);
+    private static readonly DateTimeOffset Now = new(2026, 11, 30, 10, 0, 0, TimeSpan.Zero);
+    private static readonly HuntTarget NoTarget = new(Guid.Empty, 0, false, false);
+    private static readonly AccountAutomationSettings Settings = new()
+    {
+        AutoHuntEnabled = true,
+        ReturnHomeWhenIdle = false,
+        StationaryRadius = 40,
+        PathReachDistance = 1,
+        TargetAcquireDistance = 45,
+        Skills = new() { Enabled = true, OpeningEnabled = true, Opening = [Opening], Priority = [First, Second] }
+    };
+
+    internal static async Task AcquireFightAndLootAsync()
+    {
+        var clock = new Clock();
+        var preferred = new NearbyMonster(Guid.NewGuid(), 111, "优先怪", new(20, 0, 0));
+        var other = new NearbyMonster(Guid.NewGuid(), 112, "普通怪", new(6, 0, 0));
+        var tapped = new NearbyMonster(Guid.NewGuid(), 113, "归属怪", new(3, 0, 0), Tapped: true);
+        var excluded = new NearbyMonster(Guid.NewGuid(), 114, "排除怪", new(4, 0, 0));
+        var game = new Fake { Monsters = new(Scope, [tapped, excluded, other, preferred]) };
+        var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [excluded.Name], [preferred.Name], clock);
+
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "进入选怪");
+        game.World = game.World with { Target = new(other.Id, 60, true, false, other.Position) };
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 0, "拒绝错误 GUID");
+        clock.Advance(380);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = new(preferred.Id, 60, true, false, preferred.Position) };
+        game.Combat = Frame(preferred.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ShouldApproach = true };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == preferred.Position && game.Spells.Count == 0,
+            "射程外先接近");
+
+        game.Combat = Frame(preferred.Id);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Faces == 1, "确认锁定后先转向，再释放起手");
+        game.Combat = Frame(preferred.Id, 200, Opening.SpellId);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]), "起手确认后执行常规优先顺序");
+        game.Combat = Frame(preferred.Id, 300, First.SpellId);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Second.SpellId]), "普通根技能本轮让位");
+
+        game.World = game.World with { Target = new(preferred.Id, 0, false, true, preferred.Position), InteractKey = "F" };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count(action => action == HuntInput.Loot) == 1, "只提交一次拾取，等待尸体状态");
+        game.World = game.World with { Target = game.World.Target with { Lootable = false } };
+        game.Monsters = new(Scope, [tapped, excluded, other]);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Inputs[^1] == HuntInput.SelectEnemy, "拾取结束继续选下一只");
+    }
+
+    internal static async Task DeathAndGhostAsync()
+    {
+        var clock = new Clock();
+        var corpse = Position(Point3);
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3], Loop = true };
+        var game = new Fake();
+        var bot = NewBot(game, clock, Settings with { ReviveRoute = route });
+        await bot.TickAsync(default);
+        game.World = game.World with { Life = HuntLife.Dead };
+        await bot.TickAsync(default);
+        Check(game.Releases == 1 && game.Inputs.Count == 0 && bot.State == HuntState.ReleaseSpirit, "死亡优先并立即松键");
+        clock.Advance(650);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.ReleaseSpirit]), "等快照确认释放灵魂");
+
+        game.World = game.World with { Life = HuntLife.Ghost, Corpse = corpse };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.ReachCorpse && game.Moves.Single().Route.Points.Single() == Point3 &&
+            game.Inputs.Count == 1, "鬼魂先跑到尸体");
+        clock.Advance(4100);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.ReclaimCorpse && game.Inputs.Last() == HuntInput.ReclaimCorpse, "接近尸体后才请求复活");
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Inputs.Count == 2, "鬼魂期间不走复活返回路线");
+
+        game.World = game.World with { Life = HuntLife.Alive, Corpse = null };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3]) &&
+            game.Moves.All(move => move.FromStart && !move.Route.Loop), "复活确认后从首点一次性走回");
+        Check(bot.State == HuntState.Acquire, "终点恢复挂机");
+    }
+
+    internal static async Task AutomaticRevivalRestartsFromFirstPointAsync()
+    {
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
+        var clock = new Clock();
+        var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
+        var bot = NewBot(game, clock, Settings with { ReviveRoute = route });
+        await bot.TickAsync(default);
+        game.World = game.World with { Life = HuntLife.Alive, Position = Position(Point3) };
+        await bot.TickAsync(default);
+        game.MoveOutcome = HuntMove.Died;
+        await bot.TickAsync(default);
+        // The next snapshot is already alive at a location closest to a later point.
+        game.World = game.World with { Life = HuntLife.Alive, Position = Position(Point2) };
+        await bot.TickAsync(default);
+        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point1]) &&
+            game.Releases == 2 && game.Inputs.Count == 0, "自动复活跳过点击并重置首点");
+    }
+
+    internal static async Task PatrolAndStalledTargetAsync()
+    {
+        var clock = new Clock();
+        var unit = new NearbyMonster(Guid.NewGuid(), 111, "路径怪", Point1);
+        var game = new Fake { World = FrameWorld() with { Position = Position(Point1) } };
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3], Loop = true, ReverseAtEnd = true };
+        var bot = NewBot(game, clock, Settings with { Mode = HuntMode.Path, HuntRoute = route });
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3, Point2]),
+            "路径模式保留巡逻索引和折返方向");
+        game.Monsters = new(Scope, [unit]);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Last() == HuntInput.SelectEnemy, "路径上发现候选停止巡逻");
+        clock.Advance(9200);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1 && bot.State == HuntState.Patrol, "锁不到目标时按配置排除并恢复巡逻");
+
+        game.World = game.World with { Session = Scope with { Player = Guid.NewGuid() } };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1, "不能使用别的角色的候选怪物");
+
+        var wrongMap = new Fake { World = FrameWorld() with
+            { Session = Scope with { Map = 2 }, Position = Position(Point1) with { MapId = 2 } } };
+        wrongMap.Monsters = new(wrongMap.World.Session, [unit]);
+        await NewBot(wrongMap, clock, Settings with { Mode = HuntMode.Path, HuntRoute = route }).TickAsync(default);
+        Check(wrongMap.Moves.Count == 0 && wrongMap.Inputs.Count == 0, "跨地图未到配置区域时不放行挂机动作");
+    }
+
+    internal static async Task DeathBetweenWaypointsAsync()
+    {
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
+        var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
+        var bot = NewBot(game, new Clock(), Settings with { ReviveRoute = route });
+        await bot.TickAsync(default);
+        game.World = game.World with { Life = HuntLife.Alive };
+        await bot.TickAsync(default);
+        game.World = game.World with { Life = HuntLife.Dead };
+        await bot.TickAsync(default);
+        game.World = game.World with { Life = HuntLife.Alive };
+        await bot.TickAsync(default);
+        Check(game.Releases == 2 && game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point1]),
+            "相邻两次寻路之间发现死亡也清空旧索引");
+    }
+
+    internal static async Task ActionAdapterAsync()
+    {
+        Check(WowActionBindings.TryNormalize("TAB", out var tab) && tab == "Tab" &&
+            KmBoxNetKeyboardInput.SupportsKey("Enter") && KmBoxNetKeyboardInput.SupportsKey("Ctrl+A"), "客户端特殊键可由 KMBox 发送");
+        var reader = new FakeReader();
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        var alive = await game.ReadWorldAsync(default);
+        Check(!await game.TryInputAsync(alive, HuntInput.ReleaseSpirit, default) && input.Keys.Count == 0,
+            "角色活着时不可释放灵魂");
+        reader.World = alive with { SelectKey = "F3" };
+        Check(!await game.TryInputAsync(alive, HuntInput.SelectEnemy, default) && input.Keys.Count == 0,
+            "选怪键已变化时拦截原请求");
+
+        reader.World = alive with { Life = HuntLife.Dead };
+        var dead = await game.ReadWorldAsync(default);
+        Check(await game.TryInputAsync(dead, HuntInput.ReleaseSpirit, default) &&
+            input.Keys.SequenceEqual(["Enter", "Ctrl+A", "Enter"]) &&
+            input.Commands.Single().Contains("RepopMe()", StringComparison.Ordinal), "通过输入模块执行有死亡条件的命令");
+        reader.World = dead with { Life = HuntLife.Ghost, Corpse = Position(Point3) };
+        var ghost = await game.ReadWorldAsync(default);
+        Check(!await game.TryInputAsync(ghost, HuntInput.ReclaimCorpse, default) && input.Commands.Count == 1, "离尸体过远不可回收");
+
+        reader.World = ghost with { Position = Position(Point3) };
+        input.TextSucceeds = false;
+        var near = await game.ReadWorldAsync(default);
+        Check(!await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) &&
+            input.Keys[^1] == "Escape" && input.Commands[^1].Contains("RECOVER_CORPSE", StringComparison.Ordinal),
+            "文本发送失败取消本次输入并保留鬼魂状态");
+        await game.ReleaseAsync(default);
+        Check(input.Releases == 1, "恢复分支确实调用键鼠释放");
+    }
+
+    internal static async Task SnapshotFaultsAsync()
+    {
+        var one = new NearbyMonster(Guid.NewGuid(), 1, "甲", Point1);
+        var two = new NearbyMonster(Guid.NewGuid(), 2, "乙", Point2);
+        var reader = new FakeReader
+        {
+            Monsters = new(new(Scope, [one, two]), true),
+            Pose = new(new(Scope, new(Position(Point1), null, false)), false)
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var initial = await provider.ReadWorldAsync(default);
+        var original = await provider.ReadMonstersAsync(default);
+        reader.Fail = true;
+        Check(ReferenceEquals(initial, await provider.ReadWorldAsync(default)) &&
+            ReferenceEquals(original, await provider.ReadMonstersAsync(default)), "同会话失败保留发布值");
+        var sent = false;
+        Check(!await provider.TryHuntInputAsync(initial, (_, _) => Task.FromResult(sent = true), default) && !sent,
+            "动作前的快照屏障禁止沿用旧状态发键");
+        reader.Fail = false;
+        reader.Monsters = new(new(Scope, [one with { Position = Point3 }]), false);
+        var merged = await provider.ReadMonstersAsync(default);
+        Check(merged.Units.Count == 2 && merged.Units.Single(unit => unit.Id == one.Id).Position == Point3, "部分扫描合并位置并保留漏读成员");
+        reader.Monsters = new(new(Scope, []), false) { Removed = [one.Id] };
+        Check((await provider.ReadMonstersAsync(default)).Units.Single().Id == two.Id, "已证实不存在的成员立即移除");
+        reader.Monsters = new(new(Scope, []), true);
+        Check((await provider.ReadMonstersAsync(default)).Units.Count == 0, "完整空集合清除旧成员");
+
+        using (var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(130)))
+            await Cancelled(() => provider.ReadPoseAsync(stop.Token));
+        reader.Pose = new(new(Scope, new(Position(Point2), new(5, 1, Now), null)), false);
+        var (_, pose) = await provider.ReadPoseAsync(default);
+        Check(pose.Position.Point == Point2 && !pose.IsDead, "独立有效的相机和生死合并后首次发布");
+
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.Fail = true;
+        using var reset = new CancellationTokenSource(TimeSpan.FromMilliseconds(130));
+        await Cancelled(() => provider.ReadWorldAsync(reset.Token));
+        reader.Fail = false;
+        reader.World = FrameWorld() with { Session = reader.Scope, Life = HuntLife.Ghost };
+        Check(!await provider.TryHuntInputAsync(initial, (_, _) => Task.FromResult(sent = true), default) && !sent,
+            "切换角色后禁止上个角色的输入");
+        Check((await provider.ReadWorldAsync(default)).Life == HuntLife.Ghost, "发布新角色状态");
+    }
+
+    internal static void TypedSnapshotBoundary()
+    {
+        var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(field => field.FieldType.Name == "Channel`1").Select(field => field.Name).Order().ToArray();
+        Check(channels.SequenceEqual(new[] { "Catalog", "Combat", "Nearby", "Pose", "World" }), "挂机、技能和路径频道全注册在固定类型目录");
+        var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
+        while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
+            sourceRoot = sourceRoot.Parent;
+        if (sourceRoot is null) return;
+        foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs", "Wow/Application/Skills/SkillRotation.cs" })
+        {
+            var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
+            Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "RequireFresh", "SkillObservation<" }
+                .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
+        }
+    }
+
+    internal static void CorpseSignatureAndCoordinates()
+    {
+        var code = new Dictionary<uint, string>
+        {
+            [0x1E41C74] = "f6848e60a62205407436f680d826000010742d0fb6c3",
+            [0x1E0F19B] = "4885c07412f780581e0000000008007406400fb6c7",
+            [0x1E4CBEB] = "4885c0740ff68094000000107406400fb6c7",
+            [0x276554D] = "f68194000000047406b801000000c3",
+            [0x10F6BE8] = "488d0db100cb04f30f7f4580e8f76f7f01f30f106c2458",
+            [0x28EDEF6] = "f20f104340f20f11078b4348894708e9"
+        };
+        var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5DA6CA0, CorpseX: 0x40, CorpseZ: 0x48 },
+            "相对寻址解析出鬼魂与尸体记录");
+        var record = new byte[0x4C];
+        BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
+        BinaryPrimitives.WriteSingleLittleEndian(record.AsSpan(0x40), 17.5f);
+        BinaryPrimitives.WriteSingleLittleEndian(record.AsSpan(0x44), -26f);
+        BinaryPrimitives.WriteSingleLittleEndian(record.AsSpan(0x48), 3f);
+        Check(layout.ReadCorpse((rva, size) => rva == layout.CorpseRva && size == record.Length ? record : []) is
+            { MapId: 1, Point: { X: 17.5m, Y: -26, Z: 3 } }, "尸体 XYZ 使用世界坐标");
+        record[0x28] = 1;
+        Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
+
+        code[0x1E41C74] = code[0x1E41C74].Replace("10", "20", StringComparison.Ordinal);
+        try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("错版本字段必须拒绝。");
+    }
+
+    internal static async Task SkillRetryUsesOriginalAttemptAsync()
+    {
+        var target = Guid.NewGuid();
+        var game = new Fake { Combat = Frame(target) };
+        var clock = new Clock();
+        var rotation = new SkillRotation(Settings.Skills with { OpeningEnabled = false }, game, NoOpAppLogger.Instance, clock);
+        await rotation.TickAsync(default);
+        clock.Advance(79);
+        await rotation.TickAsync(default);
+        Check(game.Spells.SequenceEqual([First.SpellId]), "未到重试节拍时不让位且不重按");
+        clock.Advance(1);
+        await rotation.TickAsync(default);
+        clock.Advance(80);
+        await rotation.TickAsync(default);
+        clock.Advance(80);
+        await rotation.TickAsync(default);
+        Check(game.Spells.SequenceEqual([First.SpellId, First.SpellId, First.SpellId]), "同一个待确认技能最多三次发键");
+        game.Combat = Frame(target, 180, First.SpellId);
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(game.Spells.Last() == Second.SpellId && game.Spells.Count == 4, "确认后转入后续技能");
+    }
+
+    private static HuntController NewBot(Fake game, Clock clock, AccountAutomationSettings settings) =>
+        new(settings, game, NoOpAppLogger.Instance, [], [], clock);
+    private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null);
+    private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
+    private static SkillCombatFrame Frame(Guid target, uint time = 100, uint spell = 0) =>
+        new(Scope, target, true, time, 0, 0, 0, 0, 0, 0, false,
+            spell == 0 ? [] : [new(spell, 0, 0, 0, 0, 0, 133, time, 1500)],
+            ImmutableDictionary<uint, string?>.Empty.Add(Opening.SpellId, "D1").Add(First.SpellId, "D2").Add(Second.SpellId, "D3"));
+
+    private static void Check(bool result, string detail)
+    {
+        if (!result) throw new InvalidOperationException(detail);
+    }
+
+    private static async Task Cancelled(Func<Task> action)
+    {
+        try { await action(); }
+        catch (OperationCanceledException) { return; }
+        throw new InvalidOperationException("预期等待在快照层取消。");
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private long _elapsed;
+        public override DateTimeOffset GetUtcNow() => Now.AddMilliseconds(_elapsed);
+        public override long GetTimestamp() => _elapsed;
+        public override long TimestampFrequency => 1000;
+        internal void Advance(long milliseconds) => _elapsed += milliseconds;
+    }
+
+    private sealed class Fake : IHuntSession
+    {
+        internal HuntWorld World = FrameWorld();
+        internal HuntMonsters Monsters = new(Scope, []);
+        internal SkillCombatFrame Combat = Frame(Guid.Empty);
+        internal readonly List<HuntInput> Inputs = [];
+        internal readonly List<RouteExecutionRequest> Moves = [];
+        internal readonly List<uint> Spells = [];
+        internal HuntMove MoveOutcome = HuntMove.Arrived;
+        internal int Faces;
+        internal int Releases;
+
+        public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
+        public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => Task.FromResult(Monsters);
+        public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
+        {
+            Spells.Add(spellId);
+            return Task.FromResult<SkillCombatFrame?>(Combat);
+        }
+        public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token)
+        {
+            Inputs.Add(action);
+            return Task.FromResult(true);
+        }
+        public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
+            Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+        {
+            Moves.Add(request);
+            var outcome = MoveOutcome;
+            MoveOutcome = HuntMove.Arrived;
+            if (outcome != HuntMove.Arrived) return outcome;
+            if (!await keepMoving(World, token)) return HuntMove.Interrupted;
+            World = World with { Position = Position(request.Route.Points[^1]) };
+            return HuntMove.Arrived;
+        }
+        public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, CancellationToken token)
+        {
+            Faces++;
+            return Task.FromResult(HuntMove.Arrived);
+        }
+        public Task ReleaseAsync(CancellationToken token)
+        {
+            Releases++;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource
+    {
+        internal bool Fail;
+        internal SkillGameSession Scope = HuntTests.Scope;
+        internal HuntWorld World = FrameWorld();
+        internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
+        internal SkillObservation<HuntPoseObservation> Pose = null!;
+        public SkillGameSession? GetSession() => Scope;
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) => Observe(new SkillObservation<HuntWorld>(World, true));
+        public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) => Observe(Monsters);
+        public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
+        private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
+    }
+
+    private sealed class RecordingInput : IKeyboardInput, IInputStateReset
+    {
+        internal readonly List<string> Keys = [];
+        internal readonly List<string> Commands = [];
+        internal bool TextSucceeds = true;
+        internal int Releases;
+
+        internal Task<OperationResult> TypeAsync(string command, CancellationToken token)
+        {
+            Commands.Add(command);
+            return Task.FromResult(TextSucceeds ? OperationResult.Ok() : OperationResult.Fail("text failed"));
+        }
+        public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
+        {
+            Keys.Add(key);
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken)
+        {
+            Releases++;
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+}

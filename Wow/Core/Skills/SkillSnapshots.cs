@@ -1,0 +1,52 @@
+using System.Collections.Immutable;
+
+namespace Wow.Core.Skills;
+
+internal enum SkillBarActionKind { Spell, PetSpell, PetCommand, Item, Other }
+
+internal sealed record LearnedSkill(uint SpellId, string Name, bool Pet);
+
+internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind Kind, uint Id, ImmutableArray<string> Keys);
+
+internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots);
+
+internal readonly record struct SkillGameSession(uint ProcessId, ulong Module, ulong World, Guid Player, uint Map = 0);
+
+internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Duration, uint Category, uint CategoryStart,
+    uint CategoryDuration, uint GlobalCategory, uint GlobalStart, uint GlobalDuration, bool Held = false, uint ItemId = 0)
+{
+    public static bool IsActive(uint now, uint start, uint duration) =>
+        duration != 0 && unchecked(now - start) < duration;
+
+    public bool Blocks(uint now, uint spellId, uint category) =>
+        (ItemId == 0 && SpellId == spellId && (Held || IsActive(now, Start, Duration))) ||
+        ((SpellId == spellId || category != 0 && Category == category) && IsActive(now, CategoryStart, CategoryDuration));
+}
+
+internal sealed record SkillCombatFrame(
+    SkillGameSession Session,
+    Guid Target,
+    bool CanFight,
+    uint GameTick,
+    uint CastingSpell,
+    uint CastStart,
+    uint ChannelSpell,
+    uint CastEnd,
+    uint ChannelStart,
+    uint ChannelEnd,
+    bool GlobalCooldown,
+    ImmutableArray<SkillCooldown> Cooldowns,
+    ImmutableDictionary<uint, string?> Keys,
+    bool ShouldApproach = false)
+{
+    public bool Busy => CastingSpell != 0 || ChannelSpell != 0 || GlobalCooldown;
+    public string? ReadyKey(uint spellId) => CanFight && !Busy ? Keys.GetValueOrDefault(spellId) : null;
+}
+
+internal interface ISkillCombatSession
+{
+    Task<SkillCombatFrame> ReadAsync(CancellationToken token);
+
+    // Returns the pre-input baseline when the action was handed to the input adapter.
+    Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token);
+}

@@ -26,7 +26,11 @@ internal sealed partial class RouteSettingsEditor : UserControl
     private readonly CheckBox _bindStationaryRadius;
     private readonly NumericUpDown _stationaryRadius;
     private readonly NumericUpDown _clearThreatRadius;
-    private readonly Label _summary = new() { AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly Label _summary = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+        Margin = new Padding(3, 0, 3, 0), ForeColor = SettingsPalette.Muted, AutoEllipsis = true
+    };
     private readonly PathRecordingBuffer _buffer = new();
     private bool _loading;
     private bool _refreshingPoints;
@@ -40,7 +44,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         Margin = Padding.Empty;
         BackColor = SettingsPalette.Page;
 
-        _routeName = new TextBox { Name = name + "Name", Dock = DockStyle.Fill };
+        _routeName = new TextBox { Name = name + "Name", Anchor = AnchorStyles.Left | AnchorStyles.Right };
         _x = CoordinateInput(name + "X");
         _y = CoordinateInput(name + "Y");
         _z = CoordinateInput(name + "Z");
@@ -67,6 +71,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         _spacing = spacing;
         _routes = routes;
         _routesFolder = routesFolder;
+        _summary.Name = name + "Summary";
         _status.Name = name + "Status";
         _readCurrent = ActionButton(name + "ReadPosition", "读取当前位置", async (_, _) => await CapturePositionAsync(append: false));
         _appendCurrent = ActionButton(name + "AppendCurrent", "添加当前位置到末尾", async (_, _) => await CapturePositionAsync(append: true));
@@ -86,21 +91,32 @@ internal sealed partial class RouteSettingsEditor : UserControl
         var layout = new TableLayoutPanel
         {
             ColumnCount = 1,
-            RowCount = 10,
             Dock = DockStyle.Fill,
             Margin = Padding.Empty,
             Padding = new Padding(8)
         };
-        for (var row = 0; row < layout.RowCount; row++)
-            layout.RowStyles.Add(row == 3 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
-        if (_routes is not null) layout.Controls.Add(CreateLibraryRow(name), 0, 0);
-        layout.Controls.Add(NameRow(), 0, 1);
-        layout.Controls.Add(CreateExecutionRow(), 0, 2);
-        layout.Controls.Add(DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 3);
-        layout.Controls.Add(_summary, 0, 4);
-        layout.Controls.Add(Toolbar(FieldLabel("X"), _x, FieldLabel("Y"), _y, FieldLabel("Z"), _z, _readCurrent), 0, 5);
-        layout.Controls.Add(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 0, 6);
-        layout.Controls.Add(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 0, 7);
+        layout.SuspendLayout();
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        if (_routes is not null) AddRow(CreateLibraryRow(name), 36);
+        AddRow(NameRow(), 28);
+        AddRow(CreateExecutionRow(), 38);
+        var table = DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5));
+        table.Margin = new Padding(0, 3, 0, 0);
+        layout.Controls.Add(table, 0, layout.RowCount++);
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var information = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty
+        };
+        information.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47));
+        information.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53));
+        information.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        information.Controls.Add(_summary, 0, 0);
+        information.Controls.Add(_status, 1, 0);
+        AddRow(information, 24);
+        AddRow(Toolbar(FieldLabel("X"), _x, FieldLabel("Y"), _y, FieldLabel("Z"), _z, _readCurrent), 36);
+        AddRow(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 36);
+        AddRow(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 25);
         var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel("米"));
         if (revive)
         {
@@ -113,10 +129,16 @@ internal sealed partial class RouteSettingsEditor : UserControl
             radiusOptions.Controls.Add(_clearThreatRadius);
         }
 
-        layout.Controls.Add(radiusOptions, 0, 8);
-        layout.Controls.Add(_status, 0, 9);
+        AddRow(radiusOptions, 28);
+        layout.ResumeLayout(false);
         Controls.Add(layout);
         RefreshPoints(-1);
+
+        void AddRow(Control control, int height)
+        {
+            layout.Controls.Add(control, 0, layout.RowCount++);
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+        }
     }
 
     public event EventHandler? SettingsChanged;
@@ -265,8 +287,8 @@ internal sealed partial class RouteSettingsEditor : UserControl
 
     private TableLayoutPanel NameRow()
     {
-        var row = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var row = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 75));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.Controls.Add(FieldLabel("路线名称"), 0, 0);
         row.Controls.Add(_routeName, 1, 0);
@@ -275,7 +297,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
 
     private static FlowLayoutPanel Toolbar(params Control[] controls)
     {
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
         bar.Controls.AddRange(controls);
         return bar;
     }
@@ -320,7 +342,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         {
             Name = name,
             Dock = DockStyle.Fill,
-            MinimumSize = new Size(0, 110),
+            Margin = Padding.Empty,
             AllowUserToAddRows = false,
             AllowUserToDeleteRows = false,
             AllowUserToResizeRows = false,
@@ -332,8 +354,13 @@ internal sealed partial class RouteSettingsEditor : UserControl
             BackgroundColor = SystemColors.Window,
             BorderStyle = BorderStyle.FixedSingle
         };
+        var index = PointColumn("PointIndex", "序号", "0", 46);
+        index.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+        index.Width = 64;
+        index.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        index.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleCenter;
         grid.Columns.AddRange(
-            PointColumn("PointIndex", "序号", "0", 46),
+            index,
             PointColumn("X", "X", "F4", 80),
             PointColumn("Y", "Y", "F4", 80),
             PointColumn("Z", "Z", "F4", 80),

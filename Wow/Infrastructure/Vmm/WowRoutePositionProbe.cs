@@ -53,7 +53,7 @@ internal static class WowRoutePositionProbe
         }
     }
 
-    private sealed class PositionCapture(NativeVmm vmm)
+    internal sealed class PositionCapture(NativeVmm vmm)
     {
         private const string ImageName = "Wow.exe";
         private readonly WowClientOffsetProfile _offsets = WowClientOffsets.Current;

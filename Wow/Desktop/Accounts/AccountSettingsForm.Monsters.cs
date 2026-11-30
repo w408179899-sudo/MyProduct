@@ -24,11 +24,13 @@ internal sealed partial class AccountSettingsForm
     private Button[] _filterActions = [];
     private SharedRoute? _priorityRoute;
     private CancellationTokenSource? _monsterRefresh;
+    private int _monsterRulesVersion;
+    private bool _monsterRulesLoading;
 
-    private TabPage CreateTargetsPage()
+    private void PopulateTargetsPage(TabPage page)
     {
-        var page = Page("打哪些怪", "targetSettingsPage");
         _monsterStatus.Name = "currentMonsterStatus";
+        _priorityPath.Name = "monsterPriorityPath";
         var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(10) };
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -48,16 +50,16 @@ internal sealed partial class AccountSettingsForm
             MonsterButton("移除", "removeMonsterFilter", () =>
             {
                 var selected = _excludedMonsters.SelectedItems.Cast<string>().ToHashSet(MonsterSelection.Names);
-                SaveFilters(ListNames(_excludedMonsters).Where(name => !selected.Contains(name)).ToArray());
+                return SaveFiltersAsync(ListNames(_excludedMonsters).Where(name => !selected.Contains(name)).ToArray());
             }),
-            MonsterButton("清空", "clearMonsterFilters", () => SaveFilters([]))
+            MonsterButton("清空", "clearMonsterFilters", () => SaveFiltersAsync([]))
         ];
         _priorityActions =
         [
-            MonsterButton("上移", "moveMonsterPriorityUp", () => MovePriority(-1)),
-            MonsterButton("下移", "moveMonsterPriorityDown", () => MovePriority(1)),
-            MonsterButton("移除", "removeMonsterPriority", RemovePriority),
-            MonsterButton("清空", "clearMonsterPriorities", () => SavePriorities([]))
+            MonsterButton("上移", "moveMonsterPriorityUp", () => MovePriorityAsync(-1)),
+            MonsterButton("下移", "moveMonsterPriorityDown", () => MovePriorityAsync(1)),
+            MonsterButton("移除", "removeMonsterPriority", RemovePriorityAsync),
+            MonsterButton("清空", "clearMonsterPriorities", () => SavePrioritiesAsync([]))
         ];
         var lists = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         lists.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -73,11 +75,10 @@ internal sealed partial class AccountSettingsForm
         _currentMonsters.SelectedIndexChanged += (_, _) => UpdateMonsterActions();
         _excludedMonsters.SelectedIndexChanged += (_, _) => UpdateMonsterActions();
         _monsterPriorities.SelectedIndexChanged += (_, _) => UpdateMonsterActions();
-        _addMonsterFilter.Click += (_, _) => EditMonsterRules(() => AddMonster(_excludedMonsters, SaveFilters));
-        _addMonsterPriority.Click += (_, _) => EditMonsterRules(() => AddMonster(_monsterPriorities, SavePriorities));
-        page.VisibleChanged += (_, _) => { if (page.Visible) EditMonsterRules(LoadMonsterRules); };
+        _addMonsterFilter.Click += async (_, _) => await EditMonsterRulesAsync(() => AddMonsterAsync(_excludedMonsters, SaveFiltersAsync));
+        _addMonsterPriority.Click += async (_, _) => await EditMonsterRulesAsync(() => AddMonsterAsync(_monsterPriorities, SavePrioritiesAsync));
+        page.VisibleChanged += async (_, _) => { if (page.Visible) await LoadMonsterRulesAsync(); };
         UpdateMonsterActions();
-        return page;
     }
 
     private static Control MonsterListPanel(string title, ListBox list, Button[] actions, params Label[] captions)
@@ -98,15 +99,35 @@ internal sealed partial class AccountSettingsForm
         return panel;
     }
 
-    private void LoadMonsterRules()
+    private async Task LoadMonsterRulesAsync()
     {
-        var path = _reviveRoute.ReadSettings().Name;
-        _priorityRoute = _monsterRoutes?.Load().SingleOrDefault(route => MonsterSelection.Names.Equals(route.Name, path));
-        FillMonsterList(_excludedMonsters, _monsterFilters?.Load() ?? []);
-        FillMonsterList(_monsterPriorities, _priorityRoute?.MonsterKillPriorities ?? []);
-        _priorityPath.Text = _priorityRoute is { } route ? $"绑定复活路径 · {route.Name}" : "请选择已保存的复活路径";
-        if (_currentMonsters.Items.Count != 0 && _monsterRefresh is null) ShowMonsterSummary();
+        var version = ++_monsterRulesVersion;
+        var path = CurrentReviveRoute.Name;
+        _monsterRulesLoading = true;
         UpdateMonsterActions();
+        try
+        {
+            var (route, names) = await Task.Run(() => (_monsterRoutes?.Load().SingleOrDefault(item => MonsterSelection.Names.Equals(item.Name, path)),
+                _monsterFilters?.Load() ?? []));
+            if (IsDisposed || version != _monsterRulesVersion) return;
+            _priorityRoute = route;
+            FillMonsterList(_excludedMonsters, names);
+            FillMonsterList(_monsterPriorities, route?.MonsterKillPriorities ?? []);
+            _priorityPath.Text = route is not null ? $"绑定复活路径 · {route.Name}" : "请选择已保存的复活路径";
+            if (_currentMonsters.Items.Count != 0 && _monsterRefresh is null) ShowMonsterSummary();
+        }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+        {
+            if (!IsDisposed && version == _monsterRulesVersion) _monsterStatus.Text = error.Message;
+        }
+        finally
+        {
+            if (!IsDisposed && version == _monsterRulesVersion)
+            {
+                _monsterRulesLoading = false;
+                UpdateMonsterActions();
+            }
+        }
     }
 
     private async Task RefreshCurrentMonstersAsync()
@@ -166,61 +187,67 @@ internal sealed partial class AccountSettingsForm
             : $"已刷新 {names.Length} 种怪物候选 · 名单首选 {first}";
     }
 
-    private void AddMonster(ListBox list, Action<string[], int> save)
+    private Task AddMonsterAsync(ListBox list, Func<string[], int, Task> save)
     {
-        if (_currentMonsters.SelectedItem is not string name) return;
+        if (_currentMonsters.SelectedItem is not string name) return Task.CompletedTask;
         var items = ListNames(list);
         var index = Array.FindIndex(items, item => MonsterSelection.Names.Equals(item, name));
-        if (index >= 0) { list.SelectedIndex = index; return; }
-        save([.. items, name], items.Length);
+        if (index >= 0) { list.SelectedIndex = index; return Task.CompletedTask; }
+        return save([.. items, name], items.Length);
     }
 
-    private void SaveFilters(string[] names, int selected = -1)
+    private async Task SaveFiltersAsync(string[] names, int selected = -1)
     {
         if (_monsterFilters is null) return;
-        var persisted = _monsterFilters.Save(ListNames(_excludedMonsters), names);
+        var previous = ListNames(_excludedMonsters);
+        _monsterStatus.Text = "正在保存怪物过滤…";
+        var persisted = await Task.Run(() => _monsterFilters.Save(previous, names));
         FillMonsterList(_excludedMonsters, persisted, selected);
         ShowMonsterSummary();
         UpdateMonsterActions();
     }
 
-    private void SavePriorities(string[] names, int selected = -1)
+    private async Task SavePrioritiesAsync(string[] names, int selected = -1)
     {
         if (_monsterRoutes is null || _priorityRoute is null) return;
-        var persisted = _monsterRoutes.SaveMonsterKillPriorities(_priorityRoute.Name, ListNames(_monsterPriorities), names);
+        var path = _priorityRoute.Name;
+        var previous = ListNames(_monsterPriorities);
+        _monsterStatus.Text = "正在保存击杀优先级…";
+        var persisted = await Task.Run(() => _monsterRoutes.SaveMonsterKillPriorities(path, previous, names));
         FillMonsterList(_monsterPriorities, persisted, selected);
         ShowMonsterSummary();
         UpdateMonsterActions();
     }
 
-    private void MovePriority(int direction)
+    private Task MovePriorityAsync(int direction)
     {
         var items = ListNames(_monsterPriorities);
         var from = _monsterPriorities.SelectedIndex;
         var to = from + direction;
-        if (from < 0 || to < 0 || to >= items.Length) return;
+        if (from < 0 || to < 0 || to >= items.Length) return Task.CompletedTask;
         (items[from], items[to]) = (items[to], items[from]);
-        SavePriorities(items, to);
+        return SavePrioritiesAsync(items, to);
     }
 
-    private void RemovePriority()
+    private Task RemovePriorityAsync()
     {
         var items = ListNames(_monsterPriorities).ToList();
         var index = _monsterPriorities.SelectedIndex;
-        if (index < 0) return;
+        if (index < 0) return Task.CompletedTask;
         items.RemoveAt(index);
-        SavePriorities(items.ToArray(), Math.Min(index, items.Count - 1));
+        return SavePrioritiesAsync(items.ToArray(), Math.Min(index, items.Count - 1));
     }
 
     private void UpdateMonsterActions()
     {
         _refreshMonsters.Enabled = _readMonsters is not null && _monsterRefresh is null;
         var chosen = _currentMonsters.SelectedIndex >= 0 && _monsterRefresh is null;
-        _addMonsterFilter.Enabled = chosen && _monsterFilters is not null;
-        var hasPath = _priorityRoute is not null;
+        var canFilter = !_monsterRulesLoading && _monsterFilters is not null;
+        _addMonsterFilter.Enabled = chosen && canFilter;
+        var hasPath = !_monsterRulesLoading && _priorityRoute is not null;
         _addMonsterPriority.Enabled = chosen && hasPath;
-        _filterActions[0].Enabled = _monsterFilters is not null && _excludedMonsters.SelectedItems.Count != 0;
-        _filterActions[1].Enabled = _monsterFilters is not null && _excludedMonsters.Items.Count != 0;
+        _filterActions[0].Enabled = canFilter && _excludedMonsters.SelectedItems.Count != 0;
+        _filterActions[1].Enabled = canFilter && _excludedMonsters.Items.Count != 0;
         var priorityIndex = _monsterPriorities.SelectedIndex;
         _priorityActions[0].Enabled = hasPath && priorityIndex > 0;
         _priorityActions[1].Enabled = hasPath && priorityIndex >= 0 && priorityIndex < _monsterPriorities.Items.Count - 1;
@@ -228,29 +255,26 @@ internal sealed partial class AccountSettingsForm
         _priorityActions[3].Enabled = hasPath && _monsterPriorities.Items.Count != 0;
     }
 
-    private Button MonsterButton(string text, string name, Action action)
+    private Button MonsterButton(string text, string name, Func<Task> action)
     {
         var button = Button(text, name);
         button.MinimumSize = new Size(45, 29);
         button.Padding = new Padding(4, 0, 4, 0);
         button.Margin = new Padding(2, 3, 3, 3);
-        button.Click += (_, _) => EditMonsterRules(action);
+        button.Click += async (_, _) => await EditMonsterRulesAsync(action);
         return button;
     }
 
-    private void EditMonsterRules(Action action)
+    private Task EditMonsterRulesAsync(Func<Task> action) => EditSettingsAsync(async () =>
     {
-        try { action(); }
+        if (_monsterRulesLoading) return;
+        try { await action(); }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (action != LoadMonsterRules)
-            {
-                try { LoadMonsterRules(); }
-                catch (Exception reload) when (AccountEditDialogs.IsSetupError(reload)) { }
-            }
+            await LoadMonsterRulesAsync();
             _monsterStatus.Text = error.Message;
         }
-    }
+    });
 
     private static ListBox MonsterList(string name, SelectionMode selection) => new()
     {

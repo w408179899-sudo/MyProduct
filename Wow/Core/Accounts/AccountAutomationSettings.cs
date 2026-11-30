@@ -1,5 +1,7 @@
 namespace Wow.Core.Accounts;
 
+using Wow.Core.Skills;
+
 internal enum HuntMode
 {
     Stationary,
@@ -8,6 +10,7 @@ internal enum HuntMode
 
 internal sealed record AccountAutomationSettings
 {
+    public bool AutoHuntEnabled { get; init; }
     public HuntMode Mode { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal PathRadius { get; init; } = 30;
@@ -28,6 +31,7 @@ internal sealed record AccountAutomationSettings
     public HuntRouteSettings ReviveRoute { get; init; } = new();
     public HuntRouteSettings HuntRoute { get; init; } = new();
     public ObstacleSettings Obstacle { get; init; } = new();
+    public AccountSkillSettings Skills { get; init; } = new();
 
     internal AccountAutomationSettings Normalize() => this with
     {
@@ -42,7 +46,8 @@ internal sealed record AccountAutomationSettings
         TargetNames = MonsterSelection.NormalizeNames(TargetNames),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
-        Obstacle = (Obstacle ?? new()).Normalize()
+        Obstacle = (Obstacle ?? new()).Normalize(),
+        Skills = (Skills ?? new()).Normalize()
     };
 }
 

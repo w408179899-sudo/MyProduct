@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>$(WowExecutableName)</AssemblyName>
+    <ApplicationIcon>Wowwow.ico</ApplicationIcon>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
@@ -12,11 +13,13 @@
     <PackageReference Include="Vmmsharp" Version="5.16.12" />
     <ProjectReference Include="..\Hardware.Dma\Hardware.Dma.csproj" />
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
+    <ProjectReference Include="..\SkillScheduling\SkillScheduling.csproj" />
     <ProjectReference Include="..\Wow.Runtime\Wow.Runtime.csproj" />
     <ProjectReference Include="..\Wow.Updater\Wow.Updater.csproj" GlobalPropertiesToRemove="AssemblyVersion" />
     <InternalsVisibleTo Include="Wow.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="Wow.Desktop.Shared.ApplicationIcon.ico" />
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Native\MemProcFS\vmm.dll;Native\MemProcFS\leechcore.dll;Native\MemProcFS\leechcore_driver.dll;Native\MemProcFS\tinylz4.dll"
              Condition="Exists('Native\MemProcFS\vmm.dll')" Link="%(Filename)%(Extension)"

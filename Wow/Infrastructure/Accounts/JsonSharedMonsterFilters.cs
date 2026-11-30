@@ -8,7 +8,7 @@ internal sealed class JsonSharedMonsterFilters(string path) : ISharedMonsterFilt
     private readonly JsonProfileFile<string> _file = new(path, "MonsterFilters", "共享怪物过滤",
         names => names.SequenceEqual(MonsterSelection.NormalizeNames(names)));
 
-    public IReadOnlyList<string> Load() => _file.Load();
+    public IReadOnlyList<string> Load() => _file.ReadPublished();
 
     public IReadOnlyList<string> Save(IReadOnlyList<string> expected, IReadOnlyList<string> names) =>
         _file.Update(current => current.SequenceEqual(expected, MonsterSelection.Names)

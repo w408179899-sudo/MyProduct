@@ -22,6 +22,23 @@ internal sealed partial class RouteFollower
     private bool _pitchCalibrated;
     private int _turnsWithoutChange;
 
+    internal async Task<bool> FaceAsync(HuntRoutePoint target, CancellationToken token)
+    {
+        var pose = await read(token).ConfigureAwait(false);
+        var map = pose.Position.MapId;
+        ValidatePose(pose, map);
+        if (Distance(pose.Position.Point, target) < 0.1 || Math.Abs(AngleErrors(pose, target).Yaw) <= StartingYawTolerance)
+            return true;
+        try
+        {
+            _right = true;
+            Check(await input.MouseDownAsync(InputMouseButton.Right, token).ConfigureAwait(false), "按下鼠标右键");
+            var result = await AlignAsync(target, map, fixedMove: false, token).ConfigureAwait(false);
+            return result.Aligned || Math.Abs(AngleErrors(result.Pose, target).Yaw) <= StartingYawTolerance;
+        }
+        finally { await ReleaseAsync().ConfigureAwait(false); }
+    }
+
     private async Task<(RouteFollowPose Pose, bool Aligned)> AlignAsync(HuntRoutePoint target, uint map,
         bool fixedMove, CancellationToken token)
     {

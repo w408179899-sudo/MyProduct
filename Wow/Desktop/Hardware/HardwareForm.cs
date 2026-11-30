@@ -14,6 +14,8 @@ internal sealed class HardwareForm : Form
     private readonly HardwareSetup _setup;
     private readonly AccountSetup? _accounts;
     private readonly AccountProfile? _account;
+    private readonly Guid? _initialProfile;
+    private readonly Func<IWin32Window, CancellationToken, Task<bool>>? _prepare;
     private readonly ListBox _profiles = new() { Dock = DockStyle.Fill, DisplayMember = nameof(HardwareProfile.Name) };
     private readonly TextBox _profileName = new() { Dock = DockStyle.Fill };
     private readonly TextBox _characterName = new() { Name = "newCharacterName", Dock = DockStyle.Fill, PlaceholderText = "可稍后填写" };
@@ -40,24 +42,31 @@ internal sealed class HardwareForm : Form
     private DmaDeviceChoice? _selectedDevice;
     private CancellationTokenSource? _operation;
     private bool _hydrating;
+    private bool _ready;
+    private bool _committing;
+    private bool _closeAfterCommit;
 
     public Guid? CreatedAccountId { get; private set; }
 
     public HardwareForm(HardwareSetup setup, Guid? initialProfile = null, AccountSetup? addAccount = null)
-        : this(setup, initialProfile, addAccount, null)
+        : this(setup, initialProfile, addAccount, null, null)
     {
     }
 
-    public HardwareForm(HardwareSetup setup, AccountSetup accounts, AccountProfile account)
-        : this(setup, account.HardwareProfileId, accounts, account)
+    public HardwareForm(HardwareSetup setup, AccountSetup accounts, AccountProfile account,
+        Func<IWin32Window, CancellationToken, Task<bool>>? prepare = null)
+        : this(setup, account.HardwareProfileId, accounts, account, prepare)
     {
     }
 
-    private HardwareForm(HardwareSetup setup, Guid? initialProfile, AccountSetup? accounts, AccountProfile? account)
+    private HardwareForm(HardwareSetup setup, Guid? initialProfile, AccountSetup? accounts, AccountProfile? account,
+        Func<IWin32Window, CancellationToken, Task<bool>>? prepare)
     {
         _setup = setup;
         _accounts = accounts;
         _account = account;
+        _initialProfile = initialProfile;
+        _prepare = prepare;
         Name = account is not null ? "deviceRoleDialog" : accounts is null ? "hardwareForm" : "addAccountHardware";
         var title = account is not null ? "设备/角色" : accounts is null ? "硬件配置" : "添加账号";
         Text = $"WOWwow · {title}";
@@ -69,7 +78,8 @@ internal sealed class HardwareForm : Form
         if (accounts is not null)
             ShowInTaskbar = MinimizeBox = false;
         BuildLayout(title);
-        DesktopTheme.Apply(this);
+        DesktopTheme.Apply(this, ShowAccountFields);
+        _message.Text = "正在加载设备配置…";
         SetBusy(false);
 
         _profiles.SelectedIndexChanged += (_, _) =>
@@ -83,8 +93,8 @@ internal sealed class HardwareForm : Form
             SetEditor(null);
             _profileName.Focus();
         };
-        _remove.Click += (_, _) => RemoveProfile();
-        _refresh.Click += async (_, _) => await RunAsync(RefreshAsync);
+        _remove.Click += async (_, _) => await RunAsync(RemoveProfileAsync);
+        _refresh.Click += async (_, _) => await RunAsync(_ready ? RefreshAsync : InitializeAsync);
         _check.Click += async (_, _) => await RunAsync(CheckAsync);
         _save.Click += async (_, _) => await RunAsync(SaveProfileAsync);
         _cancel.Click += (_, _) => _operation?.Cancel();
@@ -103,29 +113,57 @@ internal sealed class HardwareForm : Form
         _ip.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
         _port.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
         _mac.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
-        Shown += async (_, _) =>
+        Shown += async (_, _) => await RunAsync(InitializeAsync);
+        FormClosing += (_, args) =>
         {
-            if (TryUpdate(() =>
+            if (_committing)
             {
-                if (_accounts is null)
-                    ApplyProfiles(_setup.Load(), initialProfile);
-                else
-                {
-                    _saved = _setup.Load();
-                    SetEditor(_saved.SingleOrDefault(x => x.Id == initialProfile));
-                    if (_account is not null)
-                    {
-                        _profileName.Text = _account.Name;
-                        _characterName.Text = _account.CharacterName;
-                        _loginName.Text = _account.GameLoginAccount;
-                        if (_account.ProtectedGameLoginPassword.Length > 0)
-                            _loginPassword.PlaceholderText = "留空保留已保存的密码";
-                    }
-                }
-            }))
-                await RunAsync(RefreshAsync);
+                _closeAfterCommit = true;
+                args.Cancel = true;
+                return;
+            }
+            _operation?.Cancel();
         };
-        FormClosing += (_, _) => _operation?.Cancel();
+    }
+
+    private void ShowAccountFields()
+    {
+        if (_account is null) return;
+        _profileName.Text = _account.Name;
+        _characterName.Text = _account.CharacterName;
+        _loginName.Text = _account.GameLoginAccount;
+        if (_account.ProtectedGameLoginPassword.Length > 0)
+            _loginPassword.PlaceholderText = "留空保留已保存的密码";
+    }
+
+    private async Task InitializeAsync(CancellationToken token)
+    {
+        _message.Text = "正在加载设备配置…";
+        if (_prepare is not null)
+        {
+            if (!await _prepare(this, token))
+            {
+                if (!IsDisposed) Close();
+                return;
+            }
+        }
+        var profiles = await Task.Run(_setup.Load, token);
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed) return;
+
+        DesktopTheme.BatchLayout(this, () =>
+        {
+            if (_accounts is null)
+                ApplyProfiles(profiles, _initialProfile);
+            else
+            {
+                _saved = profiles;
+                SetEditor(_saved.SingleOrDefault(profile => profile.Id == _initialProfile));
+                ShowAccountFields();
+            }
+        });
+        _ready = true;
+        await RefreshAsync(token);
     }
 
     private void BuildLayout(string heading)
@@ -141,7 +179,7 @@ internal sealed class HardwareForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
-        Controls.Add(root);
+        root.SuspendLayout();
         var title = new Label
         {
             Text = heading, Font = new Font(Font.FontFamily, 19, FontStyle.Bold),
@@ -153,7 +191,7 @@ internal sealed class HardwareForm : Form
         if (_accounts is null)
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 244));
         columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.Controls.Add(columns, 0, 1);
+        columns.SuspendLayout();
 
         if (_accounts is null)
         {
@@ -180,7 +218,7 @@ internal sealed class HardwareForm : Form
         };
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        columns.Controls.Add(DesktopTheme.Card(fields, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
+        fields.SuspendLayout();
 
         _profileName.Name = "profileName";
         _dma.Name = "dmaDevice";
@@ -211,6 +249,10 @@ internal sealed class HardwareForm : Form
         AddRow("端口", _port, 35);
         AddRow("MAC", _mac, 35);
         AddRow("KMBox 状态", _kmStatus, 42);
+        fields.ResumeLayout(false);
+        columns.Controls.Add(DesktopTheme.Card(fields, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
+        columns.ResumeLayout(false);
+        root.Controls.Add(columns, 0, 1);
         var actions = Buttons(_save, _check, _refresh);
         actions.FlowDirection = FlowDirection.RightToLeft;
         root.Controls.Add(actions, 0, 2);
@@ -222,6 +264,8 @@ internal sealed class HardwareForm : Form
         footer.Controls.Add(_message, 0, 0);
         footer.Controls.Add(_cancel, 1, 0);
         root.Controls.Add(footer, 0, 3);
+        root.ResumeLayout(false);
+        Controls.Add(root);
 
         void AddRow(string label, Control field, int height)
         {
@@ -407,7 +451,7 @@ internal sealed class HardwareForm : Form
         var selected = _selectedDevice;
         var endpoint = _endpoint.Text;
         var unbound = Equals(_dma.SelectedItem, UnboundDevice);
-        var discovered = await _setup.DiscoverAsync(token);
+        var discovered = await Task.Run(() => _setup.DiscoverAsync(token), token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed)
             return;
@@ -438,7 +482,8 @@ internal sealed class HardwareForm : Form
         _dmaStatus.ForeColor = _kmStatus.ForeColor = SettingsPalette.Muted;
         try
         {
-            var result = await _setup.CheckAsync(Draft(), token);
+            var draft = Draft();
+            var result = await Task.Run(() => _setup.CheckAsync(draft, token), token);
             token.ThrowIfCancellationRequested();
             if (IsDisposed)
                 return;
@@ -462,29 +507,34 @@ internal sealed class HardwareForm : Form
         var draft = Draft();
         var unbound = _account is not null && Equals(_dma.SelectedItem, UnboundDevice);
         _message.Text = "正在核对设备配置…";
-        var discovery = unbound ? _discovery : await _setup.DiscoverAsync(token);
+        var discovery = unbound ? _discovery : await Task.Run(() => _setup.DiscoverAsync(token), token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed)
             return;
         if (_accounts is not null)
         {
-            if (_account is null)
-                CreatedAccountId = _accounts.Add(draft, _characterName.Text, discovery, _loginName.Text, _loginPassword.Text);
-            else
-                _accounts.SaveDeviceRole(_account.Id, draft.Name, _characterName.Text, _loginName.Text,
-                    _loginPassword.TextLength > 0 ? _loginPassword.Text : null, unbound ? null : draft, discovery);
+            var character = _characterName.Text;
+            var login = _loginName.Text;
+            var password = _loginPassword.Text;
+            CreatedAccountId = await CommitAsync<Guid?>(() =>
+            {
+                if (_account is null) return _accounts.Add(draft, character, discovery, login, password);
+                _accounts.SaveDeviceRole(_account.Id, draft.Name, character, login,
+                    password.Length > 0 ? password : null, unbound ? null : draft, discovery);
+                return null;
+            });
             _loginPassword.Clear();
             DialogResult = DialogResult.OK;
             return;
         }
-        var updated = _setup.Save(draft, discovery);
+        var updated = await CommitAsync(() => _setup.Save(draft, discovery));
         _discovery = discovery;
         var id = draft.Id == Guid.Empty ? updated[^1].Id : draft.Id;
         ApplyProfiles(updated, id);
         _message.Text = "硬件配置已保存。";
     }
 
-    private void RemoveProfile()
+    private async Task RemoveProfileAsync(CancellationToken token)
     {
         if (_editing is null)
             return;
@@ -492,24 +542,22 @@ internal sealed class HardwareForm : Form
         if (ThemedMessage.Show(this, $"删除「{_editing.Name}」的硬件配置？", Text,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return;
-        TryUpdate(() =>
-        {
-            ApplyProfiles(_setup.Remove(id), null);
-            _message.Text = "硬件配置已删除。";
-        });
+        token.ThrowIfCancellationRequested();
+        var updated = await CommitAsync(() => _setup.Remove(id));
+        ApplyProfiles(updated, null);
+        _message.Text = "硬件配置已删除。";
     }
 
-    private bool TryUpdate(Action action)
+    private async Task<T> CommitAsync<T>(Func<T> work)
     {
-        try
+        _committing = true;
+        _cancel.Enabled = false;
+        _message.Text = "正在写入配置…";
+        try { return await Task.Run(work); }
+        finally
         {
-            action();
-            return true;
-        }
-        catch (Exception error) when (IsExpected(error))
-        {
-            _message.Text = error.Message;
-            return false;
+            _committing = false;
+            if (_closeAfterCommit && !IsDisposed) BeginInvoke(Close);
         }
     }
 
@@ -541,11 +589,13 @@ internal sealed class HardwareForm : Form
 
     private void SetBusy(bool busy)
     {
-        _profiles.Enabled = _profileName.Enabled = _characterName.Enabled = _dma.Enabled = _endpoint.Enabled = !busy;
-        _loginName.Enabled = _loginPassword.Enabled = !busy;
-        _ip.Enabled = _port.Enabled = _mac.Enabled = !busy;
-        _new.Enabled = _save.Enabled = _check.Enabled = _refresh.Enabled = !busy;
-        _remove.Enabled = !busy && _editing is not null;
+        var canEdit = _ready && !busy;
+        _profiles.Enabled = _profileName.Enabled = _characterName.Enabled = _dma.Enabled = _endpoint.Enabled = canEdit;
+        _loginName.Enabled = _loginPassword.Enabled = canEdit;
+        _ip.Enabled = _port.Enabled = _mac.Enabled = canEdit;
+        _new.Enabled = _save.Enabled = _check.Enabled = canEdit;
+        _refresh.Enabled = !busy;
+        _remove.Enabled = canEdit && _editing is not null;
         _cancel.Enabled = busy;
     }
 

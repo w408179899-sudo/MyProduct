@@ -14,11 +14,16 @@ internal sealed partial class RouteSettingsEditor
 
     private Control CreateExecutionRow()
     {
-        var row = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        row.Controls.Add(Toolbar(_appendCurrent, _addPoint, _cancelRead), 0, 0);
-        row.Controls.Add(_execute, 1, 0);
+        var row = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var run = new Panel
+        {
+            Dock = DockStyle.Right, Width = 112, Padding = new Padding(3, 4, 3, 4),
+            Visible = _runRoute is not null
+        };
+        _execute.Dock = DockStyle.Fill;
+        run.Controls.Add(_execute);
+        row.Controls.Add(Toolbar(_appendCurrent, _addPoint, _cancelRead));
+        row.Controls.Add(run);
         return row;
     }
 

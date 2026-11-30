@@ -18,6 +18,9 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, IInputStateReset, ID
     public KmBoxNetKeyboardInput(KmBoxNetKeyboardInputOptions options)
         : this(options, new KmBoxNetDevice((options ?? throw new ArgumentNullException(nameof(options))).ToKmBoxOptions())) { }
 
+    public static bool SupportsKey(string key) => InputKeyMap.TryResolveHidCode(key, out _) ||
+        InputKeyMap.TryResolveChord(key, out _, out _);
+
     internal KmBoxNetKeyboardInput(KmBoxNetKeyboardInputOptions options, IKmBoxDevice device)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));

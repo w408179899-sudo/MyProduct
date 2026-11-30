@@ -38,7 +38,7 @@ internal static class WowMonsterProbe
         }
     }
 
-    private sealed class Capture(NativeVmm vmm)
+    internal sealed class Capture(NativeVmm vmm, bool hunting = false)
     {
         private const string Image = "Wow.exe";
         private static readonly UTF8Encoding Names = new(false, true);
@@ -97,7 +97,7 @@ internal static class WowMonsterProbe
                     try
                     {
                         var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
-                        var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout);
+                        var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout, hunting);
                         results.Add(id, (index, new(id, monster)));
                     }
                     catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
@@ -135,7 +135,7 @@ internal static class WowMonsterProbe
         }
 
         private static NearbyMonster? ReadMonster(VmmProcess process, ulong module, ulong entity, ReadOnlySpan<byte> guid,
-            Guid id, ulong guidHigh, WowMonsterLayout layout)
+            Guid id, ulong guidHigh, WowMonsterLayout layout, bool hunting)
         {
             if (Read(process, entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
             var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
@@ -179,7 +179,18 @@ internal static class WowMonsterProbe
                 "怪物模板编号与 GUID 不一致。");
             var namePointer = ReadPointer(process, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false);
             var name = ReadName(process, namePointer);
-            return Confirm(new(id, entry, name));
+            if (!hunting) return Confirm(new(id, entry, name));
+
+            var positionDescriptor = ReadInt32LittleEndian(Read(process,
+                archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
+            if (positionDescriptor == -1) return Confirm(null);
+            var position = ObjectSlot(process, entity, archetype, positionDescriptor);
+            var bytes = Read(process, position, 0x88);
+            Require((ReadUInt32LittleEndian(bytes.AsSpan(0x20)) & 0x40) == 0,
+                "怪物坐标尚未完成更新。");
+            var point = WowHuntLayout.ReadPoint(bytes.AsSpan(0x7C));
+            var tapped = (objData[0x94] & 0x10) != 0;
+            return Confirm(new(id, entry, name, point, tapped));
 
             NearbyMonster? Confirm(NearbyMonster? value)
             {

@@ -19,6 +19,7 @@ internal sealed partial class AccountSettingsForm
         Name = "hangupMode", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155, BackColor = SettingsPalette.Input
     };
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
+    private readonly CheckBox _autoHunt = Check("启用自动挂机", "autoHuntEnabled");
     private readonly NumericUpDown _pathRadius = Number("pathRadius", 1, 500, 1);
     private readonly NumericUpDown _lockDistance = Number("targetAcquireDistance", 1, 500, 1);
     private readonly CheckBox _loot = Check("拾取物品", "enableLoot");
@@ -39,18 +40,18 @@ internal sealed partial class AccountSettingsForm
     {
         var page = Page("基本设置", "basicHuntSettingsPage");
         var body = Stack();
-        page.Controls.Add(body);
+        body.SuspendLayout();
 
         _schemeName.MaxLength = AccountScheme.MaximumNameLength;
         _schemeName.PlaceholderText = "留空仅保存本账号";
         _savedSchemes.SelectedIndexChanged += (_, _) => UpdateSchemeActions();
-        _loadScheme.Click += (_, _) => Attempt(LoadScheme);
-        _deleteScheme.Click += (_, _) => Attempt(DeleteScheme);
+        _loadScheme.Click += async (_, _) => await EditSettingsAsync(LoadSchemeAsync);
+        _deleteScheme.Click += async (_, _) => await EditSettingsAsync(DeleteSchemeAsync);
         Section(body, "方案", Row(_currentScheme), Row(Caption("已保存方案"), _savedSchemes, _loadScheme, _deleteScheme),
             Row(Caption("保存为"), _schemeName));
 
         _mode.Items.AddRange(["原地打怪", "路径打怪"]);
-        Section(body, "挂机方式", Row(_mode, Caption("打怪半径"), _stationaryRadius, _pathRadius, Caption("米"),
+        Section(body, "挂机方式", Row(_autoHunt), Row(_mode, Caption("打怪半径"), _stationaryRadius, _pathRadius, Caption("米"),
             Caption("锁怪距离"), _lockDistance, Caption("米")));
 
         var stationary = Row(_idleReturn, _idleSit, _combatReturn, Caption("超过"), _returnDistance, Caption("米"));
@@ -79,8 +80,10 @@ internal sealed partial class AccountSettingsForm
         var restart = schedule is { RestartEnabled: true } ? string.Join("、", schedule.RestartTimes ?? []) : "未开启";
         Section(body, "定时计划 · 当前账号", Row(Caption($"每日运行窗口  {window}"), Caption($"每日重启  {restart}")));
 
-        TrackChanges(_mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
+        TrackChanges(_autoHunt, _mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
             _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName);
+        body.ResumeLayout(false);
+        page.Controls.Add(body);
         return page;
     }
 
@@ -92,8 +95,8 @@ internal sealed partial class AccountSettingsForm
 
     private void UpdateRouteLinks()
     {
-        _reviveLink.Text = RouteCaption("复活路径", _reviveRoute.ReadSettings());
-        _huntLink.Text = RouteCaption("打怪路径", _huntRoute.ReadSettings());
+        _reviveLink.Text = RouteCaption("复活路径", CurrentReviveRoute);
+        _huntLink.Text = RouteCaption("打怪路径", CurrentHuntRoute);
 
         static string RouteCaption(string label, HuntRouteSettings route)
         {
@@ -106,6 +109,7 @@ internal sealed partial class AccountSettingsForm
 
     private void ApplyHuntSettings(AccountAutomationSettings settings)
     {
+        _autoHunt.Checked = settings.AutoHuntEnabled;
         _mode.SelectedIndex = (int)settings.Mode;
         _stationaryRadius.Value = settings.StationaryRadius;
         _pathRadius.Value = settings.PathRadius;
@@ -125,6 +129,7 @@ internal sealed partial class AccountSettingsForm
 
     private AccountAutomationSettings ReadHuntSettings() => new()
     {
+        AutoHuntEnabled = _autoHunt.Checked,
         Mode = (HuntMode)_mode.SelectedIndex,
         StationaryRadius = _stationaryRadius.Value,
         PathRadius = _pathRadius.Value,

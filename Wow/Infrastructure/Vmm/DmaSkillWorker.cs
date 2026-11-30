@@ -1,0 +1,53 @@
+using Hardware.Dma;
+using Wow.Application.Hunting;
+using Wow.Application.Skills;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hardware;
+using Wow.Infrastructure.Hardware;
+using Wow.Infrastructure.Input;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger)
+{
+    internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
+        IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token) =>
+        guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
+            async exclusive =>
+            {
+                using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(hardware.DmaReadEndpoint).ToString());
+                var address = hardware.KmBox;
+                using var keyboard = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
+                {
+                    IpAddress = address.IpAddress,
+                    Port = address.Port,
+                    Mac = address.Mac
+                });
+                var settings = automation.Skills;
+                var ids = settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
+                using var session = new WowSkillSnapshotProvider(new WowSkillReader(vmm, ids,
+                    contest: !automation.AutoHuntEnabled || automation.ContestMonster), logger, keyboard);
+                try
+                {
+                    var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
+                    if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
+                    if (automation.AutoHuntEnabled)
+                        await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync),
+                                logger, excludedNames, priorities)
+                            .RunAsync(authorized, exclusive).ConfigureAwait(false);
+                    else
+                        await new SkillRotation(settings, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
+                    return true;
+                }
+                finally
+                {
+                    using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (release.IsCancellationRequested)
+                    {
+                        logger.Warn("skill.input.release_timeout");
+                    }
+                }
+            }, cancellation), token);
+}

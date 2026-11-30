@@ -1,0 +1,167 @@
+using SkillScheduling;
+using Wow.Core.Diagnostics;
+using Wow.Core.Skills;
+
+namespace Wow.Application.Skills;
+
+internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatSession session, IAppLogger logger,
+    TimeProvider? timeProvider = null)
+{
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
+    private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
+    private const int MaximumPresses = 3;
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly SkillAttempts<Attempt> _attempts = new();
+    private readonly Dictionary<uint, long> _retryAfter = [];
+    private readonly HashSet<uint> _releasedThisRound = [];
+    private (SkillGameSession Session, Guid Target)? _engagement;
+    private bool _openingComplete;
+    private int _nextOpening;
+    internal bool HasPendingAction => _attempts.Active is not null;
+
+    internal void Reset()
+    {
+        _engagement = null;
+        _attempts.Clear();
+        _retryAfter.Clear();
+        _releasedThisRound.Clear();
+    }
+
+    public async Task RunAsync(Func<bool> authorized, CancellationToken token)
+    {
+        var authorizationCheck = _clock.GetTimestamp();
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_clock.GetElapsedTime(authorizationCheck) >= TimeSpan.FromSeconds(1))
+            {
+                if (!authorized()) throw new InvalidOperationException("主界面的授权会话已结束。");
+                authorizationCheck = _clock.GetTimestamp();
+            }
+            // A cold snapshot must remain cancellable so a worker can stop before a character enters the world.
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+            wait.CancelAfter(TimeSpan.FromSeconds(1));
+            try { await TickAsync(wait.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && wait.IsCancellationRequested) { }
+            await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task TickAsync(CancellationToken token) =>
+        await TickAsync(await session.ReadAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
+
+    internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token)
+    {
+        var engagement = (frame.Session, frame.Target);
+        if (_engagement != engagement || !frame.CanFight)
+        {
+            Reset();
+            _engagement = engagement;
+            _openingComplete = !settings.OpeningEnabled;
+            _nextOpening = 0;
+        }
+        if (!frame.CanFight) return;
+        if (_attempts.Active is { } active)
+        {
+            var attempt = ObserveAttempt(frame, active.Evidence);
+            active.Evidence = attempt;
+            if (frame.CastingSpell == attempt.SpellId || frame.ChannelSpell == attempt.SpellId)
+                return;
+            var completedCast = attempt.EndTick is not { } end || unchecked((int)(frame.GameTick - end)) >= 0;
+            var confirmed = attempt.SpellCooldown || completedCast && attempt.GlobalCooldown;
+            var outcome = active.Confirmation.Evaluate(confirmed, _clock.GetUtcNow());
+            if (outcome == SkillConfirmation.Pending)
+            {
+                if (!confirmed && attempt.EndTick is null && !attempt.GlobalCooldown &&
+                    attempt.Presses < MaximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
+                    frame.ReadyKey(attempt.SpellId) is { } key && key == attempt.Baseline.ReadyKey(attempt.SpellId))
+                {
+                    active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
+                    await session.TryCastAsync(frame, attempt.SpellId, token).ConfigureAwait(false);
+                }
+                return;
+            }
+            _attempts.ClearActive();
+            if (confirmed)
+            {
+                if (attempt.Opening && !settings.ReleaseAllOpening) _openingComplete = true;
+                if (!attempt.Opening) _releasedThisRound.Add(attempt.SpellId);
+                logger.Info("skill.cast.confirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
+            }
+            else
+            {
+                _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
+                logger.Warn("skill.cast.unconfirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
+            }
+            return;
+        }
+        if (frame.Busy) return;
+
+        if (!_openingComplete)
+        {
+            for (; _nextOpening < settings.Opening.Count; _nextOpening++)
+            {
+                var skill = settings.Opening[_nextOpening];
+                if (frame.ReadyKey(skill.SpellId) is null) continue;
+                if (await ChooseAsync(frame, [skill], opening: true, token).ConfigureAwait(false) is not null)
+                    _nextOpening++;
+                return;
+            }
+            _openingComplete = true;
+        }
+
+        // Roadhog's ordinary quickbar roots yield after a confirmed release for the rest of the round.
+        if (!settings.Priority.Any(skill => !_releasedThisRound.Contains(skill.SpellId) && IsReady(frame, skill)))
+            _releasedThisRound.Clear();
+        await ChooseAsync(frame, settings.Priority, opening: false, token).ConfigureAwait(false);
+    }
+
+    private Task<SkillCandidate<uint>?> ChooseAsync(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> skills,
+        bool opening, CancellationToken token) =>
+        SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId, order,
+            IsReady(frame, skill) && (opening || !_releasedThisRound.Contains(skill.SpellId)),
+            async cancellation =>
+            {
+                var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation).ConfigureAwait(false);
+                if (dispatched is null) return false;
+                var now = _clock.GetUtcNow();
+                var timestamp = _clock.GetTimestamp();
+                _attempts.Start(new(new(skill.SpellId, opening, dispatched, timestamp),
+                    new SkillConfirmationWindow(now, ConfirmationTimeout, _clock, timestamp), now, timestamp), false);
+                return true;
+            })).ToArray(), token);
+
+    private bool IsReady(SkillCombatFrame frame, ConfiguredSkill skill) =>
+        frame.ReadyKey(skill.SpellId) is not null &&
+        (!_retryAfter.TryGetValue(skill.SpellId, out var since) || _clock.GetElapsedTime(since) >= RetryDelay);
+
+    private static Attempt ObserveAttempt(SkillCombatFrame frame, Attempt attempt)
+    {
+        var baseline = attempt.Baseline;
+        var id = attempt.SpellId;
+        if (frame.Session != baseline.Session || frame.Target != baseline.Target) return attempt;
+        if (frame.CastingSpell == id && IsAfter(frame.CastStart) && unchecked((int)(frame.CastEnd - frame.CastStart)) > 0)
+            attempt = attempt with { EndTick = frame.CastEnd };
+        if (frame.ChannelSpell == id && IsAfter(frame.ChannelStart) && unchecked((int)(frame.ChannelEnd - frame.ChannelStart)) > 0)
+            attempt = attempt with { EndTick = frame.ChannelEnd };
+        foreach (var cd in frame.Cooldowns)
+        {
+            if (cd.SpellId != id || cd.ItemId != 0) continue;
+            if (IsNew(cd.Start, cd.Duration, previous => (previous.Start, previous.Duration)) ||
+                IsNew(cd.CategoryStart, cd.CategoryDuration, previous => (previous.CategoryStart, previous.CategoryDuration)))
+                attempt = attempt with { SpellCooldown = true };
+            if (IsNew(cd.GlobalStart, cd.GlobalDuration, previous => (previous.GlobalStart, previous.GlobalDuration)))
+                attempt = attempt with { GlobalCooldown = true };
+        }
+        return attempt;
+
+        bool IsAfter(uint tick) => unchecked((int)(tick - baseline.GameTick)) >= 0;
+        bool IsNew(uint start, uint duration, Func<SkillCooldown, (uint, uint)> fields) =>
+            duration != 0 && IsAfter(start) &&
+            !baseline.Cooldowns.Any(cd => cd.SpellId == id && cd.ItemId == 0 && fields(cd) == (start, duration));
+    }
+
+    private sealed record Attempt(uint SpellId, bool Opening, SkillCombatFrame Baseline, long LastPressed,
+        int Presses = 1, uint? EndTick = null, bool SpellCooldown = false, bool GlobalCooldown = false);
+}

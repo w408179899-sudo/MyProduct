@@ -8,6 +8,7 @@ using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
@@ -53,6 +54,7 @@ internal static class Program
             ("USB 设备与读取编号下拉隐藏占用项并随刷新恢复", OccupiedHardwareChoices),
             ("占用的 USB 或手填编号无法测试和保存", RejectOccupiedHardware),
             ("WinForms 刷新、测试、状态失效与保存", FormFlow),
+            ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", HardwareDialogOpensDuringCheck),
             ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
             ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
             ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
@@ -81,6 +83,25 @@ internal static class Program
             ("路径循环期间只占用绑定 DMA 并在取消后释放", () => RouteExecutionTests.ReleasesDmaLeaseAsync().GetAwaiter().GetResult()),
             ("魔兽偏移可直接获取当前定义并保留历史来源", WowClientOffsetTests.CurrentOffsetsAreAvailableDirectly),
             ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
+            ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
+            ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
+            ("技能栏换页、实际组合键、类型和射程", SkillTests.BindingsAndRange),
+            ("技能类别冷却、剩余时间、冻结与物品隔离", SkillTests.CooldownRules),
+            ("技能顺序、同 ID 施放确认、公共冷却和换目标", () => SkillTests.RotationAsync().GetAwaiter().GetResult()),
+            ("技能起手依次释放、冷却跳过和仅首个", () => SkillTests.OpeningAsync().GetAwaiter().GetResult()),
+            ("技能读条中断、超时和让位", () => SkillTests.InterruptedCastAsync().GetAwaiter().GetResult()),
+            ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
+            ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
+            ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
+            ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
+            ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
+            ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),
+            ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
+            ("挂机快照部分合并、失败保持、会话切换和输入屏障", () => HuntTests.SnapshotFaultsAsync().GetAwaiter().GetResult()),
+            ("挂机输入层实际键位、复活条件及命令失败清理", () => HuntTests.ActionAdapterAsync().GetAwaiter().GetResult()),
+            ("挂机鬼魂和尸体特征码、坐标与错版本校验", HuntTests.CorpseSignatureAndCoordinates),
+            ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
+            ("挂机与技能业务层只消费类型化快照", HuntTests.TypedSnapshotBoundary),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
@@ -343,7 +364,7 @@ internal static class Program
         System.Windows.Forms.Application.DoEvents();
         Require(form.Visible);
         var selector = Find<ComboBox>(form, "dmaDevice");
-        Require(selector.Items.Count == fixture.Online.Devices.Count);
+        PumpUntil(() => selector.Items.Count == fixture.Online.Devices.Count && Find<Button>(form, "refreshDma").Enabled);
         selector.SelectedIndex = 0;
         Find<TextBox>(form, "profileName").Text = "测试配置";
         Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=3";
@@ -351,13 +372,15 @@ internal static class Program
         Find<TextBox>(form, "kmBoxPort").Text = "50272";
         Find<TextBox>(form, "kmBoxMac").Text = "1234ABCD";
         Find<Button>(form, "checkHardware").PerformClick();
-        PumpUntil(() => Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过");
+        PumpUntil(() => Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过" && Find<Button>(form, "saveProfile").Enabled);
         Require(Find<Label>(form, "dmaStatus").Text == "模拟读取编号通过");
         Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=2";
         Require(Find<Label>(form, "dmaStatus").Text == "未测试");
         Require(Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过");
         Find<Button>(form, "saveProfile").PerformClick();
-        PumpUntil(() => Find<Label>(form, "hardwareMessage").Text == "硬件配置已保存。");
+        PumpUntil(() => Find<Button>(form, "saveProfile").Enabled);
+        var saveStatus = Find<Label>(form, "hardwareMessage").Text;
+        if (saveStatus != "硬件配置已保存。") throw new InvalidOperationException(saveStatus);
         var persisted = fixture.NewSetup().Load().Single();
         Require(persisted.Name == "测试配置" && persisted.DmaReadEndpoint == "fpga://devindex=2");
         form.Close();
@@ -382,6 +405,34 @@ internal static class Program
         Require(accounts.Remove(new HashSet<Guid> { a, b }) == 2 && fixture.NewAccounts().Load().Count == 0);
         var retainedHardware = fixture.NewSetup().Load();
         Require(retainedHardware.Count == 2 && retainedHardware.Contains(hardware));
+    }
+
+    private static void HardwareDialogOpensDuringCheck()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "角色", fixture.Online);
+        var prepared = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = false;
+        using var form = new HardwareForm(fixture.Setup, accounts, accounts.Load().Single(profile => profile.Id == id),
+            (_, cancellation) =>
+            {
+                entered = true;
+                return prepared.Task.WaitAsync(cancellation);
+            }) { Opacity = 0, ShowInTaskbar = false };
+
+        DriveDialog(() => form.ShowDialog(), child => child == form, child =>
+        {
+            var refresh = Find<Button>(child, "refreshDma");
+            var save = Find<Button>(child, "saveProfile");
+            var probe = Find<Button>(child, "checkHardware");
+            Require(entered && child.Visible && !prepared.Task.IsCompleted && !save.Enabled && !probe.Enabled);
+            var uiProcessed = false;
+            child.BeginInvoke(() => uiProcessed = true);
+            PumpUntil(() => uiProcessed);
+            prepared.SetResult(true);
+            PumpUntil(() => refresh.Enabled && save.Enabled && probe.Enabled);
+        });
     }
 
     private static void AccountCredentialCompatibility()
@@ -478,11 +529,16 @@ internal static class Program
 
         InSettings(source, dialog =>
         {
+            var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+            Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
+                && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             var mode = Find<ComboBox>(dialog, "hangupMode");
             var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
             var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
             Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪"])
                 && stationaryRadius.Visible && !pathRadius.Visible);
+            Require(!Find<CheckBox>(dialog, "autoHuntEnabled").Checked);
+            Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
@@ -497,8 +553,8 @@ internal static class Program
             Find<TextBox>(dialog, "targetNames").Lines = ["  测试目标  ", "测试目标", ""];
             huntTabs.SelectedIndex = 0;
 
-            var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
             Find<Button>(dialog, "openReviveRoute").PerformClick();
+            var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
             Require(pathTabs.SelectedTab?.Name == "reviveRoutePage");
             Find<TextBox>(dialog, "reviveRouteName").Text = "复活样例";
             AddPoint(dialog, "reviveRoute", 0, 0, 0);
@@ -522,7 +578,7 @@ internal static class Program
         });
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
-        Require(sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
+        Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.TargetNames.SequenceEqual(["测试目标"]));
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
@@ -532,18 +588,25 @@ internal static class Program
         InSettings(destination, dialog =>
         {
             var choices = Find<ComboBox>(dialog, "savedAccountSchemes");
+            PumpUntil(() => choices.Items.Count == 1);
             Require(choices.Items.Count == 1 && choices.GetItemText(choices.Items[0]) == "离线样例");
             choices.SelectedIndex = 0;
             Find<Button>(dialog, "loadAccountScheme").PerformClick();
+            PumpUntil(() => Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1);
             Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
-                && Find<TextBox>(dialog, "accountName").Text == "账号乙"
+                && Find<CheckBox>(dialog, "autoHuntEnabled").Checked
                 && accounts.Load().Single(x => x.Id == destination).SchemeName == "");
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "identitySettingsPage");
+            Require(Find<TextBox>(dialog, "accountName").Text == "账号乙");
         });
         Require(accounts.Load().Single(x => x.Id == destination).Automation.Mode == HuntMode.Stationary);
         InSettings(destination, dialog =>
         {
+            PumpUntil(() => Find<ComboBox>(dialog, "savedAccountSchemes").Items.Count == 1);
             Find<ComboBox>(dialog, "savedAccountSchemes").SelectedIndex = 0;
             Find<Button>(dialog, "loadAccountScheme").PerformClick();
+            PumpUntil(() => Find<Button>(dialog, "saveAccountSettings").Enabled);
+            Require(!Find<TabPage>(dialog, "pathSettingsPage").HasChildren);
             Save(dialog);
         });
         InSettings(destination, dialog =>
@@ -575,7 +638,8 @@ internal static class Program
         static void Save(Form dialog)
         {
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            Require(((AccountSettingsForm)dialog).HasSaved && Find<Label>(dialog, "accountSettingsStatus").Text.Contains("已保存"));
+            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved && Find<Button>(dialog, "saveAccountSettings").Enabled);
+            Require(Find<Label>(dialog, "accountSettingsStatus").Text.Contains("已保存"));
         }
     }
 
@@ -606,6 +670,66 @@ internal static class Program
         Require(result == DialogResult.Cancel);
     }
 
+    private static void SkillSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var catalog = new SkillCatalog(1, [new(3044, "奥术射击", false), new(1978, "毒蛇钉刺", false), new(7371, "冲锋", true)],
+            [new(2, false, SkillBarActionKind.Spell, 3044, ["D2"]), new(3, false, SkillBarActionKind.Spell, 1978, ["D3"]),
+                new(4, true, SkillBarActionKind.PetSpell, 7371, ["Ctrl+D4"])]);
+        using (var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+            readSkills: _ => Task.FromResult(catalog)) { ShowInTaskbar = false, Opacity = 0 })
+        {
+            dialog.Show();
+            OpenSkillTab(dialog);
+            var tree = Find<TreeView>(dialog, "skillCandidates");
+            Find<Button>(dialog, "refreshSkills").PerformClick();
+            PumpUntil(() => tree.Nodes.Count == 3);
+            var learned = tree.Nodes[0].Nodes.Cast<TreeNode>().ToDictionary(node => ((LearnedSkill)node.Tag!).SpellId);
+            Require(learned[3044].Text.Contains("[2]"));
+            tree.SelectedNode = learned[3044];
+            Find<Button>(dialog, "priorityAddSkill").PerformClick();
+            tree.SelectedNode = learned[1978];
+            Find<Button>(dialog, "priorityAddSkill").PerformClick();
+            Find<Button>(dialog, "priorityUpSkill").PerformClick();
+            Find<Button>(dialog, "openingAddSkill").PerformClick();
+            tree.SelectedNode = tree.Nodes[2].Nodes[0];
+            Find<Button>(dialog, "priorityAddSkill").PerformClick();
+            Require(Find<ListBox>(dialog, "skillPriorityList").Items.Cast<ConfiguredSkill>().Select(rule => rule.SpellId)
+                .SequenceEqual([1978u, 3044u]));
+            Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
+            Find<CheckBox>(dialog, "openingSkillsEnabled").Checked = true;
+            Find<CheckBox>(dialog, "openingReleaseAll").Checked = true;
+            Find<TextBox>(dialog, "accountSchemeName").Text = "技能测试";
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            PumpUntil(() => dialog.HasSaved);
+            dialog.Close();
+        }
+        var saved = accounts.Load().Single(x => x.Id == id);
+        Require(saved.Automation.Skills is { HasWork: true, OpeningEnabled: true, ReleaseAllOpening: true }
+            && schemes.Load().Single().Settings.Skills.Opening.Single().SpellId == 1978);
+        using var reopened = new AccountSettingsForm(saved, accounts, schemes) { ShowInTaskbar = false, Opacity = 0 };
+        reopened.Show();
+        Require(!Find<TabPage>(reopened, "skillSettingsPage").HasChildren);
+        Find<Button>(reopened, "saveAccountSettings").PerformClick();
+        PumpUntil(() => reopened.HasSaved && Find<Button>(reopened, "saveAccountSettings").Enabled);
+        Require(reopened.HasSaved && accounts.Load().Single(x => x.Id == id).Automation.Skills.Priority
+            .Select(skill => skill.SpellId).SequenceEqual([1978u, 3044u]));
+        OpenSkillTab(reopened);
+        Require(Find<ListBox>(reopened, "skillPriorityList").Items.Cast<ConfiguredSkill>().Select(rule => rule.SpellId)
+            .SequenceEqual([1978u, 3044u]));
+        reopened.Close();
+
+        static void OpenSkillTab(AccountSettingsForm dialog)
+        {
+            var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+            tabs.SelectedTab = tabs.TabPages["skillSettingsPage"];
+            System.Windows.Forms.Application.DoEvents();
+        }
+    }
+
     private static void MonsterSettingsFlow()
     {
         using var fixture = new Fixture();
@@ -627,15 +751,20 @@ internal static class Program
             PumpUntil(() => current.Items.Count == 3);
             Require(!Find<Button>(dialog, "addMonsterPriority").Enabled);
             current.SelectedItem = "甲怪";
+            PumpUntil(() => Find<Button>(dialog, "addMonsterFilter").Enabled);
             Find<Button>(dialog, "addMonsterFilter").PerformClick();
+            WaitForEdit(dialog);
             Require(filters.Load().SequenceEqual(["甲怪"]));
 
             SetRoute(dialog, north.Name);
             current.SelectedItem = "乙怪";
             Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            WaitForEdit(dialog);
             current.SelectedItem = "丙怪";
             Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            WaitForEdit(dialog);
             Find<Button>(dialog, "moveMonsterPriorityUp").PerformClick();
+            WaitForEdit(dialog);
             Require(routes.Load().Single(x => x.Name == north.Name).MonsterKillPriorities.SequenceEqual(["丙怪", "乙怪"]));
             var selected = MonsterSelection.OrderEligible(["甲怪", "乙怪", "乙怪", "丙怪"], filters.Load(), ["丙怪", "乙怪"], []);
             Require(selected.SequenceEqual(["丙怪", "乙怪"]));
@@ -648,14 +777,17 @@ internal static class Program
         InSettings(otherId, dialog =>
         {
             var excluded = Find<ListBox>(dialog, "monsterFilters");
+            PumpUntil(() => excluded.Items.Count == 1);
             Require(excluded.Items.Cast<string>().SequenceEqual(["甲怪"]));
             SetRoute(dialog, "南线");
             Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 0);
             SetRoute(dialog, north.Name);
             Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Cast<string>().SequenceEqual(["丙怪", "乙怪"]));
             Find<Button>(dialog, "clearMonsterPriorities").PerformClick();
+            WaitForEdit(dialog);
             excluded.SelectedIndex = 0;
             Find<Button>(dialog, "removeMonsterFilter").PerformClick();
+            WaitForEdit(dialog);
             Require(routes.Load().All(x => x.MonsterKillPriorities.Length == 0) && filters.Load().Count == 0);
         });
 
@@ -683,8 +815,12 @@ internal static class Program
             Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 0;
             var available = Find<ComboBox>(dialog, "reviveRouteSharedRoutes");
             available.SelectedItem = available.Items.Cast<SharedRoute>().Single(route => route.Name == name);
+            PumpUntil(() => available.Enabled && Find<TextBox>(dialog, "reviveRouteName").Text == name);
             ChooseMonstersTab(dialog);
+            PumpUntil(() => Find<Label>(dialog, "monsterPriorityPath").Text == "绑定复活路径 · " + name);
         }
+
+        static void WaitForEdit(Form dialog) => PumpUntil(() => Find<Button>(dialog, "saveAccountSettings").Enabled);
     }
 
     private static void AccountRouteRecordingFlow()
@@ -732,6 +868,7 @@ internal static class Program
             PumpUntil(() => append.Enabled);
             Require(grid.Rows.Count == 1);
             Find<Button>(dialog, "reviveRouteSaveRoute").PerformClick();
+            PumpUntil(() => Find<Button>(dialog, "reviveRouteSaveRoute").Enabled);
             Require(routes.Load().Single() is { Name: "录制样例", MapId: 0 });
             var execute = Find<Button>(dialog, "reviveRouteExecute");
             execute.PerformClick();
@@ -745,9 +882,10 @@ internal static class Program
             PumpUntil(() => execute.Text == "执行路径" && execute.Enabled);
             Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 1;
             Find<ComboBox>(dialog, "huntRouteSharedRoutes").SelectedIndex = 0;
+            PumpUntil(() => Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);
             Require(Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            Require(form.HasSaved);
+            PumpUntil(() => form.HasSaved);
         });
         var settings = accounts.Load().Single().Automation;
         Require(settings.HuntRoute.MapId == 0 && settings.ReviveRoute.MapId == 0
@@ -789,8 +927,8 @@ internal static class Program
             Opacity = 0, ShowInTaskbar = false
         };
         manager.Show();
-        System.Windows.Forms.Application.DoEvents();
         var grid = Find<DataGridView>(manager, "accountList");
+        PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(manager, "accountStatus").Text == "账号配置已载入。");
         var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
         DriveDialog(() => click.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0)]),
             dialog => dialog.Name == "accountConfigurationDialog", dialog =>
@@ -812,6 +950,7 @@ internal static class Program
                     PumpUntil(() => revive.Enabled && status.Text == "路径已停止，键鼠已释放。");
 
                     Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 1;
+                    dialog.Size = dialog.MinimumSize;
                     var hunt = CheckPlacement(dialog, "huntRoute");
                     Require(!hunt.Enabled && calls.Count == 1);
                     hunt.PerformClick();
@@ -832,6 +971,7 @@ internal static class Program
                     stopped.TrySetResult();
                     reached.TrySetResult();
                     Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                    PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved);
                 }
             });
 
@@ -840,10 +980,20 @@ internal static class Program
             var execute = Find<Button>(dialog, prefix + "Execute");
             var list = Find<DataGridView>(dialog, prefix + "Points");
             var append = Find<Button>(dialog, prefix + "AddPoint");
+            var summary = Find<Label>(dialog, prefix + "Summary");
+            var status = Find<Label>(dialog, prefix + "Status");
+            var inputs = Find<NumericUpDown>(dialog, prefix + "X");
             var executeBounds = execute.RectangleToScreen(execute.ClientRectangle);
             var listBounds = list.RectangleToScreen(list.ClientRectangle);
+            var appendBounds = append.RectangleToScreen(append.ClientRectangle);
+            var summaryBounds = summary.RectangleToScreen(summary.ClientRectangle);
+            var statusBounds = status.RectangleToScreen(status.ClientRectangle);
             Require(execute.Visible && execute.Text == "执行路径" && executeBounds.Bottom <= listBounds.Top &&
-                Math.Abs(executeBounds.Right - listBounds.Right) <= 6 && append.PointToScreen(Point.Empty).X < executeBounds.Left);
+                Math.Abs(executeBounds.Right - listBounds.Right) <= 6 && appendBounds.Right < executeBounds.Left &&
+                Math.Abs(appendBounds.Top - executeBounds.Top) <= 5);
+            Require(listBounds.Height >= list.ColumnHeadersHeight && summary.Visible &&
+                summaryBounds.Top >= listBounds.Bottom && statusBounds.Top == summaryBounds.Top &&
+                summaryBounds.Right <= statusBounds.Left && inputs.PointToScreen(Point.Empty).Y >= summaryBounds.Bottom);
             return execute;
         }
     }
@@ -858,8 +1008,13 @@ internal static class Program
         using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
         using var form = new AccountManagerForm(accounts, fixture.Setup, workspace)
         {
-            ShowInTaskbar = false, Opacity = 0, Size = new Size(900, 515)
+            ShowInTaskbar = false, Opacity = 0
         };
+        Require(form.Size == new Size(1363, 784) && form.FormBorderStyle == FormBorderStyle.FixedSingle && !form.MaximizeBox);
+        form.Size = new Size(900, 515);
+        Require(form.Size == form.MinimumSize);
+        form.Size = new Size(1600, 900);
+        Require(form.Size == form.MaximumSize);
         form.Show();
         System.Windows.Forms.Application.DoEvents();
         var grid = Find<DataGridView>(form, "accountList");
@@ -869,6 +1024,7 @@ internal static class Program
         var exit = Find<Button>(form, "exitApp");
         var global = Find<Button>(form, "globalSettings");
         var add = Find<Button>(form, "addAccount");
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("创建第一条配置"));
         Require(grid.Rows.Count == 0 && !start.Enabled && !stop.Enabled && !remove.Enabled
             && exit.Visible && global.Visible && add.Visible && exit.Right <= exit.Parent!.ClientSize.Width);
 
@@ -881,6 +1037,7 @@ internal static class Program
 
         DriveDialog(add.PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
         {
+            PumpUntil(() => Find<Button>(dialog, "refreshDma").Enabled && Find<ComboBox>(dialog, "dmaDevice").Items.Count > 0);
             Find<TextBox>(dialog, "profileName").Text = "主界面实测";
             Find<ComboBox>(dialog, "dmaDevice").SelectedIndex = 0;
             Require(Find<ComboBox>(dialog, "dmaReadEndpoint").Text == "fpga://devindex=1"
@@ -894,6 +1051,7 @@ internal static class Program
             Find<Button>(dialog, "saveProfile").PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
+        PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(form, "accountStatus").Text == "账号已添加。");
         Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["account"].Value is "主界面实测"
             && grid.Rows[0].Cells["role"].Value is "初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
         foreach (var column in new[] { "settings", "deviceRole", "schedule", "start", "stop" })
@@ -902,12 +1060,13 @@ internal static class Program
         DriveDialog(() => RowClick("settings"), dialog => dialog.Name == "accountConfigurationDialog", dialog =>
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
-            tabs.SelectedIndex = 2;
+            tabs.SelectedTab = tabs.TabPages["identitySettingsPage"];
             Find<TextBox>(dialog, "accountName").Text = "修改账号";
             Find<CheckBox>(dialog, "enableAccountFileLogging").Checked = false;
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            Require(((AccountSettingsForm)dialog).HasSaved);
+            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved);
         });
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "账号设置已保存。");
         var savedAccount = accounts.Load().Single();
         var savedHardware = accounts.ListHardware().Single();
         Require(!savedAccount.EnableFileLogging && savedAccount.ProtectedGameLoginPassword.Length > 0);
@@ -918,6 +1077,7 @@ internal static class Program
             var endpoint = Find<ComboBox>(dialog, "dmaReadEndpoint");
             var role = Find<TextBox>(dialog, "newCharacterName");
             var ip = Find<TextBox>(dialog, "kmBoxIp");
+            PumpUntil(() => Find<Button>(dialog, "refreshDma").Enabled && usb.Items.Count > 0);
             Require(Find<TextBox>(dialog, "profileName").Text == "修改账号" && role.Text == "初始角色"
                 && Find<TextBox>(dialog, "newGameAccount").Text == "fixture-login"
                 && Find<TextBox>(dialog, "newGamePassword").TextLength == 0
@@ -961,6 +1121,7 @@ internal static class Program
             Find<Button>(dialog, "saveProfile").PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "设备与角色配置已保存。");
         Require(grid.Rows[0].Cells["account"].Value is "修改账号"
             && grid.Rows[0].Cells["role"].Value is "角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
         var editedAccount = accounts.Load().Single();
@@ -969,6 +1130,7 @@ internal static class Program
             && editedHardware.Id == savedHardware.Id && editedHardware.KmBox.IpAddress == "127.0.0.41");
         DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
         {
+            PumpUntil(() => Find<Button>(dialog, "refreshDma").Enabled);
             Find<TextBox>(dialog, "newCharacterName").Text = "取消的角色";
             Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "6";
             dialog.Close();
@@ -981,7 +1143,9 @@ internal static class Program
             Find<TextBox>(dialog, "dailyRestartTimes").Text = "18:00, 12:00，12:00";
             Find<NumericUpDown>(dialog, "dailyUtcOffsetMinutes").Value = -300;
             Find<Button>(dialog, "saveAccountEdit").PerformClick();
+            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务计划已保存。");
         var schedule = accounts.Load().Single().Schedule;
         Require(schedule is { RestartEnabled: true } && schedule.UtcOffset == TimeSpan.FromHours(-5) &&
             schedule.RestartTimes.SequenceEqual(["12:00", "18:00"]));
@@ -991,11 +1155,12 @@ internal static class Program
         start.PerformClick();
         PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("启动") && grid.Rows[0].Cells["state"].Value is "后台运行中");
         RowClick("stop");
-        PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("停止"));
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已停止。");
         DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
         {
             Find<NumericUpDown>(dialog, "logRetentionHours").Value = 48;
             Find<Button>(dialog, "saveGlobalSettings").PerformClick();
+            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
         Require(workspace.Settings.Load().LogRetentionHours == 48);
         Require(grid.Rows[0].Cells["checked"].Value is true);
@@ -1020,7 +1185,7 @@ internal static class Program
             Opacity = 0, ShowInTaskbar = false
         };
         manager.Show();
-        System.Windows.Forms.Application.DoEvents();
+        PumpUntil(() => Find<Label>(manager, "accountStatus").Text.Contains("创建第一条配置"));
 
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleaning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

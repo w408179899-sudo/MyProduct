@@ -1,0 +1,265 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using Wow.Application.Skills;
+using Wow.Core.Accounts;
+using Wow.Core.Common;
+using Wow.Core.Diagnostics;
+using Wow.Core.Input;
+using Wow.Core.Skills;
+using Wow.Desktop.Accounts;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class SkillTests
+{
+    private static readonly SkillGameSession Game = new(42, 0x140000000, 0x110000, Guid.NewGuid());
+    private static readonly Guid Monster = Guid.NewGuid();
+    private static readonly ConfiguredSkill ArcaneShot = new(3044, "奥术射击");
+    private static readonly ConfiguredSkill Sting = new(1978, "毒蛇钉刺");
+    private static readonly ConfiguredSkill ConcussiveShot = new(5116, "震荡射击");
+
+    internal static void CatalogAndRules()
+    {
+        var old = JsonSerializer.Deserialize<AccountAutomationSettings>("{}")!;
+        Check(!old.Skills.HasWork);
+        var raw = new AccountSkillSettings
+        {
+            Enabled = true, OpeningEnabled = true, ReleaseAllOpening = true,
+            Opening = [Sting, Sting with { Name = "duplicate" }, new(0, "invalid")], Priority = [ArcaneShot, ConcussiveShot]
+        };
+        var reloaded = JsonSerializer.Deserialize<AccountAutomationSettings>(JsonSerializer.Serialize(old with { Skills = raw }))!.Normalize();
+        Check(reloaded.Skills.Priority.SequenceEqual([ArcaneShot, ConcussiveShot]) && reloaded.Skills.Opening.SequenceEqual([Sting]));
+        Check(reloaded.Skills.HasWork && reloaded.Skills.ReleaseAllOpening);
+
+        var catalog = new SkillCatalog(2, [new(3044, "奥术射击", false), new(14281, "奥术射击", false),
+            new(1978, "毒蛇钉刺", false), new(7371, "冲锋", true)],
+            [new(14, false, SkillBarActionKind.Spell, 14281, ["D2"]),
+                new(4, true, SkillBarActionKind.PetSpell, 7371, ["Ctrl+D4"])]);
+        var refreshed = AccountSettingsForm.RefreshConfigured([ArcaneShot, Sting], catalog);
+        Check(refreshed.SequenceEqual([new(14281, "奥术射击"), Sting]));
+        var duplicate = catalog with { Slots = catalog.Slots.Add(new(15, false, SkillBarActionKind.Spell, 3044, ["D3"])) };
+        Check(AccountSettingsForm.RefreshConfigured([ArcaneShot], duplicate).Single() == ArcaneShot);
+    }
+
+    internal static void BindingsAndRange()
+    {
+        Check(WowActionBindings.ButtonCommands(2, 1, false).SequenceEqual(["ACTIONBUTTON2", "CLICK ActionButton2:LeftButton"]));
+        Check(!WowActionBindings.ButtonCommands(2, 2, false).Any());
+        Check(WowActionBindings.ButtonCommands(14, 2, false).First() == "ACTIONBUTTON2");
+        Check(WowActionBindings.ButtonCommands(49, 1, false).First() == "MULTIACTIONBAR2BUTTON1");
+        Check(WowActionBindings.ButtonCommands(4, 1, true).First() == "BONUSACTIONBUTTON4");
+        Check(WowActionBindings.TryNormalize("2", out var number) && number == "D2");
+        Check(WowActionBindings.TryNormalize("CTRL-0", out var chord) && chord == "Ctrl+D0");
+        Check(!WowActionBindings.TryNormalize("SHIFT-CTRL-2", out _));
+        Check(!WowActionBindings.TryNormalize("BUTTON2", out _));
+        Check(WowActionBindings.Murmur("hello"u8) == 0xCBD8A7B341BD9B02UL);
+        Check(WowActionBindings.Jenkins("ctrl-2"u8) == WowActionBindings.Jenkins("CTRL-2"u8));
+        Check(WowSkillReader.DecodeAction(3044) == (SkillBarActionKind.Spell, 3044u));
+        Check(WowSkillReader.DecodeAction(0x10000000C1001CCB) == (SkillBarActionKind.PetSpell, 7371u));
+        Check(WowSkillReader.DecodeAction(0x8000000000000075) == (SkillBarActionKind.Item, 117u));
+        Check(WowSkillSignatures.Matches([0x48, 0x8D, 0x05, 0x00], "48 8D 05 ??"));
+        Check(!WowSkillSignatures.Matches([0x48, 0x8B, 0x05, 0x00], "48 8D 05 ??"));
+        var range = new WowSpellRange(0, 30, 2);
+        Check(!range.Contains(4, 3) && range.Contains(12, 3) && !range.Contains(31, 3));
+        var melee = new WowSpellRange(0, 5, 1);
+        Check(melee.Contains(4, 1) && !melee.Contains(6, 1));
+    }
+
+    internal static void CooldownRules()
+    {
+        var category = new SkillCooldown(3044, 100, 0, 1173, 100, 6000, 0, 0, 0);
+        Check(category.Blocks(100, 3044, 0) && !category.Blocks(6100, 3044, 0));
+        Check(category.Blocks(110, 14281, 1173) && !category.Blocks(110, 1978, 0));
+        Check((category with { Held = true, CategoryDuration = 0 }).Blocks(8000, 3044, 0));
+        Check(!(category with { Held = true, CategoryDuration = 0, ItemId = 1 }).Blocks(8000, 3044, 0));
+        Check(SkillCooldown.IsActive(25, uint.MaxValue - 10, 100) && !SkillCooldown.IsActive(100, uint.MaxValue - 10, 100));
+    }
+
+    internal static async Task RotationAsync()
+    {
+        var clock = new TestClock();
+        var frames = new FakeSession(Frame(100));
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, frames, NoOpAppLogger.Instance, clock);
+        await rotation.TickAsync(default);
+        Check(frames.Sent.SequenceEqual([3044u]));
+        // KMBox success, an unrelated GCD, and then an old occurrence do not acknowledge the spell.
+        frames.Frame = Frame(150) with { Cooldowns = [new(17255, 150, 0, 0, 0, 0, 133, 150, 1500)] };
+        await rotation.TickAsync(default);
+        frames.Frame = Frame(180) with { Cooldowns = [new(3044, 50, 0, 1173, 50, 6000, 0, 0, 0)] };
+        await rotation.TickAsync(default);
+        Check(frames.Sent.Count == 1);
+        frames.Frame = Frame(213) with
+        {
+            GlobalCooldown = true, Cooldowns = [new(3044, 105, 0, 1173, 105, 6000, 133, 105, 1500)],
+            Keys = Frame(213).Keys.SetItem(3044, null)
+        };
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(frames.Sent.Count == 1);
+        frames.Frame = frames.Frame with { GlobalCooldown = false, GameTick = 1700 };
+        await rotation.TickAsync(default);
+        Check(frames.Sent.SequenceEqual([3044u, 1978u]));
+        frames.Frame = Frame(2000) with { Target = Guid.NewGuid() };
+        await rotation.TickAsync(default);
+        Check(frames.Sent.SequenceEqual([3044u, 1978u, 3044u]));
+    }
+
+    internal static async Task OpeningAsync()
+    {
+        var session = new FakeSession(Frame(100) with { Keys = Frame(100).Keys.SetItem(3044, null) });
+        var settings = new AccountSkillSettings
+        {
+            Enabled = true, OpeningEnabled = true, ReleaseAllOpening = true,
+            Opening = [ArcaneShot, Sting, ConcussiveShot], Priority = [ArcaneShot]
+        };
+        var rotation = new SkillRotation(settings, session, NoOpAppLogger.Instance, new TestClock());
+        await rotation.TickAsync(default);
+        Check(session.Sent.SequenceEqual([1978u]));
+        session.Frame = Frame(150) with { Cooldowns = [new(1978, 0, 0, 0, 0, 0, 133, 120, 1500)] };
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(session.Sent.SequenceEqual([1978u, 5116u]));
+        session.Frame = Frame(200) with { Cooldowns = [new(5116, 0, 0, 0, 0, 0, 133, 180, 1500)] };
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(session.Sent.SequenceEqual([1978u, 5116u, 3044u]));
+
+        var firstOnly = new FakeSession(Frame(100));
+        var single = new SkillRotation(settings with { ReleaseAllOpening = false }, firstOnly, NoOpAppLogger.Instance);
+        await single.TickAsync(default);
+        firstOnly.Frame = Frame(200) with { Cooldowns = [new(3044, 0, 0, 1173, 160, 6000, 0, 0, 0)] };
+        await single.TickAsync(default);
+        firstOnly.Frame = firstOnly.Frame with { Keys = firstOnly.Frame.Keys.SetItem(3044, null) };
+        await single.TickAsync(default);
+        Check(firstOnly.Sent.SequenceEqual([3044u]));
+    }
+
+    internal static async Task InterruptedCastAsync()
+    {
+        var clock = new TestClock();
+        var state = new FakeSession(Frame(100));
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, NoOpAppLogger.Instance, clock);
+        await rotation.TickAsync(default);
+        state.Frame = Frame(200) with
+        {
+            CastingSpell = 3044, CastStart = 150, CastEnd = 1500,
+            Cooldowns = [new(3044, 0, 0, 0, 0, 0, 133, 150, 1500)]
+        };
+        await rotation.TickAsync(default);
+        state.Frame = state.Frame with { CastingSpell = 0, GameTick = 500 };
+        await rotation.TickAsync(default);
+        Check(state.Sent.SequenceEqual([3044u]));
+        clock.Advance(8500);
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(state.Sent.SequenceEqual([3044u, 1978u]));
+    }
+
+    internal static async Task ProviderAndGuardAsync()
+    {
+        var reader = new FakeReader { Combat = new(Frame(100), true) };
+        var keyboard = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, keyboard);
+        var original = await provider.ReadAsync(default);
+        reader.Combat = new(Frame(104) with { Keys = ImmutableDictionary<uint, string?>.Empty.Add(3044, "Alt+D4") }, false);
+        var merged = await provider.ReadAsync(default);
+        Check(merged.ReadyKey(3044) == "Alt+D4" && merged.ReadyKey(1978) == "D3");
+        Check(await provider.TryCastAsync(original, 3044, default) is null && keyboard.Keys.Count == 0);
+        Check(await provider.TryCastAsync(merged, 1978, default) is null && keyboard.Keys.Count == 0);
+        Check(await provider.TryCastAsync(merged, 3044, default) is not null && keyboard.Keys.SequenceEqual(["Alt+D4"]));
+        reader.Error = true;
+        var retained = await provider.ReadAsync(default);
+        Check(retained.ReadyKey(3044) == "Alt+D4" && await provider.TryCastAsync(retained, 3044, default) is null);
+        var other = Game with { Player = Guid.NewGuid() };
+        reader.Scope = other;
+        using var wait = new CancellationTokenSource(TimeSpan.FromMilliseconds(120));
+        await Cancelled(() => provider.ReadAsync(wait.Token));
+        reader.Error = false;
+        reader.Combat = new(Frame(140) with { Session = other, Target = Guid.NewGuid(), Keys = ImmutableDictionary<uint, string?>.Empty }, true);
+        var next = await provider.ReadAsync(default);
+        Check(next.Session == other && next.Keys.Count == 0 && keyboard.Keys.Count == 1);
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Cancelled(() => provider.TryCastAsync(merged, 3044, cancelled.Token));
+    }
+
+    private static async Task Cancelled(Func<Task> operation)
+    {
+        try { await operation(); }
+        catch (OperationCanceledException) { return; }
+        throw new InvalidOperationException("Expected skill operation cancellation.");
+    }
+
+    internal static async Task CatalogSnapshotsAsync()
+    {
+        var first = new SkillCatalog(1, [new(3044, "奥术射击", false)], [new(2, false, SkillBarActionKind.Spell, 3044, ["D2"])]);
+        var reader = new FakeReader { Catalog = new(first, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        Check((await provider.ReadCatalogAsync(default)) == first);
+        reader.Catalog = new(first with { Slots = [first.Slots[0] with { Keys = default }] }, false);
+        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.SequenceEqual(["D2"]));
+        reader.Catalog = new(first with { MainPage = 2, Slots = [first.Slots[0] with { Keys = default }] }, false);
+        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
+        reader.Catalog = new(first with { Learned = [], Slots = [] }, true);
+        Check((await provider.ReadCatalogAsync(default)).Learned.IsEmpty);
+    }
+
+    private static SkillCombatFrame Frame(uint tick) => new(Game, Monster, true, tick, 0, 0, 0, 0, 0, 0, false, [],
+        ImmutableDictionary<uint, string?>.Empty.Add(3044, "D2").Add(1978, "D3").Add(5116, "D1"));
+
+    private sealed class FakeSession(SkillCombatFrame frame) : ISkillCombatSession
+    {
+        public SkillCombatFrame Frame = frame;
+        public List<uint> Sent { get; } = [];
+        public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Frame);
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
+        {
+            Check(expected.ReadyKey(spellId) is not null);
+            Sent.Add(spellId);
+            return Task.FromResult<SkillCombatFrame?>(Frame);
+        }
+    }
+
+    private sealed class FakeReader : IWowSkillObservationSource
+    {
+        public SkillGameSession? Scope = Game;
+        public bool Error;
+        public SkillObservation<SkillCombatFrame> Combat = null!;
+        public SkillObservation<SkillCatalog> Catalog = null!;
+        public SkillGameSession? GetSession() => Scope;
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession scope, CancellationToken token) => Catalog;
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession scope, CancellationToken token) =>
+            Error ? throw new IOException("short capture") : Combat;
+    }
+
+    private sealed class RecordingKeyboard : IKeyboardInput
+    {
+        public List<string> Keys { get; } = [];
+        public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken token)
+        {
+            Keys.Add(key);
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> KeyDownAsync(string key, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> KeyUpAsync(string key, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> MoveMouseRelativeAsync(int x, int y, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> ScrollMouseAsync(int delta, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private long _milliseconds;
+        public void Advance(long ms) => _milliseconds += ms;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddMilliseconds(_milliseconds);
+        public override long GetTimestamp() => _milliseconds;
+        public override long TimestampFrequency => 1000;
+    }
+
+    private static void Check(bool condition, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string? expression = null)
+    {
+        if (!condition) throw new InvalidOperationException($"技能用例失败 · {expression}");
+    }
+}

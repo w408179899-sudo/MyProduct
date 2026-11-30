@@ -2,6 +2,7 @@ using Hardware.Dma;
 using System.Text.Json;
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
+using Wow.Core.Accounts;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
@@ -10,6 +11,7 @@ using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Licensing;
+using Wow.Infrastructure.Paths;
 using Wow.Infrastructure.Processes;
 using Wow.Infrastructure.Vmm;
 using Wow.Infrastructure.WorkerProcesses;
@@ -27,13 +29,19 @@ internal static class Program
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
             catch (ArgumentException) { return Ft601TransportProbe.InvalidEndpoint; }
         }
-        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command, var probeEndpoint])
+        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command,
+            var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
-            return args[0] == WowMonsterProbe.Command ? WowMonsterProbe.Run(probeEndpoint)
-                : WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand);
+            return args[0] switch
+            {
+                WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
+                WowSkillProbe.Command => WowSkillProbe.Run(probeEndpoint),
+                WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
+                _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
+            };
         }
 
         var root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
@@ -143,8 +151,7 @@ internal static class Program
 
     private static Form CreateForm(ConsoleWorkspace workspace, bool hardwareOnly)
     {
-        var guard = workspace.Product.HonorRoadhogHardwareLocks ? new DeviceProbeGuard()
-            : new DeviceProbeGuard(Path.Combine(workspace.Paths.Root, "device-leases.json"), sharedRoadhogLocks: false);
+        var guard = CreateDeviceGuard(workspace.Paths, workspace.Product);
         var hardware = new JsonHardwareProfileStore(workspace.Paths.Hardware);
         var accounts = new JsonAccountProfileStore(workspace.Paths.Accounts);
         var setup = new HardwareSetup(hardware,
@@ -155,7 +162,10 @@ internal static class Program
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable);
         return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + " · 硬件配置" }
             : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
-                snapshots.ReadPositionAsync, routeExecutor.ExecuteAsync, snapshots.ReadMonstersAsync);
+                (account, token) => Task.Run(() => snapshots.ReadPositionAsync(account, token), token),
+                (account, request, progress, token) => Task.Run(() => routeExecutor.ExecuteAsync(account, request, progress, token), token),
+                (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
+                (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token));
     }
 
     private static int RunWorker(string launch, WowDataPaths paths, ProductConfiguration product, string expectedPipe,
@@ -170,13 +180,31 @@ internal static class Program
         using var logger = new FileAppLogger(paths.WorkerLogs(workerId), globalSettings: settings.Read);
         try
         {
-            return WorkerProcessHost.RunAsync(file, (_, token) =>
+            var accounts = new JsonAccountProfileStore(paths.Accounts);
+            var hardware = new JsonHardwareProfileStore(paths.Hardware);
+            var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger);
+            return WorkerProcessHost.RunAsync(file, (id, token) =>
             {
-                if (product.RequireAuthorization && !WorkerAuthorization.CanRun(paths.Root))
+                if (!Authorized())
                     throw new InvalidOperationException("主界面的授权会话已结束。");
+                var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
+                var automation = account?.Automation?.Normalize();
+                if (automation is { AutoHuntEnabled: true, Skills.HasWork: false })
+                    throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                if (automation is { Skills.HasWork: true } && account is not null)
+                {
+                    var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
+                        ?? throw new InvalidOperationException("请先为这个账号绑定 DMA 和 KMBox。");
+                    var excluded = automation.AutoHuntEnabled ? new JsonSharedMonsterFilters(paths.SharedMonsterFilters).Load() : [];
+                    var route = automation.AutoHuntEnabled ? new JsonSharedRouteStore(paths.SharedRoutes).Load()
+                        .FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.ReviveRoute.Name)) : null;
+                    return worker.RunAsync(automation, binding, Authorized, excluded, route?.MonsterKillPriorities ?? [], token);
+                }
                 return Task.Delay(100, token);
             }, logger,
                 TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe).GetAwaiter().GetResult();
+
+            bool Authorized() => !product.RequireAuthorization || WorkerAuthorization.CanRun(paths.Root);
         }
         catch (Exception error)
         {
@@ -184,6 +212,10 @@ internal static class Program
             throw;
         }
     }
+
+    private static DeviceProbeGuard CreateDeviceGuard(WowDataPaths paths, ProductConfiguration product) =>
+        product.HonorRoadhogHardwareLocks ? new DeviceProbeGuard()
+            : new DeviceProbeGuard(Path.Combine(paths.Root, "device-leases.json"), sharedRoadhogLocks: false);
 
     private static void WriteStartupError(WowDataPaths paths, Exception error)
     {

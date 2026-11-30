@@ -50,12 +50,8 @@ internal sealed class GlobalSettingsDialog : Form
         ]);
         root.Controls.Add(links);
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 12, 0, 0), WrapContents = false };
-        var saveButton = Button("保存设置", "saveGlobalSettings", () =>
-        {
-            save(settings with { CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
-                LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value });
-            DialogResult = DialogResult.OK;
-        }, primary: true);
+        var saveButton = DesktopTheme.Button("保存设置", "saveGlobalSettings", primary: true);
+        saveButton.Margin = new Padding(0, 2, 9, 2);
         var cancel = DesktopTheme.Button("取消", "cancelGlobalSettings");
         cancel.DialogResult = DialogResult.Cancel;
         buttons.Controls.AddRange([saveButton, cancel]);
@@ -64,6 +60,12 @@ internal sealed class GlobalSettingsDialog : Form
         AcceptButton = saveButton;
         CancelButton = cancel;
         DesktopTheme.Apply(this);
+        AccountEditDialogs.BindSave(this, saveButton, _message, () =>
+        {
+            var draft = settings with { CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
+                LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value };
+            return () => save(draft);
+        });
     }
 
     private Button Button(string text, string name, Action click, bool primary = false)

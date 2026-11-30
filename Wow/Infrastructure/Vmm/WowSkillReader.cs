@@ -1,0 +1,228 @@
+using System.Collections.Immutable;
+using Vmmsharp;
+using Wow.Core.Skills;
+using Wow.Core.Hunting;
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+using NativeVmm = Vmmsharp.Vmm;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? configuredSpells = null,
+    bool contest = true) : IWowSkillObservationSource, IWowHuntObservationSource
+{
+    private const int SlotCount = 408;
+    private const int PetSlots = 18;
+    private const int ActionBytes = SlotCount * 8;
+    private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
+        .RequireObserved("WorldPointerRva").Value;
+    private readonly uint[] _configured = configuredSpells?.Distinct().ToArray() ?? [];
+    private VmmProcess? _process;
+    private SkillGameSession? _session;
+    private WowSkillMemory _memory = null!;
+    private WowActionBindings _bindings = null!;
+    private WowSkillBook _book = null!;
+    private WowSkillUnits _units = null!;
+    private WowSkillRanges _ranges = null!;
+    private readonly Dictionary<uint, uint> _cooldownCategories = [];
+
+    public SkillGameSession? GetSession()
+    {
+        var process = vmm.Process("Wow.exe");
+        if (process is null || !process.IsValid)
+        {
+            _session = null;
+            return null;
+        }
+        var module = process.GetModuleBase("Wow.exe");
+        Require(module != 0, "Wow.exe 主模块尚未加载。");
+        _process = process;
+        var world = ReadUInt64LittleEndian(Read(module + WorldPointer, 8));
+        if (world == 0) return Reset();
+        Require(IsPointer(world), "当前技能会话世界指针无效。");
+        var actor = Read(world + 0x10, 20);
+        var guid = new Guid(actor.AsSpan(0, 16));
+        if (guid == Guid.Empty) return Reset();
+        Require(ReadUInt64LittleEndian(actor.AsSpan(8)) >> 58 == 2 &&
+            ReadUInt64LittleEndian(Read(module + WorldPointer, 8)) == world, "游戏角色会话发生变化。");
+        var session = new SkillGameSession(process.PID, module, world, guid, ReadUInt32LittleEndian(actor.AsSpan(16)));
+        if (_session != session)
+        {
+            var layout = WowSkillSignatures.Resolve(module, Read);
+            _memory = new(module, layout, Read);
+            _bindings = new(_memory);
+            _book = new(_memory);
+            _units = new(_memory);
+            _ranges = new(_memory);
+            _cooldownCategories.Clear();
+            _session = session;
+        }
+        return session;
+    }
+
+    public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token)
+    {
+        var layout = _memory.Layout;
+        var page = ReadPage();
+        var raw = _memory.Relative(layout.ActionSlots, ActionBytes);
+        var pet = _memory.Relative(layout.ActivePets, 16);
+        var hasPet = ReadUInt64LittleEndian(pet.AsSpan(8)) > 0;
+        var petRows = hasPet ? _memory.Relative(layout.PetSlots, PetSlots * 4) : [];
+        var slots = ImmutableArray.CreateBuilder<SkillBarEntry>();
+        var complete = true;
+        for (var i = 0; i < SlotCount; i++)
+        {
+            var value = ReadUInt64LittleEndian(raw.AsSpan(i * 8));
+            if (value == 0) continue;
+            var (kind, id) = DecodeAction(value);
+            Add(i + 1, petBar: false, kind, id);
+        }
+        for (var i = 0; i < petRows.Length / 4; i++)
+        {
+            var value = ReadUInt32LittleEndian(petRows.AsSpan(i * 4));
+            if (value == 0 || value == 0x0B000000) continue;
+            var (kind, id) = DecodePetAction(value);
+            Add(i + 1, petBar: true, kind, id);
+        }
+
+        var learned = _book.Read(token);
+        Require(ReadPage() == page &&
+            _memory.Relative(layout.ActionSlots, raw.Length).AsSpan().SequenceEqual(raw) &&
+            _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet) &&
+            (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
+            "技能快捷栏在读取期间变化。");
+        return new(new(page.Page, learned, slots.ToImmutable()), complete);
+
+        void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
+        {
+            var keys = _bindings.GetKeys(slot, page.Special ? -1 : page.Page, petBar, token);
+            complete &= !keys.IsDefault;
+            slots.Add(new(slot, petBar, kind, id, keys));
+        }
+    }
+
+    public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token)
+    {
+        var layout = _memory.Layout;
+        var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
+        var selector = _memory.Relative(layout.SelectedTarget, 20);
+        var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null);
+        var cooldowns = ReadCooldowns(token);
+        var global = cooldowns.Any(row => row.GlobalCategory != 0 &&
+            SkillCooldown.IsActive(now, row.GlobalStart, row.GlobalDuration));
+        var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
+        var complete = true;
+        var approach = false;
+
+        if (units.CanFight)
+        {
+            var page = ReadPage();
+            if (!page.Special)
+            {
+                var actions = _memory.Relative(layout.ActionSlots, ActionBytes);
+                var requirements = _memory.Relative(layout.ActionRequirements, SlotCount);
+                var resources = _memory.Relative(layout.ActionResources, SlotCount);
+                foreach (var id in _configured)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var canUse = !cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id)));
+                        if (!canUse) { keys[id] = null; continue; }
+                        var key = FindKey(id, page.Page, actions, requirements, resources, token);
+                        var inRange = key is not null && _ranges.Allows(id, units.Distance, units.Reach);
+                        approach |= key is not null && !inRange;
+                        keys[id] = inRange ? key : null;
+                    }
+                    catch (Exception error) when (IsReadIssue(error)) { complete = false; }
+                }
+                Require(ReadPage() == page && _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions),
+                    "战斗技能槽位在读取期间变化。");
+            }
+        }
+        Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector), "锁定目标在技能读取期间变化。");
+        return new(new(session, units.Target, units.CanFight, now, units.Casting, units.CastStart, units.Channel,
+            units.CastEnd, units.ChannelStart, units.ChannelEnd, global, cooldowns, keys.ToImmutable(), approach), complete);
+    }
+
+    private string? FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token)
+    {
+        var unresolved = false;
+        // Use the active main bar before a duplicate on a side bar.
+        foreach (var slot in WowActionBindings.PlayerButtonSlots(page))
+        {
+            var entry = slot - 1;
+            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (SkillBarActionKind.Spell, id) ||
+                requirements[entry] == 0 || resources[entry] != 0)
+                continue;
+            var keys = _bindings.GetKeys(slot, page, pet: false, token, effective: true);
+            if (keys.IsDefault) unresolved = true;
+            else if (keys.Length > 0) return keys[0];
+        }
+        Require(!unresolved, "当前技能的实际键位无法完整读取。");
+        return null;
+    }
+
+    private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token)
+    {
+        // The player SpellHistory is independent from the pet (+0xB8) and the charges head (+0x40).
+        var head = ReadUInt64LittleEndian(_memory.Relative(_memory.Layout.History + 0x10, 8));
+        var pointer = head;
+        var output = ImmutableArray.CreateBuilder<SkillCooldown>();
+        HashSet<ulong> seen = [];
+        while (pointer != 0 && (pointer & 1) == 0)
+        {
+            token.ThrowIfCancellationRequested();
+            Require(seen.Add(pointer) && seen.Count <= 4096, "技能冷却记录链无效。");
+            var node = _memory.Read(pointer, 0x40);
+            var spell = ReadUInt32LittleEndian(node.AsSpan(0x10));
+            var category = ReadUInt32LittleEndian(node.AsSpan(0x24));
+            if (spell != 0 && category != 0 && U32(0x14) == 0) _cooldownCategories[spell] = category;
+            output.Add(new(spell, U32(0x1C), U32(0x20), category, U32(0x28), U32(0x2C),
+                U32(0x38), U32(0x34), U32(0x3C), node[0x30] != 0, U32(0x14)));
+            pointer = ReadUInt64LittleEndian(node.AsSpan(8));
+            uint U32(int offset) => ReadUInt32LittleEndian(node.AsSpan(offset));
+        }
+        Require(ReadUInt64LittleEndian(_memory.Relative(_memory.Layout.History + 0x10, 8)) == head,
+            "技能冷却链在读取期间变化。");
+        return output.ToImmutable();
+    }
+
+    private (int Page, bool Special) ReadPage()
+    {
+        var layout = _memory.Layout;
+        var page = ReadInt32LittleEndian(_memory.Relative(layout.MainPage, 4));
+        var bonus = ReadInt32LittleEndian(_memory.Relative(layout.BonusPage, 4));
+        var flags = ReadUInt32LittleEndian(_memory.Relative(layout.PageFlags, 4));
+        Require(page is >= 0 and < 34 && bonus is >= -1 and < 34, "技能动作页编号无效。");
+        if (page == 0 && bonus >= 0) page = bonus;
+        return (page + 1, (flags & 7) != 0);
+    }
+
+    internal static (SkillBarActionKind Kind, uint Id) DecodeAction(ulong action) =>
+        (action >> 60) switch
+        {
+            0 => (SkillBarActionKind.Spell, (uint)action),
+            1 => DecodePetAction((uint)action),
+            8 => (SkillBarActionKind.Item, (uint)action),
+            _ => (SkillBarActionKind.Other, (uint)action)
+        };
+
+    private static (SkillBarActionKind Kind, uint Id) DecodePetAction(uint value) =>
+        (((value >> 24) & 0x3F) == 1 ? SkillBarActionKind.PetSpell : SkillBarActionKind.PetCommand, value & 0xFFFFFF);
+
+    private SkillGameSession? Reset()
+    {
+        _session = null;
+        return null;
+    }
+
+    private byte[] Read(ulong address, int size)
+    {
+        var data = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
+        if (data is { Length: var length } && length == size) return data;
+        data = _process.MemRead(address, (uint)size, 0);
+        return data is { Length: var retryLength } && retryLength == size
+            ? data : throw new IOException("DMA 未返回完整的技能数据。");
+    }
+}

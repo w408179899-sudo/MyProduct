@@ -4,6 +4,7 @@ using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Processes;
 
@@ -16,6 +17,9 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
 
     public Task<NearbyMonster[]> ReadMonstersAsync(AccountProfile account, CancellationToken token) =>
         ReadAsync<NearbyMonster[]>(account, WowMonsterProbe.Command, "当前怪物", token);
+
+    public Task<SkillCatalog> ReadSkillsAsync(AccountProfile account, CancellationToken token) =>
+        ReadAsync<SkillCatalog>(account, WowSkillProbe.Command, "技能栏", token);
 
     private async Task<T> ReadAsync<T>(AccountProfile account, string command, string label, CancellationToken token)
         where T : class
