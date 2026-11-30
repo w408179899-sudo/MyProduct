@@ -19,7 +19,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
         Name = "obstacleSegments", Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 8),
         AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
         MultiSelect = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = Color.White
+        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SettingsPalette.Surface
     };
     private readonly Button _add = CreateButton("添加线段", "obstacleAddSegment");
     private readonly Button _delete = CreateButton("删除选中", "obstacleDeleteSegment");
@@ -55,11 +55,11 @@ internal sealed class ObstacleSettingsEditor : UserControl
         _segments.Columns.AddRange(
             CoordinateColumn("obstacleStartX", "起点 X"), CoordinateColumn("obstacleStartY", "起点 Y"),
             CoordinateColumn("obstacleEndX", "终点 X"), CoordinateColumn("obstacleEndY", "终点 Y"));
-        layout.Controls.Add(_segments, 0, 1);
+        layout.Controls.Add(DesktopTheme.Card(_segments, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 1);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
         actions.Controls.AddRange([_add, _delete]);
         layout.Controls.Add(actions, 0, 2);
-        layout.Controls.Add(_preview, 0, 3);
+        layout.Controls.Add(DesktopTheme.Card(_preview, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 3);
 
         _enabled.CheckedChanged += (_, _) => NotifyChanged();
         _precision.ValueChanged += (_, _) => NotifyChanged();
@@ -175,10 +175,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
         Name = name, HeaderText = title, ValueType = typeof(decimal), SortMode = DataGridViewColumnSortMode.NotSortable
     };
 
-    private static Button CreateButton(string label, string name) => new()
-    {
-        Name = name, Text = label, AutoSize = true, BackColor = SettingsPalette.Input, ForeColor = SettingsPalette.Text
-    };
+    private static Button CreateButton(string label, string name) => DesktopTheme.Button(label, name);
 
     private sealed class SegmentPreview : Control
     {
@@ -191,7 +188,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
             AccessibleName = "绕障线段预览";
             Dock = DockStyle.Fill;
             Margin = new Padding(0, 8, 0, 0);
-            BackColor = Color.White;
+            BackColor = SettingsPalette.Surface;
             DoubleBuffered = true;
             ResizeRedraw = true;
         }
@@ -208,7 +205,6 @@ internal sealed class ObstacleSettingsEditor : UserControl
             base.OnPaint(e);
             var bounds = ClientRectangle;
             if (bounds.Width <= 28 || bounds.Height <= 28) return;
-            ControlPaint.DrawBorder(e.Graphics, bounds, SettingsPalette.Border, ButtonBorderStyle.Solid);
             if (_items.Length == 0)
             {
                 TextRenderer.DrawText(e.Graphics, "添加线段以预览", Font, bounds, SettingsPalette.Text,

@@ -11,6 +11,7 @@ using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Licensing;
 using Wow.Infrastructure.Processes;
+using Wow.Infrastructure.Vmm;
 using Wow.Infrastructure.WorkerProcesses;
 using Wow.Updater;
 
@@ -25,6 +26,14 @@ internal static class Program
         {
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
             catch (ArgumentException) { return Ft601TransportProbe.InvalidEndpoint; }
+        }
+        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command, var probeEndpoint])
+        {
+            Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+            Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+            return args[0] == WowMonsterProbe.Command ? WowMonsterProbe.Run(probeEndpoint)
+                : WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand);
         }
 
         var root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
@@ -118,7 +127,7 @@ internal static class Program
         {
             if (workspace is not null) workspace.Logger.Error("manager.unhandled_failure", error);
             else if (desktop) WriteStartupError(paths, error);
-            if (desktop) MessageBox.Show(error.Message, "启动错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (desktop) ThemedMessage.Show(null, error.Message, "启动错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             else Console.Error.WriteLine(error.Message);
             return 1;
         }
@@ -141,8 +150,12 @@ internal static class Program
         var setup = new HardwareSetup(hardware,
             new WindowsHardwareDevices(Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable), guard),
             () => AccountSetup.ReadDmaOccupancy(accounts, hardware, workspace.Runtime));
+        var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
+        var snapshots = new DmaGameSnapshotReader(setup, guard, executable);
+        var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable);
         return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + " · 硬件配置" }
-            : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace);
+            : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
+                snapshots.ReadPositionAsync, routeExecutor.ExecuteAsync, snapshots.ReadMonstersAsync);
     }
 
     private static int RunWorker(string launch, WowDataPaths paths, ProductConfiguration product, string expectedPipe,

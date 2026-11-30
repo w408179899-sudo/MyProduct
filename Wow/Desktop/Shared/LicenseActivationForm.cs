@@ -23,13 +23,12 @@ internal sealed class LicenseActivationForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         ClientSize = new Size(500, 206);
-        BackColor = Color.FromArgb(248, 253, 250);
         Font = new Font("Microsoft YaHei UI", 9F);
 
         var panel = new RoundedPanel
         {
-            BackColor = Color.White,
-            BorderColor = Color.FromArgb(187, 247, 208),
+            BackColor = SettingsPalette.Surface,
+            BorderColor = SettingsPalette.Outline,
             CornerRadius = 8,
             ShadowDepth = 3,
             Location = new Point(16, 16),
@@ -40,7 +39,7 @@ internal sealed class LicenseActivationForm : Form
         {
             AutoSize = true,
             Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(20, 83, 45),
+            ForeColor = SettingsPalette.Text,
             Location = new Point(20, 18),
             Text = "客户端激活"
         };
@@ -49,7 +48,7 @@ internal sealed class LicenseActivationForm : Form
         {
             AutoSize = true,
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(22, 101, 52),
+            ForeColor = SettingsPalette.Border,
             Location = new Point(20, 57),
             Text = "CDKEY"
         };
@@ -57,11 +56,11 @@ internal sealed class LicenseActivationForm : Form
         _cdkeyInput = new RoundedTextBox
         {
             Name = "licenseKeyInput",
-            BackColor = Color.FromArgb(229, 245, 235),
-            BorderColor = Color.FromArgb(134, 239, 172),
+            BackColor = SettingsPalette.Input,
+            BorderColor = SettingsPalette.Outline,
             CornerRadius = 7,
             Font = new Font("Consolas", 10F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(20, 83, 45),
+            ForeColor = SettingsPalette.Text,
             Location = new Point(82, 49),
             Size = new Size(362, 32)
         };
@@ -71,7 +70,7 @@ internal sealed class LicenseActivationForm : Form
             Name = "licenseStatus",
             AutoEllipsis = true,
             Font = new Font("Microsoft YaHei UI", 8.5F),
-            ForeColor = Color.FromArgb(166, 40, 40),
+            ForeColor = SettingsPalette.Danger,
             Location = new Point(20, 91),
             Size = new Size(424, 22),
             Text = initialState.ErrorCode is not null || initialState.Kind == LicenseRuntimeStateKind.ActivationRequired
@@ -81,8 +80,8 @@ internal sealed class LicenseActivationForm : Form
         _activateButton = new RoundedButton
         {
             Name = "activateLicense",
-            BackColor = Color.FromArgb(22, 163, 74),
-            BorderColor = Color.FromArgb(21, 128, 61),
+            BackColor = SettingsPalette.Primary,
+            BorderColor = SettingsPalette.Border,
             CornerRadius = 7,
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold),
             ForeColor = Color.White,
@@ -94,12 +93,12 @@ internal sealed class LicenseActivationForm : Form
 
         _closeButton = new RoundedButton
         {
-            BackColor = Color.FromArgb(107, 114, 128),
-            BorderColor = Color.FromArgb(75, 85, 99),
+            BackColor = SettingsPalette.Input,
+            BorderColor = SettingsPalette.Outline,
             CornerRadius = 7,
             DialogResult = DialogResult.Cancel,
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold),
-            ForeColor = Color.White,
+            ForeColor = SettingsPalette.Text,
             Location = new Point(350, 124),
             Size = new Size(94, 32),
             Text = "关闭"
@@ -115,6 +114,7 @@ internal sealed class LicenseActivationForm : Form
 
         AcceptButton = _activateButton;
         CancelButton = _closeButton;
+        DesktopTheme.Apply(this);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -134,7 +134,7 @@ internal sealed class LicenseActivationForm : Form
         }
 
         SetBusy(true);
-        _statusLabel.ForeColor = Color.FromArgb(22, 101, 52);
+        _statusLabel.ForeColor = SettingsPalette.Border;
         _statusLabel.Text = "正在验证...";
         try
         {
@@ -148,7 +148,7 @@ internal sealed class LicenseActivationForm : Form
                 return;
             }
 
-            _statusLabel.ForeColor = Color.FromArgb(166, 40, 40);
+            _statusLabel.ForeColor = SettingsPalette.Danger;
             _statusLabel.Text = LicenseUiText.Describe(state);
         }
         catch (OperationCanceledException) when (_closingCancellation.IsCancellationRequested)

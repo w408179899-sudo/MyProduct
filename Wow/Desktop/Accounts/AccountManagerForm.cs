@@ -1,39 +1,40 @@
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
+using Wow.Core.Paths;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Accounts;
+using Wow.Infrastructure.Paths;
 
 namespace Wow.Desktop.Accounts;
 
 internal sealed partial class AccountManagerForm : Form
 {
-    private static readonly Color Accent = Color.FromArgb(15, 89, 155);
-    private static readonly Color Ink = Color.FromArgb(25, 40, 55);
-    private static readonly Color Muted = Color.FromArgb(77, 95, 112);
-    private static readonly Color Canvas = Color.FromArgb(241, 246, 251);
     private const string CheckedColumn = "checked";
 
     private readonly AccountSetup _accounts;
     private readonly HardwareSetup _hardware;
+    private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readRoutePosition;
+    private readonly Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? _runRoute;
+    private readonly Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? _readMonsters;
     private readonly DataGridView _grid = new()
     {
         Name = "accountList", Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
         AllowUserToResizeRows = false, AllowUserToResizeColumns = false, RowHeadersVisible = false,
         MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-        BackgroundColor = Color.White, BorderStyle = BorderStyle.None,
+        BackgroundColor = SettingsPalette.Surface, BorderStyle = BorderStyle.None,
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
     };
     private readonly Label _summary = new()
     {
         Name = "accountSummary", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
-        ForeColor = Muted, AutoEllipsis = true, Margin = new Padding(0, 0, 12, 0)
+        ForeColor = SettingsPalette.Muted, AutoEllipsis = true, Margin = new Padding(0, 0, 12, 0)
     };
     private readonly Label _status = new()
     {
         Name = "accountStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-        ForeColor = Muted, AutoEllipsis = true, Margin = Padding.Empty
+        ForeColor = SettingsPalette.Muted, AutoEllipsis = true, Margin = Padding.Empty
     };
     private readonly Button _startSelected = Button("启动所选", "startSelected");
     private readonly Button _stopSelected = Button("停止所选", "stopSelected");
@@ -41,22 +42,27 @@ internal sealed partial class AccountManagerForm : Form
     private GridSelectionHeader _selectionHeader = null!;
     private bool _filling;
 
-    public AccountManagerForm(AccountSetup accounts, HardwareSetup hardware, ConsoleWorkspace workspace)
+    public AccountManagerForm(AccountSetup accounts, HardwareSetup hardware, ConsoleWorkspace workspace,
+        Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readRoutePosition = null,
+        Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? runRoute = null,
+        Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
     {
         _accounts = accounts;
         _hardware = hardware;
         _workspace = workspace;
+        _readRoutePosition = readRoutePosition;
+        _runRoute = runRoute;
+        _readMonsters = readMonsters;
         Name = "accountManager";
         Text = workspace.Product.ProductName + " · 账号管理";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        ForeColor = Ink;
-        BackColor = Canvas;
         ClientSize = new Size(1008, 560);
         MinimumSize = new Size(855, 455);
         BuildLayout();
         ConfigureGrid();
+        DesktopTheme.Apply(this);
 
         _startSelected.Click += async (_, _) => await RunWorkersAsync(CheckedIds(), start: true);
         _stopSelected.Click += async (_, _) => await RunWorkersAsync(CheckedIds(), start: false);
@@ -119,23 +125,15 @@ internal sealed partial class AccountManagerForm : Form
             _status.Text = "账号已添加。";
         });
         root.Controls.Add(Buttons(add, _startSelected, _stopSelected, _removeSelected), 0, 1);
-        root.Controls.Add(_grid, 0, 2);
+        root.Controls.Add(DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 2);
         root.Controls.Add(_status, 0, 3);
     }
 
     private void ConfigureGrid()
     {
-        _grid.EnableHeadersVisualStyles = false;
         _grid.ColumnHeadersHeight = 38;
         _grid.RowTemplate.Height = 40;
-        _grid.GridColor = Color.FromArgb(226, 233, 241);
-        _grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(224, 235, 248);
-        _grid.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
-        _grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = _grid.ColumnHeadersDefaultCellStyle.BackColor;
-        _grid.DefaultCellStyle.ForeColor = Ink;
-        _grid.DefaultCellStyle.SelectionForeColor = Ink;
-        _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(216, 232, 251);
-        _grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(247, 250, 254);
+        _grid.ColumnHeadersDefaultCellStyle.BackColor = SettingsPalette.Header;
         var checkedColumn = new DataGridViewCheckBoxColumn
         {
             Name = CheckedColumn, HeaderText = string.Empty, Width = 60, AutoSizeMode = DataGridViewAutoSizeColumnMode.None
@@ -201,7 +199,12 @@ internal sealed partial class AccountManagerForm : Form
         {
             "settings" => RunConfigurationAsync(() =>
             {
-                using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes));
+                using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
+                    _readRoutePosition is null ? null : token => _readRoutePosition(account, token),
+                    new JsonSharedRouteStore(_workspace.Paths.SharedRoutes), _workspace.Paths.Config,
+                    _runRoute is null ? null : (request, progress, token) => _runRoute(account, request, progress, token),
+                    new JsonSharedMonsterFilters(_workspace.Paths.SharedMonsterFilters),
+                    _readMonsters is null ? null : token => _readMonsters(account, token));
                 OwnedDialogs.Show(form, this);
                 if (!form.HasSaved)
                     return;
@@ -231,7 +234,7 @@ internal sealed partial class AccountManagerForm : Form
             var worker = _workspace.Runtime.Get(account.Id);
             if (worker.Active || worker.ProcessId.HasValue)
             {
-                if (worker.Active && MessageBox.Show(this,
+                if (worker.Active && ThemedMessage.Show(this,
                     $"需要先停止「{account.Name}」才能编辑设备和进行联通测试。现在停止并打开设备设置？",
                     "设备/角色", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
@@ -263,7 +266,7 @@ internal sealed partial class AccountManagerForm : Form
     private Task RemoveSelectedAsync() => RunConfigurationAsync(async token =>
     {
         var ids = CheckedIds();
-        if (ids.Count == 0 || MessageBox.Show(this, $"删除已勾选的 {ids.Count} 条账号配置？", Text,
+        if (ids.Count == 0 || ThemedMessage.Show(this, $"删除已勾选的 {ids.Count} 条账号配置？", Text,
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return;
         foreach (var profile in ProfilesOnScreen().Where(profile => ids.Contains(profile.Id)))
@@ -299,18 +302,9 @@ internal sealed partial class AccountManagerForm : Form
 
     private static Button Button(string label, string name, bool primary = false)
     {
-        var button = new Button
-        {
-            Text = label, Name = name, AutoSize = true, MinimumSize = new Size(89, 33),
-            Margin = new Padding(0, 5, 8, 4)
-        };
-        if (primary)
-        {
-            button.BackColor = Accent;
-            button.ForeColor = Color.White;
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
-        }
+        var button = DesktopTheme.Button(label, name, primary);
+        button.MinimumSize = new Size(89, 33);
+        button.Margin = new Padding(0, 5, 8, 4);
         return button;
     }
 }

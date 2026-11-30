@@ -1,5 +1,6 @@
 using Wow.Application.Accounts;
 using Wow.Core.Accounts;
+using Wow.Core.Paths;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
@@ -10,12 +11,12 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly AccountSetup _accounts;
     private readonly IAccountSchemeStore _schemes;
     private readonly Label _status = new() { Name = "accountSettingsStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
-    private readonly Button _save = Button("保存账号设置", "saveAccountSettings");
-    private readonly TabControl _tabs = new() { Name = "accountSettingsTabs", Dock = DockStyle.Fill };
-    private readonly TabControl _pathTabs = new() { Name = "pathSettingsTabs", Dock = DockStyle.Fill };
+    private readonly Button _save = Button("保存账号设置", "saveAccountSettings", primary: true);
+    private readonly TabControl _tabs = new SkyTabs { Name = "accountSettingsTabs", Dock = DockStyle.Fill };
+    private readonly TabControl _pathTabs = new SkyTabs { Name = "pathSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabPage _pathPage = Page("路径", "pathSettingsPage");
-    private readonly RouteSettingsEditor _reviveRoute = new("reviveRoute", revive: true);
-    private readonly RouteSettingsEditor _huntRoute = new("huntRoute", revive: false);
+    private readonly RouteSettingsEditor _reviveRoute;
+    private readonly RouteSettingsEditor _huntRoute;
     private readonly ObstacleSettingsEditor _obstacle = new();
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
     private readonly TextBox _targetNames = new()
@@ -29,15 +30,26 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly CheckBox _clearPassword = Check("清除已保存密码", "clearSavedPassword");
     private readonly CheckBox _logging = Check("保存此后台的诊断日志", "enableAccountFileLogging");
     private bool _loading;
+    private bool _closeAfterExecution;
     private string _accountName;
 
     public bool HasSaved { get; private set; }
 
-    public AccountSettingsForm(AccountProfile account, AccountSetup accounts, IAccountSchemeStore schemes)
+    public AccountSettingsForm(AccountProfile account, AccountSetup accounts, IAccountSchemeStore schemes,
+        Func<CancellationToken, Task<RoutePosition>>? readRoutePosition = null, ISharedRouteStore? sharedRoutes = null,
+        string? routesFolder = null, ExecuteRoute? runRoute = null, ISharedMonsterFilters? monsterFilters = null,
+        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
     {
         _account = account;
         _accounts = accounts;
         _schemes = schemes;
+        _monsterRoutes = sharedRoutes;
+        _monsterFilters = monsterFilters;
+        _readMonsters = readMonsters;
+        _reviveRoute = new("reviveRoute", true, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
+            runRoute, () => _reachDistance.Value);
+        _huntRoute = new("huntRoute", false, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
+            runRoute, () => _reachDistance.Value);
         _accountName = account.Name;
         Name = "accountConfigurationDialog";
         Text = $"账号设置 - {account.Name}";
@@ -45,23 +57,22 @@ internal sealed partial class AccountSettingsForm : Form
         ShowInTaskbar = MinimizeBox = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        BackColor = SettingsPalette.Page;
-        ForeColor = SettingsPalette.Text;
         ClientSize = new Size(946, 670);
         MinimumSize = new Size(770, 560);
 
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(8) };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = SettingsPalette.Input };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Controls.Add(_status, 0, 0);
         header.Controls.Add(_save, 1, 0);
-        root.Controls.Add(header, 0, 0);
+        root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Input, new Padding(8, 3, 6, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
         Controls.Add(root);
         _tabs.TabPages.AddRange([CreateHuntPage(), CreatePathPage(), CreateIdentityPage()]);
+        DesktopTheme.Apply(this);
 
         _loading = true;
         try
@@ -83,27 +94,42 @@ internal sealed partial class AccountSettingsForm : Form
         _reviveRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
         _huntRoute.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
         _obstacle.SettingsChanged += (_, _) => MarkDirty();
+        _reviveRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
+        _huntRoute.RoutesChanged += (_, _) => RefreshRouteLibraries();
+        _tabs.Selecting += (_, args) => args.Cancel = RouteRunning;
+        _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning;
+        _reviveRoute.ExecutionFinished += CloseAfterRouteExecution;
+        _huntRoute.ExecutionFinished += CloseAfterRouteExecution;
+        Shown += (_, _) => RefreshRouteLibraries();
+        FormClosing += (_, args) =>
+        {
+            if (RouteRunning)
+            {
+                _closeAfterExecution = true;
+                _reviveRoute.CancelExecution();
+                _huntRoute.CancelExecution();
+                args.Cancel = true;
+                return;
+            }
+            if (args.CloseReason == CloseReason.UserClosing && !_reviveRoute.IsReading && !_huntRoute.IsReading
+                && (!_reviveRoute.ResolveDraft() || !_huntRoute.ResolveDraft()))
+            {
+                args.Cancel = true;
+                return;
+            }
+            _reviveRoute.CancelPositionRead();
+            _huntRoute.CancelPositionRead();
+            _monsterRefresh?.Cancel();
+        };
         TrackChanges(_pointSpacing, _targetNames, _name, _login, _password, _clearPassword, _logging);
     }
 
     private TabPage CreateHuntPage()
     {
         var page = Page("挂机", "huntSettingsPage");
-        var tabs = new TabControl { Name = "huntSettingsTabs", Dock = DockStyle.Fill };
+        var tabs = new SkyTabs { Name = "huntSettingsTabs", Dock = DockStyle.Fill };
         tabs.TabPages.AddRange([CreateBasicPage(), CreateTargetsPage()]);
         page.Controls.Add(tabs);
-        return page;
-    }
-
-    private TabPage CreateTargetsPage()
-    {
-        var page = Page("打哪些怪", "targetSettingsPage");
-        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(12) };
-        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        content.Controls.Add(Caption("怪物名称，每行一个。留空表示不按名称筛选。"), 0, 0);
-        content.Controls.Add(_targetNames, 0, 1);
-        page.Controls.Add(content);
         return page;
     }
 
@@ -154,6 +180,7 @@ internal sealed partial class AccountSettingsForm : Form
 
     private void Save()
     {
+        RequireIdleRoutes();
         var name = AccountScheme.NormalizeName(_schemeName.Text);
         var settings = ReadHuntSettings() with
         {
@@ -168,6 +195,8 @@ internal sealed partial class AccountSettingsForm : Form
             name, settings, _schemes);
 
         HasSaved = true;
+        _reviveRoute.MarkDraftSaved();
+        _huntRoute.MarkDraftSaved();
         _loading = true;
         try
         {
@@ -187,7 +216,9 @@ internal sealed partial class AccountSettingsForm : Form
 
     private void LoadScheme()
     {
+        RequireIdleRoutes();
         if (_savedSchemes.SelectedItem is not AccountScheme selection) return;
+        if (!_reviveRoute.ResolveDraft() || !_huntRoute.ResolveDraft()) return;
         var scheme = _schemes.Load().SingleOrDefault(x => AccountScheme.NameComparer.Equals(x.Name, selection.Name))
             ?? throw new InvalidOperationException("此方案已删除，请重新选择。");
         _loading = true;
@@ -199,12 +230,35 @@ internal sealed partial class AccountSettingsForm : Form
         }
         finally { _loading = false; }
         _status.Text = $"已载入「{scheme.Name}」，请保存账号设置。";
+        RefreshRouteLibraries();
+    }
+
+    private void RequireIdleRoutes()
+    {
+        if (RouteRunning) throw new InvalidOperationException("请先停止路径或等待执行完成。");
+        if (_reviveRoute.IsReading || _huntRoute.IsReading)
+            throw new InvalidOperationException("请等待当前位置读取完成，或取消本次读取。");
+    }
+
+    private bool RouteRunning => _reviveRoute.IsExecuting || _huntRoute.IsExecuting;
+
+    private void CloseAfterRouteExecution(object? sender, EventArgs args)
+    {
+        if (!_closeAfterExecution) return;
+        _closeAfterExecution = false;
+        BeginInvoke(Close);
+    }
+
+    private void RefreshRouteLibraries()
+    {
+        _reviveRoute.RefreshLibrary();
+        _huntRoute.RefreshLibrary();
     }
 
     private void DeleteScheme()
     {
         if (_savedSchemes.SelectedItem is not AccountScheme scheme) return;
-        if (MessageBox.Show(this, $"删除共享方案「{scheme.Name}」？", "删除方案",
+        if (ThemedMessage.Show(this, $"删除共享方案「{scheme.Name}」？", "删除方案",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
         _status.Text = _schemes.Delete(scheme.Name) ? $"已删除方案「{scheme.Name}」。" : "此方案已删除。";
@@ -269,11 +323,7 @@ internal sealed partial class AccountSettingsForm : Form
         Width = 82, BackColor = SettingsPalette.Input
     };
 
-    private static Button Button(string text, string name) => new RoundedButton
-    {
-        Text = text, Name = name, AutoSize = true, MinimumSize = new Size(82, 29), Padding = new Padding(9, 0, 9, 0),
-        BackColor = SettingsPalette.Primary, ForeColor = Color.White, BorderColor = SettingsPalette.Border
-    };
+    private static Button Button(string text, string name, bool primary = false) => DesktopTheme.Button(text, name, primary);
 
     private static FlowLayoutPanel Row(params Control[] fields)
     {

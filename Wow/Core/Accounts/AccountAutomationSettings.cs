@@ -39,8 +39,7 @@ internal sealed record AccountAutomationSettings
         StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
-        TargetNames = (TargetNames ?? []).Select(name => name?.Trim())
-            .OfType<string>().Where(name => name.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+        TargetNames = MonsterSelection.NormalizeNames(TargetNames),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
         Obstacle = (Obstacle ?? new()).Normalize()
@@ -50,6 +49,7 @@ internal sealed record AccountAutomationSettings
 internal sealed record HuntRouteSettings
 {
     public string Name { get; init; } = "";
+    public uint? MapId { get; init; }
     public IReadOnlyList<HuntRoutePoint> Points { get; init; } = [];
     public bool Loop { get; init; } = true;
     public bool ReverseAtEnd { get; init; }
@@ -67,7 +67,10 @@ internal sealed record HuntRouteSettings
     };
 }
 
-internal readonly record struct HuntRoutePoint(decimal X, decimal Y, decimal Z);
+internal readonly record struct HuntRoutePoint(decimal X, decimal Y, decimal Z)
+{
+    public DateTimeOffset? RecordedAt { get; init; }
+}
 
 internal sealed record ObstacleSettings
 {

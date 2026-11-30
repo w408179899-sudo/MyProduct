@@ -146,7 +146,7 @@ internal sealed partial class AccountManagerForm
             {
                 var state = _workspace.License.State;
                 if (state.IsAuthorized)
-                    MessageBox.Show(owner, LicenseUiText.FormatStatus(state), _workspace.Product.ProductName);
+                    ThemedMessage.Show(owner, LicenseUiText.FormatStatus(state), _workspace.Product.ProductName);
                 else
                 {
                     using var action = new LicenseActivationForm(_workspace.License, state, _workspace.Product.ProductName);
@@ -174,7 +174,7 @@ internal sealed partial class AccountManagerForm
                 _prepared = await UpdateClient.PrepareAsync(_workspace.InstallRoot, _workspace.AssemblyVersion,
                     ((IProgress<string>)progress).Report, token);
                 if (_prepared is not { } update) { _status.Text = "当前已经是最新版本。"; return; }
-                if (MessageBox.Show(this, $"安装版本 {update.Version}？安装前会关闭后台任务，安装后会重新打开主界面。",
+                if (ThemedMessage.Show(this, $"安装版本 {update.Version}？安装前会关闭后台任务，安装后会重新打开主界面。",
                         _workspace.Product.ProductName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
                     return;
                 DiscardUpdate();
@@ -251,7 +251,7 @@ internal sealed partial class AccountManagerForm
         {
             _tray = new NotifyIcon { Icon = SystemIcons.Application,
                 Text = _workspace.Product.ProductName[..Math.Min(_workspace.Product.ProductName.Length, 63)] };
-            var menu = new ContextMenuStrip();
+            var menu = DesktopTheme.Menu();
             menu.Items.Add("还原窗口", null, (_, _) => RestoreFromTray());
             menu.Items.Add("退出程序", null, (_, _) => ExitApplication());
             _tray.ContextMenuStrip = menu;

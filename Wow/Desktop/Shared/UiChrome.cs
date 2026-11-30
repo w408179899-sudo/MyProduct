@@ -8,7 +8,12 @@ namespace Wow.Desktop.Shared
         public static GraphicsPath RoundedRect(RectangleF bounds, float radius)
         {
             var path = new GraphicsPath();
-            var diameter = Math.Max(1F, radius * 2F);
+            var diameter = Math.Min(Math.Min(bounds.Width, bounds.Height), radius * 2F);
+            if (diameter <= 1F)
+            {
+                if (bounds.Width > 0 && bounds.Height > 0) path.AddRectangle(bounds);
+                return path;
+            }
             var arc = new RectangleF(bounds.X, bounds.Y, diameter, diameter);
 
             path.AddArc(arc, 180, 90);
@@ -32,6 +37,18 @@ namespace Wow.Desktop.Shared
                 (from.G * inverse + to.G * amount) / 255,
                 (from.B * inverse + to.B * amount) / 255);
         }
+
+        public static void DrawButton(Graphics graphics, RectangleF bounds, float radius, Color color, Color outline,
+            bool hovered = false, bool pressed = false)
+        {
+            var top = Blend(color, pressed ? SettingsPalette.Border : Color.White, pressed ? 18 : hovered ? 38 : 20);
+            var bottom = Blend(color, pressed ? SettingsPalette.Border : Color.White, pressed ? 32 : hovered ? 20 : 0);
+            using var path = RoundedRect(bounds, radius);
+            using var fill = new LinearGradientBrush(bounds, top, bottom, LinearGradientMode.Vertical);
+            using var border = new Pen(outline);
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
     }
 
     internal sealed class RoundedButton : Button
@@ -51,13 +68,16 @@ namespace Wow.Desktop.Shared
             Cursor = Cursors.Hand;
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
+            UseVisualStyleBackColor = false;
+            BackColor = SettingsPalette.Input;
+            ForeColor = SettingsPalette.Text;
         }
 
         public int CornerRadius { get; set; } = 8;
 
         public int ShadowDepth { get; set; } = 2;
 
-        public Color BorderColor { get; set; } = Color.FromArgb(21, 128, 61);
+        public Color BorderColor { get; set; } = SettingsPalette.Outline;
 
         protected override void OnMouseEnter(EventArgs e)
         {
@@ -95,7 +115,7 @@ namespace Wow.Desktop.Shared
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SystemColors.Control);
+            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SettingsPalette.Page);
             e.Graphics.FillRectangle(parentBrush, ClientRectangle);
 
             if (Width < 8 || Height < 8)
@@ -103,41 +123,22 @@ namespace Wow.Desktop.Shared
                 return;
             }
 
-            var shadowDepth = _pressed ? 1 : ShadowDepth;
-            var offset = _pressed ? 1 : 0;
+            var scale = DeviceDpi / 96f;
+            var shadowDepth = (_pressed ? 1 : ShadowDepth) * scale;
+            var offset = _pressed ? scale : 0;
+            var radius = CornerRadius * scale;
             var buttonBounds = new RectangleF(1, offset, Width - 3, Height - shadowDepth - offset - 1);
             var shadowBounds = new RectangleF(2, shadowDepth + 1, Width - 4, Height - shadowDepth - 1);
-            var baseColor = Enabled ? BackColor : Color.FromArgb(156, 163, 175);
-            var topColor = _pressed
-                ? ControlPaint.Dark(baseColor, 0.10F)
-                : _hovered
-                    ? ControlPaint.Light(baseColor, 0.22F)
-                    : ControlPaint.Light(baseColor, 0.12F);
-            var bottomColor = _pressed
-                ? ControlPaint.Dark(baseColor, 0.28F)
-                : _hovered
-                    ? ControlPaint.Light(baseColor, 0.04F)
-                    : ControlPaint.Dark(baseColor, 0.08F);
-
-            using (var shadowPath = UiChrome.RoundedRect(shadowBounds, CornerRadius))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(_pressed ? 32 : 58, 15, 23, 42)))
+            if (buttonBounds.Height <= 0) return;
+            var baseColor = Enabled ? BackColor : SettingsPalette.Disabled;
+            using (var shadowPath = UiChrome.RoundedRect(shadowBounds, radius))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(Enabled ? 28 : 10, SettingsPalette.Border)))
             {
                 e.Graphics.FillPath(shadowBrush, shadowPath);
             }
 
-            using (var path = UiChrome.RoundedRect(buttonBounds, CornerRadius))
-            using (var fill = new LinearGradientBrush(buttonBounds, topColor, bottomColor, LinearGradientMode.Vertical))
-            using (var border = new Pen(_hovered ? ControlPaint.Light(BorderColor, 0.18F) : BorderColor))
-            using (var highlight = new Pen(Color.FromArgb(90, Color.White)))
-            {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(border, path);
-
-                var highlightBounds = buttonBounds;
-                highlightBounds.Inflate(-1, -1);
-                using var highlightPath = UiChrome.RoundedRect(highlightBounds, Math.Max(2, CornerRadius - 1));
-                e.Graphics.DrawPath(highlight, highlightPath);
-            }
+            UiChrome.DrawButton(e.Graphics, buttonBounds, radius, baseColor,
+                Enabled ? BorderColor : SettingsPalette.Outline, Enabled && _hovered, Enabled && _pressed);
 
             var textBounds = Rectangle.Round(buttonBounds);
             if (_pressed)
@@ -150,8 +151,10 @@ namespace Wow.Desktop.Shared
                 Text,
                 Font,
                 textBounds,
-                Enabled ? ForeColor : Color.FromArgb(229, 231, 235),
+                Enabled ? ForeColor : SettingsPalette.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (Enabled && Focused && ShowFocusCues)
+                ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(textBounds, -4, -4), ForeColor, baseColor);
         }
     }
 
@@ -182,7 +185,7 @@ namespace Wow.Desktop.Shared
 
         public int ShadowDepth { get; set; } = 2;
 
-        public Color BorderColor { get; set; } = Color.FromArgb(187, 247, 208);
+        public Color BorderColor { get; set; } = SettingsPalette.Outline;
 
         protected override void OnResize(EventArgs e)
         {
@@ -198,14 +201,14 @@ namespace Wow.Desktop.Shared
                 return;
             }
 
-            using var path = UiChrome.RoundedRect(new RectangleF(0, 0, Width, Height), CornerRadius);
+            using var path = UiChrome.RoundedRect(new RectangleF(0, 0, Width, Height), CornerRadius * DeviceDpi / 96f);
             Region = new Region(path);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SystemColors.Control);
+            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SettingsPalette.Page);
             e.Graphics.FillRectangle(parentBrush, ClientRectangle);
 
             if (Width < 8 || Height < 8)
@@ -216,13 +219,14 @@ namespace Wow.Desktop.Shared
             var panelBounds = new RectangleF(1, 1, Width - 3, Height - ShadowDepth - 2);
             var shadowBounds = new RectangleF(2, ShadowDepth + 1, Width - 4, Height - ShadowDepth - 2);
 
-            using (var shadowPath = UiChrome.RoundedRect(shadowBounds, CornerRadius))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(38, 15, 23, 42)))
+            var radius = CornerRadius * DeviceDpi / 96f;
+            using (var shadowPath = UiChrome.RoundedRect(shadowBounds, radius))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(26, SettingsPalette.Border)))
             {
                 e.Graphics.FillPath(shadowBrush, shadowPath);
             }
 
-            using (var path = UiChrome.RoundedRect(panelBounds, CornerRadius))
+            using (var path = UiChrome.RoundedRect(panelBounds, radius))
             using (var fill = new SolidBrush(BackColor))
             using (var border = new Pen(BorderColor))
             {
@@ -246,9 +250,9 @@ namespace Wow.Desktop.Shared
                 ControlStyles.UserPaint,
                 true);
 
-            BackColor = Color.FromArgb(229, 245, 235);
-            BorderColor = Color.FromArgb(134, 239, 172);
-            ForeColor = Color.FromArgb(20, 83, 45);
+            BackColor = SettingsPalette.Input;
+            BorderColor = SettingsPalette.Outline;
+            ForeColor = SettingsPalette.Text;
             _innerTextBox.BorderStyle = BorderStyle.None;
             _innerTextBox.BackColor = BackColor;
             _innerTextBox.ForeColor = ForeColor;
@@ -340,7 +344,7 @@ namespace Wow.Desktop.Shared
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SystemColors.Control);
+            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SettingsPalette.Page);
             e.Graphics.FillRectangle(parentBrush, ClientRectangle);
 
             var shadowBounds = new RectangleF(
@@ -355,7 +359,7 @@ namespace Wow.Desktop.Shared
                 Height - ScaleChromeDimension(4));
 
             using (var shadowPath = UiChrome.RoundedRect(shadowBounds, CornerRadius))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(24, 15, 23, 42)))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(22, SettingsPalette.Border)))
             {
                 e.Graphics.FillPath(shadowBrush, shadowPath);
             }
@@ -409,9 +413,9 @@ namespace Wow.Desktop.Shared
                 ControlStyles.UserPaint,
                 true);
 
-            BackColor = Color.FromArgb(229, 245, 235);
-            BorderColor = Color.FromArgb(134, 239, 172);
-            ForeColor = Color.FromArgb(20, 83, 45);
+            BackColor = SettingsPalette.Input;
+            BorderColor = SettingsPalette.Outline;
+            ForeColor = SettingsPalette.Text;
             _comboBox.DropDownStyle = ComboBoxStyle.DropDownList;
             _comboBox.FlatStyle = FlatStyle.Flat;
             _comboBox.BackColor = BackColor;
@@ -519,7 +523,7 @@ namespace Wow.Desktop.Shared
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SystemColors.Control);
+            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SettingsPalette.Page);
             e.Graphics.FillRectangle(parentBrush, ClientRectangle);
 
             var shadowBounds = new RectangleF(
@@ -534,7 +538,7 @@ namespace Wow.Desktop.Shared
                 Height - ScaleChromeDimension(4));
 
             using (var shadowPath = UiChrome.RoundedRect(shadowBounds, CornerRadius))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(24, 15, 23, 42)))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(22, SettingsPalette.Border)))
             {
                 e.Graphics.FillPath(shadowBrush, shadowPath);
             }
@@ -582,7 +586,7 @@ namespace Wow.Desktop.Shared
                 true);
 
             Cursor = Cursors.Hand;
-            ForeColor = Color.FromArgb(20, 83, 45);
+            ForeColor = SettingsPalette.Text;
         }
 
         public bool Checked
@@ -618,19 +622,20 @@ namespace Wow.Desktop.Shared
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SystemColors.Control);
+            using var parentBrush = new SolidBrush(Parent?.BackColor ?? SettingsPalette.Page);
             e.Graphics.FillRectangle(parentBrush, ClientRectangle);
 
             var boxBounds = new RectangleF(1, Math.Max(1, (Height - 18) / 2), 18, 18);
             using (var shadowPath = UiChrome.RoundedRect(new RectangleF(2, boxBounds.Y + 2, 17, 17), 5))
-            using (var shadowBrush = new SolidBrush(Color.FromArgb(20, 15, 23, 42)))
+            using (var shadowBrush = new SolidBrush(Color.FromArgb(20, SettingsPalette.Border)))
             {
                 e.Graphics.FillPath(shadowBrush, shadowPath);
             }
 
             using (var path = UiChrome.RoundedRect(boxBounds, 5))
-            using (var fill = new LinearGradientBrush(boxBounds, Checked ? Color.FromArgb(74, 222, 128) : Color.White, Checked ? Color.FromArgb(22, 163, 74) : Color.FromArgb(229, 245, 235), LinearGradientMode.Vertical))
-            using (var border = new Pen(_hovered ? Color.FromArgb(22, 163, 74) : Color.FromArgb(21, 128, 61)))
+            using (var fill = new LinearGradientBrush(boxBounds, Checked ? SettingsPalette.Primary : Color.White,
+                Checked ? SettingsPalette.Border : SettingsPalette.Input, LinearGradientMode.Vertical))
+            using (var border = new Pen(_hovered ? SettingsPalette.Primary : SettingsPalette.Outline))
             {
                 e.Graphics.FillPath(fill, path);
                 e.Graphics.DrawPath(border, path);

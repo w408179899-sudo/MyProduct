@@ -9,6 +9,7 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Vmmsharp" Version="5.16.12" />
     <ProjectReference Include="..\Hardware.Dma\Hardware.Dma.csproj" />
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
     <ProjectReference Include="..\Wow.Runtime\Wow.Runtime.csproj" />
@@ -17,5 +18,8 @@
   </ItemGroup>
   <ItemGroup>
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Native\MemProcFS\vmm.dll;Native\MemProcFS\leechcore.dll;Native\MemProcFS\leechcore_driver.dll;Native\MemProcFS\tinylz4.dll"
+             Condition="Exists('Native\MemProcFS\vmm.dll')" Link="%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

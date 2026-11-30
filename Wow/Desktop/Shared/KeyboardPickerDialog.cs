@@ -10,8 +10,6 @@ public sealed class KeyboardPickerDialog : Form
         Name = nameof(KeyboardPickerDialog);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Font;
-        BackColor = SettingsPalette.Page;
-        ForeColor = SettingsPalette.Text;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
@@ -39,7 +37,7 @@ public sealed class KeyboardPickerDialog : Form
                 {
                     Text = choice.Label, Tag = choice.Value, AccessibleName = choice.Value,
                     Location = new Point(x, 44 + rowIndex * 33), Size = new Size(width, 29),
-                    BackColor = SettingsPalette.Primary, BorderColor = SettingsPalette.Border, ForeColor = Color.White
+                    BackColor = SettingsPalette.Input, BorderColor = SettingsPalette.Outline, ForeColor = SettingsPalette.Text
                 };
                 button.Click += (_, _) =>
                 {
@@ -51,13 +49,14 @@ public sealed class KeyboardPickerDialog : Form
             }
         }
 
-        var cancel = new Button
+        var cancel = new RoundedButton
         {
             Text = "取消", Name = "cancelKeySelection", DialogResult = DialogResult.Cancel,
             Size = new Size(80, 30), Location = new Point(663, 210)
         };
         Controls.Add(cancel);
         CancelButton = cancel;
+        DesktopTheme.Apply(this);
     }
 
     public string? SelectedKey { get; private set; }

@@ -6,26 +6,34 @@ internal static class WowClientOffsetTests
 {
     private static readonly Version WorldBuild = new(1, 60, 1, 70790);
     private static readonly Version BusinessBuild = new(1, 60, 1, 71037);
+    private static readonly Version NavigationBuild = new(1, 60, 1, 71139);
     private const string WorldSha256 = "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4";
     private const string BusinessSha256 = "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81";
+    private const string NavigationSha256 = "8d6ac7a5a8828650dbe96aca33c24a7495324e00962261cc154fc41afc1807a8";
 
-    public static void ExactIdentity()
+    public static void CurrentOffsetsAreAvailableDirectly()
     {
-        var world = WowClientOffsets.Match(WorldBuild, WorldSha256.ToUpperInvariant());
-        var business = WowClientOffsets.Match(BusinessBuild, BusinessSha256);
-        Require(world is not null && business is not null);
-        Require(WowClientOffsets.Match(WorldBuild, BusinessSha256) is null
-            && WowClientOffsets.Match(BusinessBuild, WorldSha256) is null
-            && WowClientOffsets.Match(new Version(1, 60, 1, 70094), WorldSha256) is null
-            && WowClientOffsets.Match(WorldBuild, "") is null);
-        Require(business!.FindSection("world") is null && business.FindSection("position") is null
+        var world = Reference(WorldBuild);
+        var business = Reference(BusinessBuild);
+        var navigation = WowClientOffsets.Current;
+        Require(WowClientOffsets.ReferenceProfiles.Count == 2
+            && world.SourceExecutableSha256 == WorldSha256
+            && business.SourceExecutableSha256 == BusinessSha256);
+        Require(navigation.SourceBuild == NavigationBuild && navigation.SourceExecutableSha256 == NavigationSha256);
+        Require(world.CodeSignatures.Count == 0 && business.CodeSignatures.Count == 0);
+        Require(navigation.CodeSignatures.Count == 46
+            && navigation.CodeSignatures.Count(signature => signature.SourceLine.HasValue) == 44
+            && navigation.CodeSignatures.Select(signature => signature.Pattern).Distinct(StringComparer.Ordinal).Count() == 46);
+        Require(business.FindSection("world") is null && business.FindSection("position") is null
             && business.FindSection("camera") is null && business.FindSection("entities") is null);
+        Require(navigation.FindSection("actions") is null && navigation.FindSection("inventory") is null);
     }
 
     public static void VerifiedFields()
     {
-        var world = WowClientOffsets.Match(WorldBuild, WorldSha256)!;
-        var business = WowClientOffsets.Match(BusinessBuild, BusinessSha256)!;
+        var world = Reference(WorldBuild);
+        var business = Reference(BusinessBuild);
+        var navigation = WowClientOffsets.Current;
         Require(world.Sections.Count == 13 && world.Sections.Sum(group => group.Fields.Count) == 262);
         Require(business.Sections.Count == 3 && business.Sections.Sum(group => group.Fields.Count) == 55);
 
@@ -44,10 +52,26 @@ internal static class WowClientOffsetTests
         Field(business, "inventory", "MoneyOffset", "PlayerObject", 0x67E8, WowOffsetType.UInt64);
         Field(business, "pet-actions", "PetActionSlotsRva", "Module", 0x65AB140, WowOffsetType.UInt32);
 
+        Field(navigation, "world", "WorldPointerRva", "Module", 0x81F4108, WowOffsetType.Pointer64);
+        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x81F4188, WowOffsetType.Pointer64);
+        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x6011740, WowOffsetType.Pointer64);
+        Field(navigation, "world", "PlayerTableOffset", "ObjectManager", 0x60, WowOffsetType.ObjectTable);
+        Field(navigation, "world", "ObjectGuidOffset", "Object", 0x10, WowOffsetType.Guid128);
+        Field(navigation, "position", "WorldXOffset", "Position", 0x7C, WowOffsetType.Float32);
+        Field(navigation, "position", "WorldYOffset", "Position", 0x80, WowOffsetType.Float32);
+        Field(navigation, "position", "WorldZOffset", "Position", 0x84, WowOffsetType.Float32);
+        Field(navigation, "camera", "CameraPointerOffset", "CameraRoot", 0x480, WowOffsetType.Pointer64);
+        Field(navigation, "camera", "FollowedGuidOffset", "Camera", 0x98, WowOffsetType.Guid128);
+        Field(navigation, "camera", "ForwardXOffset", "Camera", 0x1C, WowOffsetType.Float32);
+        Field(navigation, "camera", "ForwardYOffset", "Camera", 0x20, WowOffsetType.Float32);
+        Field(navigation, "camera", "ForwardZOffset", "Camera", 0x24, WowOffsetType.Float32);
+        Field(navigation, "entities", "OrdinaryUnitTableOffset", "ObjectManager", 0x88, WowOffsetType.ObjectTable);
+
         Expect<NotSupportedException>(() => world.FindSection("unit-state")!.RequireObserved("PlayerGhostMask"));
         Expect<NotSupportedException>(() => business.FindSection("pet-actions")!.RequireObserved("PetAutoCastEnabledMask"));
         Expect<KeyNotFoundException>(() => world.FindSection("entities")!.RequireObserved("CanAttackOffset"));
-        Require(new[] { world, business }.SelectMany(profile => profile.Sections).SelectMany(section => section.Fields)
+        Expect<NotSupportedException>(() => navigation.FindSection("position")!.RequireObserved("WorldPositionDirtyMask"));
+        Require(new[] { world, business, navigation }.SelectMany(profile => profile.Sections).SelectMany(section => section.Fields)
             .All(field => (field.Kind == WowOffsetKind.ModuleRva) == (field.Anchor == "Module")));
     }
 
@@ -56,8 +80,11 @@ internal static class WowClientOffsetTests
     {
         var field = profile.FindSection(group)?.RequireObserved(name);
         if (field is null || field.Anchor != anchor || field.Value != value || field.Type != type)
-            throw new InvalidOperationException($"Unexpected definition for {profile.Build} {group}.{name}.");
+            throw new InvalidOperationException($"Unexpected definition for {profile.SourceBuild} {group}.{name}.");
     }
+
+    private static WowClientOffsetProfile Reference(Version sourceBuild) =>
+        WowClientOffsets.ReferenceProfiles.Single(profile => profile.SourceBuild == sourceBuild);
 
     private static void Expect<TException>(Action action) where TException : Exception
     {

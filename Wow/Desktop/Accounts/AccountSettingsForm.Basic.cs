@@ -57,6 +57,9 @@ internal sealed partial class AccountSettingsForm
         var stalled = Row(Caption("卡怪排除时长"), _stalledSeconds, Caption("秒"));
         var reach = Row(Caption("到点判定距离"), _reachDistance, Caption("米"));
         Section(body, "战斗行为", Row(_loot, _contest, _counter, _preferAggressive, _jump), stationary, stalled, reach);
+        _targetNames.Height = 62;
+        _targetNames.Dock = DockStyle.Top;
+        Section(body, "账号怪物名称限制", Row(Caption("每行一个名称，留空表示不限名称。")), _targetNames);
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
         _mode.SelectedIndexChanged += (_, _) =>

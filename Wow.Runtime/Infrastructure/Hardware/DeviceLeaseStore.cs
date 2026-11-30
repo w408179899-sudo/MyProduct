@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Wow.Core.Common;
 using Wow.Infrastructure.Processes;
 using Wow.Infrastructure.WorkerProcesses;
@@ -41,6 +42,7 @@ public sealed class DeviceLeaseStore
     private static readonly TimeSpan MutexTimeout = TimeSpan.FromSeconds(2);
 
     private readonly string _path;
+    private readonly string _mutexName;
     private readonly Func<DateTimeOffset> _utcNow;
     private readonly Func<int, DateTimeOffset, ProcessIdentityPresence> _checkProcessPresence;
     private readonly JsonSerializerOptions _jsonOptions = new()
@@ -58,11 +60,27 @@ public sealed class DeviceLeaseStore
         if (isProcessAlive is not null && presenceProbe is not null)
             throw new ArgumentException("Specify only one process presence override.");
         _path = Path.GetFullPath(path);
+        _mutexName = MutexNameFor(_path);
         _utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
         _checkProcessPresence = isProcessAlive is not null
             ? (processId, startedAtUtc) => isProcessAlive(processId, startedAtUtc)
                 ? ProcessIdentityPresence.Alive : ProcessIdentityPresence.Gone
             : (presenceProbe ?? new WindowsProcessIdentityPresenceProbe()).Check;
+    }
+
+    internal DeviceLeaseStore(string path, string mutexName, bool useRoadhogSchema) : this(path)
+    {
+        _mutexName = mutexName;
+        if (useRoadhogSchema)
+        {
+            var resolver = new DefaultJsonTypeInfoResolver();
+            resolver.Modifiers.Add(info =>
+            {
+                if (info.Type == typeof(DeviceLease))
+                    info.Properties.Single(property => property.Name == nameof(DeviceLease.Endpoint)).Name = "VmmDeviceName";
+            });
+            _jsonOptions.TypeInfoResolver = resolver;
+        }
     }
 
     public OperationResult<IReadOnlyList<DeviceLease>> ReadActive()
@@ -211,7 +229,7 @@ public sealed class DeviceLeaseStore
         var acquired = false;
         try
         {
-            mutex = new Mutex(false, MutexNameFor(_path));
+            mutex = new Mutex(false, _mutexName);
             try
             {
                 acquired = mutex.WaitOne(MutexTimeout);

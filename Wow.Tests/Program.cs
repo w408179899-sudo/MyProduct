@@ -7,11 +7,14 @@ using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
+using Wow.Core.Paths;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Hardware;
+using Wow.Desktop.Shared;
 using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Hardware;
+using Wow.Infrastructure.Paths;
 using Wow.Updater;
 
 namespace Wow.Tests;
@@ -24,6 +27,15 @@ internal static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
+        if (args is ["--execute-route-live", var accountName, var routeName])
+            return RouteExecutionTests.LiveAsync(accountName, routeName, fromStart: false).GetAwaiter().GetResult();
+        if (args is ["--execute-route-live", var startAccountName, var startRouteName, "--from-start"])
+            return RouteExecutionTests.LiveAsync(startAccountName, startRouteName, fromStart: true).GetAwaiter().GetResult();
+        if (args is ["--execute-route-live", var loopAccountName, var loopRouteName, "--loop"])
+            return RouteExecutionTests.LiveAsync(loopAccountName, loopRouteName, fromStart: true, rounds: 2).GetAwaiter().GetResult();
+        if (args is ["--execute-route-live", var repeatAccountName, var repeatRouteName, "--loop", var rounds]
+            && int.TryParse(rounds, out var count) && count > 0)
+            return RouteExecutionTests.LiveAsync(repeatAccountName, repeatRouteName, fromStart: true, rounds: count).GetAwaiter().GetResult();
         if (args is ["--verify-live", var bindingKey, var endpoint, var ip, var port, var mac]
             && int.TryParse(port, out var portNumber))
             return VerifyLive(bindingKey, endpoint, new KmBoxAddress(ip, portNumber, mac));
@@ -48,7 +60,26 @@ internal static class Program
             ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
             ("账号设置界面切换模式、录入路线绕障、加载方案和重新打开", AccountSettingsFlow),
-            ("魔兽偏移要求构建号和可执行文件 SHA-256 一致", WowClientOffsetTests.ExactIdentity),
+            ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
+            ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
+            ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
+            ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
+            ("路径录制三维间距、地图和撤销", RouteRecordingTests.RecordingAndUndo),
+            ("路径录制坐标发布、失败保留和会话清理", () => RouteRecordingTests.StablePositionAsync().GetAwaiter().GetResult()),
+            ("路径录制共享路径保存、元数据保留和删除", RouteRecordingTests.SharedLibrary),
+            ("路径录制子进程可报告无效读取编号", () => RouteRecordingTests.InvalidCaptureEndpointAsync().GetAwaiter().GetResult()),
+            ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
+            ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
+            ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
+            ("路径执行就近开始、跨图和死亡停止、取消及输入失败清理", () => RouteExecutionTests.StopsSafelyAsync().GetAwaiter().GetResult()),
+            ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
+            ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
+            ("路径转向 Roadhog 分段、双轴拖动和相机稳定回读", () => RouteExecutionTests.MatchesRoadhogTurnAsync().GetAwaiter().GetResult()),
+            ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
+            ("路径转向两轮仍偏时继续停步校正", () => RouteExecutionTests.RetriesOvershotTurnAsync().GetAwaiter().GetResult()),
+            ("路径循环回到首点、往返折返和取消松键", () => RouteExecutionTests.LoopsAndReversesAsync().GetAwaiter().GetResult()),
+            ("路径循环期间只占用绑定 DMA 并在取消后释放", () => RouteExecutionTests.ReleasesDmaLeaseAsync().GetAwaiter().GetResult()),
+            ("魔兽偏移可直接获取当前定义并保留历史来源", WowClientOffsetTests.CurrentOffsetsAreAvailableDirectly),
             ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
@@ -545,6 +576,275 @@ internal static class Program
         {
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
             Require(((AccountSettingsForm)dialog).HasSaved && Find<Label>(dialog, "accountSettingsStatus").Text.Contains("已保存"));
+        }
+    }
+
+    private static void ThemedMessageFlow()
+    {
+        using var owner = new Form { Opacity = 0, ShowInTaskbar = false };
+        owner.Show();
+        var result = DialogResult.None;
+        DriveDialog(() => result = ThemedMessage.Show(owner, "删除此配置？", "确认操作",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2),
+            dialog => dialog.Name == "themedMessageDialog", dialog =>
+            {
+                var yes = Find<RoundedButton>(dialog, "messageYes");
+                var no = Find<RoundedButton>(dialog, "messageNo");
+                Require(dialog.BackColor == SettingsPalette.Page && dialog.AcceptButton == no &&
+                    yes.BackColor == SettingsPalette.Primary && no.BackColor == SettingsPalette.Input);
+                no.PerformClick();
+            });
+        Require(result == DialogResult.No);
+
+        DriveDialog(() => result = ThemedMessage.Show(owner, "保存更改？", "确认操作", MessageBoxButtons.YesNoCancel),
+            dialog => dialog.Name == "themedMessageDialog", dialog =>
+            {
+                var cancel = Find<RoundedButton>(dialog, "messageCancel");
+                Require(dialog.CancelButton == cancel);
+                cancel.PerformClick();
+            });
+        Require(result == DialogResult.Cancel);
+    }
+
+    private static void MonsterSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var otherId = accounts.Add(Profile(2), "", fixture.Online);
+        var routes = new JsonSharedRouteStore(paths.SharedRoutes);
+        var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
+        var north = routes.Save(new("北线", 1, [new(1, 2, 3)], null), null);
+        routes.Save(new("南线", 1, [new(4, 5, 6)], null), null);
+        var samples = new[] { "甲怪", "乙怪", "乙怪", "丙怪" }
+            .Select((name, index) => new NearbyMonster(Guid.NewGuid(), (uint)index + 1, name)).ToArray();
+
+        InSettings(id, dialog =>
+        {
+            var current = Find<ComboBox>(dialog, "currentMonsters");
+            Find<Button>(dialog, "refreshCurrentMonsters").PerformClick();
+            PumpUntil(() => current.Items.Count == 3);
+            Require(!Find<Button>(dialog, "addMonsterPriority").Enabled);
+            current.SelectedItem = "甲怪";
+            Find<Button>(dialog, "addMonsterFilter").PerformClick();
+            Require(filters.Load().SequenceEqual(["甲怪"]));
+
+            SetRoute(dialog, north.Name);
+            current.SelectedItem = "乙怪";
+            Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            current.SelectedItem = "丙怪";
+            Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            Find<Button>(dialog, "moveMonsterPriorityUp").PerformClick();
+            Require(routes.Load().Single(x => x.Name == north.Name).MonsterKillPriorities.SequenceEqual(["丙怪", "乙怪"]));
+            var selected = MonsterSelection.OrderEligible(["甲怪", "乙怪", "乙怪", "丙怪"], filters.Load(), ["丙怪", "乙怪"], []);
+            Require(selected.SequenceEqual(["丙怪", "乙怪"]));
+            routes.Save(north with { Points = [new(7, 8, 9)] }, north);
+            Require(routes.Load().Single(x => x.Name == north.Name).MonsterKillPriorities.SequenceEqual(["丙怪", "乙怪"]));
+            Expect<InvalidOperationException>(() => routes.SaveMonsterKillPriorities(north.Name, [], ["甲怪"]));
+            Expect<InvalidOperationException>(() => filters.Save([], ["乙怪"]));
+        });
+
+        InSettings(otherId, dialog =>
+        {
+            var excluded = Find<ListBox>(dialog, "monsterFilters");
+            Require(excluded.Items.Cast<string>().SequenceEqual(["甲怪"]));
+            SetRoute(dialog, "南线");
+            Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 0);
+            SetRoute(dialog, north.Name);
+            Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Cast<string>().SequenceEqual(["丙怪", "乙怪"]));
+            Find<Button>(dialog, "clearMonsterPriorities").PerformClick();
+            excluded.SelectedIndex = 0;
+            Find<Button>(dialog, "removeMonsterFilter").PerformClick();
+            Require(routes.Load().All(x => x.MonsterKillPriorities.Length == 0) && filters.Load().Count == 0);
+        });
+
+        void InSettings(Guid accountId, Action<Form> edit)
+        {
+            using var form = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId),
+                accounts, new JsonAccountSchemeStore(paths.AccountSchemes), sharedRoutes: routes, monsterFilters: filters,
+                readMonsters: _ => Task.FromResult(samples));
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                ChooseMonstersTab(dialog);
+                edit(dialog);
+            });
+        }
+
+        static void ChooseMonstersTab(Form dialog)
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedIndex = 0;
+            Find<TabControl>(dialog, "huntSettingsTabs").SelectedTab = Find<TabPage>(dialog, "targetSettingsPage");
+        }
+
+        static void SetRoute(Form dialog, string name)
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "pathSettingsPage");
+            Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 0;
+            var available = Find<ComboBox>(dialog, "reviveRouteSharedRoutes");
+            available.SelectedItem = available.Items.Cast<SharedRoute>().Single(route => route.Name == name);
+            ChooseMonstersTab(dialog);
+        }
+    }
+
+    private static void AccountRouteRecordingFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var routes = new JsonSharedRouteStore(paths.SharedRoutes);
+        var scenarios = new Queue<Func<CancellationToken, Task<RoutePosition>>>([
+            _ => Sample(0, new(1, 2, 3)), _ => Sample(0, new(1, 2, 4)), _ => Sample(1, new(8, 8, 8)),
+            _ => Sample(0, new(5, 6, 7)), async token => { await Task.Delay(Timeout.Infinite, token); throw new InvalidOperationException(); }
+        ]);
+        var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RouteExecutionRequest? startedRoute = null;
+        using var form = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts,
+            new JsonAccountSchemeStore(paths.AccountSchemes), token => scenarios.Dequeue()(token), routes, paths.Config,
+            async (request, _, token) =>
+            {
+                startedRoute = request;
+                try { await Task.Delay(Timeout.Infinite, token); }
+                finally { await cleaned.Task; }
+            });
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<Button>(dialog, "openReviveRoute").PerformClick();
+            Find<TextBox>(dialog, "reviveRouteName").Text = "录制样例";
+            var append = Find<Button>(dialog, "reviveRouteAppendCurrent");
+            var grid = Find<DataGridView>(dialog, "reviveRoutePoints");
+            append.PerformClick();
+            PumpUntil(() => grid.Rows.Count == 1);
+            Require(grid.Rows[0].Cells["Z"].Value is 3m);
+            append.PerformClick();
+            append.PerformClick();
+            Require(grid.Rows.Count == 1);
+            Find<Button>(dialog, "reviveRouteReadPosition").PerformClick();
+            Require(Find<NumericUpDown>(dialog, "reviveRouteZ").Value == 7 && grid.Rows[0].Cells["Z"].Value is 3m);
+            Find<Button>(dialog, "reviveRouteInsertBeforePoint").PerformClick();
+            Require(grid.Rows.Count == 2 && grid.Rows[0].Cells["Z"].Value is 7m);
+            Find<Button>(dialog, "reviveRouteUndo").PerformClick();
+            Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["Z"].Value is 3m);
+            append.PerformClick();
+            Require(!append.Enabled);
+            Find<Button>(dialog, "reviveRouteCancelPositionRead").PerformClick();
+            PumpUntil(() => append.Enabled);
+            Require(grid.Rows.Count == 1);
+            Find<Button>(dialog, "reviveRouteSaveRoute").PerformClick();
+            Require(routes.Load().Single() is { Name: "录制样例", MapId: 0 });
+            var execute = Find<Button>(dialog, "reviveRouteExecute");
+            execute.PerformClick();
+            Require(execute.Text == "停止路径" && !grid.Enabled && !append.Enabled &&
+                startedRoute is { Route.Name: "录制样例", ReachDistance: 5, FromStart: false });
+            Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 1;
+            Require(Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex == 0);
+            execute.PerformClick();
+            Require(execute.Text == "停止中…" && !execute.Enabled);
+            cleaned.SetResult();
+            PumpUntil(() => execute.Text == "执行路径" && execute.Enabled);
+            Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 1;
+            Find<ComboBox>(dialog, "huntRouteSharedRoutes").SelectedIndex = 0;
+            Require(Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            Require(form.HasSaved);
+        });
+        var settings = accounts.Load().Single().Automation;
+        Require(settings.HuntRoute.MapId == 0 && settings.ReviveRoute.MapId == 0
+            && settings.HuntRoute.Points.Single().RecordedAt.HasValue);
+
+        static Task<RoutePosition> Sample(uint map, HuntRoutePoint point) =>
+            Task.FromResult(new RoutePosition(map, point, DateTimeOffset.UnixEpoch));
+    }
+
+    private static void AccountPathExecutionFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var accounts = fixture.NewAccounts();
+        var accountId = accounts.Add(Profile(1), "", fixture.Online);
+        var account = accounts.Load().Single();
+        accounts.SaveConfiguration(accountId, account.Name, "", null, true, "",
+            new AccountAutomationSettings { ReviveRoute = new() { Name = "复活样例", MapId = 1, Points = [new(0, 0, 0), new(25, 0, 0)] } },
+            new JsonAccountSchemeStore(paths.AccountSchemes));
+        var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), new FakeAccountRuntime());
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        var calls = new List<(Guid Account, RouteExecutionRequest Request)>();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var manager = new AccountManagerForm(accounts, fixture.Setup, workspace,
+            runRoute: async (profile, request, progress, token) =>
+            {
+                calls.Add((profile.Id, request));
+                progress.Report(new(1, request.Route.Points.Count, 2,
+                    new(request.Route.MapId ?? 1, request.Route.Points[0], DateTimeOffset.UtcNow)));
+                if (request.Route.Loop)
+                {
+                    using var registration = token.Register(() => stopped.TrySetResult());
+                    await stopped.Task;
+                }
+                await reached.Task;
+            })
+        {
+            Opacity = 0, ShowInTaskbar = false
+        };
+        manager.Show();
+        System.Windows.Forms.Application.DoEvents();
+        var grid = Find<DataGridView>(manager, "accountList");
+        var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        DriveDialog(() => click.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0)]),
+            dialog => dialog.Name == "accountConfigurationDialog", dialog =>
+            {
+                try
+                {
+                    Find<NumericUpDown>(dialog, "pathReachDistance").Value = 3.5m;
+                    Find<Button>(dialog, "openReviveRoute").PerformClick();
+                    var revive = CheckPlacement(dialog, "reviveRoute");
+                    revive.PerformClick();
+                    var status = Find<Label>(dialog, "reviveRouteStatus");
+                    PumpUntil(() => status.Text.Contains("循环中 · 到达第 1/2 点"));
+                    Require(calls.Count == 1 && calls[0].Account == accountId &&
+                        calls[0].Request is { Route.Name: "复活样例", Route.Loop: true, Route.MapId: 1, ReachDistance: 3.5m });
+                    Require(revive.Text == "停止路径" && !Find<DataGridView>(dialog, "reviveRoutePoints").Enabled);
+                    revive.PerformClick();
+                    Require(stopped.Task.IsCompleted && revive.Text == "停止中…" && !revive.Enabled);
+                    reached.TrySetResult();
+                    PumpUntil(() => revive.Enabled && status.Text == "路径已停止，键鼠已释放。");
+
+                    Find<TabControl>(dialog, "pathSettingsTabs").SelectedIndex = 1;
+                    var hunt = CheckPlacement(dialog, "huntRoute");
+                    Require(!hunt.Enabled && calls.Count == 1);
+                    hunt.PerformClick();
+                    Require(calls.Count == 1);
+                    Find<TextBox>(dialog, "huntRouteName").Text = "打怪草稿";
+                    Find<CheckBox>(dialog, "huntRouteLoop").Checked = false;
+                    Find<NumericUpDown>(dialog, "huntRouteX").Value = 12m;
+                    Find<Button>(dialog, "huntRouteAddPoint").PerformClick();
+                    Require(hunt.Enabled);
+                    hunt.PerformClick();
+                    Require(calls.Count == 2 && calls[1].Account == accountId &&
+                        calls[1].Request is { Route.Name: "打怪草稿", Route.Loop: false, ReachDistance: 3.5m } &&
+                        calls[1].Request.Route.Points.Single().X == 12m);
+                    PumpUntil(() => hunt.Enabled && Find<Label>(dialog, "huntRouteStatus").Text == "路径已执行完成，键鼠已释放。");
+                }
+                finally
+                {
+                    stopped.TrySetResult();
+                    reached.TrySetResult();
+                    Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                }
+            });
+
+        static Button CheckPlacement(Form dialog, string prefix)
+        {
+            var execute = Find<Button>(dialog, prefix + "Execute");
+            var list = Find<DataGridView>(dialog, prefix + "Points");
+            var append = Find<Button>(dialog, prefix + "AddPoint");
+            var executeBounds = execute.RectangleToScreen(execute.ClientRectangle);
+            var listBounds = list.RectangleToScreen(list.ClientRectangle);
+            Require(execute.Visible && execute.Text == "执行路径" && executeBounds.Bottom <= listBounds.Top &&
+                Math.Abs(executeBounds.Right - listBounds.Right) <= 6 && append.PointToScreen(Point.Empty).X < executeBounds.Left);
+            return execute;
         }
     }
 

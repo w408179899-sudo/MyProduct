@@ -15,6 +15,7 @@ internal sealed class DeviceProbeGuard
     private readonly string _leasePath;
     private readonly string _dmaMutexName;
     private readonly bool _sharedRoadhogLocks;
+    private int _activeDmaLease;
 
     public DeviceProbeGuard(string? leasePath = null, string? dmaMutexName = null, bool sharedRoadhogLocks = true)
     {
@@ -26,28 +27,83 @@ internal sealed class DeviceProbeGuard
 
     public Task<ConnectionCheck> ForDmaAsync(
         string endpoint, Func<CancellationToken, Task<ConnectionCheck>> probe, CancellationToken token) =>
+        GuardDmaAsync(endpoint, probe, error => new ConnectionCheck(false, error), token);
+
+    public Task<T> ReadDmaExclusiveAsync<T>(
+        string endpoint, Func<CancellationToken, Task<T>> read, CancellationToken token) =>
+        GuardDmaAsync(endpoint, read, error => throw new InvalidOperationException(error), token);
+
+    public async Task<T> UseDmaLeaseAsync<T>(HardwareProfile binding, string clientRoot,
+        Func<CancellationToken, Task<T>> action, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Interlocked.CompareExchange(ref _activeDmaLease, 1, 0) != 0)
+            throw new InvalidOperationException("本程序已有手动路径正在执行。");
+        try
+        {
+            using var owner = Process.GetCurrentProcess();
+            var startedAt = new DateTimeOffset(owner.StartTime.ToUniversalTime());
+            var leases = new DeviceLeaseStore(_leasePath, _dmaMutexName, _sharedRoadhogLocks);
+            var lease = await Task.Run(() => leases.TryAcquire(owner.Id, startedAt, clientRoot, binding.DmaBindingKey,
+                binding.DmaReadEndpoint), token).ConfigureAwait(false);
+            if (!lease.Success)
+                throw new InvalidOperationException(lease.Error ?? "该 DMA 设备正在被其他进程使用。");
+            Exception? failure = null;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                return await action(token).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                failure = error;
+                throw;
+            }
+            finally
+            {
+                var released = leases.Release(owner.Id, startedAt);
+                if (!released.Success)
+                    throw new InvalidOperationException("释放 DMA 占用记录失败。 " + released.Error, failure);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _activeDmaLease, 0);
+        }
+    }
+
+    private Task<T> GuardDmaAsync<T>(string endpoint, Func<CancellationToken, Task<T>> probe, Func<string, T> reject,
+        CancellationToken token) =>
         Task.Run(() => WithMutex(_dmaMutexName, token, () =>
         {
             if (ReadDmaOccupancy(token).Any(use =>
                 string.Equals(use.Endpoint, DmaDeviceList.CanonicalEndpoint(endpoint), StringComparison.OrdinalIgnoreCase)))
-                return new ConnectionCheck(false, "该 DMA 读取编号正在被其他进程使用。");
+                return reject("该 DMA 读取编号正在被其他进程使用。");
             return probe(token).GetAwaiter().GetResult();
-        }, () => new ConnectionCheck(false, "DMA 占用记录正在更新，请稍后重试。")), token);
+        }, () => reject("DMA 占用记录正在更新，请稍后重试。")), token);
 
     public Task<IReadOnlyList<DmaOccupation>> ReadDmaOccupancyAsync(CancellationToken token) =>
         Task.Run(() => WithMutex(_dmaMutexName, token, () => ReadDmaOccupancy(token),
             () => throw new TimeoutException("DMA 占用记录正在更新，请稍后刷新。"), waitMilliseconds: 2000), token);
 
     public Task<ConnectionCheck> ForKmBoxAsync(
-        KmBoxAddress address, Func<CancellationToken, Task<ConnectionCheck>> probe, CancellationToken token)
+        KmBoxAddress address, Func<CancellationToken, Task<ConnectionCheck>> probe, CancellationToken token) =>
+        GuardKmBoxAsync(address, probe, error => new ConnectionCheck(false, error), token);
+
+    public Task<T> UseKmBoxExclusiveAsync<T>(
+        KmBoxAddress address, Func<CancellationToken, Task<T>> action, CancellationToken token) =>
+        GuardKmBoxAsync(address, action, error => throw new InvalidOperationException(error), token);
+
+    private Task<T> GuardKmBoxAsync<T>(KmBoxAddress address, Func<CancellationToken, Task<T>> action,
+        Func<string, T> reject, CancellationToken token)
     {
         var endpoint = $"{address.IpAddress}:{address.Port.ToString(CultureInfo.InvariantCulture)}";
         const string occupied = "KMBox 正在被其他后台使用。";
         var owner = _sharedRoadhogLocks ? "Roadhog" : "WOWwow";
-        ConnectionCheck Busy() => new(false, occupied);
+        T Busy() => reject(occupied);
         return Task.Run(() => WithMutex(KmBoxMutexName(owner + ".KmBox.Endpoint", endpoint, owner), token,
             () => WithMutex(KmBoxMutexName(owner + ".KmBox.Mac", address.Mac, owner), token,
-                () => probe(token).GetAwaiter().GetResult(), Busy), Busy), token);
+                () => action(token).GetAwaiter().GetResult(), Busy), Busy), token);
     }
 
     internal static string KmBoxMutexName(string scope, string key, string owner = "Roadhog")

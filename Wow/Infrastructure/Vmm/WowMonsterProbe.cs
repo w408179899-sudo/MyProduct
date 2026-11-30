@@ -1,0 +1,251 @@
+using System.Text;
+using System.Text.Json;
+using Hardware.Dma;
+using Vmmsharp;
+using Wow.Core.Accounts;
+using static System.Buffers.Binary.BinaryPrimitives;
+using NativeVmm = Vmmsharp.Vmm;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal static class WowMonsterProbe
+{
+    internal const string Command = "--capture-nearby-monsters";
+
+    public static int Run(string endpoint)
+    {
+        try
+        {
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "vmm.dll")))
+                throw new InvalidOperationException(WowRoutePositionProbe.MissingRuntime);
+            using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(endpoint).ToString());
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var provider = new MonsterSnapshotProvider(new Capture(vmm).Observe);
+            Console.WriteLine(JsonSerializer.Serialize(provider.ReadAsync(deadline.Token).GetAwaiter().GetResult()));
+            return 0;
+        }
+        catch (OperationCanceledException) { return 2; }
+        catch (Exception error) when (error is VmmException or ArgumentException or InvalidOperationException
+            or DllNotFoundException or BadImageFormatException)
+        {
+            Console.Error.WriteLine(error switch
+            {
+                DllNotFoundException or BadImageFormatException => WowRoutePositionProbe.MissingRuntime,
+                VmmException => "无法初始化 DMA 怪物读取，请检查设备联通。",
+                _ => error.Message
+            });
+            return 1;
+        }
+    }
+
+    private sealed class Capture(NativeVmm vmm)
+    {
+        private const string Image = "Wow.exe";
+        private static readonly UTF8Encoding Names = new(false, true);
+        private static readonly WowOffsetSection World = WowClientOffsets.Current.FindSection("world")!;
+        private static readonly WowOffsetSection Entities = WowClientOffsets.Current.FindSection("entities")!;
+        private RouteProcess? _layoutProcess;
+        private WowMonsterLayout? _layout;
+        private string? _lastIssue;
+
+        public MonsterCapture Observe(CancellationToken token)
+        {
+            var process = vmm.Process(Image);
+            if (process is null || !process.IsValid) return new(null);
+            var module = process.GetModuleBase(Image);
+            if (module == 0) return new(null);
+            var identity = new RouteProcess(process.PID, module);
+            MonsterSession? session = null;
+            string? issue = null;
+            try
+            {
+                if (_layoutProcess != identity)
+                {
+                    _layout = WowMonsterLayout.Resolve(module, (address, length) => Read(process, address, length));
+                    _layoutProcess = identity;
+                    Console.Error.WriteLine($"怪物特征码校验通过 · 对象管理器 RVA 0x{_layout.ObjectManagerRva:X} · 类型表 RVA 0x{_layout.TypeTableRva:X}。");
+                }
+                var layout = _layout!;
+                var initial = ReadSession(process, identity, layout);
+                session = initial;
+                var table = initial.Manager + Offset(Entities, "OrdinaryUnitTableOffset");
+                var header = Read(process, table, 16);
+                var capacity = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableCapacityOffset")));
+                Require(capacity <= 524288, "怪物对象表容量超出范围。");
+                var bytesPerSlot = (int)Offset(World, "ObjectTableSlotStride");
+                var slotsPointer = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableEntriesPointerOffset")));
+                var slots = capacity == 0 ? [] : Read(process, Pointer(slotsPointer), checked((int)capacity * bytesPerSlot));
+                var results = new Dictionary<Guid, (int Index, MonsterObservation Observation)>();
+                var seen = new HashSet<Guid>();
+                for (var index = 0; index < slots.Length; index += bytesPerSlot)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var slot = slots.AsSpan(index, bytesPerSlot);
+                    var guidOffset = (int)Offset(World, "ObjectTableSlotGuidOffset");
+                    var id = new Guid(slot.Slice(guidOffset, 16));
+                    if (id == Guid.Empty) continue;
+                    var high = ReadUInt64LittleEndian(slot[(guidOffset + 8)..]);
+                    var kind = high >> (int)Offset(World, "GuidTypeShift");
+                    if (kind != Offset(Entities, "OrdinaryUnitGuidType8") && kind != Offset(Entities, "OrdinaryUnitGuidType10"))
+                        continue;
+                    if (!seen.Add(id))
+                    {
+                        results.Remove(id);
+                        issue ??= "怪物对象表出现重复 GUID。";
+                        continue;
+                    }
+                    try
+                    {
+                        var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
+                        var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout);
+                        results.Add(id, (index, new(id, monster)));
+                    }
+                    catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
+                }
+                var confirmed = ReadSession(process, identity, layout);
+                if (confirmed != initial || process.GetModuleBase(Image) != module)
+                    return new(identity, confirmed, Invalidated: true);
+                Require(Read(process, table, 16).AsSpan().SequenceEqual(header), "怪物对象表在读取期间变化。");
+                var confirmedSlots = slots.Length == 0 ? [] : Read(process, slotsPointer, slots.Length);
+                if (!slots.AsSpan().SequenceEqual(confirmedSlots))
+                    issue ??= "怪物部分槽位在读取期间变化。";
+                var observed = results.Values.Where(result =>
+                    slots.AsSpan(result.Index, bytesPerSlot).SequenceEqual(confirmedSlots.AsSpan(result.Index, bytesPerSlot)))
+                    .Select(result => result.Observation).ToArray();
+                Report(issue);
+                return new(identity, initial, observed, Complete: issue is null);
+            }
+            catch (Exception error) when (IsReadIssue(error))
+            {
+                Report(error.Message);
+                return new(identity, session);
+            }
+        }
+
+        private static MonsterSession ReadSession(VmmProcess process, RouteProcess identity, WowMonsterLayout layout)
+        {
+            var world = ReadPointer(process, identity.ModuleBase + Offset(World, "WorldPointerRva"));
+            var manager = ReadPointer(process, identity.ModuleBase + layout.ObjectManagerRva);
+            var guidOffset = Offset(World, "LocalPlayerGuidOffset");
+            var mapDelta = (int)(Offset(World, "MapIdOffset") - guidOffset);
+            var player = Read(process, world + guidOffset, mapDelta + sizeof(uint));
+            Require(ReadUInt64LittleEndian(player.AsSpan(8)) >> (int)Offset(World, "GuidTypeShift") == Offset(World, "PlayerGuidType"),
+                "正在等待当前角色进入游戏世界。");
+            return new(identity, world, manager, new Guid(player.AsSpan(0, 16)), ReadUInt32LittleEndian(player.AsSpan(mapDelta)));
+        }
+
+        private static NearbyMonster? ReadMonster(VmmProcess process, ulong module, ulong entity, ReadOnlySpan<byte> guid,
+            Guid id, ulong guidHigh, WowMonsterLayout layout)
+        {
+            if (Read(process, entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
+            var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
+            var descriptor = ReadInt32LittleEndian(Read(process, archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
+            if (descriptor == -1) return null;
+            var slotAddress = ObjectSlot(process, entity, archetype, descriptor);
+            var obj = ReadPointer(process, slotAddress);
+            var templateOffset = Offset(Entities, "TemplateRecordPointerOffset");
+            var backlinkOffset = (int)Offset(World, "ObjectEntityTaggedPointerOffset");
+            var guidOffset = (int)Offset(World, "ObjectGuidOffset");
+            var objData = Read(process, obj, (int)templateOffset + sizeof(ulong));
+            Require((ReadUInt64LittleEndian(objData.AsSpan(backlinkOffset)) & ~Offset(World, "ObjectEntityPointerTagMask")) == entity
+                && objData.AsSpan(guidOffset, 16).SequenceEqual(guid), "怪物对象 GUID 或回指未通过校验。");
+
+            const int objectTypeOffset = 0x24;
+            const uint ordinaryUnitMask = 0x20;
+            const uint playerMask = 0x40;
+            var type = objData[objectTypeOffset];
+            Require(type < 14, "怪物对象类型下标超出范围。");
+            var mask = ReadUInt32LittleEndian(Read(process, module + layout.TypeTableRva + (uint)type * sizeof(uint), sizeof(uint)));
+            if ((mask & (ordinaryUnitMask | playerMask)) != ordinaryUnitMask) return Confirm(null);
+
+            var health = Read(process, obj + layout.HealthOffset, 2 * sizeof(long));
+            var hp = ReadInt64LittleEndian(health);
+            var maximum = ReadInt64LittleEndian(health.AsSpan(sizeof(long)));
+            Require(hp >= 0 && maximum > 0 && hp <= maximum, "怪物血量没有通过范围校验。");
+            var flags = ReadUInt32LittleEndian(Read(process, obj + layout.DeathFlagsOffset, sizeof(uint)));
+            if (hp == 0 || (flags & layout.DeadMask) != 0) return Confirm(null);
+
+            // Pick ordinary, unowned units for the configuration list. This is not a combat eligibility check.
+            const uint charmerGuidOffset = 0x1D68;
+            if (ReadUInt64LittleEndian(Read(process, obj + layout.NpcFlagsOffset, sizeof(ulong))) != 0 ||
+                Read(process, obj + charmerGuidOffset, 3 * 16).AsSpan().ContainsAnyExcept((byte)0))
+                return Confirm(null);
+
+            var entry = ReadUInt32LittleEndian(objData.AsSpan((int)Offset(Entities, "UnitNpcEntryOffset")));
+            var fromGuid = (guidHigh >> (int)Offset(Entities, "NpcEntryGuidShift")) & Offset(Entities, "NpcEntryGuidMask");
+            var template = Pointer(ReadUInt64LittleEndian(objData.AsSpan((int)templateOffset)));
+            Require(entry != 0 && entry == fromGuid &&
+                entry == ReadUInt32LittleEndian(Read(process, template + Offset(Entities, "TemplateNpcEntryOffset"), sizeof(uint))),
+                "怪物模板编号与 GUID 不一致。");
+            var namePointer = ReadPointer(process, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false);
+            var name = ReadName(process, namePointer);
+            return Confirm(new(id, entry, name));
+
+            NearbyMonster? Confirm(NearbyMonster? value)
+            {
+                Require(ReadPointer(process, slotAddress) == obj &&
+                    new Guid(Read(process, obj + (uint)guidOffset, 16)) == id,
+                    "读取期间怪物对象已变化。");
+                return value;
+            }
+        }
+
+        private static ulong ObjectSlot(VmmProcess process, ulong entity, ulong archetype, int descriptor)
+        {
+            if (descriptor >= 0)
+            {
+                Require(descriptor < 0x100000, "怪物对象组件偏移超出范围。");
+                return entity + (uint)descriptor;
+            }
+            const uint entityIndexOffset = 0x10;
+            const uint indirectTableOffset = 0x448;
+            var index = ReadUInt32LittleEndian(Read(process, entity + entityIndexOffset, sizeof(uint)));
+            var component = (uint)descriptor & 0x7FFFFFFF;
+            Require(index < 0x100000 && component < 0x1000, "怪物间接组件索引超出范围。");
+            var table = ReadPointer(process, archetype + indirectTableOffset);
+            var row = ReadPointer(process, table + (ulong)index * 0x30 + 0x18);
+            return row + (ulong)component * 0x10;
+        }
+
+        private static string ReadName(VmmProcess process, ulong pointer)
+        {
+            const int maxLength = 128;
+            var firstLength = (int)Math.Min(maxLength, 0x1000 - (pointer & 0xFFF));
+            var bytes = Read(process, pointer, firstLength);
+            if (Array.IndexOf(bytes, (byte)0) < 0 && firstLength < maxLength)
+                bytes = [.. bytes, .. Read(process, pointer + (uint)firstLength, maxLength - firstLength)];
+            var end = Array.IndexOf(bytes, (byte)0);
+            Require(end > 0, "怪物名称为空或超过读取长度。");
+            var name = Names.GetString(bytes, 0, end).Trim();
+            Require(name.Length != 0 && !name.Any(char.IsControl), "怪物名称没有通过校验。");
+            return name;
+        }
+
+        private void Report(string? issue)
+        {
+            if (issue is not null && issue != _lastIssue) Console.Error.WriteLine(issue);
+            _lastIssue = issue;
+        }
+
+        private static bool IsReadIssue(Exception error) => error is IOException or InvalidDataException or VmmException
+            or DecoderFallbackException;
+
+        private static ulong Offset(WowOffsetSection section, string name) => section.RequireObserved(name).Value;
+
+        private static byte[] Read(VmmProcess process, ulong address, int size) =>
+            process.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE) is { } data && data.Length == size
+                ? data : throw new IOException("DMA 未返回完整的怪物读取数据。");
+
+        private static ulong ReadPointer(VmmProcess process, ulong address, bool aligned = true) =>
+            Pointer(ReadUInt64LittleEndian(Read(process, address, sizeof(ulong))), aligned);
+
+        private static ulong Pointer(ulong address, bool aligned = true) =>
+            address is >= 0x10000 and < 0x800000000000 && (!aligned || (address & 7) == 0)
+                ? address : throw new InvalidDataException("怪物指针链包含无效地址。");
+
+        private static void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidDataException(message);
+        }
+    }
+}

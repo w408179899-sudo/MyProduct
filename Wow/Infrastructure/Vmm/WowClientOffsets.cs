@@ -39,6 +39,8 @@ internal enum WowOffsetEvidence
 internal sealed record WowOffsetField(
     string Name, string Anchor, WowOffsetKind Kind, ulong Value, WowOffsetType Type, WowOffsetEvidence Evidence);
 
+internal sealed record WowCodeSignature(string Name, uint MatchRva, string Pattern, string SourceFile, int? SourceLine);
+
 internal sealed class WowOffsetSection
 {
     private readonly FrozenDictionary<string, WowOffsetField> _fields;
@@ -66,30 +68,34 @@ internal sealed class WowClientOffsetProfile
 {
     private readonly FrozenDictionary<string, WowOffsetSection> _sections;
 
-    public WowClientOffsetProfile(Version build, string executableSha256, IEnumerable<WowOffsetSection> sections)
+    public WowClientOffsetProfile(Version sourceBuild, string sourceExecutableSha256,
+        IEnumerable<WowOffsetSection> sections, IEnumerable<WowCodeSignature>? codeSignatures = null)
     {
-        Build = build;
-        ExecutableSha256 = executableSha256;
+        SourceBuild = sourceBuild;
+        SourceExecutableSha256 = sourceExecutableSha256;
         _sections = sections.ToFrozenDictionary(section => section.Name, StringComparer.Ordinal);
+        CodeSignatures = codeSignatures is null ? [] : Array.AsReadOnly(codeSignatures.ToArray());
     }
 
-    public Version Build { get; }
-    public string ExecutableSha256 { get; }
+    public Version SourceBuild { get; }
+    public string SourceExecutableSha256 { get; }
     public IReadOnlyCollection<WowOffsetSection> Sections => _sections.Values;
+    public IReadOnlyList<WowCodeSignature> CodeSignatures { get; }
     public WowOffsetSection? FindSection(string name) => _sections.GetValueOrDefault(name);
 }
 
 internal static class WowClientOffsets
 {
-    private static readonly WowClientOffsetProfile[] Profiles =
+    // The current definitions can be probed directly. The provider validates the pointer chain and observations.
+    public static WowClientOffsetProfile Current { get; } = new(new Version(1, 60, 1, 71139),
+        "8d6ac7a5a8828650dbe96aca33c24a7495324e00962261cc154fc41afc1807a8",
+        Wow71139WorldOffsets.CreateSections(), Wow71139CodeSignatures.Create());
+
+    public static IReadOnlyList<WowClientOffsetProfile> ReferenceProfiles { get; } = Array.AsReadOnly<WowClientOffsetProfile>(
     [
         new(new Version(1, 60, 1, 70790), "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4",
             [.. Wow70790WorldOffsets.CreateSections(), .. Wow70790BusinessOffsets.CreateSections()]),
         new(new Version(1, 60, 1, 71037), "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81",
             Wow71037BusinessOffsets.CreateSections())
-    ];
-
-    public static WowClientOffsetProfile? Match(Version build, string executableSha256) =>
-        Profiles.SingleOrDefault(profile => profile.Build == build &&
-            StringComparer.OrdinalIgnoreCase.Equals(profile.ExecutableSha256, executableSha256));
+    ]);
 }

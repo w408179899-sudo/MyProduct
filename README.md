@@ -10,6 +10,14 @@ Windows x64 桌面应用，使用 .NET 8 Windows Desktop Runtime。`Wow` 提供 
 
 行内「设置」打开账号设置。「挂机」提供原地打怪和路径打怪两种方式及手工目标名称筛选。「路径」可编辑复活路径、打怪路径和绕障线段。使用「保存为」填写方案名，再点「保存账号设置」，即可把这些设置保存为共享方案。选择「加载到本账号」可预填设置，确认后再保存。账号凭据、设备绑定和定时计划各自保存在账号配置中。共享方案存放在 `%LOCALAPPDATA%\WOWwow\config\account-schemes.json`。
 
+录制复活路径或打怪路径时，先绑定账号的 DMA 并在游戏机进入世界，然后在「路径」中点击「添加当前位置到末尾」。末点距离按 XYZ 计算，默认 5 米。选中已有点后，「读取当前位置」会填入编辑框，点替换或插入才修改路径。「保存路径」写入 `config/shared-routes.json`，两个路径页可从同一个列表加载。另点「保存账号设置」可将当前路线写入账号。
+
+绑定账号的 DMA 和 KMBox 后，点「执行路径」从最近的路径点起步。勾选「循环路径」会在到达终点后接着去首点，同时勾选「到终点反向」会沿原路径折返。到点距离按 XY 计算，使用账号的「到点距离」。点「停止路径」会释放 W 和鼠标右键。
+
+寻路转向默认使用 Roadhog 的十段鼠标拖动。可用 `WOWWOW_PATH_DRAG_CHUNK_MODE=gradient` 切换梯度拖动。 `WOWWOW_PATH_DRAG_PRIME_COUNTS`、`WOWWOW_PATH_DRAG_TAIL_COUNTS`、`WOWWOW_PATH_DRAG_STEP_COUNTS` 和 `WOWWOW_PATH_DRAG_STEP_DELAY_MS` 分别控制开头单格数、末尾单格数、梯度最大步长和段间延时。相机无响应时的光标复位坐标由 `WOWWOW_PATH_RECOVERY_X` 和 `WOWWOW_PATH_RECOVERY_Y` 设置。
+
+实机坐标读取使用独立的 [MemProcFS](https://github.com/ufrisk/MemProcFS) Windows x64 运行库。开发时将配套的 `vmm.dll`、`leechcore.dll`、`leechcore_driver.dll` 和 `tinylz4.dll` 放入本地 `Wow/Native/MemProcFS/`，构建会复制到程序目录。独立安装可以将同一套库放在 `WOWwow.Hardware.exe` 旁。录点时使用空闲的 DMA 读取通道。
+
 「全局设置」可打开硬件配置、配置目录、日志目录和授权窗口，也可设置托盘及日志保留。行内「设置」可单独关闭该后台的日志，保存后运行中的进程在下一次写日志时应用新设置。
 
 启动按钮运行示例后台任务，停止按钮会等待进程退出。行内「计划」可设置每日运行窗口、重启时间和 UTC 偏移。主界面运行时会执行计划，固定时刻和手动暂停保存到数据目录。手动停止后，计划会等到下一个运行窗口或重启时刻。

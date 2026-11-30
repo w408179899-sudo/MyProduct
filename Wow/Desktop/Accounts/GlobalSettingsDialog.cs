@@ -1,4 +1,5 @@
 using Wow.Core.Configuration;
+using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
 
@@ -8,7 +9,7 @@ internal sealed class GlobalSettingsDialog : Form
     {
         Name = "closeToTray", Text = "关闭窗口时最小化到系统托盘", AutoSize = true, Margin = new Padding(0, 8, 0, 12)
     };
-    private readonly Label _message = new() { AutoSize = true, ForeColor = Color.Firebrick, Margin = new Padding(0, 6, 0, 0) };
+    private readonly Label _message = new() { AutoSize = true, ForeColor = SettingsPalette.Danger, Margin = new Padding(0, 6, 0, 0) };
 
     public GlobalSettingsDialog(string product, ManagerSettings settings, Action<IWin32Window> hardware, Action configDirectory,
         Action logsDirectory, Action<IWin32Window> authorization, Action<ManagerSettings> save)
@@ -54,18 +55,21 @@ internal sealed class GlobalSettingsDialog : Form
             save(settings with { CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
                 LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value });
             DialogResult = DialogResult.OK;
-        });
-        var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+        }, primary: true);
+        var cancel = DesktopTheme.Button("取消", "cancelGlobalSettings");
+        cancel.DialogResult = DialogResult.Cancel;
         buttons.Controls.AddRange([saveButton, cancel]);
         root.Controls.Add(buttons);
         root.Controls.Add(_message);
         AcceptButton = saveButton;
         CancelButton = cancel;
+        DesktopTheme.Apply(this);
     }
 
-    private Button Button(string text, string name, Action click)
+    private Button Button(string text, string name, Action click, bool primary = false)
     {
-        var button = new Button { Name = name, Text = text, AutoSize = true, Margin = new Padding(0, 2, 9, 2) };
+        var button = DesktopTheme.Button(text, name, primary);
+        button.Margin = new Padding(0, 2, 9, 2);
         button.Click += (_, _) =>
         {
             try { click(); }

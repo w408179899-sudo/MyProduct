@@ -1,0 +1,443 @@
+using Wow.Application.Hardware;
+using Wow.Application.Paths;
+using Wow.Core.Accounts;
+using Wow.Core.Common;
+using Wow.Core.Hardware;
+using Wow.Core.Input;
+using Wow.Core.Paths;
+using Wow.Infrastructure.Accounts;
+using Wow.Infrastructure.Config;
+using Wow.Infrastructure.Hardware;
+using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class RouteExecutionTests
+{
+    private static readonly HuntRoutePoint[] Points = [new(0, 0, 0), new(0, 30, 0), new(30, 30, 0)];
+
+    public static async Task FollowsThreePointsAsync()
+    {
+        var input = new SimulatedInput(350, 60);
+        var reports = new Reports();
+        var calls = 0;
+        var follower = new RouteFollower(_ =>
+        {
+            calls++;
+            var point = input.Walking switch
+            {
+                false when input.Starts == 0 => Points[0],
+                true when input.Starts == 1 => new HuntRoutePoint(0, 29, 100),
+                _ when input.Starts == 1 => Points[1],
+                _ => Points[2]
+            };
+            return Task.FromResult(Pose(point, input));
+        }, input, reports);
+        await follower.ExecuteAsync(Request(), CancellationToken.None);
+        Check(reports.Points.Select(p => p.PointNumber).SequenceEqual(new[] { 1, 2, 3 }), "Three ordered arrivals");
+        Check(reports.Points[1].Distance == 1 && reports.Points[1].Position.Point.Z == 100, "Arrival must use XY");
+        Check(input.Moves[0] is { X: < 0, Y: < 0 }, "Turn left and aim up through north");
+        Check(input.Events.First() == "right-down" && input.Events.Last() == "right-up", "Right button spans the route");
+        Check(input.Events.Where(e => e is "w-down" or "w-up").SequenceEqual(new[] { "w-down", "w-up", "w-down", "w-up" }),
+            "A distinct W release at both moving arrivals");
+        Check(calls > 4 && !input.Walking && !input.Right, "Readback and final release");
+        Check(RouteFollower.Chunks(-23).Sum() == -23 && RouteFollower.Chunks(1).Count(x => x != 0) == 1 &&
+            RouteFollower.ShortestYaw(-350) == 10, "Signed chunks and angle wrap");
+    }
+
+    public static async Task AdjustsAndRecoversAsync()
+    {
+        var input = new SimulatedInput(90, 10);
+        var turnInjected = false;
+        var reports = new Reports();
+        var follower = new RouteFollower(_ =>
+        {
+            if (!input.Walking) return Task.FromResult(Pose(Points[0], input));
+            if (!turnInjected)
+            {
+                turnInjected = true;
+                input.DriftYaw(8);
+            }
+            var point = input.Moves.Count == 0 ? new HuntRoutePoint(0, 6, 0) : new(0, 29, 0);
+            return Task.FromResult(Pose(point, input));
+        }, input, reports);
+        var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
+        await follower.ExecuteAsync(request, CancellationToken.None);
+        Check(input.Moves.Single() == (2, 0) && input.Events.SequenceEqual(new[] { "right-down", "w-down", "move", "w-up", "right-up" }),
+            "Moving adjustment is a two-count step and arrival interrupts the remaining correction");
+
+        var reorienting = new SimulatedInput(90, 10);
+        var changed = false;
+        await new RouteFollower(_ =>
+        {
+            if (reorienting.Walking && !changed)
+            {
+                changed = true;
+                reorienting.DriftYaw(25);
+            }
+            return Task.FromResult(Pose(reorienting.Starts == 2 ? Points[1] : new(0, 6, 0), reorienting));
+        }, reorienting).ExecuteAsync(request, CancellationToken.None);
+        Check(reorienting.Events.Take(4).SequenceEqual(new[] { "right-down", "w-down", "w-up", "move" }) &&
+            reorienting.Starts == 2, "Large drift releases W before turning and resumes only after alignment");
+
+        var blocked = new SimulatedInput(90, 10);
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], blocked)),
+            blocked, clock: new FastClock()).ExecuteAsync(request, CancellationToken.None));
+        Check(blocked.Events.Count(e => e == "Space") == 2 &&
+            blocked.Events.TakeLast(2).SequenceEqual(new[] { "w-up", "right-up" }), "Two unsuccessful jumps release held input");
+    }
+
+    public static async Task StopsSafelyAsync()
+    {
+        var neutral = new SimulatedInput(0, 10);
+        var reports = new Reports();
+        await new RouteFollower(_ => Task.FromResult(Pose(Points[2], neutral)), neutral, reports)
+            .ExecuteAsync(Request(), CancellationToken.None);
+        Check(reports.Points.Single().PointNumber == 3 && neutral.Events.Count == 0, "Nearest endpoint only");
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], neutral, map: 2)), neutral)
+            .ExecuteAsync(Request(), CancellationToken.None));
+        Check(neutral.Events.Count == 0, "Wrong map sends no input");
+
+        var death = new SimulatedInput(90, 10);
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], death, dead: death.Walking)), death)
+            .ExecuteAsync(Request(), CancellationToken.None));
+        Check(death.Events.SequenceEqual(new[] { "right-down", "w-down", "w-up", "right-up" }), "Death releases W and right button");
+
+        using var stop = new CancellationTokenSource();
+        var cancelled = new SimulatedInput(90, 10) { OnWalk = stop.Cancel };
+        await ThrowsAsync<OperationCanceledException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], cancelled)), cancelled)
+            .ExecuteAsync(Request(), stop.Token));
+        Check(!cancelled.Walking && !cancelled.Right && cancelled.Events.TakeLast(2).SequenceEqual(new[] { "w-up", "right-up" }),
+            "Cancel uses an independent release token");
+
+        var failed = new SimulatedInput(90, 10) { RejectWalk = true };
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], failed)), failed)
+            .ExecuteAsync(Request(), CancellationToken.None));
+        Check(!failed.Walking && !failed.Right && failed.Events.Contains("w-up"), "Release attempted input on missing ACK");
+    }
+
+    public static async Task MatchesRoadhogTurnAsync()
+    {
+        Check(RouteFollower.Chunks(-26).SequenceEqual(new[] { -1, -1, -1, -3, -3, -3, -2, -2, -2, -2, -2, -2, -2 }),
+            "Roadhog assigns the remainder to the first middle steps");
+        Check(RouteFollower.Chunks(15, new(Prime: 2, Tail: 1, Gradient: true, MaxStep: 3))
+                .SequenceEqual(new[] { 1, 1, 1, 2, 3, 3, 2, 1, 1 }),
+            "Roadhog gradient increases from the edges toward the middle");
+        Check(RouteFollower.DragX(0, 11, false) == 1 && RouteFollower.DragY(0, 13, false) == -1 &&
+            RouteFollower.DragX(3, 2, true) == -20 && RouteFollower.DragY(-3, 2, true) == -20 &&
+            RouteFollower.ShortestYaw(-180) == 180, "Roadhog's rounding, fixed minimum and signed angle boundaries");
+
+        var input = new SimulatedInput(90, 30);
+        var sawPartialTurn = false;
+        long? observedFullTurnAt = null;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var follower = new RouteFollower(_ =>
+        {
+            var pose = Pose(input.Walking ? Points[1] : Points[0], input);
+            if (input.Moves.Count == 26 && !input.Walking)
+            {
+                if (!sawPartialTurn)
+                {
+                    sawPartialTurn = true;
+                    return Task.FromResult(pose with { Camera = pose.Camera with { PitchDown = 18 } });
+                }
+                observedFullTurnAt ??= TimeProvider.System.GetTimestamp();
+            }
+            return Task.FromResult(pose);
+        }, input, dragOptions: new(StepDelayMs: 0));
+        TimeSpan? stableBeforeWalking = null;
+        input.Walked += () =>
+        {
+            if (observedFullTurnAt is long stamp) stableBeforeWalking = TimeProvider.System.GetElapsedTime(stamp);
+        };
+        var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
+        await follower.ExecuteAsync(request, stop.Token);
+        var turn = input.Moves.Skip(13).ToArray();
+        Check(sawPartialTurn && stableBeforeWalking >= TimeSpan.FromMilliseconds(160) && input.Moves.Count == 26,
+            "A partial angle movement must settle before the next command or W-down");
+        Check(turn[0] == (1, -1) && turn.Skip(1).All(move => move.X == 0) &&
+            turn.Select(move => move.Y).SequenceEqual(new[] { -1, -1, -1, -8, -8, -8, -8, -8, -8, -8, -7, -7, -7 }),
+            "Ordinary turns batch both axes, including the one-count fallback on an aligned axis");
+    }
+
+    public static async Task RecoversUnchangedCameraAsync()
+    {
+        var input = new SimulatedInput(90, 30) { CameraNeedsRecovery = true };
+        var clock = new FastClock();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? Points[1] : Points[0], input)),
+            input, clock: clock, dragOptions: new(StepDelayMs: 0));
+        var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
+        await follower.ExecuteAsync(request, stop.Token);
+        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (470, 300) }),
+            "Right-button recovery reuses Roadhog's ordered cursor reset commands");
+        Check(input.Events.Where(e => e != "move").SequenceEqual(
+                new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
+            input.UnchangedCameraMoves == 52,
+            "Two unconfirmed turns recover the held button before any attempt to walk");
+    }
+
+    public static async Task RetriesOvershotTurnAsync()
+    {
+        var movesBeforeWalking = 0;
+        var input = new SimulatedInput(0, 10);
+        input.Walked += () => movesBeforeWalking = input.Moves.Count;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var follower = new RouteFollower(_ =>
+        {
+            var pose = Pose(input.Walking ? Points[1] : Points[0], input);
+            return Task.FromResult(input.Moves.Count == 13 ? pose with { Camera = pose.Camera with { Yaw = 2 } } : pose);
+        }, input, clock: new FastClock(), dragOptions: new(StepDelayMs: 0));
+        var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
+        await follower.ExecuteAsync(request, stop.Token);
+        Check(movesBeforeWalking > 39 && input.Events.Count(e => e == "w-down") == 1,
+            "An overestimated sensitivity requires a new stopped turn after the first two batches");
+    }
+
+    public static async Task PublishesTrustedPoseAsync()
+    {
+        var process = new RouteProcess(123, 0x10000);
+        var actor = new RouteActor(process, 1, 2);
+        var input = new SimulatedInput(90, 10);
+        var first = Pose(Points[0], input);
+        var samples = new Queue<RouteFollowObservation>([
+            new(process, actor, new(first.Position, first.Camera, null)),
+            new(process, actor, new(first.Position, null, false)),
+            new(process, actor, null),
+            new(process, actor, new(first.Position with { Point = Points[1] }, null, null)),
+            new(process, actor with { GuidLow = 3 }, new(first.Position with { Point = Points[2] }, first.Camera, false))]);
+        var provider = new RouteFollowSnapshotProvider(samples.Dequeue);
+        Check(await provider.ReadAsync(CancellationToken.None) == first, "Publish initial pose");
+        Check(await provider.ReadAsync(CancellationToken.None) == first, "Hold previous pose briefly");
+        var partial = await provider.ReadAsync(CancellationToken.None);
+        Check(partial.Position.Point == Points[1] && partial.Camera == first.Camera, "Healthy position and last camera retain their capture times");
+        await ThrowsAsync<InvalidOperationException>(() => provider.ReadAsync(CancellationToken.None));
+    }
+
+    public static async Task LoopsAndReversesAsync()
+    {
+        await FollowAsync(false, [1, 2, 3, 1, 2, 3]);
+        await FollowAsync(true, [1, 2, 3, 2, 1, 2]);
+
+        static async Task FollowAsync(bool reverse, int[] expected)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var input = new SimulatedInput(90, 10);
+            var observed = 0;
+            var reports = new Reports(_ => { if (++observed == expected.Length) stop.Cancel(); });
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[expected[input.Starts] - 1], input)), input, reports);
+            var request = Request() with { Route = new() { Points = Points, MapId = 1, Loop = true, ReverseAtEnd = reverse } };
+            await ThrowsAsync<OperationCanceledException>(() => follower.ExecuteAsync(request, stop.Token));
+            Check(reports.Points.Select(p => p.PointNumber).SequenceEqual(expected), "Expected repeated waypoint order");
+            Check(input.Events.Count(e => e == "right-down") == 1 && input.Events.Count(e => e == "right-up") == 1 &&
+                input.Events.Count(e => e == "w-up") == expected.Length - 1 && !input.Right && !input.Walking,
+                "Every reached segment releases W, and cancellation releases the right button");
+        }
+    }
+
+    public static async Task ReleasesDmaLeaseAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-loop-lease-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "device-leases.json");
+            var guard = new DeviceProbeGuard(path, @"Local\WOWwow.Tests.Lease." + Guid.NewGuid());
+            var binding = new HardwareProfile(Guid.NewGuid(), "sample", "usb-1", "instance", "fixture", "fpga://devindex=1",
+                new("127.0.0.1", 1, "00000000"));
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var run = guard.UseDmaLeaseAsync(binding, root.FullName, async token =>
+            {
+                entered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return true;
+            }, stop.Token);
+            try
+            {
+                await entered.Task.WaitAsync(stop.Token);
+                var active = await guard.ReadDmaOccupancyAsync(stop.Token);
+                Check(active.Single().Endpoint == binding.DmaReadEndpoint && File.ReadAllText(path).Contains("\"VmmDeviceName\""),
+                    "Enumerate the Roadhog-compatible lease while an execution is active");
+                var same = await guard.ForDmaAsync(binding.DmaReadEndpoint, _ => Task.FromResult(new ConnectionCheck(true, "")), stop.Token);
+                var other = await guard.ForDmaAsync("fpga://devindex=2", _ => Task.FromResult(new ConnectionCheck(true, "")), stop.Token);
+                Check(!same.Passed && other.Passed, "Only the chosen DMA endpoint is unavailable");
+            }
+            finally
+            {
+                stop.Cancel();
+                await ThrowsAsync<OperationCanceledException>(() => run);
+            }
+            Check((await guard.ReadDmaOccupancyAsync(CancellationToken.None)).Count == 0, "Cancel clears the device lease");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    public static async Task<int> LiveAsync(string accountName, string routeName, bool fromStart, int rounds = 1)
+    {
+        var progressTimeout = TimeSpan.FromSeconds(75);
+        using var deadline = new CancellationTokenSource(progressTimeout);
+        ConsoleCancelEventHandler cancel = (_, args) => { args.Cancel = true; deadline.Cancel(); };
+        Console.CancelKeyPress += cancel;
+        try
+        {
+            var paths = WowDataPaths.Current;
+            var account = new JsonAccountProfileStore(paths.Accounts).Load().Single(profile => profile.Name == accountName);
+            var automation = account.Automation ?? throw new InvalidOperationException("账号缺少路径设置。");
+            var route = new[] { automation.ReviveRoute, automation.HuntRoute }.First(settings => settings.Name == routeName);
+            var saved = new JsonSharedRouteStore(paths.SharedRoutes).Load().Single(item => item.Name == routeName);
+            Check(route.Points.Count == 3 && route.MapId.HasValue && route.MapId == saved.MapId &&
+                route.Points.Select(p => (p.X, p.Y, p.Z)).SequenceEqual(saved.Points.Select(p => (p.X, p.Y, p.Z))),
+                "实测限于账号已保存并与共享库一致的三点路径。");
+            var executable = Path.Combine(AppContext.BaseDirectory, "WOWwow.Hardware.exe");
+            var guard = new DeviceProbeGuard();
+            var hardware = new HardwareSetup(new JsonHardwareProfileStore(paths.Hardware), new WindowsHardwareDevices(executable, guard));
+            var reader = new DmaGameSnapshotReader(hardware, guard, executable);
+            var loop = rounds > 1;
+            var pointCount = route.Points.Count;
+            var expected = checked(rounds * pointCount);
+            var reached = 0;
+            using var trial = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            var reports = new Reports(p =>
+            {
+                var xyz = p.Position.Point;
+                var round = reached / pointCount + 1;
+                if (loop && p.PointNumber != reached % pointCount + 1)
+                    throw new InvalidOperationException("实测到点顺序与路线不一致。");
+                Console.WriteLine($"第 {round}/{rounds} 轮，到达点 {p.PointNumber}/{p.PointCount}，距离 {p.Distance:F2} 米，地图 {p.Position.MapId}，XYZ ({xyz.X:F3}, {xyz.Y:F3}, {xyz.Z:F3})");
+                reached++;
+                if (loop && reached == expected) trial.Cancel();
+                else if (loop && !deadline.IsCancellationRequested) deadline.CancelAfter(progressTimeout);
+            });
+            Console.WriteLine($"执行「{route.Name}」{rounds} 轮、每轮 {pointCount} 点，地图 {route.MapId}，到点半径 {automation.PathReachDistance} 米，{(fromStart ? "从首点" : "从最近点")}开始。");
+            try
+            {
+                await new DmaRouteExecutor(reader, guard, executable)
+                    .ExecuteAsync(account, new(route with { Loop = loop, ReverseAtEnd = false }, automation.PathReachDistance, fromStart),
+                        reports, trial.Token);
+                Console.WriteLine($"路径已完成，键鼠已释放，共到达 {reports.Points.Count} 点。");
+            }
+            catch (OperationCanceledException) when (loop && reached == expected && !deadline.IsCancellationRequested)
+            {
+                Console.WriteLine($"{rounds} 轮实测完成，已停止并释放键鼠和设备占用。");
+            }
+            return reached == expected &&
+                reports.Points.Select((p, index) => p.PointNumber == index % pointCount + 1).All(inOrder => inOrder) ? 0 : 1;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+        finally { Console.CancelKeyPress -= cancel; }
+    }
+
+    private static RouteExecutionRequest Request() => new(new() { Points = Points, MapId = 1, Loop = false, ReverseAtEnd = true }, 5);
+
+    private static RouteFollowPose Pose(HuntRoutePoint point, SimulatedInput input, uint map = 1, bool dead = false)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new(new(map, point, now), new(input.Yaw, input.Pitch, now), dead);
+    }
+
+    private static async Task ThrowsAsync<T>(Func<Task> action) where T : Exception
+    {
+        try { await action(); }
+        catch (T) { return; }
+        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class Reports(Action<RouteExecutionProgress>? report = null) : IProgress<RouteExecutionProgress>
+    {
+        public List<RouteExecutionProgress> Points { get; } = [];
+        public void Report(RouteExecutionProgress value) { Points.Add(value); report?.Invoke(value); }
+    }
+
+    private sealed class FastClock : TimeProvider
+    {
+        private readonly long _origin = TimeProvider.System.GetTimestamp();
+        public override long GetTimestamp() => (TimeProvider.System.GetTimestamp() - _origin) * 20;
+    }
+
+    private sealed class SimulatedInput(double yaw, double pitch) : IKeyboardInput
+    {
+        public double Yaw { get; private set; } = yaw;
+        public double Pitch { get; private set; } = pitch;
+        public List<string> Events { get; } = [];
+        public List<(int X, int Y)> Moves { get; } = [];
+        public bool Walking { get; private set; }
+        public bool Right { get; private set; }
+        public int Starts { get; private set; }
+        public Action? OnWalk { get; init; }
+        public event Action? Walked;
+        public bool RejectWalk { get; init; }
+        public bool CameraNeedsRecovery { get; init; }
+        public List<(int X, int Y)> CursorMoves { get; } = [];
+        public int UnchangedCameraMoves { get; private set; }
+
+        public void DriftYaw(double degrees) => Yaw = (Yaw + degrees) % 360;
+
+        public Task<OperationResult> KeyDownAsync(string key, CancellationToken token)
+        {
+            Walking = true;
+            Starts++;
+            OnWalk?.Invoke();
+            Walked?.Invoke();
+            Add("w-down");
+            return Task.FromResult(RejectWalk ? OperationResult.Fail("No ACK") : OperationResult.Ok());
+        }
+
+        public Task<OperationResult> KeyUpAsync(string key, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Walking = false;
+            return Add("w-up");
+        }
+
+        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken token)
+        {
+            Right = true;
+            return Add("right-down");
+        }
+
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Right = false;
+            return Add("right-up");
+        }
+
+        public Task<OperationResult> MoveMouseRelativeAsync(int x, int y, CancellationToken token)
+        {
+            if (!Right && CameraNeedsRecovery)
+            {
+                CursorMoves.Add((x, y));
+                return Add("cursor-move");
+            }
+            Check(Right, "Camera input requires the held right button");
+            Moves.Add((x, y));
+            if (CameraNeedsRecovery && CursorMoves.Count == 0)
+            {
+                UnchangedCameraMoves++;
+                return Add("move");
+            }
+            Yaw = (Yaw - x * 0.15 + 360) % 360;
+            Pitch = Math.Clamp(Pitch + y * 0.2, -40, 88);
+            return Add("move");
+        }
+
+        public Task<OperationResult> PressKeyAsync(string key, TimeSpan hold, CancellationToken token) => Add(key);
+        public Task<OperationResult> ScrollMouseAsync(int delta, CancellationToken token) => Add("scroll");
+
+        private Task<OperationResult> Add(string name)
+        {
+            Events.Add(name);
+            return Task.FromResult(OperationResult.Ok());
+        }
+    }
+}

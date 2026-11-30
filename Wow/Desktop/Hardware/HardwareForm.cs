@@ -3,14 +3,12 @@ using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 
+using Wow.Desktop.Shared;
+
 namespace Wow.Desktop.Hardware;
 
 internal sealed class HardwareForm : Form
 {
-    private static readonly Color Accent = Color.FromArgb(15, 89, 155);
-    private static readonly Color Ink = Color.FromArgb(25, 40, 55);
-    private static readonly Color Muted = Color.FromArgb(77, 95, 112);
-    private static readonly Color Canvas = Color.FromArgb(241, 246, 251);
     private const string UnboundDevice = "未绑定";
 
     private readonly HardwareSetup _setup;
@@ -66,13 +64,12 @@ internal sealed class HardwareForm : Form
         StartPosition = accounts is null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        ForeColor = Ink;
-        BackColor = Canvas;
         ClientSize = accounts is null ? new Size(940, 594) : new Size(704, 710);
         MinimumSize = accounts is null ? new Size(790, 570) : new Size(620, 605);
         if (accounts is not null)
             ShowInTaskbar = MinimizeBox = false;
         BuildLayout(title);
+        DesktopTheme.Apply(this);
         SetBusy(false);
 
         _profiles.SelectedIndexChanged += (_, _) =>
@@ -162,7 +159,7 @@ internal sealed class HardwareForm : Form
         {
             var sidebar = new TableLayoutPanel
             {
-                BackColor = Color.White, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
+                BackColor = SettingsPalette.Surface, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
                 Padding = new Padding(14, 12, 14, 12), Margin = new Padding(0, 0, 14, 0)
             };
             sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
@@ -173,17 +170,17 @@ internal sealed class HardwareForm : Form
             _profiles.BorderStyle = BorderStyle.FixedSingle;
             sidebar.Controls.Add(_profiles, 0, 1);
             sidebar.Controls.Add(Buttons(_new, _remove), 0, 2);
-            columns.Controls.Add(sidebar, 0, 0);
+            columns.Controls.Add(DesktopTheme.Card(sidebar, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), 0, 0);
         }
 
         var fields = new TableLayoutPanel
         {
-            BackColor = Color.White, Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true,
+            BackColor = SettingsPalette.Surface, Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true,
             Padding = new Padding(18, 12, 18, 12), Margin = Padding.Empty
         };
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        columns.Controls.Add(fields, _accounts is null ? 1 : 0, 0);
+        columns.Controls.Add(DesktopTheme.Card(fields, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
 
         _profileName.Name = "profileName";
         _dma.Name = "dmaDevice";
@@ -240,7 +237,7 @@ internal sealed class HardwareForm : Form
             var row = fields.RowCount++;
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
             var section = Caption(label);
-            section.ForeColor = Accent;
+            section.ForeColor = SettingsPalette.Border;
             fields.Controls.Add(section, 0, row);
             fields.SetColumnSpan(section, 2);
         }
@@ -253,24 +250,15 @@ internal sealed class HardwareForm : Form
 
     private static Label StatusLabel() => new()
     {
-        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Muted,
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = SettingsPalette.Muted,
         AutoEllipsis = true, Margin = new Padding(3, 0, 3, 0)
     };
 
     private static Button MakeButton(string text, string name, bool primary = false)
     {
-        var button = new Button
-        {
-            Text = text, Name = name, AutoSize = true, MinimumSize = new Size(76, 31),
-            Margin = new Padding(0, 4, 8, 4)
-        };
-        if (primary)
-        {
-            button.BackColor = Accent;
-            button.ForeColor = Color.White;
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
-        }
+        var button = DesktopTheme.Button(text, name, primary);
+        button.MinimumSize = new Size(76, 31);
+        button.Margin = new Padding(0, 4, 8, 4);
         return button;
     }
 
@@ -447,7 +435,7 @@ internal sealed class HardwareForm : Form
     {
         _message.Text = "正在测试所选读取编号和 KMBox 地址…";
         _dmaStatus.Text = _kmStatus.Text = "测试中";
-        _dmaStatus.ForeColor = _kmStatus.ForeColor = Muted;
+        _dmaStatus.ForeColor = _kmStatus.ForeColor = SettingsPalette.Muted;
         try
         {
             var result = await _setup.CheckAsync(Draft(), token);
@@ -501,7 +489,7 @@ internal sealed class HardwareForm : Form
         if (_editing is null)
             return;
         var id = _editing.Id;
-        if (MessageBox.Show(this, $"删除「{_editing.Name}」的硬件配置？", Text,
+        if (ThemedMessage.Show(this, $"删除「{_editing.Name}」的硬件配置？", Text,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return;
         TryUpdate(() =>
@@ -567,13 +555,13 @@ internal sealed class HardwareForm : Form
     private static void ResetResult(Label status)
     {
         status.Text = "未测试";
-        status.ForeColor = Muted;
+        status.ForeColor = SettingsPalette.Muted;
     }
 
     private static void ShowResult(Label status, ConnectionCheck result)
     {
         status.Text = result.Message;
-        status.ForeColor = result.Passed ? Color.FromArgb(16, 108, 74) : Color.FromArgb(173, 36, 37);
+        status.ForeColor = result.Passed ? SettingsPalette.Border : SettingsPalette.Danger;
     }
 
     private sealed record DeviceOption(DmaDeviceChoice Device, bool Online)

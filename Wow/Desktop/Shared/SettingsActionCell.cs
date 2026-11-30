@@ -18,14 +18,13 @@ internal sealed class SettingsActionCell : DataGridViewButtonCell
         try
         {
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var path = UiChrome.RoundedRect(bounds, 7);
-            using var fill = new LinearGradientBrush(bounds, ControlPaint.Light(SettingsPalette.Primary, .12f),
-                ControlPaint.Dark(SettingsPalette.Primary, .08f), LinearGradientMode.Vertical);
-            using var border = new Pen(SettingsPalette.Border);
-            graphics.FillPath(fill, path);
-            graphics.DrawPath(border, path);
+            var dpi = DataGridView?.DeviceDpi ?? 96;
+            var enabled = DataGridView?.Enabled != false;
+            UiChrome.DrawButton(graphics, bounds, 8 * dpi / 96f,
+                enabled ? SettingsPalette.Primary : SettingsPalette.Disabled,
+                enabled ? SettingsPalette.Border : SettingsPalette.Outline);
             using var font = new Font(cellStyle.Font ?? Control.DefaultFont, FontStyle.Bold);
-            TextRenderer.DrawText(graphics, formattedValue?.ToString() ?? "", font, bounds, Color.White,
+            TextRenderer.DrawText(graphics, formattedValue?.ToString() ?? "", font, bounds, enabled ? Color.White : SettingsPalette.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             if (DataGridView?.Focused == true && DataGridView.CurrentCell == this)
                 ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(bounds, -3, -3), Color.White, SettingsPalette.Primary);

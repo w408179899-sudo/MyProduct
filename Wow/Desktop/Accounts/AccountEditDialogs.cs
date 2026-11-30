@@ -54,10 +54,10 @@ internal static class AccountEditDialogs
         {
             Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(17, 12, 17, 12)
         };
-        private readonly Button _save = new() { Name = "saveAccountEdit", Text = "保存", AutoSize = true };
+        private readonly Button _save = DesktopTheme.Button("保存", "saveAccountEdit", primary: true);
         private readonly Label _message = new()
         {
-            Dock = DockStyle.Fill, AutoSize = true, ForeColor = Color.FromArgb(164, 37, 40),
+            Dock = DockStyle.Fill, AutoSize = true, ForeColor = SettingsPalette.Danger,
             Margin = new Padding(3, 2, 3, 2)
         };
 
@@ -96,12 +96,14 @@ internal static class AccountEditDialogs
             _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             _fields.Controls.Add(_message, 0, row);
             _fields.SetColumnSpan(_message, 2);
-            var cancel = new Button { Text = "取消", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var cancel = DesktopTheme.Button("取消", "cancelAccountEdit");
+            cancel.DialogResult = DialogResult.Cancel;
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             buttons.Controls.AddRange([cancel, _save]);
             AddField("", buttons);
             AcceptButton = _save;
             CancelButton = cancel;
+            DesktopTheme.Apply(this);
             _save.Click += (_, _) => Attempt(() =>
             {
                 save();
