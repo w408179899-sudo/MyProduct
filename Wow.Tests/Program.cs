@@ -45,6 +45,10 @@ internal static class Program
         System.Windows.Forms.Application.EnableVisualStyles();
         (string Name, Action Test)[] tests =
         [
+            ("雷达绕障运行请求、开缺口和跨楼层隔离", NavigationRadarTests.DetourAndGap),
+            ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
+            ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
+            ("账号两个导航入口打开同一张雷达地图", AccountRadarFlow),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
             ("设备离线与变更身份", VerifyBindingIdentity),
@@ -76,6 +80,10 @@ internal static class Program
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
             ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
             ("路径执行就近开始、跨图和死亡停止、取消及输入失败清理", () => RouteExecutionTests.StopsSafelyAsync().GetAwaiter().GetResult()),
+            ("A* 航点持续按 W，同 XY 的不同楼层不算到达", () => RouteExecutionTests.FollowsPlannedCornersAsync().GetAwaiter().GetResult()),
+            ("A* 穿越终点立即松键并确认停稳", () => RouteExecutionTests.StopsAtPlannedDestinationAsync().GetAwaiter().GetResult()),
+            ("A* 多航点单程执行，按住 W 走直段，终点不折返", () => RouteExecutionTests.FollowsPlannedRouteOnceAsync().GetAwaiter().GetResult()),
+            ("A* 标签页读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 分段、双轴拖动和相机稳定回读", () => RouteExecutionTests.MatchesRoadhogTurnAsync().GetAwaiter().GetResult()),
@@ -672,6 +680,100 @@ internal static class Program
                 cancel.PerformClick();
             });
         Require(result == DialogResult.Cancel);
+    }
+
+    private static void CoordinateNavigationFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var start = new HuntRoutePoint(-358.464m, -2553.405m, 95.786m);
+        var destination = new HuntRoutePoint(-351.4m, -2553.4m, 95.8m);
+        var current = start;
+        var rejectPlan = false;
+        CoordinateNavigationRequest? submitted = null;
+        using var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+            readRoutePosition: _ => Task.FromResult(new RoutePosition(1, current, DateTimeOffset.UtcNow)),
+            navigate: (request, progress, token) =>
+            {
+                submitted = request;
+                if (rejectPlan)
+                {
+                    progress.Report(new("正在规划", PlanningStart: new(1, current, DateTimeOffset.UtcNow)));
+                    return Task.FromException(new InvalidOperationException("没有地面路线。"));
+                }
+                var alreadyThere = request.Destination == start;
+                progress.Report(new("已规划", new(1, start, alreadyThere ? [] : [destination], alreadyThere ? 0 : 7.1)));
+                return request.Walk ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask;
+            }) { ShowInTaskbar = false, Opacity = 0 };
+        dialog.Show();
+        var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+        tabs.SelectTab("coordinateNavigationPage");
+        var x = Find<TextBox>(dialog, "navigationX");
+        var y = Find<TextBox>(dialog, "navigationY");
+        var z = Find<TextBox>(dialog, "navigationZ");
+        var status = Find<Label>(dialog, "navigationStatus");
+        var preview = Find<Button>(dialog, "navigationPreview");
+        Find<Button>(dialog, "navigationReadPosition").PerformClick();
+        Require(x.Text == "-358.464" && y.Text == "-2553.405" && z.Text == "95.786");
+        preview.PerformClick();
+        PumpUntil(() => status.Text == "角色已在目标附近。" && preview.Enabled);
+        Require(Find<TextBox>(dialog, "navigationWaypoints").TextLength == 0);
+        x.Text = "-351.4";
+        y.Text = "-2553.4";
+        z.Text = "95.8";
+        preview.PerformClick();
+        PumpUntil(() => status.Text == "路线预览已生成。" && preview.Enabled);
+        Require(submitted is { Walk: false } && submitted.Destination == destination &&
+            Find<TextBox>(dialog, "navigationWaypoints").Text.Contains("-351.4"));
+
+        Find<Button>(dialog, "navigationWalk").PerformClick();
+        Require(submitted is { Walk: true } && !x.Enabled);
+        tabs.SelectTab("pathSettingsPage");
+        Require(tabs.SelectedTab?.Name == "coordinateNavigationPage");
+        Find<Button>(dialog, "navigationStop").PerformClick();
+        PumpUntil(() => status.Text == "已停止。" && x.Enabled);
+        current = new(-355.125m, -2551.75m, 96.2m);
+        Find<Button>(dialog, "navigationReadPosition").PerformClick();
+        Require(x.Text == "-355.125" && y.Text == "-2551.75" && z.Text == "96.2" &&
+            status.Text == "当前位置已填入 XYZ。" && Find<TextBox>(dialog, "navigationWaypoints").TextLength == 0);
+        current = new(-411.151m, -2646.62m, 96.223m);
+        rejectPlan = true;
+        preview.PerformClick();
+        PumpUntil(() => status.Text == "没有地面路线。" && preview.Enabled);
+        Require(Find<Label>(dialog, "navigationPosition").Text.Contains("X -411.151") && x.Text == "-355.125");
+        dialog.Close();
+    }
+
+    private static void AccountRadarFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var accountId = accounts.Add(Profile(1), "", fixture.Online);
+        var paths = new WowDataPaths(fixture.Root);
+        var store = new JsonNavigationRadarStore(paths.RadarMaps, 71139);
+        var location = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
+        var wall = new Wow.Core.Radar.RadarWall(new(-44, -50, 20), new(-44, -48, 20));
+        store.SaveAsync(store.Load(1) with { Walls = [wall] }, default).GetAwaiter().GetResult();
+        using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
+            new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store)
+            { ShowInTaskbar = false, Opacity = 0 };
+        settings.Show();
+        var tabs = Find<TabControl>(settings, "accountSettingsTabs");
+        tabs.SelectTab("coordinateNavigationPage");
+        CheckRadar(Find<Button>(settings, "navigationOpenRadar"));
+        tabs.SelectTab("pathSettingsPage");
+        Find<TabControl>(settings, "pathSettingsTabs").SelectTab("obstaclePage");
+        CheckRadar(Find<Button>(settings, "obstacleOpenRadar"));
+        settings.Close();
+
+        void CheckRadar(Button open) => DriveDialog(open.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
+        {
+            var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
+            PumpUntil(() => canvas.Enabled);
+            Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point);
+        });
     }
 
     private static void SkillSettingsFlow()

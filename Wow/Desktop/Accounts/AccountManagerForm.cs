@@ -3,6 +3,7 @@ using Wow.Application.Hardware;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
+using Wow.Core.Radar;
 using Wow.Core.Skills;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
@@ -15,6 +16,11 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountManagerForm : Form
 {
     private readonly Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? _readSkills;
+    private readonly Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? _navigate;
+    private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readNavigationPosition;
+    private readonly INavigationRadarStore? _radarMaps;
+    private readonly InspectNavigationRadar? _inspectRadar;
+    private readonly ValidateRadarDoor? _validateRadarDoor;
     private const string CheckedColumn = "checked";
 
     private readonly AccountSetup _accounts;
@@ -53,13 +59,22 @@ internal sealed partial class AccountManagerForm : Form
         Func<AccountProfile, RouteExecutionRequest, IProgress<RouteExecutionProgress>, CancellationToken, Task>? runRoute = null,
         Func<AccountProfile, CancellationToken, Task<NearbyMonster[]>>? readMonsters = null,
         Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? readSkills = null,
-        IFolderLauncher? folders = null)
+        IFolderLauncher? folders = null,
+        Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? navigate = null,
+        Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
+        INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
+        ValidateRadarDoor? validateRadarDoor = null)
     {
         _accounts = accounts;
         _hardware = hardware;
         _workspace = workspace;
         _folders = folders ?? new WindowsFolderLauncher();
         _readRoutePosition = readRoutePosition;
+        _navigate = navigate;
+        _readNavigationPosition = readNavigationPosition;
+        _radarMaps = radarMaps;
+        _inspectRadar = inspectRadar;
+        _validateRadarDoor = validateRadarDoor;
         _runRoute = runRoute;
         _readMonsters = readMonsters;
         _readSkills = readSkills;
@@ -229,7 +244,10 @@ internal sealed partial class AccountManagerForm : Form
                     _runRoute is null ? null : (request, progress, token) => _runRoute(account, request, progress, token),
                     new JsonSharedMonsterFilters(_workspace.Paths.SharedMonsterFilters),
                     _readMonsters is null ? null : token => _readMonsters(account, token),
-                    _readSkills is null ? null : token => _readSkills(account, token));
+                    _readSkills is null ? null : token => _readSkills(account, token),
+                    _navigate is null ? null : (request, progress, cancellation) => _navigate(account, request, progress, cancellation),
+                    _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
+                    _radarMaps, _inspectRadar, _validateRadarDoor);
                 OwnedDialogs.Show(form, this);
                 if (!form.HasSaved)
                     return null;

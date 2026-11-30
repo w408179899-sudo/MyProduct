@@ -1,8 +1,10 @@
 using Wow.Application.Accounts;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
+using Wow.Core.Radar;
 using Wow.Core.Skills;
 using Wow.Desktop.Shared;
+using Wow.Infrastructure.Paths;
 
 namespace Wow.Desktop.Accounts;
 
@@ -16,11 +18,13 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly TabControl _tabs = new SkyTabs { Name = "accountSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabControl _pathTabs = new SkyTabs { Name = "pathSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabPage _pathPage = Page("路径", "pathSettingsPage");
+    private readonly TabPage _navigationPage = Page("A* 寻路", "coordinateNavigationPage");
     private readonly TabPage _skillPage = Page("技能", "skillSettingsPage");
     private readonly TabPage _identityPage = Page("账号", "identitySettingsPage");
     private RouteSettingsEditor? _reviveRoute;
     private RouteSettingsEditor? _huntRoute;
     private ObstacleSettingsEditor? _obstacle;
+    private CoordinateNavigationPage? _navigation;
     private AccountAutomationSettings _settings = new();
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
     private readonly TextBox _targetNames = new()
@@ -47,7 +51,10 @@ internal sealed partial class AccountSettingsForm : Form
         Func<CancellationToken, Task<RoutePosition>>? readRoutePosition = null, ISharedRouteStore? sharedRoutes = null,
         string? routesFolder = null, ExecuteRoute? runRoute = null, ISharedMonsterFilters? monsterFilters = null,
         Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null,
-        Func<CancellationToken, Task<SkillCatalog>>? readSkills = null)
+        Func<CancellationToken, Task<SkillCatalog>>? readSkills = null,
+        NavigateToCoordinate? navigate = null, Func<CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
+        INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
+        ValidateRadarDoor? validateRadarDoor = null)
     {
         _account = account;
         _accounts = accounts;
@@ -77,7 +84,7 @@ internal sealed partial class AccountSettingsForm : Form
         header.Controls.Add(_save, 1, 0);
         root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Input, new Padding(8, 3, 6, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
-        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _skillPage, _identityPage]);
+        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _navigationPage, _skillPage, _identityPage]);
         root.ResumeLayout(false);
         Controls.Add(root);
 
@@ -110,7 +117,18 @@ internal sealed partial class AccountSettingsForm : Form
         };
         _save.Click += async (_, _) => await EditSettingsAsync(SaveAsync);
         _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
-        BuildOnSelection(_tabs, _pathPage, () => PopulatePathPage(readRoutePosition, sharedRoutes, routesFolder, runRoute));
+        var radarPosition = readNavigationPosition ?? readRoutePosition;
+        var canOpenRadar = radarPosition is not null && radarMaps is not null;
+        BuildOnSelection(_tabs, _pathPage, () => PopulatePathPage(readRoutePosition, sharedRoutes, routesFolder, runRoute,
+            canOpenRadar ? () =>
+                OpenRadar(_navigation?.ClientDirectory ?? WowClientDirectory.Find() ?? "", RadarPreviewKind.HandDrawn) : null));
+        BuildOnSelection(_tabs, _navigationPage, () =>
+        {
+            _navigation = new(navigate, radarPosition, canOpenRadar ? (directory, target, setTarget) =>
+                OpenRadar(directory, RadarPreviewKind.ClientMesh, target, setTarget) : null);
+            _navigation.ExecutionFinished += CloseAfterRouteExecution;
+            _navigationPage.Controls.Add(_navigation);
+        });
         BuildOnSelection(_tabs, _skillPage, () =>
         {
             PopulateSkillPage(_skillPage);
@@ -132,6 +150,7 @@ internal sealed partial class AccountSettingsForm : Form
                 _closeAfterExecution = true;
                 _reviveRoute?.CancelExecution();
                 _huntRoute?.CancelExecution();
+                _navigation?.Cancel();
                 args.Cancel = true;
                 return;
             }
@@ -152,6 +171,21 @@ internal sealed partial class AccountSettingsForm : Form
             _skillRefresh?.Cancel();
         };
         TrackChanges(_pointSpacing, _targetNames, _name, _login, _password, _clearPassword, _logging);
+
+        void OpenRadar(string directory, RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setTarget = null)
+        {
+            if (RouteRunning || RouteEditing || RouteReading) return;
+            try
+            {
+                using var radar = new NavigationRadarForm(radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
+                    directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters);
+                OwnedDialogs.Show(radar, this);
+            }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+            {
+                _status.Text = error.Message;
+            }
+        }
     }
 
     private void BuildOnSelection(TabControl tabs, TabPage page, Action build)
@@ -189,13 +223,13 @@ internal sealed partial class AccountSettingsForm : Form
     }
 
     private void PopulatePathPage(Func<CancellationToken, Task<RoutePosition>>? readRoutePosition,
-        ISharedRouteStore? sharedRoutes, string? routesFolder, ExecuteRoute? runRoute)
+        ISharedRouteStore? sharedRoutes, string? routesFolder, ExecuteRoute? runRoute, Action? openRadar)
     {
         _reviveRoute = new("reviveRoute", true, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
             runRoute, () => _reachDistance.Value);
         _huntRoute = new("huntRoute", false, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
             runRoute, () => _reachDistance.Value);
-        _obstacle = new();
+        _obstacle = new(openRadar);
         _reviveRoute.LoadSettings(_settings.ReviveRoute);
         _huntRoute.LoadSettings(_settings.HuntRoute);
         _obstacle.LoadSettings(_settings.Obstacle);
@@ -214,7 +248,7 @@ internal sealed partial class AccountSettingsForm : Form
             EditorTab("绕障", "obstaclePage", _obstacle)
         ]);
         var obstacle = Button("绕障设置", "openObstacleSettings");
-        obstacle.Click += (_, _) => _pathTabs.SelectedIndex = 2;
+        obstacle.Click += (_, _) => _pathTabs.SelectTab("obstaclePage");
         var layout = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 0) };
         var toolbar = Row(Caption("末尾加点间距"), _pointSpacing, Caption("米"), obstacle);
         toolbar.AutoSize = false;
@@ -322,7 +356,7 @@ internal sealed partial class AccountSettingsForm : Form
         if (RouteEditing) throw new InvalidOperationException("请等待当前路径操作完成。");
     }
 
-    private bool RouteRunning => _reviveRoute?.IsExecuting == true || _huntRoute?.IsExecuting == true;
+    private bool RouteRunning => _navigation?.IsRunning == true || _reviveRoute?.IsExecuting == true || _huntRoute?.IsExecuting == true;
     private bool RouteReading => _reviveRoute?.IsReading == true || _huntRoute?.IsReading == true;
     private bool RouteEditing => _reviveRoute?.IsEditingLibrary == true || _huntRoute?.IsEditingLibrary == true;
     private async Task<bool> ResolveRouteDraftsAsync() =>

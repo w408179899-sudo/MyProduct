@@ -22,6 +22,7 @@ internal sealed class WowDataPaths(string root)
     public string Hardware => Path.Combine(Config, "hardware.json");
     public string Settings => Path.Combine(Config, "settings.json");
     public string Logs => LogDirectory ?? Path.Combine(Root, "logs");
+    public string RadarMaps => Path.Combine(Config, "radar-maps");
     public string Workers => Path.Combine(Root, "workers");
     public string LicenseCredential => LicenseFile ?? Path.Combine(Config, "license.dat");
     public string OwnerGrant => OwnerGrantFile ?? Path.Combine(Config, "owner-license.json");

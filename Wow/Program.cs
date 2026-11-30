@@ -160,12 +160,22 @@ internal static class Program
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable);
+        var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision);
+        var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps);
         return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + " · 硬件配置" }
             : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
                 (account, token) => Task.Run(() => snapshots.ReadPositionAsync(account, token), token),
                 (account, request, progress, token) => Task.Run(() => routeExecutor.ExecuteAsync(account, request, progress, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
-                (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token));
+                (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token),
+                navigate: (account, request, progress, token) =>
+                    Task.Run(() => coordinateNavigator.NavigateAsync(account, request, progress, token), token),
+                readNavigationPosition: (account, token) => Task.Run(() => coordinateNavigator.ReadCurrentAsync(account, token), token),
+                radarMaps: radarMaps,
+                inspectRadar: (directory, center, floor, destination, doors, token) =>
+                    Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token), token),
+                validateRadarDoor: (directory, mapId, door, token) =>
+                    Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token), token));
     }
 
     private static int RunWorker(string launch, WowDataPaths paths, ProductConfiguration product, string expectedPipe,
@@ -182,7 +192,8 @@ internal static class Program
         {
             var accounts = new JsonAccountProfileStore(paths.Accounts);
             var hardware = new JsonHardwareProfileStore(paths.Hardware);
-            var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger);
+            var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger,
+                new JsonNavigationRadarStore(paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision));
             return WorkerProcessHost.RunAsync(file, (id, token) =>
             {
                 if (!Authorized())

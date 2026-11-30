@@ -4,12 +4,13 @@ using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hardware;
+using Wow.Core.Radar;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger)
+internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token) =>
@@ -33,7 +34,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                     if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
                     if (automation.AutoHuntEnabled)
-                        await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync),
+                        await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync,
+                                radarMaps, automation.Obstacle, logger),
                                 logger, excludedNames, priorities)
                             .RunAsync(authorized, exclusive).ConfigureAwait(false);
                     else

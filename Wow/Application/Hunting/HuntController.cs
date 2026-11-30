@@ -186,12 +186,13 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
         var closestDistance = RouteFollower.Distance(frame.Position.Point, position);
         var acquireDistance = (double)settings.TargetAcquireDistance;
         var nextScan = _clock.GetUtcNow() + MovingScanInterval;
-        if (closestDistance > acquireDistance)
+        if (closestDistance > acquireDistance || !game.IsDirectMovementClear(frame.Position, position))
         {
             SetState(HuntState.Approach);
             var moved = await MoveAsync(frame, SinglePoint(frame, position, settings.TargetAcquireDistance),
                 MaintainCandidateAsync, token).ConfigureAwait(false);
             if (moved == HuntMove.Arrived) _lastProgress = _clock.GetUtcNow();
+            if (moved == HuntMove.Blocked) Exclude(candidate);
             return;
         }
 
@@ -203,6 +204,7 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, position) > acquireDistance ||
+            !game.IsDirectMovementClear(current.Position, position) ||
             !await MaintainCandidateAsync(current, token).ConfigureAwait(false)) return;
         if (await game.TryInputAsync(current, HuntInput.SelectEnemy, token).ConfigureAwait(false))
             _selectedAt = _clock.GetUtcNow();
@@ -292,7 +294,8 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
         if (_lootRequested is { } sent)
             return now - sent < TimeSpan.FromSeconds(2);
         if (_lastLoot == frame.Target.Id || frame.InteractKey is null) return false;
-        if (frame.Target.Position is { } corpse && RouteFollower.Distance(frame.Position.Point, corpse) > 3)
+        if (frame.Target.Position is { } corpse && (RouteFollower.Distance(frame.Position.Point, corpse) > 3 ||
+            !game.IsDirectMovementClear(frame.Position, corpse)))
         {
             var moved = await MoveAsync(frame, SinglePoint(frame, corpse, 3),
                 (next, _) => Task.FromResult(next.Target.Id == frame.Target.Id && next.Target.Lootable), token)
@@ -361,7 +364,8 @@ internal sealed class HuntController(AccountAutomationSettings settings, IHuntSe
 
     private async Task<bool> ReturnHomeAsync(HuntWorld frame, double threshold, CancellationToken token)
     {
-        if (_home is not { } point || RouteFollower.Distance(frame.Position.Point, point) <= threshold) return false;
+        if (_home is not { } point || RouteFollower.Distance(frame.Position.Point, point) <= threshold &&
+            game.IsDirectMovementClear(frame.Position, point)) return false;
         SetState(HuntState.ReturnHome);
         await MoveAsync(frame, SinglePoint(frame, point, (decimal)threshold), KeepMoving, token).ConfigureAwait(false);
         return true;

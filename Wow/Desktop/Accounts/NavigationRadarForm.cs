@@ -1,0 +1,487 @@
+using Wow.Application.Paths;
+using Wow.Core.Accounts;
+using Wow.Core.Paths;
+using Wow.Core.Radar;
+using Wow.Desktop.Shared;
+
+namespace Wow.Desktop.Accounts;
+
+internal sealed class NavigationRadarForm : Form
+{
+    private readonly NavigationRadarCanvas _canvas = new();
+    private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
+    private readonly ComboBox _tools = new() { Name = "radarTool", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
+    private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+    private readonly NumericUpDown _floor = new() { Minimum = -19999, Maximum = 19999, DecimalPlaces = 2, Increment = 1m, Width = 86 };
+    private readonly Button _reload = Button("定位角色", "radarReadPosition");
+    private readonly Button _record = Button("记录脚下", "radarRecordPosition");
+    private readonly Button _scan = Button("扫描客户端", "radarInspectScene");
+    private readonly Button _monsters = Button("读取附近怪物", "radarReadMonsters");
+    private readonly Button _useCandidate = Button("采用候选门", "radarUseCandidate");
+    private readonly Button _undo = Button("撤销", "radarUndo");
+    private readonly Button _delete = Button("删除选中", "radarDelete");
+    private readonly Button _preview = Button("预览到目标", "radarPreview");
+    private readonly Button _applyGoal = Button("填入 A* 目标", "radarApplyGoal");
+    private readonly Button _save = Button("保存雷达地图", "radarSave", true);
+    private readonly Button _cancel = Button("取消读取", "radarCancel");
+    private readonly INavigationRadarStore _store;
+    private readonly ObstacleSettings _obstacle;
+    private readonly Func<CancellationToken, Task<RoutePosition>> _readPosition;
+    private readonly Func<CancellationToken, Task<NearbyMonster[]>>? _readMonsters;
+    private readonly InspectNavigationRadar? _inspect;
+    private readonly ValidateRadarDoor? _validate;
+    private readonly Action<HuntRoutePoint>? _setDestination;
+    private readonly string _clientDirectory;
+    private readonly Stack<NavigationRadarMap> _history = new();
+    private readonly HandDrawnRadar _planner = new();
+    private NavigationRadarMap? _map;
+    private NavigationRadarMap? _saved;
+    private RoutePosition? _position;
+    private CancellationTokenSource? _operation;
+    private HuntRoutePoint? _target;
+    private HuntRoutePoint? _anchor;
+    private RadarWall? _selectedWall;
+    private RadarDoor? _selectedDoor;
+    private RadarDoorCandidate? _selectedCandidate;
+    private bool _settingFloor;
+    private bool _closeAfterSave;
+
+    public NavigationRadarForm(INavigationRadarStore store, Func<CancellationToken, Task<RoutePosition>> readPosition,
+        InspectNavigationRadar? inspect, ValidateRadarDoor? validate, string clientDirectory, ObstacleSettings obstacle,
+        RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setDestination = null,
+        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
+    {
+        _store = store;
+        _readPosition = readPosition;
+        _readMonsters = readMonsters;
+        _inspect = inspect;
+        _validate = validate;
+        _clientDirectory = clientDirectory;
+        _obstacle = obstacle;
+        _target = target;
+        _setDestination = setDestination;
+        Name = "navigationRadarForm";
+        Text = "导航雷达";
+        StartPosition = FormStartPosition.CenterParent;
+        MinimizeBox = ShowInTaskbar = false;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = new Font("Microsoft YaHei UI", 10);
+        ClientSize = new Size(1120, 720);
+        MinimumSize = new Size(870, 530);
+
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(10), ColumnCount = 1, RowCount = 5 };
+        root.RowStyles.Add(new(SizeType.AutoSize));
+        root.RowStyles.Add(new(SizeType.AutoSize));
+        root.RowStyles.Add(new(SizeType.Percent, 100));
+        root.RowStyles.Add(new(SizeType.AutoSize));
+        root.RowStyles.Add(new(SizeType.Absolute, 32));
+        Controls.Add(root);
+        _tools.Items.AddRange(["查看 / 选择", "连续画绕障墙", "给绕障墙留缺口", "标记 A* 门口", "选择目标"]);
+        _tools.SelectedIndex = 0;
+        _previewMode.Items.AddRange(["手绘绕障预览", "客户端 A* 预览"]);
+        _previewMode.SelectedIndex = (int)kind;
+        _applyGoal.Visible = setDestination is not null;
+        _monsters.Visible = readMonsters is not null;
+        root.Controls.Add(Row(_reload, Caption("楼层 Z"), _floor, _scan, _monsters, _tools, _record, _useCandidate), 0, 0);
+        root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel), 0, 1);
+        root.Controls.Add(_canvas, 0, 2);
+        root.Controls.Add(Caption("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线"), 0, 3);
+        root.Controls.Add(_status, 0, 4);
+        DesktopTheme.Apply(this);
+
+        Shown += async (_, _) => await RunAsync(async token =>
+        {
+            await LocateAsync(true, token);
+            if (CanScan) await ScanAsync(token);
+        });
+        _reload.Click += async (_, _) => await RunAsync(token => LocateAsync(true, token));
+        _record.Click += async (_, _) => await RunAsync(async token =>
+        {
+            await LocateAsync(false, token);
+            if (_position is { } position) await PickAsync(position.Point, token);
+        });
+        _scan.Click += async (_, _) => await RunAsync(ScanAsync);
+        _monsters.Click += async (_, _) => await RunAsync(async token =>
+        {
+            _status.Text = "正在读取附近怪物…";
+            var mapId = _map!.MapId;
+            var nearby = await _readMonsters!(token);
+            await LocateAsync(false, token);
+            if (_map.MapId != mapId || IsDisposed) return;
+            _canvas.Monsters = nearby.Where(monster => monster.Position.HasValue).ToArray();
+            _tools.SelectedIndex = (int)Tool.Goal;
+            _status.Text = $"已标出 {_canvas.Monsters.Length} 个怪物。点击粉色标记可预览过去的路线。";
+        });
+        _tools.SelectedIndexChanged += (_, _) => ClearSelection(ToolHint());
+        _previewMode.SelectedIndexChanged += (_, _) => InvalidatePreview();
+        _canvas.PointPicked += async point => await RunAsync(token => PickAsync(point, token));
+        _canvas.ToolFinished += () => { if (_operation is null) ClearSelection(ToolHint()); };
+        _floor.ValueChanged += (_, _) =>
+        {
+            if (_settingFloor) return;
+            _canvas.Scene = null;
+            ClearSelection("已切换楼层。可扫描这个高度的客户端碰撞。");
+        };
+        _useCandidate.Click += (_, _) =>
+        {
+            if (_selectedCandidate?.WalkablePassage is { } passage) AddDoor(passage);
+        };
+        _undo.Click += (_, _) =>
+        {
+            if (_history.TryPop(out var previous))
+            {
+                _map = previous;
+                ClearSelection("已撤销上一次修改。");
+            }
+        };
+        _delete.Click += (_, _) => DeleteSelected();
+        _preview.Click += async (_, _) => await RunAsync(PreviewAsync);
+        _applyGoal.Click += (_, _) =>
+        {
+            if (_target is not { } point) return;
+            _setDestination?.Invoke(point);
+            _status.Text = "坐标已填入 A* 寻路页。";
+        };
+        _save.Click += async (_, _) => await RunAsync(SaveAsync);
+        _cancel.Click += (_, _) => _operation?.Cancel();
+        FormClosing += ConfirmClose;
+        UpdateControls();
+    }
+
+    private Tool CurrentTool => (Tool)_tools.SelectedIndex;
+    private bool HasChanges => _map is not null && _map != _saved;
+    private bool CanScan => _inspect is not null && !string.IsNullOrWhiteSpace(_clientDirectory);
+
+    private async Task LocateAsync(bool center, CancellationToken token)
+    {
+        _status.Text = "正在读取角色坐标…";
+        var next = await _readPosition(token);
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed) return;
+        if (_map?.MapId != next.MapId)
+        {
+            if (HasChanges) throw new InvalidOperationException("角色已换地图，请先保存当前的雷达地图。");
+            if (_map is not null) _target = null;
+            _map = _saved = _store.Load(next.MapId);
+            _history.Clear();
+            _canvas.Scene = null;
+            _canvas.Monsters = [];
+            center = true;
+        }
+        _position = next;
+        if (center)
+        {
+            _settingFloor = true;
+            var floor = Math.Clamp(next.Point.Z, _floor.Minimum, _floor.Maximum);
+            if (_floor.Value != floor) _canvas.Scene = null;
+            _floor.Value = floor;
+            _settingFloor = false;
+            _canvas.Center(next.Point, _target);
+            ClearSelection(ToolHint());
+        }
+        InvalidatePreview();
+        UpdateControls();
+        Text = $"导航雷达 · 地图 {next.MapId}";
+        _status.Text = $"角色 X {next.Point.X:F2}  Y {next.Point.Y:F2}  Z {next.Point.Z:F2}。{ToolHint()}";
+    }
+
+    private async Task ScanAsync(CancellationToken token)
+    {
+        if (_position is not { } position || _map is null || !CanScan) return;
+        _status.Text = "正在读取客户端地面、碰撞和建筑门口…";
+        var scene = await _inspect!(_clientDirectory, position, _floor.Value, _target, _map.Doors, token);
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed) return;
+        _canvas.Scene = scene;
+        _selectedCandidate = null;
+        if ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.ClientMesh && _target.HasValue)
+        {
+            _canvas.Route = scene.Route;
+            _canvas.Reached = scene.Reached;
+            _status.Text = scene.Reached ? "局部客户端 A* 路线已生成。" :
+                scene.Route.Length > 0 ? "当前扫描范围只找到部分路线，虚线到达可走边界。" :
+                    "当前扫描范围没有路线。可在 A* 页预览更大范围。";
+        }
+        else _status.Text = $"已读取 {scene.Polygons.Length} 个地面多边形，找到 {scene.Candidates.Length} 个门口候选。";
+        UpdateControls();
+    }
+
+    private async Task PickAsync(HuntRoutePoint point, CancellationToken token)
+    {
+        if (_map is null) return;
+        switch (CurrentTool)
+        {
+            case Tool.Select:
+                Select(point);
+                break;
+            case Tool.DrawWall:
+                if (_anchor is { } start && (start.X, start.Y) != (point.X, point.Y))
+                    Apply(_map with { Walls = [.. _map.Walls, new(start, point)] });
+                _anchor = point;
+                _status.Text = "继续左键画下一段，右键结束这条墙。";
+                break;
+            case Tool.Gap:
+                PickGap(point);
+                break;
+            case Tool.MarkDoor:
+                if (_anchor is not { } outside)
+                {
+                    _anchor = point;
+                    _status.Text = "已记录门外端。请在门内空地选择另一端。";
+                    break;
+                }
+                if (!CanScan || _validate is null) throw new InvalidOperationException("请在 A* 寻路页选择客户端目录后标记门口。");
+                _status.Text = "正在验证门口两端的地面、落差和碰撞…";
+                var passage = await _validate(_clientDirectory, _map.MapId, new(outside, point), token);
+                token.ThrowIfCancellationRequested();
+                if (IsDisposed) return;
+                if (passage is null)
+                    _status.Text = "这段通道未通过地面或碰撞检查。请重选第二端，或右键重选两端。";
+                else AddDoor(passage.Value);
+                break;
+            case Tool.Goal:
+                var monster = _canvas.Monsters.Where(monster => monster.Position is { } nearby &&
+                    Math.Abs(nearby.Z - _floor.Value) <= 2.5m && Distance(point, nearby) <= _canvas.PickRadius)
+                    .MinBy(monster => Distance(point, monster.Position!.Value));
+                _target = monster?.Position ?? point;
+                InvalidatePreview();
+                var destination = _target.Value;
+                _status.Text = $"目标 {monster?.Name ?? "坐标"} · X {destination.X:F2}  Y {destination.Y:F2}  Z {destination.Z:F2}";
+                break;
+        }
+        UpdateControls();
+    }
+
+    private void Select(HuntRoutePoint point)
+    {
+        _selectedCandidate = _canvas.Scene?.Candidates
+            .Where(candidate => Distance(point, candidate.Center) <= _canvas.PickRadius)
+            .MinBy(candidate => Distance(point, candidate.Center));
+        _selectedWall = null;
+        _selectedDoor = null;
+        _selectedWall = FindWall(point);
+        _selectedDoor = _map!.Doors.Where(door => new RadarWall(door.Outside, door.Inside).IsOnFloor(_floor.Value))
+            .Select(door => (Door: door, Distance: Distance(point, OnSegment(new(door.Outside, door.Inside), point))))
+            .Where(door => door.Distance <= _canvas.PickRadius).OrderBy(door => door.Distance)
+            .Select(door => (RadarDoor?)door.Door).FirstOrDefault();
+        if (_selectedCandidate is { } candidate)
+            _status.Text = $"门口候选 · WMO {candidate.ModelId} / {candidate.PortalIndex} · " +
+                (candidate.WalkablePassage.HasValue ? "已找到静态可通行段，可采用。" : "静态几何未找到可通行段。");
+        else _status.Text = _selectedWall.HasValue ? "已选中手绘墙。" : _selectedDoor.HasValue ? "已选中手绘门口。" : ToolHint();
+    }
+
+    private void PickGap(HuntRoutePoint point)
+    {
+        if (_selectedWall is not { } wall)
+        {
+            _selectedWall = FindWall(point);
+            _status.Text = _selectedWall.HasValue ? "已选中墙。请在墙上点击缺口的第一端。" : "请先点击要开缺口的橙色墙。";
+            return;
+        }
+        if (Distance(point, OnSegment(wall, point)) > _canvas.PickRadius)
+        {
+            _status.Text = "请在选中的墙上取点。";
+            return;
+        }
+        if (_anchor is not { } first)
+        {
+            _anchor = OnSegment(wall, point);
+            _status.Text = "请在同一段墙上点击缺口的第二端。";
+            return;
+        }
+        var second = OnSegment(wall, point);
+        if (Distance(first, second) < .25)
+        {
+            _status.Text = "缺口过小，请在墙上选择更远的第二端。";
+            return;
+        }
+        var remaining = SplitWall(wall, first, second);
+        Apply(_map! with { Walls = [.. _map!.Walls.Where(value => value != wall), .. remaining] });
+        ClearSelection($"已留下 {Distance(first, second):F2} 码的缺口。");
+    }
+
+    internal static RadarWall[] SplitWall(RadarWall wall, HuntRoutePoint first, HuntRoutePoint second)
+    {
+        if (Distance(wall.Start, first) > Distance(wall.Start, second)) (first, second) = (second, first);
+        var parts = new List<RadarWall>(2);
+        if (Distance(wall.Start, first) > .01) parts.Add(new(wall.Start, first));
+        if (Distance(second, wall.End) > .01) parts.Add(new(second, wall.End));
+        return parts.ToArray();
+    }
+
+    private RadarWall? FindWall(HuntRoutePoint point) =>
+        _map!.Walls.Where(wall => wall.IsOnFloor(_floor.Value))
+            .Select(wall => (Wall: wall, Distance: Distance(point, OnSegment(wall, point))))
+            .Where(wall => wall.Distance <= _canvas.PickRadius).OrderBy(wall => wall.Distance)
+            .Select(wall => (RadarWall?)wall.Wall).FirstOrDefault();
+
+    private static HuntRoutePoint OnSegment(RadarWall wall, HuntRoutePoint point)
+    {
+        var x = wall.End.X - wall.Start.X;
+        var y = wall.End.Y - wall.Start.Y;
+        var t = Math.Clamp(((point.X - wall.Start.X) * x + (point.Y - wall.Start.Y) * y) / (x * x + y * y), 0, 1);
+        return new(wall.Start.X + x * t, wall.Start.Y + y * t, wall.Start.Z + (wall.End.Z - wall.Start.Z) * t);
+    }
+
+    private static double Distance(HuntRoutePoint a, HuntRoutePoint b) => RouteFollower.Distance(a, b);
+
+    private async Task PreviewAsync(CancellationToken token)
+    {
+        if (_target is not { } target || _position is not { } start || _map is not { } map) return;
+        if ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.ClientMesh)
+        {
+            await ScanAsync(token);
+            return;
+        }
+        _status.Text = "正在计算手绘绕障路线…";
+        var plan = await Task.Run(() => _planner.Plan(start.Point, target, map, _obstacle, token), token);
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed) return;
+        _canvas.Route = plan.Points.Skip(1).Select(point => new HuntRoutePoint((decimal)point.X, (decimal)point.Y, start.Point.Z)).ToArray();
+        _canvas.Reached = plan.Success;
+        _status.Text = plan.Success ? plan.Direct ? "可直接到达目标。" : $"绕障路线已生成 · {_canvas.Route.Length} 个航点。" :
+            "手绘墙之间没有可行路线。请检查缺口、墙线以及绕障精度。";
+        _canvas.Invalidate();
+    }
+
+    private void AddDoor(RadarDoor door)
+    {
+        if (_map is null) return;
+        if (!_map.Doors.Contains(door)) Apply(_map with { Doors = [.. _map.Doors, door] });
+        ClearSelection("已标记双向门口。保存后，A* 会尝试把它连接到两端网格。");
+        _selectedDoor = door;
+        UpdateControls();
+    }
+
+    private void DeleteSelected()
+    {
+        if (_map is not { } map) return;
+        if (_selectedWall is { } wall) Apply(map with { Walls = map.Walls.Where(value => value != wall).ToArray() });
+        else if (_selectedDoor is { } door) Apply(map with { Doors = map.Doors.Where(value => value != door).ToArray() });
+        ClearSelection("已删除选中项。");
+    }
+
+    private void Apply(NavigationRadarMap next)
+    {
+        _history.Push(_map!);
+        _map = next;
+        InvalidatePreview();
+    }
+
+    private async Task SaveAsync(CancellationToken token)
+    {
+        if (_map is null || !HasChanges) return;
+        _map = _saved = await _store.SaveAsync(_map, token);
+        _history.Clear();
+        _status.Text = $"地图 {_map.MapId} 已保存 · {_map.Walls.Length} 段墙 · {_map.Doors.Length} 个门口。";
+    }
+
+    private void ConfirmClose(object? sender, FormClosingEventArgs e)
+    {
+        if (_operation is not null)
+        {
+            e.Cancel = true;
+            _operation.Cancel();
+            return;
+        }
+        if (!HasChanges || _closeAfterSave) return;
+        var answer = ThemedMessage.Show(this, "要保存这张雷达地图的修改吗？", "导航雷达", MessageBoxButtons.YesNoCancel);
+        e.Cancel = answer != DialogResult.No;
+        if (answer != DialogResult.Yes) return;
+        BeginInvoke(async () => await RunAsync(async token =>
+        {
+            await SaveAsync(token);
+            _closeAfterSave = true;
+        }));
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task> action)
+    {
+        if (_operation is not null) return;
+        using var operation = new CancellationTokenSource();
+        _operation = operation;
+        UpdateControls();
+        try { await action(operation.Token); }
+        catch (OperationCanceledException) { if (!IsDisposed) _status.Text = "本次读取已取消。"; }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+        {
+            if (!IsDisposed) _status.Text = error.Message;
+        }
+        finally
+        {
+            _operation = null;
+            if (!IsDisposed)
+            {
+                UpdateControls();
+                if (_closeAfterSave) Close();
+            }
+        }
+    }
+
+    private void ClearSelection(string message)
+    {
+        _anchor = null;
+        _selectedWall = null;
+        _selectedDoor = null;
+        _selectedCandidate = null;
+        _status.Text = message;
+        UpdateControls();
+    }
+
+    private void InvalidatePreview()
+    {
+        _canvas.Route = [];
+        _canvas.Reached = false;
+        _canvas.Invalidate();
+    }
+
+    private void UpdateControls()
+    {
+        var idle = _operation is null;
+        var ready = idle && _map is not null;
+        _reload.Enabled = idle;
+        _canvas.Enabled = _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
+        _scan.Enabled = ready && CanScan;
+        _monsters.Enabled = ready && _readMonsters is not null;
+        _record.Enabled = ready && CurrentTool is Tool.DrawWall or Tool.MarkDoor or Tool.Goal;
+        _useCandidate.Enabled = ready && _selectedCandidate?.WalkablePassage is not null;
+        _delete.Enabled = ready && (_selectedWall.HasValue || _selectedDoor.HasValue);
+        _undo.Enabled = ready && _history.Count > 0;
+        _preview.Enabled = ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
+        _applyGoal.Enabled = ready && _target.HasValue;
+        _save.Enabled = ready && HasChanges;
+        _cancel.Enabled = !idle;
+        _canvas.Floor = _floor.Value;
+        _canvas.Player = _position?.Point;
+        _canvas.Goal = _target;
+        _canvas.StrokeStart = _anchor;
+        _canvas.Walls = _map?.Walls ?? [];
+        _canvas.LegacyWalls = _obstacle.Segments.Select(segment =>
+            new RadarWall(new(segment.X1, segment.Y1, 0), new(segment.X2, segment.Y2, 0))).ToArray();
+        _canvas.Doors = _map?.Doors ?? [];
+        _canvas.SelectedWall = _selectedWall;
+        _canvas.SelectedDoor = _selectedDoor;
+        _canvas.SelectedCandidate = _selectedCandidate;
+        _canvas.Invalidate();
+    }
+
+    private string ToolHint() => CurrentTool switch
+    {
+        Tool.DrawWall => "左键画墙或记录脚下，右键结束一条线。",
+        Tool.Gap => "点击橙色墙，再点出缺口的两端。",
+        Tool.MarkDoor => "分别选择门外和门内的地面，也可记录脚下。",
+        Tool.Goal => "在雷达上选择目标，Z 取当前楼层。",
+        _ => "左键选择，滚轮缩放，按住中键平移。"
+    };
+
+    private static FlowLayoutPanel Row(params Control[] controls)
+    {
+        var row = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new(0, 0, 0, 4) };
+        row.Controls.AddRange(controls);
+        return row;
+    }
+
+    private static Label Caption(string text) => new() { Text = text, AutoSize = true, Margin = new(5, 7, 5, 4) };
+    private static Button Button(string text, string name, bool primary = false) => DesktopTheme.Button(text, name, primary);
+    private enum Tool { Select, DrawWall, Gap, MarkDoor, Goal }
+}

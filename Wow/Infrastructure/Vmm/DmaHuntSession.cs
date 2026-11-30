@@ -1,16 +1,21 @@
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Paths;
+using Wow.Core.Radar;
 using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
-    IInputStateReset reset, Func<string, CancellationToken, Task<OperationResult>> typeText) : IHuntSession
+    IInputStateReset reset, Func<string, CancellationToken, Task<OperationResult>> typeText,
+    INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null) : IHuntSession
 {
+    private readonly HandDrawnRadar _radar = new();
+    private DateTimeOffset _nextRadarFailureLog;
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
     // These are normal client actions through chat, guarded again by the client after typing.
     private const string ReleaseSpirit = "/run if UnitIsDead(\"player\") and not UnitIsGhost(\"player\") then RepopMe() end";
@@ -43,9 +48,51 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         => await RunMovementAsync(expected, keepMoving, async (follower, cancellation) =>
         {
+            if (expected.Life == HuntLife.Alive && obstacles is { Enabled: true } settings && radarMaps is not null)
+            {
+                try
+                {
+                    var prepared = _radar.Prepare(expected.Position, request, radarMaps.Load(expected.Position.MapId), settings, cancellation);
+                    if (prepared is null)
+                    {
+                        LogRadarFailure(expected.Position.MapId, "no_detour");
+                        return HuntMove.Blocked;
+                    }
+                    if (prepared.Route.Points.Count > request.Route.Points.Count)
+                        logger?.Info("hunt.navigation.radar_detour", new Dictionary<string, object?>
+                        {
+                            ["mapId"] = expected.Position.MapId, ["waypointCount"] = prepared.Route.Points.Count
+                        });
+                    request = prepared;
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    LogRadarFailure(expected.Position.MapId, error.Message);
+                    return HuntMove.Blocked;
+                }
+            }
             await follower.ExecuteAsync(request, cancellation).ConfigureAwait(false);
             return HuntMove.Arrived;
         }, token).ConfigureAwait(false);
+
+    public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target)
+    {
+        if (obstacles is not { Enabled: true } settings || radarMaps is null) return true;
+        try { return HandDrawnRadar.IsDirect(position.Point, target, radarMaps.Load(position.MapId), settings); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            LogRadarFailure(position.MapId, error.Message);
+            return false;
+        }
+    }
+
+    private void LogRadarFailure(uint mapId, string reason)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now < _nextRadarFailureLog) return;
+        _nextRadarFailureLog = now.AddSeconds(3);
+        logger?.Warn("hunt.navigation.radar_blocked", new Dictionary<string, object?> { ["mapId"] = mapId, ["reason"] = reason });
+    }
 
     public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
         Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token) =>

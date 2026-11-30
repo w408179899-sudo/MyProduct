@@ -26,7 +26,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
     private readonly SegmentPreview _preview = new();
     private bool _loading;
 
-    public ObstacleSettingsEditor()
+    public ObstacleSettingsEditor(Action? openRadar = null)
     {
         Name = "obstacleSettingsEditor";
         Dock = DockStyle.Fill;
@@ -50,6 +50,12 @@ internal sealed class ObstacleSettingsEditor : UserControl
         {
             Text = "绕障精度", AutoSize = true, Margin = new Padding(0, 5, 4, 5)
         }, _precision]);
+        if (openRadar is not null)
+        {
+            var radar = CreateButton("打开雷达", "obstacleOpenRadar");
+            radar.Click += (_, _) => openRadar();
+            options.Controls.Add(radar);
+        }
         layout.Controls.Add(options, 0, 0);
 
         _segments.Columns.AddRange(

@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using Wow.Application.Paths;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Paths;
+using Wow.Core.Radar;
+using Wow.Infrastructure.Paths;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, DmaRouteExecutor executor, IAppLogger? logger = null,
+    INavigationRadarStore? radarMaps = null)
+{
+    public async Task<RoutePosition> ReadCurrentAsync(AccountProfile account, CancellationToken token)
+    {
+        var started = Stopwatch.StartNew();
+        var fields = OperationFields(account, "read_current");
+        try
+        {
+            var position = await snapshots.ReadPositionAsync(account, token).ConfigureAwait(false);
+            fields["mapId"] = position.MapId;
+            AddPoint(fields, "current", position.Point);
+            fields["capturedAt"] = position.CapturedAt;
+            fields["elapsedMs"] = started.ElapsedMilliseconds;
+            logger?.Info("coordinate_navigation.position_read", fields);
+            return position;
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            fields["elapsedMs"] = started.ElapsedMilliseconds;
+            logger?.Error("coordinate_navigation.position_read_failed", error, fields);
+            throw;
+        }
+    }
+
+    public async Task NavigateAsync(AccountProfile account, CoordinateNavigationRequest request,
+        IProgress<CoordinateNavigationProgress> progress, CancellationToken token)
+    {
+        var started = Stopwatch.StartNew();
+        var fields = OperationFields(account, request.Walk ? "walk" : "preview");
+        AddPoint(fields, "target", request.Destination);
+        var stage = request.Walk ? "acquire_devices" : "read_position";
+        RouteExecutionProgress? lastWaypoint = null;
+        logger?.Info("coordinate_navigation.started", LogFields());
+        try
+        {
+            if (request.Walk)
+                await executor.ExecutePreparedAsync(account, PrepareWalkAsync,
+                    new NavigationMovementProgress(progress, point => lastWaypoint = point), token).ConfigureAwait(false);
+            else
+                Plan(await snapshots.ReadPositionAsync(account, token).ConfigureAwait(false), token);
+            logger?.Info("coordinate_navigation.completed", LogFields());
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            logger?.Info("coordinate_navigation.cancelled", LogFields());
+            throw;
+        }
+        catch (Exception error)
+        {
+            logger?.Error(stage == "plan" ? "coordinate_navigation.plan_failed" : "coordinate_navigation.failed",
+                error, LogFields());
+            throw;
+        }
+
+        async Task<RouteExecutionRequest?> PrepareWalkAsync(Func<CancellationToken, Task<RouteFollowPose>> read, CancellationToken exclusive)
+        {
+            stage = "read_position";
+            var start = await read(exclusive).ConfigureAwait(false);
+            if (start.IsDead) throw new InvalidOperationException("角色死亡，地面寻路已停止。");
+            var route = Plan(start.Position, exclusive);
+            stage = "confirm_start";
+            var current = await read(exclusive).ConfigureAwait(false);
+            if (current.IsDead || current.Position.MapId != route.MapId)
+                throw new InvalidOperationException("规划期间角色状态或地图已变化。");
+            AddPoint(fields, "confirmedStart", current.Position.Point);
+            if (RouteFollower.Distance(current.Position.Point, start.Position.Point) > 0.75)
+                throw new InvalidOperationException("规划期间角色位置已变化，请停下后重新开始。");
+            if (route.Waypoints.Count == 0) return null;
+            stage = "walk";
+            return route.ToWalkRequest();
+        }
+
+        CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation)
+        {
+            stage = "plan";
+            fields["mapId"] = position.MapId;
+            AddPoint(fields, "start", position.Point);
+            fields["startCapturedAt"] = position.CapturedAt;
+            var doors = radarMaps?.Load(position.MapId).Doors;
+            fields["savedDoors"] = doors?.Length ?? 0;
+            progress.Report(new($"正在规划 · 地图 {position.MapId}", PlanningStart: position));
+            logger?.Info("coordinate_navigation.plan_started", LogFields());
+            var route = ClientGroundNavigation.Plan(request.ClientDirectory, position, request.Destination, cancellation,
+                logger is null ? null : details =>
+                {
+                    var attempt = LogFields();
+                    foreach (var pair in details) attempt.Add(pair.Key, pair.Value);
+                    logger.Info("coordinate_navigation.search_attempt", attempt);
+                }, doors);
+            fields["waypointCount"] = route.Waypoints.Count;
+            fields["length"] = route.Length;
+            fields["throughDoor"] = route.ThroughDoor;
+            logger?.Info("coordinate_navigation.planned", LogFields());
+            progress.Report(new(route.Waypoints.Count == 0 ? "角色已在目标附近。" :
+                $"路线已生成 · {route.Waypoints.Count} 个航点 · {route.Length:F1} 码{(route.ThroughDoor ? " · 经过门口" : "")}", route));
+            return route;
+        }
+
+        Dictionary<string, object?> LogFields()
+        {
+            var result = new Dictionary<string, object?>(fields) { ["stage"] = stage, ["elapsedMs"] = started.ElapsedMilliseconds };
+            if (lastWaypoint is { } point)
+            {
+                result["lastWaypoint"] = point.PointNumber;
+                result["distanceToWaypoint"] = point.Distance;
+                AddPoint(result, "lastPosition", point.Position.Point);
+            }
+            return result;
+        }
+    }
+
+    private static Dictionary<string, object?> OperationFields(AccountProfile account, string action) => new()
+    {
+        ["requestId"] = Guid.NewGuid().ToString("N"), ["accountId"] = account.Id, ["action"] = action
+    };
+
+    private static void AddPoint(Dictionary<string, object?> fields, string prefix, HuntRoutePoint point)
+    {
+        fields[prefix + "X"] = point.X;
+        fields[prefix + "Y"] = point.Y;
+        fields[prefix + "Z"] = point.Z;
+    }
+
+    private sealed class NavigationMovementProgress(IProgress<CoordinateNavigationProgress> progress, Action<RouteExecutionProgress> capture)
+        : IProgress<RouteExecutionProgress>
+    {
+        public void Report(RouteExecutionProgress point)
+        {
+            capture(point);
+            progress.Report(new(point.PointNumber == point.PointCount ? "已确认角色停稳。" :
+                $"正在移动 · 航点 {point.PointNumber}/{point.PointCount}", Movement: point));
+        }
+    }
+}

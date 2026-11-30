@@ -117,6 +117,86 @@ internal static class RouteExecutionTests
         Check(!failed.Walking && !failed.Right && failed.Events.Contains("w-up"), "Release attempted input on missing ACK");
     }
 
+    public static async Task FollowsPlannedCornersAsync()
+    {
+        var near = new HuntRoutePoint(0, 2, 0);
+        var request = new RouteExecutionRequest(new() { MapId = 1, Points = [near] }, .85m, FromStart: true, PreciseNavigation: true);
+        var input = new SimulatedInput(90, 10);
+        var reports = new Reports();
+        await new RouteFollower(_ => Task.FromResult(Pose(input.Starts == 0 ? Points[0] : near, input)), input, reports)
+            .ExecuteAsync(request, CancellationToken.None);
+        Check(reports.Points.Count == 1 && input.Events.SequenceEqual(new[] { "right-down", "w-down", "w-up", "right-up" }),
+            "The close corner is reached with one forward hold and input is released");
+
+        var wrongFloor = new SimulatedInput(90, 10);
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(
+            _ => Task.FromResult(Pose(near with { Z = 6 }, wrongFloor)), wrongFloor, clock: new FastClock())
+            .ExecuteAsync(request, CancellationToken.None));
+        Check(wrongFloor.Events.Count == 0, "Same XY on a different floor does not complete or send movement");
+    }
+
+    public static async Task StopsAtPlannedDestinationAsync()
+    {
+        var target = new HuntRoutePoint(0, 7, 0);
+        var request = new RouteExecutionRequest(new() { MapId = 1, Points = [target] }, .85m,
+            FromStart: true, PreciseNavigation: true);
+        var input = new SimulatedInput(90, 10);
+        var reports = new Reports();
+        var observed = Points[0];
+        var walkingReads = 0;
+        await new RouteFollower(_ =>
+        {
+            if (input.Walking) observed = ++walkingReads == 1 ? new(0, 4.5m, 0) : new(0, 8.5m, 0);
+            return Task.FromResult(Pose(observed, input));
+        }, input, reports).ExecuteAsync(request, CancellationToken.None);
+        Check(input.Events.SequenceEqual(new[] { "right-down", "w-down", "w-up", "right-up" }) &&
+            walkingReads == 2 && reports.Points.Single().Position.Point.Y == 8.5m,
+            "Hold forward across samples, then release without turning back");
+
+        await VerifyPostReleaseMovementAsync(stopsAfterReset: true);
+        await VerifyPostReleaseMovementAsync(stopsAfterReset: false);
+
+        async Task VerifyPostReleaseMovementAsync(bool stopsAfterReset)
+        {
+            var device = new ResettableNavigationInput();
+            var coordinate = 7m;
+            var completions = new Reports();
+            var follower = new RouteFollower(_ =>
+            {
+                if (device.Starts == 0) return Task.FromResult(Pose(Points[0], device));
+                if (!device.Right && (!stopsAfterReset || device.Resets == 0)) coordinate += .4m;
+                return Task.FromResult(Pose(new(0, coordinate, 0), device));
+            }, device, completions, new FastClock());
+            if (stopsAfterReset) await follower.ExecuteAsync(request, CancellationToken.None);
+            else await ThrowsAsync<InvalidOperationException>(() => follower.ExecuteAsync(request, CancellationToken.None));
+            Check(device.Resets == 1 && device.Starts == 1 && !device.Walking &&
+                completions.Points.Count == (stopsAfterReset ? 1 : 0), "Arrival is reported only if the character settles after input release");
+        }
+    }
+
+    public static async Task FollowsPlannedRouteOnceAsync()
+    {
+        var plan = new CoordinateRoute(1, Points[0], [new(0, 7, 0), new(0, 14, 0)], 14);
+        var request = plan.ToWalkRequest();
+        Check(!request.Route.Loop && !request.Route.ReverseAtEnd && request.FromStart && request.PreciseNavigation,
+            "A planned coordinate route explicitly opts out of the manual route loop");
+        var posesWhileWalking = new Queue<HuntRoutePoint>([new(0, 4.5m, 0), new(0, 8.5m, 0), new(0, 12.5m, 0), new(0, 15.5m, 0)]);
+        var observed = plan.Start;
+        var input = new SimulatedInput(90, 10);
+        var reports = new Reports();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await new RouteFollower(_ =>
+        {
+            if (input.Walking) observed = posesWhileWalking.Dequeue();
+            return Task.FromResult(Pose(observed, input));
+        }, input, reports).ExecuteAsync(request, deadline.Token);
+
+        Check(reports.Points.Select(point => point.PointNumber).SequenceEqual(new[] { 1, 2 }) &&
+            reports.Points[^1].Position.Point.Y == 15.5m && posesWhileWalking.Count == 0 &&
+            input.Events.SequenceEqual(new[] { "right-down", "w-down", "w-up", "w-down", "w-up", "right-up" }),
+            "Each leg uses one forward hold, and crossing the final waypoint finishes the trip without repeating");
+    }
+
     public static async Task MatchesRoadhogTurnAsync()
     {
         Check(RouteFollower.Chunks(-26).SequenceEqual(new[] { -1, -1, -1, -3, -3, -3, -2, -2, -2, -2, -2, -2, -2 }),
@@ -364,7 +444,7 @@ internal static class RouteExecutionTests
         public override long GetTimestamp() => (TimeProvider.System.GetTimestamp() - _origin) * 20;
     }
 
-    private sealed class SimulatedInput(double yaw, double pitch) : IKeyboardInput
+    private class SimulatedInput(double yaw, double pitch) : IKeyboardInput
     {
         public double Yaw { get; private set; } = yaw;
         public double Pitch { get; private set; } = pitch;
@@ -437,6 +517,17 @@ internal static class RouteExecutionTests
         private Task<OperationResult> Add(string name)
         {
             Events.Add(name);
+            return Task.FromResult(OperationResult.Ok());
+        }
+    }
+
+    private sealed class ResettableNavigationInput() : SimulatedInput(90, 10), IInputStateReset
+    {
+        public int Resets { get; private set; }
+        public Task<OperationResult> ReleaseAllAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Resets++;
             return Task.FromResult(OperationResult.Ok());
         }
     }

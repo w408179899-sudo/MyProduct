@@ -1,0 +1,140 @@
+using System.Numerics;
+using Wow.Core.Accounts;
+using Wow.Core.Radar;
+
+namespace Wow.Infrastructure.Paths;
+
+internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
+{
+    public static Vector3 ToMesh(HuntRoutePoint p) => new((float)p.X, (float)p.Z, (float)p.Y);
+    public static HuntRoutePoint ToWorld(Vector3 p) => new((decimal)p.X, (decimal)p.Z, (decimal)p.Y);
+
+    public bool Check(RadarDoor requested)
+    {
+        var a = ToMesh(requested.Outside);
+        var b = ToMesh(requested.Inside);
+        var direction = new Vector3(b.X - a.X, 0, b.Z - a.Z);
+        var distance = direction.Length();
+        if (distance is < .4f or > 12 || Math.Abs(a.Y - b.Y) > 2) return false;
+        var lateral = new Vector3(-direction.Z, 0, direction.X) / distance * .28f;
+        var count = (int)MathF.Ceiling(distance / .4f);
+        var adjusted = new Vector3[count + 1];
+        for (var i = 0; i <= count; i++)
+        {
+            var sample = Vector3.Lerp(a, b, (float)i / count);
+            if (!FindFloor(sample, i == 0 || i == count ? 1.35f : 1.15f, out var ground)) return false;
+            if (i != 0 && Math.Abs(adjusted[i - 1].Y - ground.Y) > .60f) return false;
+            adjusted[i] = ground;
+        }
+
+        var offsets = new[] { -lateral, Vector3.Zero, lateral };
+        var heights = new[] { .25f, .8f, 1.45f };
+        for (var i = 0; i < adjusted.Length; i++)
+        {
+            var to = adjusted[i];
+            foreach (var side in offsets)
+            {
+                var foot = to + side;
+                if (Intersects(foot + Vector3.UnitY * .16f, foot + Vector3.UnitY * 1.8f)) return false;
+                if (i == 0) continue;
+                var from = adjusted[i - 1];
+                foreach (var height in heights)
+                {
+                    var offset = side + Vector3.UnitY * height;
+                    if (Intersects(from + offset, to + offset)) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public RadarWall[] Slice(float minX, float minY, float maxX, float maxY, float floor)
+    {
+        var edges = new List<RadarWall>();
+        var level = floor + .85f;
+        Span<Vector3> intersections = stackalloc Vector3[3];
+        for (var i = 0; i < geometry.Triangles.Count; i += 3)
+        {
+            var (a, b, c) = Triangle(i);
+            if (Math.Max(a.X, Math.Max(b.X, c.X)) < minX || Math.Min(a.X, Math.Min(b.X, c.X)) > maxX ||
+                Math.Max(a.Z, Math.Max(b.Z, c.Z)) < minY || Math.Min(a.Z, Math.Min(b.Z, c.Z)) > maxY) continue;
+            var count = 0;
+            IntersectHeight(a, b, level, intersections, ref count);
+            IntersectHeight(b, c, level, intersections, ref count);
+            IntersectHeight(c, a, level, intersections, ref count);
+            if (count >= 2 && Vector3.DistanceSquared(intersections[0], intersections[1]) > .001f)
+                edges.Add(new(ToWorld(intersections[0]), ToWorld(intersections[1])));
+        }
+        return edges.ToArray();
+    }
+
+    private bool FindFloor(Vector3 point, float tolerance, out Vector3 floor)
+    {
+        floor = default;
+        var best = tolerance;
+        var found = false;
+        for (var index = 0; index < geometry.Triangles.Count; index += 3)
+        {
+            var (a, b, c) = Triangle(index);
+            if (point.X < Math.Min(a.X, Math.Min(b.X, c.X)) || point.X > Math.Max(a.X, Math.Max(b.X, c.X)) ||
+                point.Z < Math.Min(a.Z, Math.Min(b.Z, c.Z)) || point.Z > Math.Max(a.Z, Math.Max(b.Z, c.Z))) continue;
+            var normal = Vector3.Cross(b - a, c - a);
+            if (normal.Y <= .0001f || normal.Y < normal.Length() * .74f) continue;
+            var y = a.Y - (normal.X * (point.X - a.X) + normal.Z * (point.Z - a.Z)) / normal.Y;
+            var difference = Math.Abs(y - point.Y);
+            if (difference > best) continue;
+            var sample = point with { Y = y };
+            if (Vector3.Dot(Vector3.Cross(b - a, sample - a), normal) < -.0001f ||
+                Vector3.Dot(Vector3.Cross(c - b, sample - b), normal) < -.0001f ||
+                Vector3.Dot(Vector3.Cross(a - c, sample - c), normal) < -.0001f) continue;
+            floor = sample;
+            best = difference;
+            found = true;
+        }
+        return found;
+    }
+
+    private bool Intersects(Vector3 start, Vector3 end)
+    {
+        var direction = end - start;
+        var min = Vector3.Min(start, end);
+        var max = Vector3.Max(start, end);
+        for (var index = 0; index < geometry.Triangles.Count; index += 3)
+        {
+            var (a, b, c) = Triangle(index);
+            var lower = Vector3.Min(a, Vector3.Min(b, c));
+            var upper = Vector3.Max(a, Vector3.Max(b, c));
+            if (lower.X > max.X || lower.Y > max.Y || lower.Z > max.Z ||
+                upper.X < min.X || upper.Y < min.Y || upper.Z < min.Z) continue;
+            var edge1 = b - a;
+            var edge2 = c - a;
+            var h = Vector3.Cross(direction, edge2);
+            var determinant = Vector3.Dot(edge1, h);
+            if (Math.Abs(determinant) < .00001f) continue;
+            var delta = start - a;
+            var u = Vector3.Dot(delta, h) / determinant;
+            if (u < 0 || u > 1) continue;
+            var q = Vector3.Cross(delta, edge1);
+            var v = Vector3.Dot(direction, q) / determinant;
+            if (v < 0 || u + v > 1) continue;
+            var t = Vector3.Dot(edge2, q) / determinant;
+            if (t >= 0 && t <= 1) return true;
+        }
+        return false;
+    }
+
+    private (Vector3 A, Vector3 B, Vector3 C) Triangle(int index) =>
+        (Vertex(geometry.Triangles[index]), Vertex(geometry.Triangles[index + 1]), Vertex(geometry.Triangles[index + 2]));
+
+    private Vector3 Vertex(int index)
+    {
+        var offset = index * 3;
+        return new(geometry.Vertices[offset], geometry.Vertices[offset + 1], geometry.Vertices[offset + 2]);
+    }
+
+    private static void IntersectHeight(Vector3 a, Vector3 b, float level, Span<Vector3> intersections, ref int count)
+    {
+        if ((a.Y > level) == (b.Y > level)) return;
+        intersections[count++] = Vector3.Lerp(a, b, (level - a.Y) / (b.Y - a.Y));
+    }
+}

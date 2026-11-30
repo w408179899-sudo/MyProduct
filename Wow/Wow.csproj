@@ -10,6 +10,8 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="DotRecast.Detour" Version="2026.3.1" />
+    <PackageReference Include="DotRecast.Recast" Version="2026.3.1" />
     <PackageReference Include="Vmmsharp" Version="5.16.12" />
     <ProjectReference Include="..\Hardware.Dma\Hardware.Dma.csproj" />
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
@@ -24,5 +26,7 @@
     <Content Include="Native\MemProcFS\vmm.dll;Native\MemProcFS\leechcore.dll;Native\MemProcFS\leechcore_driver.dll;Native\MemProcFS\tinylz4.dll"
              Condition="Exists('Native\MemProcFS\vmm.dll')" Link="%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Native\Casc\CascLib.dll;Native\Casc\CascLib-LICENSE.txt" Condition="Exists('Native\Casc\CascLib.dll')"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -6,7 +6,7 @@ namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, Loot }
-internal enum HuntMove { Arrived, Interrupted, Died }
+internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null);
@@ -23,5 +23,6 @@ internal interface IHuntSession : ISkillCombatSession
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
         CancellationToken token);
+    bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => true;
     Task ReleaseAsync(CancellationToken token);
 }

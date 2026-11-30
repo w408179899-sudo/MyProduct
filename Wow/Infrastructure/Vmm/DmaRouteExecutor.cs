@@ -8,7 +8,12 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbeGuard guard, string executable)
 {
-    public async Task ExecuteAsync(AccountProfile account, RouteExecutionRequest request,
+    public Task ExecuteAsync(AccountProfile account, RouteExecutionRequest request,
+        IProgress<RouteExecutionProgress>? progress, CancellationToken token)
+        => ExecutePreparedAsync(account, (_, _) => Task.FromResult<RouteExecutionRequest?>(request), progress, token);
+
+    internal async Task ExecutePreparedAsync(AccountProfile account,
+        Func<Func<CancellationToken, Task<RouteFollowPose>>, CancellationToken, Task<RouteExecutionRequest?>> prepare,
         IProgress<RouteExecutionProgress>? progress, CancellationToken token)
     {
         var binding = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
@@ -17,6 +22,8 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
             cancellation => guard.UseKmBoxExclusiveAsync(address, async exclusive =>
             {
                 await using var stream = new RoutePoseStream(executable, binding.DmaReadEndpoint);
+                var request = await prepare(stream.ReadAsync, exclusive).ConfigureAwait(false);
+                if (request is null) return true;
                 using var input = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
                 {
                     IpAddress = address.IpAddress,

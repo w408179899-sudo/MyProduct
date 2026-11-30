@@ -38,24 +38,54 @@ internal sealed partial class RouteFollower(
                 Enumerable.Range(0, points.Length).MinBy(candidate => Distance(pose.Position.Point, points[candidate]));
             var direction = 1;
             var loop = request.Route.Loop && points.Length > 1;
+            var precise = request.PreciseNavigation;
             while (true)
             {
                 var target = points[index];
+                var reach = (double)(index < points.Length - 1 ? request.CornerReachDistance ?? request.ReachDistance : request.ReachDistance);
+                var bestDistance = Distance(pose.Position.Point, target);
+                var lastAdvance = _clock.GetTimestamp();
                 var progressPoint = pose.Position.Point;
                 var lastProgress = _clock.GetTimestamp();
                 var lastJump = lastProgress;
                 var jumpsWithoutProgress = 0;
+                HuntRoutePoint? previousForwardPoint = null;
+                var crossedDuringAdjustment = false;
+                var finalPoint = precise && !loop && index == points.Length - 1;
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
                     ValidatePose(pose, map);
                     var current = pose.Position.Point;
                     var distance = Distance(current, target);
-                    if (distance <= (double)request.ReachDistance)
+                    if (Reached(current, target, distance, reach, precise) ||
+                        precise && (crossedDuringAdjustment ||
+                            previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach)))
                     {
                         await StopForwardAsync(token).ConfigureAwait(false);
-                        progress?.Report(new(index + 1, points.Length, distance, pose.Position));
+                        if (finalPoint) pose = await ConfirmNavigationStopAsync(pose, map, token).ConfigureAwait(false);
+                        progress?.Report(new(index + 1, points.Length, Distance(pose.Position.Point, target), pose.Position));
                         break;
+                    }
+                    if (precise)
+                    {
+                        if (distance <= reach && _clock.GetElapsedTime(lastAdvance) >= StuckTime)
+                            throw new InvalidOperationException("角色与航点高度不符，寻路已停止。");
+                        if (distance < bestDistance - 0.15)
+                        {
+                            bestDistance = distance;
+                            lastAdvance = _clock.GetTimestamp();
+                        }
+                        if (_clock.GetElapsedTime(lastAdvance) >= TimeSpan.FromSeconds(7))
+                            throw new InvalidOperationException("角色无法继续向航点前进，寻路已停止。");
+                        if (distance <= reach)
+                        {
+                            await StopForwardAsync(token).ConfigureAwait(false);
+                            previousForwardPoint = null;
+                            await Delay(PollInterval, token).ConfigureAwait(false);
+                            pose = await read(token).ConfigureAwait(false);
+                            continue;
+                        }
                     }
 
                     var camera = pose.Camera;
@@ -63,7 +93,10 @@ internal sealed partial class RouteFollower(
                     var yawError = ShortestYaw(angles.Yaw - camera.Yaw);
                     var restart = _forward && Math.Abs(yawError) > RestartYawThreshold;
                     if (restart)
+                    {
                         await StopForwardAsync(token).ConfigureAwait(false);
+                        previousForwardPoint = null;
+                    }
                     if (!_forward)
                     {
                         if (!_right)
@@ -71,7 +104,8 @@ internal sealed partial class RouteFollower(
                             _right = true; // A missing ACK still requires release.
                             Check(await input.MouseDownAsync(InputMouseButton.Right, token).ConfigureAwait(false), "按下鼠标右键");
                         }
-                        if (restart || Math.Abs(yawError) > StartingYawTolerance || Math.Abs(angles.Pitch - camera.PitchDown) > PitchTolerance)
+                        if (restart || Math.Abs(yawError) > (precise ? 3.5 : StartingYawTolerance) ||
+                            Math.Abs(angles.Pitch - camera.PitchDown) > PitchTolerance)
                         {
                             var turn = await AlignAsync(target, map, fixedMove: restart, token).ConfigureAwait(false);
                             pose = turn.Pose;
@@ -82,7 +116,8 @@ internal sealed partial class RouteFollower(
                                 continue;
                             }
                         }
-                        if (Distance(pose.Position.Point, target) <= (double)request.ReachDistance)
+                        var remaining = Distance(pose.Position.Point, target);
+                        if (remaining <= reach)
                             continue;
                         _forward = true;
                         Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
@@ -94,10 +129,11 @@ internal sealed partial class RouteFollower(
                     {
                         if (distance > MovingAdjustmentDistance)
                         {
-                            pose = await AdjustWhileMovingAsync(pose, target, (double)request.ReachDistance, map, token).ConfigureAwait(false);
+                            (pose, crossedDuringAdjustment) = await AdjustWhileMovingAsync(pose, target, reach, map, precise, token)
+                                .ConfigureAwait(false);
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
-                            if (remaining <= (double)request.ReachDistance ||
+                            if (crossedDuringAdjustment || remaining <= reach ||
                                 Math.Abs(ShortestYaw(TargetAngles(current, target, remaining).Yaw - pose.Camera.Yaw)) > RestartYawThreshold) continue;
                         }
                         var now = _clock.GetTimestamp();
@@ -109,6 +145,7 @@ internal sealed partial class RouteFollower(
                         }
                         if (_clock.GetElapsedTime(lastProgress, now) >= StuckTime && _clock.GetElapsedTime(lastJump, now) >= StuckTime)
                         {
+                            if (precise) throw new InvalidOperationException("角色停止前进，寻路已停止。");
                             if (jumpsWithoutProgress == 2)
                                 throw new InvalidOperationException("跳跃脱困两次后角色仍未前进，路径已停止。");
                             lastJump = now;
@@ -116,6 +153,7 @@ internal sealed partial class RouteFollower(
                             jumpsWithoutProgress++;
                         }
                     }
+                    previousForwardPoint = precise && _forward ? pose.Position.Point : null;
                     await Delay(PollInterval, token).ConfigureAwait(false);
                     pose = await read(token).ConfigureAwait(false);
                 }
@@ -154,8 +192,8 @@ internal sealed partial class RouteFollower(
         }
     }
 
-    private async Task<RouteFollowPose> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
-        double reach, uint map, CancellationToken token)
+    private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
+        double reach, uint map, bool precise, CancellationToken token)
     {
         var point = pose.Position.Point;
         var angles = TargetAngles(point, target, Distance(point, target));
@@ -187,8 +225,10 @@ internal sealed partial class RouteFollower(
             await Delay(TimeSpan.FromMilliseconds(20), token).ConfigureAwait(false);
             pose = await read(token).ConfigureAwait(false);
             ValidatePose(pose, map);
+            if (precise && CrossedArrivalRadius(point, pose.Position.Point, target, reach))
+                return (pose, true);
         }
-        return pose;
+        return (pose, false);
     }
 
     private async Task StopForwardAsync(CancellationToken token)
@@ -249,6 +289,9 @@ internal sealed partial class RouteFollower(
         var y = (double)(target.Y - current.Y);
         return Math.Sqrt(x * x + y * y);
     }
+
+    private static bool Reached(HuntRoutePoint current, HuntRoutePoint target, double distance, double reach, bool precise) =>
+        distance <= reach && (!precise || Math.Abs(current.Z - target.Z) <= NavigationHeightTolerance);
 
     private static (double Yaw, double Pitch) TargetAngles(HuntRoutePoint current, HuntRoutePoint target, double distance) =>
         (Math.Atan2((double)(target.Y - current.Y), (double)(target.X - current.X)) * 180 / Math.PI,

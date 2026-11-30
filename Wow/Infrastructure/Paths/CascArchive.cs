@@ -1,0 +1,96 @@
+using System.Runtime.InteropServices;
+
+namespace Wow.Infrastructure.Paths;
+
+internal sealed class CascArchive : IDisposable
+{
+    private const string Library = "CascLib.dll";
+    private const uint AllLocales = uint.MaxValue;
+    private const uint ReadByFileIdWithChecks = 0x13;
+    private IntPtr _handle;
+
+    public CascArchive(string directory)
+    {
+        var localPath = Marshal.StringToHGlobalUni(directory);
+        var product = IntPtr.Zero;
+        var options = new OpenOptions
+        {
+            Size = (nuint)Marshal.SizeOf<OpenOptions>(), LocalPath = localPath, Locale = AllLocales
+        };
+        try
+        {
+            product = Marshal.StringToHGlobalUni(WowClientDirectory.Product);
+            options.Product = product;
+            if (!OpenStorage(IntPtr.Zero, ref options, false, out _handle))
+                throw ReadError("打开客户端地图档案");
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new InvalidOperationException("缺少可用的 x64 CascLib.dll，无法打开客户端地图。", error);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(product);
+            Marshal.FreeHGlobal(localPath);
+        }
+    }
+
+    public byte[] Read(uint fileId)
+    {
+        if (!OpenFile(_handle, (nint)fileId, AllLocales, ReadByFileIdWithChecks, out var file))
+            throw ReadError($"读取地图资源 {fileId}");
+        try
+        {
+            if (!GetFileSize(file, out var size)) throw ReadError($"获取地图资源 {fileId} 长度");
+            if (size == 0 || size > 128 * 1024 * 1024) throw new InvalidDataException($"地图资源 {fileId} 长度无效。");
+            var data = GC.AllocateUninitializedArray<byte>((int)size);
+            if (!ReadFile(file, data, (uint)size, out var read)) throw ReadError($"读取地图资源 {fileId}");
+            if (read != size) throw new InvalidDataException($"地图资源 {fileId} 数据不完整。");
+            return data;
+        }
+        finally { CloseFile(file); }
+    }
+
+    public void Dispose()
+    {
+        var handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        if (handle != IntPtr.Zero) CloseStorage(handle);
+    }
+
+    private static IOException ReadError(string action) => new($"{action}失败（CASC {Marshal.GetLastPInvokeError()}）。");
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OpenOptions
+    {
+        public nuint Size;
+        public IntPtr LocalPath, Product, Region;
+        public IntPtr ProgressCallback, ProgressState, ProductCallback, ProductState;
+        public uint Locale, Flags;
+        public IntPtr BuildKey, CdnHost;
+    }
+
+    [DllImport(Library, EntryPoint = "CascOpenStorageEx", ExactSpelling = true, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.SafeDirectories)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool OpenStorage(IntPtr directory, ref OpenOptions options, [MarshalAs(UnmanagedType.I1)] bool online, out IntPtr handle);
+
+    [DllImport(Library, EntryPoint = "CascOpenFile", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool OpenFile(IntPtr storage, nint fileId, uint locale, uint flags, out IntPtr file);
+
+    [DllImport(Library, EntryPoint = "CascGetFileSize64", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool GetFileSize(IntPtr file, out ulong size);
+
+    [DllImport(Library, EntryPoint = "CascReadFile", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool ReadFile(IntPtr file, [Out] byte[] data, uint count, out uint read);
+
+    [DllImport(Library, EntryPoint = "CascCloseFile", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool CloseFile(IntPtr file);
+
+    [DllImport(Library, EntryPoint = "CascCloseStorage", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool CloseStorage(IntPtr storage);
+}

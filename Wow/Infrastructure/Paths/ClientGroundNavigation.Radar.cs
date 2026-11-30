@@ -1,0 +1,300 @@
+using System.Numerics;
+using DotRecast.Core.Numerics;
+using DotRecast.Detour;
+using Wow.Core.Accounts;
+using Wow.Core.Paths;
+using Wow.Core.Radar;
+
+namespace Wow.Infrastructure.Paths;
+
+internal static partial class ClientGroundNavigation
+{
+    public static RadarScene Inspect(string directory, RoutePosition position, decimal floor, HuntRoutePoint? goal,
+        IReadOnlyList<RadarDoor> doors, CancellationToken token)
+    {
+        using var archive = new CascArchive(WowClientDirectory.RequireMatching(directory));
+        var source = new WowMapGeometry(archive, position.MapId);
+        var start = ToMesh(position.Point);
+        var nearbyTarget = goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
+        var end = nearbyTarget ? ToMesh(goal!.Value) : start;
+        const float margin = 72;
+        var minX = Math.Min(start.X, end.X) - margin;
+        var maxX = Math.Max(start.X, end.X) + margin;
+        var minY = Math.Min(start.Z, end.Z) - margin;
+        var maxY = Math.Max(start.Z, end.Z) + margin;
+        var nav = NewMesh();
+        var links = new DoorLinks(source, doors, token);
+        foreach (var tile in Corridor(start, end, margin))
+        {
+            token.ThrowIfCancellationRequested();
+            if (BuildTile(source, tile.X, tile.Z, token, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
+                throw new InvalidOperationException("无法拼接雷达导航网格。");
+        }
+        links.EnableConnected(nav);
+        var geometry = source.Read(minX, minY, maxX, maxY, token, includePortals: true);
+        var probe = new RadarSurfaceProbe(geometry);
+        var outline = probe.Slice(minX, minY, maxX, maxY, (float)floor);
+        var candidates = DiscoverDoors(source, nav, geometry.Portals, token);
+        RcVec3f[] route = [];
+        var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true) : SearchOutcome.NoCorridor;
+        if (outcome == SearchOutcome.PartialCorridor && AddDiscoveredDoors(source, nav, links, candidates, token) > 0)
+            outcome = FindPath(nav, start, end, out route, [], allowPartial: true);
+        var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
+        return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
+            route.Select(ToWorld).ToArray(), outcome == SearchOutcome.Reached);
+    }
+
+    public static RadarDoor? ValidateDoor(string directory, uint mapId, RadarDoor door, CancellationToken token)
+    {
+        var outside = ToMesh(door.Outside);
+        var inside = ToMesh(door.Inside);
+        if (HorizontalDistance(outside, inside) is < .4f or > 12 || Math.Abs(outside.Y - inside.Y) > 2f) return null;
+        using var archive = new CascArchive(WowClientDirectory.RequireMatching(directory));
+        var source = new WowMapGeometry(archive, mapId);
+        var nav = NewMesh();
+        var links = new DoorLinks(source, null, token);
+        foreach (var tile in Corridor(outside, inside, 3))
+        {
+            token.ThrowIfCancellationRequested();
+            if (BuildTile(source, tile.X, tile.Z, token, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
+                throw new InvalidOperationException("无法拼接门口两侧的导航网格。");
+        }
+        var query = new DtNavMeshQuery(nav);
+        var filter = new DtQueryDefaultFilter();
+        // Radar clicks have a floor height. Validate the exact passage after both ends snap to nearby ground.
+        return Project(query, filter, outside, out _, out var a, 1.45f) && Project(query, filter, inside, out _, out var b, 1.45f)
+            ? ProbeDoor(source, new(ToWorld(a), ToWorld(b), door.Bidirectional), token)
+            : null;
+    }
+
+    private static RadarDoor? ProbeDoor(WowMapGeometry source, RadarDoor door, CancellationToken token)
+    {
+        var a = ToMesh(door.Outside);
+        var b = ToMesh(door.Inside);
+        if (HorizontalDistance(a, b) is < .4f or > 12 || Math.Abs(a.Y - b.Y) > 2f) return null;
+        const float pad = 1f;
+        var geometry = source.Read(Math.Min(a.X, b.X) - pad, Math.Min(a.Z, b.Z) - pad,
+            Math.Max(a.X, b.X) + pad, Math.Max(a.Z, b.Z) + pad, token);
+        return new RadarSurfaceProbe(geometry).Check(door) ? door : null;
+    }
+
+    private static RadarPolygon[] ReadRadarPolygons(DtNavMesh nav, float minX, float minY, float maxX, float maxY,
+        float floor, CancellationToken token)
+    {
+        var components = new MeshComponents(nav, token);
+        var result = new List<RadarPolygon>();
+        foreach (var tile in MeshTiles(nav))
+        {
+            token.ThrowIfCancellationRequested();
+            var origin = nav.GetPolyRefBase(tile);
+            foreach (var polygon in tile.data.polys)
+            {
+                if (polygon.GetPolyType() != 0) continue;
+                var reference = origin | (uint)polygon.index;
+                var boundary = new HuntRoutePoint[polygon.vertCount];
+                for (var i = 0; i < boundary.Length; i++) boundary[i] = ToWorld(Vertex(tile, polygon, i));
+                if (boundary.Max(p => p.X) < (decimal)minX || boundary.Min(p => p.X) > (decimal)maxX ||
+                    boundary.Max(p => p.Y) < (decimal)minY || boundary.Min(p => p.Y) > (decimal)maxY ||
+                    Math.Abs(boundary.Average(p => (float)p.Z) - floor) > 2.1f) continue;
+                result.Add(new(reference, components.Get(reference), boundary));
+            }
+        }
+        return result.ToArray();
+    }
+
+    private static IEnumerable<DtMeshTile> MeshTiles(DtNavMesh nav)
+    {
+        for (var index = 0; index < nav.GetMaxTiles(); index++)
+            if (nav.GetTile(index) is { data.header: not null } tile) yield return tile;
+    }
+
+    private static RcVec3f Vertex(DtMeshTile tile, DtPoly polygon, int index)
+    {
+        var offset = polygon.verts[index] * 3;
+        var verts = tile.data.verts;
+        return new(verts[offset], verts[offset + 1], verts[offset + 2]);
+    }
+
+    private static RadarDoorCandidate[] DiscoverDoors(WowMapGeometry source, DtNavMesh nav, IEnumerable<RadarModelPortal> portals,
+        CancellationToken token)
+    {
+        var query = new DtNavMeshQuery(nav);
+        var filter = new DtQueryDefaultFilter();
+        var components = new MeshComponents(nav, token);
+        var result = new List<RadarDoorCandidate>();
+        foreach (var portal in portals.DistinctBy(p => (p.ModelId, p.InstanceId, p.Index)))
+        {
+            token.ThrowIfCancellationRequested();
+            var normal = Vector3.Normalize(portal.Normal);
+            var outside = Anchors(-normal);
+            var inside = Anchors(normal);
+            RadarDoor? passage = null;
+            var bridges = false;
+            var pairs = from a in outside from b in inside
+                        orderby a.Component != b.Component descending, HorizontalDistance(a.Point, b.Point)
+                        select (a, b);
+            foreach (var (a, b) in pairs)
+            {
+                var requested = new RadarDoor(ToWorld(a.Point), ToWorld(b.Point));
+                if (ProbeDoor(source, requested, token) is not { } valid) continue;
+                passage = valid;
+                bridges = a.Component != b.Component;
+                break;
+            }
+            result.Add(new(portal.ModelId, portal.InstanceId, portal.Index, RadarSurfaceProbe.ToWorld(portal.Foot), passage, bridges));
+
+            List<(RcVec3f Point, int Component)> Anchors(Vector3 direction)
+            {
+                var anchors = new List<(RcVec3f, int)>();
+                for (var distance = 2; distance <= 6; distance++)
+                {
+                    var raw = portal.Foot + direction * distance;
+                    var point = new RcVec3f(raw.X, raw.Y, raw.Z);
+                    query.FindNearestPoly(point, new(.65f, 1.45f, .65f), filter, out var reference, out var projected, out _);
+                    if (reference == 0 || HorizontalDistance(point, projected) > .65f || Math.Abs(point.Y - projected.Y) > 1.45f) continue;
+                    anchors.Add((projected, components.Get(reference)));
+                }
+                return anchors;
+            }
+        }
+        return result.ToArray();
+    }
+
+    private static List<RadarModelPortal> NearbyPortals(WowMapGeometry source, RcVec3f a, RcVec3f b, CancellationToken token)
+    {
+        var portals = new List<RadarModelPortal>();
+        Collect(a);
+        if (a != b) Collect(b);
+        return portals;
+
+        void Collect(RcVec3f endpoint)
+        {
+            const float radius = 32;
+            var geometry = source.Read(endpoint.X - radius, endpoint.Z - radius, endpoint.X + radius, endpoint.Z + radius,
+                token, includePortals: true);
+            portals.AddRange(geometry.Portals.Where(portal => Math.Abs(portal.Foot.Y - endpoint.Y) <= 3));
+        }
+    }
+
+    private static int AddDiscoveredDoors(WowMapGeometry source, DtNavMesh nav, DoorLinks links,
+        RadarDoorCandidate[] discovered, CancellationToken token)
+    {
+        var tiles = new HashSet<(int X, int Z)>();
+        foreach (var candidate in discovered)
+        {
+            if (!candidate.Bridges || candidate.WalkablePassage is not { } door) continue;
+            var origin = ToMesh(door.Outside);
+            var tile = (X: TileIndex(origin.X), Z: TileIndex(origin.Z));
+            if (nav.GetTileRefAt(tile.X, tile.Z, 0) != 0 && links.Add(door)) tiles.Add(tile);
+        }
+        foreach (var tile in tiles)
+        {
+            token.ThrowIfCancellationRequested();
+            if (BuildTile(source, tile.X, tile.Z, token, links) is not { } mesh || !nav.UpdateTile(mesh, 0).Succeeded())
+                throw new InvalidOperationException("无法将建筑门口接入导航网格。");
+        }
+        return tiles.Count == 0 ? 0 : links.EnableConnected(nav);
+    }
+
+    private sealed class MeshComponents(DtNavMesh nav, CancellationToken token)
+    {
+        private readonly Dictionary<long, int> _components = new();
+        private int _next;
+
+        public int Get(long reference)
+        {
+            if (_components.TryGetValue(reference, out var component)) return component;
+            component = ++_next;
+            var pending = new Queue<long>();
+            _components.Add(reference, component);
+            pending.Enqueue(reference);
+            while (pending.TryDequeue(out var current))
+            {
+                token.ThrowIfCancellationRequested();
+                nav.GetTileAndPolyByRefUnsafe(current, out var tile, out var polygon);
+                for (var index = polygon.firstLink; index >= 0; index = tile.links[index].next)
+                {
+                    var adjacent = tile.links[index].refs;
+                    if (adjacent == 0 || _components.ContainsKey(adjacent)) continue;
+                    nav.GetPolyFlags(adjacent, out var flags);
+                    if (flags == 0) continue;
+                    _components.Add(adjacent, component);
+                    pending.Enqueue(adjacent);
+                }
+            }
+            return component;
+        }
+    }
+
+    private sealed class DoorLinks(WowMapGeometry source, IReadOnlyList<RadarDoor>? doors, CancellationToken token)
+    {
+        private readonly Dictionary<long, (RcVec3f Start, RcVec3f End, bool Valid)> _verified = [];
+        private readonly List<RadarDoor> _doors = doors?.ToList() ?? [];
+
+        public bool Add(RadarDoor door)
+        {
+            if (_doors.Contains(door)) return false;
+            _doors.Add(door);
+            return true;
+        }
+
+        public void Attach(DtNavMeshCreateParams mesh)
+        {
+            if (_doors.Count == 0) return;
+            var links = new List<(RcVec3f Start, RcVec3f End, bool BothWays)>();
+            foreach (var door in _doors)
+            {
+                token.ThrowIfCancellationRequested();
+                var start = ToMesh(door.Outside);
+                if (TileIndex(start.X) != mesh.tileX || TileIndex(start.Z) != mesh.tileZ ||
+                    ProbeDoor(source, door, token) is not { } passable) continue;
+                links.Add((ToMesh(passable.Outside), ToMesh(passable.Inside), passable.Bidirectional));
+            }
+            mesh.offMeshConCount = links.Count;
+            if (links.Count == 0) return;
+            mesh.offMeshConVerts = links.SelectMany(d => new[] { d.Start.X, d.Start.Y, d.Start.Z, d.End.X, d.End.Y, d.End.Z }).ToArray();
+            mesh.offMeshConRad = links.Select(_ => .95f).ToArray();
+            mesh.offMeshConFlags = links.Select(_ => 1).ToArray();
+            mesh.offMeshConAreas = links.Select(_ => 1).ToArray();
+            mesh.offMeshConDir = links.Select(d => d.BothWays ? 1 : 0).ToArray();
+            mesh.offMeshConUserID = new int[links.Count];
+        }
+
+        public int EnableConnected(DtNavMesh nav)
+        {
+            if (_doors.Count == 0) return 0;
+            var enabled = 0;
+            foreach (var tile in MeshTiles(nav))
+            foreach (var connection in tile.data.offMeshCons ?? [])
+            {
+                token.ThrowIfCancellationRequested();
+                var polygon = tile.data.polys[connection.poly];
+                var reference = nav.GetPolyRefBase(tile) | (uint)connection.poly;
+                var start = Vertex(tile, polygon, 0);
+                var end = Vertex(tile, polygon, 1);
+                var hasStart = false;
+                var hasEnd = false;
+                for (var index = polygon.firstLink; index >= 0; index = tile.links[index].next)
+                {
+                    var link = tile.links[index];
+                    if (link.refs == 0) continue;
+                    hasStart |= link.edge == 0;
+                    hasEnd |= link.edge == 1;
+                }
+                var valid = hasStart && hasEnd;
+                if (valid)
+                {
+                    if (!_verified.TryGetValue(reference, out var cached) || cached.Start != start || cached.End != end)
+                    {
+                        valid = ProbeDoor(source, new(ToWorld(start), ToWorld(end)), token) is not null;
+                        _verified[reference] = (start, end, valid);
+                    }
+                    else valid = cached.Valid;
+                }
+                nav.SetPolyFlags(reference, valid ? 1 : 0);
+                if (valid) enabled++;
+            }
+            return enabled;
+        }
+    }
+}
