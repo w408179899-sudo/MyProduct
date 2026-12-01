@@ -171,6 +171,10 @@ internal static class Program
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
             ("猎人召唤等待、限次发键与复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
+            ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),
+            ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
+            ("猎人低于 8 先后退，大于 8 再放技能", () => HuntTests.HunterBackpedalsBeforeCastingAsync().GetAwaiter().GetResult()),
+            ("猎人后退到位、换怪、死亡和停止时释放 S", () => HuntTests.HunterBackpedalReleasesInputAsync().GetAwaiter().GetResult()),
             ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
@@ -631,7 +635,10 @@ internal static class Program
             var hunter = Find<CheckBox>(dialog, "hunterEnabled");
             var petKey = Find<Button>(dialog, "petSummonKey");
             var petKeyLabel = Find<Label>(dialog, "petSummonKeyLabel");
-            Require(hunter.Text == "猎人" && !hunter.Checked && !petKey.Visible && !petKeyLabel.Visible);
+            var attackKey = Find<Button>(dialog, "petAttackKey");
+            var attackKeyLabel = Find<Label>(dialog, "petAttackKeyLabel");
+            Require(hunter.Text == "猎人" && !hunter.Checked && !petKey.Visible && !petKeyLabel.Visible &&
+                !attackKey.Visible && !attackKeyLabel.Visible);
             hunter.Checked = true;
             Require(petKey is { Visible: true, Text: "=" } && petKeyLabel is { Visible: true, Text: "召唤宠物" });
             DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
@@ -640,10 +647,17 @@ internal static class Program
             DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
             Require(petKey.Text == "C+6");
+            Require(attackKey is { Visible: true, Text: "-" } && attackKeyLabel is { Visible: true, Text: "宠物攻击" });
+            DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
+            Require(attackKey.Text == "-");
+            DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D7")).PerformClick());
+            Require(attackKey.Text == "C+7");
             hunter.Checked = false;
-            Require(!petKey.Visible && !petKeyLabel.Visible);
+            Require(!petKey.Visible && !petKeyLabel.Visible && !attackKey.Visible && !attackKeyLabel.Visible);
             hunter.Checked = true;
-            Require(petKey is { Visible: true, Text: "C+6" });
+            Require(petKey is { Visible: true, Text: "C+6" } && attackKey is { Visible: true, Text: "C+7" });
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
@@ -695,7 +709,7 @@ internal static class Program
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.TargetNames.SequenceEqual(["测试目标"]) && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
-        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6" });
+        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" });
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
             && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
@@ -730,7 +744,8 @@ internal static class Program
             Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
                 && Find<TextBox>(dialog, "accountSchemeName").Text == "离线样例");
             Require(Find<CheckBox>(dialog, "hunterEnabled").Checked &&
-                Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" });
+                Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" } &&
+                Find<Button>(dialog, "petAttackKey") is { Visible: true, Text: "C+7" });
             Find<Button>(dialog, "openHuntRoute").PerformClick();
             Require(Find<TextBox>(dialog, "huntRouteName").Text == "巡逻样例"
                 && Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);

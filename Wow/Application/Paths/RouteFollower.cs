@@ -270,11 +270,15 @@ internal sealed partial class RouteFollower(
     private async Task ReleaseAsync(string? forwardReason = null)
     {
         var ownsRight = cameraInput is null && _cameraInput.RightDown;
-        if (!_forward && !ownsRight) return;
+        if (!_forward && !_backward && !ownsRight) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try
         {
-            try { await StopForwardAsync(timeout.Token, forwardReason).ConfigureAwait(false); }
+            try
+            {
+                await StopForwardAsync(timeout.Token, forwardReason).ConfigureAwait(false);
+                await StopBackwardAsync(timeout.Token).ConfigureAwait(false);
+            }
             finally
             {
                 if (ownsRight)
@@ -289,6 +293,7 @@ internal sealed partial class RouteFollower(
             using var reset = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             Check(await ((IInputStateReset)input).ReleaseAllAsync(reset.Token).ConfigureAwait(false), "释放键鼠状态");
             _forward = false;
+            _backward = false;
             _cameraInput.Clear();
         }
     }

@@ -18,6 +18,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private static readonly TimeSpan MovingScanInterval = TimeSpan.FromMilliseconds(700);
     private static readonly TimeSpan PetSummonWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan PetSummonRetry = TimeSpan.FromSeconds(5);
+    private const double HunterRetreatDistance = 8;
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider);
     private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
@@ -36,6 +37,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private DateTimeOffset? _selectedAt;
     private DateTimeOffset _petSummonUntil;
     private DateTimeOffset _nextPetSummon;
+    private bool _hunterRetreating;
     private int? _pathPoint;
     private int _direction = 1;
     private bool _patrolFinished;
@@ -262,6 +264,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _selectedAt = null;
         if (IsFreeHunt && pressed is { } sent) LogFreeSelection("confirmed", frame.Target.Id, _lastProgress - sent);
         if (defense) logger.Info("hunt.defense.engaged", new Dictionary<string, object?> { ["targetId"] = _engaged });
+        if (settings.HunterEnabled && frame.CanOrderPetAttack &&
+            await game.TryPetAttackAsync(frame, settings.PetAttackKey, token).ConfigureAwait(false))
+            logger.Info("hunt.pet.attack_requested", new Dictionary<string, object?> { ["targetId"] = _engaged });
         await ContinueCombatAsync(frame, token).ConfigureAwait(false);
     }
 
@@ -353,6 +358,23 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
         if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight) return true;
+        if (settings.HunterEnabled && frame.Target.Position is { } enemy)
+        {
+            var distance = PathRecordingBuffer.Distance(frame.Position.Point, enemy);
+            _hunterRetreating = distance < HunterRetreatDistance || _hunterRetreating && distance <= HunterRetreatDistance;
+            if (_hunterRetreating && combat is { CastingSpell: 0, ChannelSpell: 0 })
+            {
+                SetState(HuntState.Backpedal);
+                var result = await game.BackpedalAsync(frame, HunterRetreatDistance, token).ConfigureAwait(false);
+                if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+                if (result == HuntMove.Arrived) _lastProgress = _clock.GetUtcNow();
+                logger.Info("hunt.combat.backpedal", new Dictionary<string, object?>
+                {
+                    ["targetId"] = frame.Target.Id, ["distance"] = distance, ["result"] = result.ToString()
+                });
+                return true;
+            }
+        }
         if (combat.Busy || combat.HasReadySkill || _skills.HasPendingAction)
         {
             SetState(HuntState.Fight);
@@ -361,7 +383,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 var faced = await game.FaceAsync(frame, face,
                     (current, _) => Task.FromResult(current.Target.Id == frame.Target.Id &&
                         current.Target is { Eligible: true, Health: > 0, Position: { } position } &&
-                        RouteFollower.Distance(position, face) < 3), token).ConfigureAwait(false);
+                        RouteFollower.Distance(position, face) < 3 && (!settings.HunterEnabled ||
+                        PathRecordingBuffer.Distance(current.Position.Point, position) >= HunterRetreatDistance)), token).ConfigureAwait(false);
                 if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
                 if (faced != HuntMove.Arrived) return true;
             }
@@ -370,6 +393,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         if (!combat.ShouldApproach || combat.ApproachRange is not { } range ||
+            settings.HunterEnabled && range <= HunterRetreatDistance ||
             frame.Target.Position is not { } position || !_engagedDefense && !InsideHuntArea(frame, position)) return true;
 
         if (IsFreeHunt)
@@ -380,6 +404,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         // Stop just inside the usable range to allow for position changes between reads.
         var reach = (decimal)(range - Math.Min(.5f, range * .1f));
+        if (settings.HunterEnabled) reach = Math.Max(reach, (decimal)HunterRetreatDistance);
         var horizontal = RouteFollower.Distance(frame.Position.Point, position);
         var height = (double)(frame.Position.Point.Z - position.Z);
         if (horizontal * horizontal + height * height <= (double)(reach * reach)) return true;
@@ -388,9 +413,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var moved = await MoveAsync(frame, SinglePoint(frame, position, reach), async (next, cancellation) =>
         {
             if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
-                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3) return false;
+                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3 ||
+                settings.HunterEnabled && PathRecordingBuffer.Distance(next.Position.Point, moving) < HunterRetreatDistance) return false;
             var skill = await game.ReadAsync(cancellation).ConfigureAwait(false);
-            return skill.Session == next.Session && skill.Target == _engaged && skill.ShouldApproach;
+            return skill.Session == next.Session && skill.Target == _engaged && skill.ShouldApproach &&
+                (!settings.HunterEnabled || skill.ApproachRange > HunterRetreatDistance);
         }, token).ConfigureAwait(false);
         logger.Info("hunt.combat.approach", new Dictionary<string, object?>
         {
@@ -504,6 +531,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _engaged = _nominated = Guid.Empty;
         _nominatedDefense = _engagedDefense = false;
         _selectedAt = null;
+        _hunterRetreating = false;
         _freeSelectAttempts = 0;
         _skills.Reset();
     }

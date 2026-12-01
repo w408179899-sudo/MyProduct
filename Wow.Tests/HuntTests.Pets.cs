@@ -11,6 +11,221 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task HunterBackpedalsBeforeCastingAsync()
+    {
+        foreach (var mode in Enum.GetValues<HuntMode>())
+        {
+            var (game, bot) = await SetUpAsync(mode, hunter: true, distance: 6);
+            game.OnBackpedal = () =>
+            {
+                Check(game.Spells.Count == 0, "没有先发角色技能。");
+                game.World = game.World with { Position = Position(new(-2, 0, 0)) };
+                return HuntMove.Blocked;
+            };
+            await bot.TickAsync(default);
+            Check(game.BackpedalDistances.SequenceEqual([8d]) && game.Spells.Count == 0, $"{mode} 距离低于 8 时先后退。");
+
+            game.OnBackpedal = () =>
+            {
+                game.World = game.World with { Position = Position(new(-3, 0, 0)) };
+                return HuntMove.Arrived;
+            };
+            await bot.TickAsync(default);
+            Check(game.BackpedalDistances.Count == 2 && game.Spells.Count == 0, $"{mode} 后退过程中刚到 8 仍需拉开。");
+            await bot.TickAsync(default);
+            Check(game.BackpedalDistances.Count == 2 && game.Spells.SequenceEqual([Opening.SpellId]),
+                $"{mode} 确认大于 8 后再发角色技能。");
+        }
+
+        var (boundary, boundaryBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 8);
+        await boundaryBot.TickAsync(default);
+        Check(boundary.BackpedalDistances.Count == 0 && boundary.Spells.Count == 1, "开始时刚好 8 无须后退。");
+
+        var (melee, meleeBot) = await SetUpAsync(HuntMode.Free, hunter: false, distance: 4);
+        await meleeBot.TickAsync(default);
+        Check(melee.BackpedalDistances.Count == 0 && melee.Spells.Count == 1, "普通近战仍在原技能距离输出。");
+
+        var (hunter, hunterBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 9);
+        hunter.Combat = hunter.Combat with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
+        await hunterBot.TickAsync(default);
+        Check(hunter.Moves.Count == 0 && hunter.Spells.Count == 0, "退到安全距离后不会为了近战技能再走回 8 以内。");
+
+        static async Task<(Fake Game, HuntController Bot)> SetUpAsync(HuntMode mode, bool hunter, decimal distance)
+        {
+            var enemy = FreeMonster("测试作战间距", 15, distance);
+            var game = FreeGame(enemy);
+            game.World = game.World with { HasActivePet = true };
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { Mode = mode, HunterEnabled = hunter });
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定怪物。");
+            game.World = game.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
+            game.Combat = Frame(enemy.Id);
+            return (game, bot);
+        }
+    }
+
+    internal static async Task HunterBackpedalReleasesInputAsync()
+    {
+        await VerifyAsync(HuntMove.Arrived, failKeyUp: false);
+        await VerifyAsync(HuntMove.Interrupted, failKeyUp: false);
+        await VerifyAsync(HuntMove.Died, failKeyUp: false);
+        await VerifyAsync(null, failKeyUp: true);
+        await VerifyAsync(HuntMove.Blocked, failKeyUp: false);
+
+        static async Task VerifyAsync(HuntMove? expectedResult, bool failKeyUp)
+        {
+            var world = FrameWorld() with { Target = new(Guid.NewGuid(), 100, true, false, new(6, 0, 0)) };
+            var input = new RecordingInput { FailMovementUp = failKeyUp };
+            var reader = new FakeReader { World = world };
+            var yaw = expectedResult == HuntMove.Arrived ? 24d : 0d;
+            var pitch = 10d;
+            UpdatePose();
+            input.OnMouseMove = (x, y) =>
+            {
+                yaw -= x / 5.8;
+                pitch += y / 8.4;
+                UpdatePose();
+            };
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+            var game = new DmaHuntSession(provider, input, input, cameraCalibration: new(5.8m, 8.4m));
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var heldSamples = 0;
+            reader.BeforeWorldRead = () =>
+            {
+                if (input.HeldMovementKey != "S") return;
+                heldSamples++;
+                Check(input.CameraButtons.SequenceEqual(["down"]) && Math.Abs(yaw) <= 10, "面向怪物并保持右键才后退。");
+                switch (expectedResult)
+                {
+                    case HuntMove.Arrived:
+                        reader.World = world with { Position = Position(new(heldSamples == 1 ? -2 : -3, 0, 0)) };
+                        UpdatePose();
+                        break;
+                    case HuntMove.Interrupted:
+                        reader.World = world with { Target = world.Target with { Id = Guid.NewGuid() } };
+                        break;
+                    case HuntMove.Died:
+                        reader.World = world with { Life = HuntLife.Dead };
+                        break;
+                    case HuntMove.Blocked:
+                        break;
+                    default:
+                        stop.Cancel();
+                        break;
+                }
+            };
+
+            if (expectedResult is { } result)
+                Check(await game.BackpedalAsync(world, 8, stop.Token) == result, "按实时目标距离、锁定和生命状态结束后退。");
+            else
+                await Cancelled(() => game.BackpedalAsync(world, 8, stop.Token));
+            Check(input.MovementKeys.SequenceEqual(["S-down", "S-up"]) && input.HeldMovementKey is null,
+                "只按住一次 S，退出时释放，松键失败由输入复位兜底。");
+            Check((expectedResult == HuntMove.Blocked ? heldSamples > 1 : heldSamples == (expectedResult == HuntMove.Arrived ? 2 : 1)) &&
+                input.Releases == (failKeyUp ? 1 : 0),
+                "刚好 8 时仍按住 S。");
+
+            void UpdatePose() => reader.Pose = new(new(Scope, new(reader.World.Position, new(yaw, pitch, Now), false)), true);
+        }
+    }
+
+    internal static async Task HunterOrdersPetAttackOnceAfterLockAsync()
+    {
+        foreach (var mode in Enum.GetValues<HuntMode>())
+        {
+            var first = FreeMonster("要打的怪", 15, 8);
+            var next = FreeMonster("下一只怪", 15, 10);
+            var game = FreeGame(first, next);
+            game.World = game.World with { HasActivePet = true };
+            var settings = Settings with
+            {
+                Mode = mode, HunterEnabled = true, EnableLoot = false
+            };
+            if (mode == HuntMode.Path) settings = settings with { PetAttackKey = "Ctrl+D7" };
+            var key = mode == HuntMode.Path ? "Ctrl+D7" : "OemMinus";
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), settings);
+
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.PetAttacks.Count == 0,
+                $"{mode} 发 Tab 时不提前命令宠物攻击。");
+            game.World = game.World with { Target = new(next.Id, 100, true, false, next.Position, next.Level) };
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.Count == 0, $"{mode} Tab 选错时不命令宠物攻击。");
+            game.World = game.World with { Target = new(first.Id, 0, true, false, first.Position, first.Level) };
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.Count == 0, $"{mode} 目标已死时不命令宠物攻击。");
+
+            game.World = game.World with { Target = game.World.Target with { Health = 100, Eligible = false } };
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.Count == 0, $"{mode} 目标不可攻击时不命令宠物攻击。");
+
+            game.World = game.World with { Target = game.World.Target with { Eligible = true } };
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.SequenceEqual([(first.Id, key)]), $"{mode} 确认同一只怪后立即按宠物攻击键一次。");
+            game.Combat = Frame(first.Id);
+            await bot.TickAsync(default);
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.Count == 1 && game.Spells.Count > 0, $"{mode} 后续正常输出，同一只怪不重复按宠物攻击键。");
+
+            game.Monsters = new(Scope, [next]);
+            game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false } };
+            await bot.TickAsync(default);
+            game.World = game.World with { Target = new(next.Id, 100, true, false, next.Position, next.Level) };
+            await bot.TickAsync(default);
+            Check(game.PetAttacks.SequenceEqual([(first.Id, key), (next.Id, key)]),
+                $"{mode} 下一只怪重新确认后可以再发一次。");
+        }
+
+        var enemy = FreeMonster("普通打怪", 15, 8);
+        var disabled = FreeGame(enemy);
+        disabled.World = disabled.World with { HasActivePet = true };
+        var disabledBot = NewBot(disabled, new Clock(), Settings);
+        await disabledBot.TickAsync(default);
+        disabled.World = disabled.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
+        disabled.Combat = Frame(enemy.Id);
+        await disabledBot.TickAsync(default);
+        Check(disabled.PetAttacks.Count == 0 && disabled.Spells.Count == 1, "关闭猎人时正常输出且不发宠物攻击键。");
+    }
+
+    internal static async Task HunterPetAttackDispatchAsync()
+    {
+        var target = new HuntTarget(Guid.NewGuid(), 100, true, false, Point1, Level: 15);
+        var expected = FrameWorld() with { Target = target, HasActivePet = true, PlayerLevel = 15 };
+        var input = new RecordingInput();
+        var reader = new FakeReader { World = expected };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+
+        Check(await game.TryPetAttackAsync(expected, "Ctrl+D7", default) && input.Keys.SequenceEqual(["Ctrl+D7"]),
+            "发键入口使用已保存的宠物攻击键。");
+        foreach (var changed in new[]
+                 {
+                     expected with { Target = target with { Id = Guid.NewGuid() } },
+                     expected with { Target = target with { Health = 0 } },
+                     expected with { Target = target with { Eligible = false } },
+                     expected with { HasActivePet = false },
+                     expected with { Life = HuntLife.Ghost }
+                 })
+        {
+            reader.World = changed;
+            Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "目标、宠物或角色生命状态改变时拦截发键。");
+        }
+
+        reader.World = expected;
+        await game.ReadWorldAsync(default);
+        reader.World = expected with { PlayerLevel = null, Target = target with { Level = null } };
+        reader.WorldComplete = false;
+        Check(await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "缺少等级时仍使用本次已校验的目标和宠物状态。");
+        reader.Fail = true;
+        Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "本次目标和宠物状态读取失败时不可用旧快照发键。");
+        reader.Fail = false;
+        reader.WorldComplete = true;
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = expected with { Session = reader.Scope };
+        Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default) && input.Keys.SequenceEqual(["Ctrl+D7", "Ctrl+D7"]),
+            "切换角色后拦截旧角色的宠物攻击请求。");
+    }
+
     internal static async Task HunterSummonsPetInEveryModeAsync()
     {
         var enemy = FreeMonster("可选怪", 15, 8);

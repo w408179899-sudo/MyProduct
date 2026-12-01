@@ -730,15 +730,18 @@ internal static partial class HuntTests
         internal readonly Dictionary<Guid, HuntLootCorpse> Corpses = [];
         internal readonly List<HuntInput> Inputs = [];
         internal readonly List<string> PetSummonKeys = [];
+        internal readonly List<(Guid Target, string Key)> PetAttacks = [];
         internal readonly List<HuntLootAction> LootActions = [];
         internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
+        internal readonly List<double> BackpedalDistances = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
         internal readonly List<uint> Spells = [];
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
         internal Func<RouteExecutionRequest, Func<HuntWorld, CancellationToken, Task<bool>>, CancellationToken, Task<HuntMove>>? FollowMovement;
         internal Action? OnMove;
+        internal Func<HuntMove>? OnBackpedal;
         internal Action? OnFace;
         internal Action<HuntInput>? OnInput;
         internal int Faces;
@@ -779,6 +782,16 @@ internal static partial class HuntTests
             PetSummonKeys.Add(key);
             return Task.FromResult(true);
         }
+        public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token)
+        {
+            PetAttacks.Add((expected.Target.Id, key));
+            return Task.FromResult(true);
+        }
+        public Task<HuntMove> BackpedalAsync(HuntWorld expected, double distance, CancellationToken token)
+        {
+            BackpedalDistances.Add(distance);
+            return Task.FromResult(OnBackpedal?.Invoke() ?? HuntMove.Blocked);
+        }
         public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
             Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         {
@@ -816,6 +829,7 @@ internal static partial class HuntTests
         internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
+        internal Action? BeforeWorldRead;
         internal HuntRecoveryUi RecoveryUi = new(HuntTests.Scope, new(new(0, 0), new(0, 0, 1280, 720)));
         internal Func<HuntRecoveryUi>? RecoveryUiRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
@@ -823,8 +837,11 @@ internal static partial class HuntTests
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
-        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
-            Observe(new SkillObservation<HuntWorld>(World, WorldComplete));
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
+        {
+            BeforeWorldRead?.Invoke();
+            return Observe(new SkillObservation<HuntWorld>(World, WorldComplete));
+        }
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) => Observe(Monsters);
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
@@ -840,6 +857,10 @@ internal static partial class HuntTests
         internal readonly List<string> Keys = [];
         internal readonly List<string> CameraButtons = [];
         internal readonly List<string> LeftButtons = [];
+        internal readonly List<string> MovementKeys = [];
+        internal string? HeldMovementKey;
+        internal bool FailMovementUp;
+        internal Action<int, int>? OnMouseMove;
         internal Action? OnLeftDown;
         internal bool FailLeftUp;
         internal Action? OnRightUp;
@@ -853,10 +874,24 @@ internal static partial class HuntTests
         public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken)
         {
             Releases++;
+            HeldMovementKey = null;
             return Task.FromResult(OperationResult.Ok());
         }
-        public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            MovementKeys.Add(key + "-down");
+            HeldMovementKey = key;
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            MovementKeys.Add(key + "-up");
+            if (FailMovementUp) return Task.FromResult(OperationResult.Fail("Simulated lost key-up acknowledgement."));
+            HeldMovementKey = null;
+            return Task.FromResult(OperationResult.Ok());
+        }
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -872,7 +907,13 @@ internal static partial class HuntTests
             return Task.FromResult(button == InputMouseButton.Left && FailLeftUp
                 ? OperationResult.Fail("Simulated lost mouse-up acknowledgement.") : OperationResult.Ok());
         }
-        public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (OnMouseMove is not { } move) throw new NotSupportedException();
+            move(deltaX, deltaY);
+            return Task.FromResult(OperationResult.Ok());
+        }
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

@@ -14,10 +14,12 @@ internal enum HuntMode
 internal sealed record AccountAutomationSettings
 {
     internal const string DefaultPetSummonKey = "OemPlus";
+    internal const string DefaultPetAttackKey = "OemMinus";
 
     public bool AutoHuntEnabled { get; init; }
     public bool HunterEnabled { get; init; }
     public string PetSummonKey { get; init; } = DefaultPetSummonKey;
+    public string PetAttackKey { get; init; } = DefaultPetAttackKey;
     public HuntMode Mode { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal PathRadius { get; init; } = 30;
@@ -53,6 +55,7 @@ internal sealed record AccountAutomationSettings
     {
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
         PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
+        PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         PathRadius = Math.Clamp(PathRadius, 1, 500),

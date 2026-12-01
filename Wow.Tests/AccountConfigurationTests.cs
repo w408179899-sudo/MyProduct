@@ -156,13 +156,20 @@ internal static class AccountConfigurationTests
     public static void HunterSettingsPersistence()
     {
         var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"autoHuntEnabled":true}""", Json)!.Normalize();
-        Require(legacy is { HunterEnabled: false, PetSummonKey: "OemPlus" }, "旧账号默认关闭猎人，键位默认为等号。");
+        Require(legacy is { HunterEnabled: false, PetSummonKey: "OemPlus", PetAttackKey: "OemMinus" },
+            "旧账号默认关闭猎人，召唤和攻击键位默认为等号和减号。");
         Require((legacy with { PetSummonKey = " = " }).Normalize().PetSummonKey == "OemPlus" &&
             (legacy with { PetSummonKey = " " }).Normalize().PetSummonKey == "OemPlus", "等号和空白键位规范化为默认等号。");
+        Require((legacy with { PetAttackKey = " - " }).Normalize().PetAttackKey == "OemMinus" &&
+            (legacy with { PetAttackKey = " " }).Normalize().PetAttackKey == "OemMinus", "减号和空白键位规范化为默认减号。");
 
-        var cloud = new CloudPlanSettings { Automation = legacy with { HunterEnabled = true, PetSummonKey = " Ctrl+D6 " } };
+        var cloud = new CloudPlanSettings
+        {
+            Automation = legacy with { HunterEnabled = true, PetSummonKey = " Ctrl+D6 ", PetAttackKey = " Ctrl+D7 " }
+        };
         var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(Json)!;
-        Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6" }, "云端方案读取出所选猎人键位。");
+        Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" },
+            "云端方案读取出所选猎人键位。");
     }
 
     public static void SharedNavigationClientDirectory()

@@ -567,6 +567,9 @@
   <data name="召唤宠物" xml:space="preserve">
     <value>Call Pet</value>
   </data>
+  <data name="宠物攻击" xml:space="preserve">
+    <value>Pet Attack</value>
+  </data>
   <data name="启用起手技能" xml:space="preserve">
     <value>Enable Opening Skills</value>
   </data>

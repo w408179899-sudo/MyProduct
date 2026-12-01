@@ -8,7 +8,7 @@ internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ClearDeadTarget }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
-internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn, TravelToStart, Explore, SummonPet }
+internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn, TravelToStart, Explore, SummonPet, Backpedal }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
     int? Level = null, bool Defending = false);
@@ -38,6 +38,8 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     internal bool CanSummonPet => Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
+    internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
+        Target is { Eligible: true, Health: > 0 };
     internal bool IsNearCorpse(RoutePosition corpse) => corpse.MapId == Position.MapId &&
         PathRecordingBuffer.Distance(Position.Point, corpse.Point) <= CorpseReach;
     internal int PetCombatPriority(NearbyMonster unit) => HuntPetCombat.Priority(LocalPets, unit.Id, unit.Target);
@@ -69,6 +71,8 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
+    Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
+    Task<HuntMove> BackpedalAsync(HuntWorld expected, double minimumDistance, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,

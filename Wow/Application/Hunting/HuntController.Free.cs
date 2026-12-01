@@ -430,6 +430,11 @@ internal sealed partial class HuntController
                 return false;
             }
             latestPosition = observed;
+            if (settings.HunterEnabled && PathRecordingBuffer.Distance(current.Position.Point, observed) < HunterRetreatDistance)
+            {
+                reason = "hunter_close";
+                return false;
+            }
 
             var now = _clock.GetUtcNow();
             if (current.Target.Health < _health) _lastProgress = now;
@@ -446,7 +451,8 @@ internal sealed partial class HuntController
             }
 
             var combat = await game.ReadAsync(cancellation).ConfigureAwait(false);
-            if (combat.Session == current.Session && combat.Target == target && combat.ShouldApproach) return true;
+            if (combat.Session == current.Session && combat.Target == target && combat.ShouldApproach &&
+                (!settings.HunterEnabled || combat.ApproachRange > HunterRetreatDistance)) return true;
             reason = combat.Session == current.Session && combat.Target == target && combat.HasReadySkill
                 ? "skill_ready" : "combat_changed";
             return false;
