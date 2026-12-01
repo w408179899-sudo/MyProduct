@@ -1,4 +1,6 @@
+using System.Globalization;
 using Wow.Application.Accounts;
+using Wow.Application.Paths;
 using Wow.Cloud;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
@@ -32,6 +34,8 @@ internal sealed partial class AccountSettingsForm : Form
     private CoordinateNavigationPage? _navigation;
     private AccountAutomationSettings _settings = new();
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
+    private readonly TextBox _cameraYaw = TextField("cameraYawPixelsPerDegree");
+    private readonly TextBox _cameraPitch = TextField("cameraPitchPixelsPerDegree");
     private readonly TextBox _targetNames = new()
     {
         Name = "targetNames", Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
@@ -173,7 +177,9 @@ internal sealed partial class AccountSettingsForm : Form
                 OpenRadar(RadarPreviewKind.HandDrawn) : null));
         BuildOnSelection(_tabs, _navigationPage, () =>
         {
-            _navigation = new(navigate, radarPosition, canOpenRadar ? (target, setTarget) =>
+            _navigation = new(navigate is null ? null : (request, progress, token) => navigate(request.Walk
+                    ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token),
+                radarPosition, canOpenRadar ? (target, setTarget) =>
                 OpenRadar(RadarPreviewKind.ClientMesh, target, setTarget) : null,
                 workspace is null ? null : position => workspace.WarmNavigation(position), ReadNavigationDirectory);
             _navigation.ExecutionFinished += CloseAfterRouteExecution;
@@ -226,7 +232,7 @@ internal sealed partial class AccountSettingsForm : Form
             _monsterRefresh?.Cancel();
             _skillRefresh?.Cancel();
         };
-        TrackChanges(_pointSpacing, _targetNames, _name, _login, _password, _clearPassword, _logging);
+        TrackChanges(_pointSpacing, _cameraYaw, _cameraPitch, _targetNames, _name, _login, _password, _clearPassword, _logging);
 
         string ReadNavigationDirectory() =>
             readNavigationDirectory?.Invoke() ?? workspace?.ReadNavigationDirectory() ?? WowClientDirectory.Find() ?? "";
@@ -297,12 +303,14 @@ internal sealed partial class AccountSettingsForm : Form
         ISharedRouteStore? sharedRoutes, string? routesFolder, ExecuteRoute? runRoute, ISharedRouteStore? cleanupRoutes,
         Func<CancellationToken, Task<CleanupNpcBinding?>>? readCleanupNpc, Action? openRadar)
     {
+        ExecuteRoute? execute = runRoute is null ? null : (request, progress, token) =>
+            runRoute(request with { CameraCalibration = ReadCameraCalibration() }, progress, token);
         _reviveRoute = new("reviveRoute", true, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
-            runRoute, () => _reachDistance.Value);
+            execute, () => _reachDistance.Value);
         _huntRoute = new("huntRoute", false, readRoutePosition, () => _pointSpacing.Value, sharedRoutes, routesFolder,
-            runRoute, () => _reachDistance.Value);
+            execute, () => _reachDistance.Value);
         _cleanupRoute = new("cleanupRoute", false, readRoutePosition, () => _pointSpacing.Value, cleanupRoutes, routesFolder,
-            runRoute, () => _reachDistance.Value, cleanup: true, readCleanupNpc: readCleanupNpc);
+            execute, () => _reachDistance.Value, cleanup: true, readCleanupNpc: readCleanupNpc);
         _routeEditors = [_reviveRoute, _huntRoute, _cleanupRoute];
         _obstacle = new(openRadar);
         _reviveRoute.LoadSettings(_settings.ReviveRoute);
@@ -321,6 +329,7 @@ internal sealed partial class AccountSettingsForm : Form
             EditorTab(UiText.Get("复活路径"), "reviveRoutePage", _reviveRoute),
             EditorTab(UiText.Get("打怪路径"), "huntRoutePage", _huntRoute),
             EditorTab(UiText.Get("清包路径"), "cleanupRoutePage", _cleanupRoute),
+            EditorTab(UiText.Get("工具与诊断"), "pathDiagnosticsPage", CreatePathDiagnostics()),
             EditorTab(UiText.Get("绕障"), "obstaclePage", _obstacle)
         ]);
         var obstacle = Button(UiText.Get("绕障设置"), "openObstacleSettings");
@@ -332,6 +341,41 @@ internal sealed partial class AccountSettingsForm : Form
         layout.Controls.Add(_pathTabs);
         layout.Controls.Add(toolbar);
         _pathPage.Controls.Add(layout);
+    }
+
+    private Panel CreatePathDiagnostics()
+    {
+        _cameraYaw.Width = _cameraPitch.Width = 80;
+        var defaults = RouteDragOptions.FromEnvironment();
+        _cameraYaw.PlaceholderText = defaults.YawPixelsPerDegree.ToString(CultureInfo.InvariantCulture);
+        _cameraPitch.PlaceholderText = defaults.PitchPixelsPerDegree.ToString(CultureInfo.InvariantCulture);
+        var body = Stack();
+        Section(body, UiText.Get("镜头校准"), Row(Caption(UiText.Get("水平")), _cameraYaw,
+            Caption(UiText.Get("俯仰")), _cameraPitch, Caption(UiText.Get("计数/度，留空自动校准"))));
+        return body;
+    }
+
+    private CameraTurnCalibration ReadCameraCalibration() => TryReadCameraCalibration(out var calibration) ? calibration :
+        throw new ArgumentException(UiText.Get("镜头校准请输入 0.1 至 100 之间的数值，或留空使用自动校准。"));
+
+    private bool TryReadCameraCalibration(out CameraTurnCalibration calibration)
+    {
+        var yawValid = TryRead(_cameraYaw.Text, out var yaw);
+        var pitchValid = TryRead(_cameraPitch.Text, out var pitch);
+        calibration = new(yaw, pitch);
+        return yawValid && pitchValid;
+
+        static bool TryRead(string text, out decimal? result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(text)) return true;
+            const NumberStyles style = NumberStyles.AllowDecimalPoint;
+            if (!(decimal.TryParse(text.Trim(), style, CultureInfo.InvariantCulture, out var value) ||
+                  decimal.TryParse(text.Trim(), style, CultureInfo.CurrentCulture, out value)) ||
+                value is < CameraTurnCalibration.Minimum or > CameraTurnCalibration.Maximum) return false;
+            result = value;
+            return true;
+        }
     }
 
     private void PopulateIdentityPage()
@@ -361,6 +405,8 @@ internal sealed partial class AccountSettingsForm : Form
         }
         ApplyHuntSettings(normalized);
         _pointSpacing.Value = normalized.PathPointSpacing;
+        _cameraYaw.Text = normalized.CameraCalibration.YawPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
+        _cameraPitch.Text = normalized.CameraCalibration.PitchPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
         _targetNames.Lines = normalized.TargetNames.ToArray();
         _reviveRoute?.LoadSettings(normalized.ReviveRoute);
         _huntRoute?.LoadSettings(normalized.HuntRoute);
@@ -373,6 +419,7 @@ internal sealed partial class AccountSettingsForm : Form
     private AccountAutomationSettings ReadAutomationSettings() => ReadHuntSettings() with
     {
         PathPointSpacing = _pointSpacing.Value,
+        CameraCalibration = ReadCameraCalibration(),
         TargetNames = _targetNames.Lines,
         ReviveRoute = CurrentReviveRoute,
         HuntRoute = CurrentHuntRoute,

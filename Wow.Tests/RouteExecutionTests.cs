@@ -356,6 +356,69 @@ internal static class RouteExecutionTests
             "After measurable overshoot the second batch corrects the remaining error before walking");
     }
 
+    public static async Task WowCameraFeedbackConvergesWithoutRockingAsync()
+    {
+        var goal = new HuntRoutePoint(30, 0, 0);
+        var input = new SimulatedInput(180, 10) { YawDegreesPerCount = .151, PitchDegreesPerCount = .114 };
+        var options = new RouteDragOptions(StepDelayMs: 0, AngleStableMs: 0, YawPixelsPerDegree: 5.8,
+            PitchPixelsPerDegree: 8.4, UseWowCameraFeedback: true);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? goal : Points[0], input)), input,
+            dragOptions: options);
+        await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, stop.Token);
+        var first = input.Moves.Take(13).ToArray();
+        Check(first.SequenceEqual(RouteFollower.Chunks(-580).Select(x => (x, 0))) &&
+            input.Moves.Count <= 26 && input.Moves.All(move => move is { X: < 0, Y: 0 }) &&
+            Math.Abs(RouteFollower.ShortestYaw(input.Yaw)) <= 10 && input.Starts == 1,
+            "Measured WoW gains correct a half turn without reversing, and the stable pitch receives no commands.");
+    }
+
+    public static async Task WowRouteKeepsGroundedPitchAsync()
+    {
+        var options = new RouteDragOptions(StepDelayMs: 0, AngleStableMs: 0, YawPixelsPerDegree: 5.8,
+            PitchPixelsPerDegree: 8.4, UseWowCameraFeedback: true);
+        foreach (var (height, startingPitch, minimum, maximum) in
+            new[] { (30m, -38d, 0d, 12d), (-30m, 10d, 29d, 42d) })
+        {
+            var destination = new HuntRoutePoint(0, 5, height);
+            var input = new SimulatedInput(90, startingPitch) { PitchDegreesPerCount = .116 };
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? destination : Points[0], input)),
+                input, dragOptions: options);
+            await follower.ExecuteAsync(Request() with
+            {
+                Route = new() { MapId = 1, Points = [destination] }, ReachDistance = .8m, PreciseNavigation = true
+            }, stop.Token);
+            Check(input.Moves.Count > 0 && input.Moves.All(move => move is { X: 0, Y: > 0 }) &&
+                input.Pitch >= minimum && input.Pitch <= maximum,
+                "Nearby uphill waypoints cannot pull the view upward, and downhill waypoints keep a usable pitch.");
+        }
+    }
+
+    public static async Task ManualCameraCalibrationControlsDragAsync()
+    {
+        var automatic = RouteDragOptions.ForCamera(default);
+        var partial = RouteDragOptions.ForCamera(new(8, null));
+        Check(!partial.LearnYawGain && partial.LearnPitchGain && partial.PitchPixelsPerDegree == automatic.PitchPixelsPerDegree,
+            "Leaving one field blank keeps automatic calibration on that axis.");
+
+        var goal = new HuntRoutePoint(30, 0, 0);
+        var input = new SimulatedInput(180, -20) { YawDegreesPerCount = .115, PitchDegreesPerCount = .08 };
+        var options = RouteDragOptions.ForCamera(new(8, 7.5m)) with
+        {
+            Prime = 3, Tail = 0, Gradient = false, StepDelayMs = 0, AngleStableMs = 0, MaxPasses = 2,
+            UseWorldPitch = false, TargetPitch = 10, InvertPitch = false, PathYawTolerance = 10, PitchTolerance = 5
+        };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? goal : Points[0], input)), input,
+            dragOptions: options);
+        await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, stop.Token);
+        var expected = RouteFollower.Chunks(-800).Zip(RouteFollower.Chunks(225))
+            .Concat(RouteFollower.Chunks(-704).Zip(RouteFollower.Chunks(90)));
+        Check(input.Moves.SequenceEqual(expected) && input.Starts == 1,
+            "Both drag batches use the configured per-axis calibration after reading the actual angles.");
+    }
+
     public static async Task PublishesTrustedPoseAsync()
     {
         var process = new RouteProcess(123, 0x10000);

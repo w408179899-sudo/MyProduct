@@ -108,6 +108,9 @@ internal static class Program
             ("路径转向 Roadhog 挂机会话保留右键及换角色释放", () => HuntTests.RetainsRightButtonAcrossTurnsAsync().GetAwaiter().GetResult()),
             ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("路径转向两轮仍偏时继续停步校正", () => RouteExecutionTests.RetriesOvershotTurnAsync().GetAwaiter().GetResult()),
+            ("路径转向 WoW 灵敏度实测比例下半圈收敛且稳定俯仰零输入", () => RouteExecutionTests.WowCameraFeedbackConvergesWithoutRockingAsync().GetAwaiter().GetResult()),
+            ("路径转向 镜头校准使用指定的双轴计数且回读不会改写手填比例", () => RouteExecutionTests.ManualCameraCalibrationControlsDragAsync().GetAwaiter().GetResult()),
+            ("路径转向 WoW 邻近上下坡航点保持可用俯仰", () => RouteExecutionTests.WowRouteKeepsGroundedPitchAsync().GetAwaiter().GetResult()),
             ("路径循环回到首点、往返折返和取消松键", () => RouteExecutionTests.LoopsAndReversesAsync().GetAwaiter().GetResult()),
             ("路径循环期间只占用绑定 DMA 并在取消后释放", () => RouteExecutionTests.ReleasesDmaLeaseAsync().GetAwaiter().GetResult()),
             ("魔兽偏移可直接获取当前定义并保留历史来源", WowClientOffsetTests.CurrentOffsetsAreAvailableDirectly),
@@ -621,6 +624,12 @@ internal static class Program
             Find<Button>(dialog, "openReviveRoute").PerformClick();
             var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
             Require(pathTabs.SelectedTab?.Name == "reviveRoutePage");
+            pathTabs.SelectTab("pathDiagnosticsPage");
+            Require(Find<TextBox>(dialog, "cameraYawPixelsPerDegree") is { Visible: true, Text: "" } &&
+                Find<TextBox>(dialog, "cameraPitchPixelsPerDegree") is { Visible: true, Text: "" });
+            Find<TextBox>(dialog, "cameraYawPixelsPerDegree").Text = "8";
+            Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";
+            pathTabs.SelectTab("reviveRoutePage");
             Find<TextBox>(dialog, "reviveRouteName").Text = "复活样例";
             AddPoint(dialog, "reviveRoute", 0, 0, 0);
             AddPoint(dialog, "reviveRoute", 3, 4, 12);
@@ -644,7 +653,7 @@ internal static class Program
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
-            && sourceSettings.TargetNames.SequenceEqual(["测试目标"]));
+            && sourceSettings.TargetNames.SequenceEqual(["测试目标"]) && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
             && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
@@ -684,7 +693,17 @@ internal static class Program
             Find<Button>(dialog, "openObstacleSettings").PerformClick();
             Require(Find<CheckBox>(dialog, "obstacleEnabled").Checked
                 && Find<DataGridView>(dialog, "obstacleSegments").Rows.Count == 1);
+            Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
+            Require(Find<TextBox>(dialog, "cameraYawPixelsPerDegree").Text == "8" &&
+                Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text == "7.5");
+            Find<TextBox>(dialog, "cameraYawPixelsPerDegree").Text = "0";
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            Require(!((AccountSettingsForm)dialog).HasSaved &&
+                Find<Label>(dialog, "accountSettingsStatus").Text.Contains("0.1 至 100"));
+            Find<TextBox>(dialog, "cameraYawPixelsPerDegree").Clear();
+            Save(dialog);
         });
+        Require(accounts.Load().Single(x => x.Id == destination).Automation.CameraCalibration == new CameraTurnCalibration(null, 7.5m));
 
         void InSettings(Guid id, Action<Form> edit)
         {
@@ -763,6 +782,9 @@ internal static class Program
             }, readNavigationDirectory: () => globalDirectory) { ShowInTaskbar = false, Opacity = 0 };
         dialog.Show();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+        tabs.SelectTab("pathSettingsPage");
+        Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
+        Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";
         tabs.SelectTab("coordinateNavigationPage");
         var x = Find<TextBox>(dialog, "navigationX");
         var y = Find<TextBox>(dialog, "navigationY");
@@ -782,12 +804,12 @@ internal static class Program
         globalDirectory = Path.Combine(fixture.Root, "updated-shared-game");
         preview.PerformClick();
         PumpUntil(() => status.Text == "路线预览已生成。" && preview.Enabled);
-        Require(submitted is { Walk: false } && submitted.Destination == destination &&
+        Require(submitted is { Walk: false, CameraCalibration: null } && submitted.Destination == destination &&
             submitted.ClientDirectory == globalDirectory && directory.Text == globalDirectory &&
             Find<TextBox>(dialog, "navigationWaypoints").Text.Contains("-351.4"));
 
         Find<Button>(dialog, "navigationWalk").PerformClick();
-        Require(submitted is { Walk: true } && !x.Enabled);
+        Require(submitted is { Walk: true, CameraCalibration: { YawPixelsPerDegree: null, PitchPixelsPerDegree: 7.5m } } && !x.Enabled);
         tabs.SelectTab("pathSettingsPage");
         Require(tabs.SelectedTab?.Name == "coordinateNavigationPage");
         Find<Button>(dialog, "navigationStop").PerformClick();
@@ -1202,11 +1224,17 @@ internal static class Program
                     Find<NumericUpDown>(dialog, "pathReachDistance").Value = 3.5m;
                     Find<Button>(dialog, "openReviveRoute").PerformClick();
                     var revive = CheckPlacement(dialog, "reviveRoute");
+                    var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
+                    pathTabs.SelectTab("pathDiagnosticsPage");
+                    Find<TextBox>(dialog, "cameraYawPixelsPerDegree").Text = "8";
+                    Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";
+                    pathTabs.SelectTab("reviveRoutePage");
                     revive.PerformClick();
                     var status = Find<Label>(dialog, "reviveRouteStatus");
                     PumpUntil(() => status.Text.Contains("循环中 · 到达第 1/2 点"));
                     Require(calls.Count == 1 && calls[0].Account == accountId &&
-                        calls[0].Request is { Route.Name: "复活样例", Route.Loop: true, Route.MapId: 1, ReachDistance: 3.5m });
+                        calls[0].Request is { Route.Name: "复活样例", Route.Loop: true, Route.MapId: 1, ReachDistance: 3.5m,
+                            CameraCalibration: { YawPixelsPerDegree: 8m, PitchPixelsPerDegree: 7.5m } });
                     Require(revive.Text == "停止路径" && !Find<DataGridView>(dialog, "reviveRoutePoints").Enabled);
                     revive.PerformClick();
                     Require(stopped.Task.IsCompleted && revive.Text == "停止中…" && !revive.Enabled);

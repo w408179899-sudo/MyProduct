@@ -43,7 +43,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
                         if (automation.AutoHuntEnabled)
                             await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync,
-                                    radarMaps, automation.Obstacle, logger),
+                                    radarMaps, automation.Obstacle, logger, automation.CameraCalibration),
                                     logger, excludedNames, priorities, navigation: huntNavigation)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);
                         else

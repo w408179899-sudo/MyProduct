@@ -1,4 +1,5 @@
 using System.Globalization;
+using Wow.Core.Accounts;
 
 namespace Wow.Application.Paths;
 
@@ -11,8 +12,22 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
     int AdjustPollWaitMs = 20, int PathPollMs = 50, double PathYawTolerance = 10,
     double MovingYawTolerance = 1.5, double TurnYawTolerance = 2.5, double PitchTolerance = 5,
     double RestartYawThreshold = 15, double DisableMovingAdjustmentDistance = 15,
-    bool UseWorldPitch = true, double TargetPitch = 20, double MinTargetPitch = -65, double MaxTargetPitch = 85)
+    bool UseWorldPitch = true, double TargetPitch = 20, double MinTargetPitch = -65, double MaxTargetPitch = 85,
+    bool UseWowCameraFeedback = false, bool LearnYawGain = true, bool LearnPitchGain = true)
 {
+    public static RouteDragOptions ForCamera(CameraTurnCalibration calibration)
+    {
+        var normalized = calibration.Normalize();
+        var options = FromEnvironment();
+        return options with
+        {
+            YawPixelsPerDegree = (double?)normalized.YawPixelsPerDegree ?? options.YawPixelsPerDegree,
+            PitchPixelsPerDegree = (double?)normalized.PitchPixelsPerDegree ?? options.PitchPixelsPerDegree,
+            LearnYawGain = normalized.YawPixelsPerDegree is null,
+            LearnPitchGain = normalized.PitchPixelsPerDegree is null
+        };
+    }
+
     public static RouteDragOptions FromEnvironment() => new(
         Prime: ReadInt("AION_FACE_TARGET_DRAG_PRIME_PIXELS", 3, 0, 50, "WOWWOW_PATH_DRAG_PRIME_COUNTS"),
         Tail: ReadInt("AION_FACE_TARGET_DRAG_TAIL_PIXELS", 0, 0, 50, "WOWWOW_PATH_DRAG_TAIL_COUNTS"),
@@ -23,9 +38,9 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
         RecoveryX: ReadInt("ROADHOG_DEATH_REVIVE_CLICK_X", 470, 0, short.MaxValue, "WOWWOW_PATH_RECOVERY_X"),
         RecoveryY: ReadInt("ROADHOG_DEATH_REVIVE_CLICK_Y", 300, 0, short.MaxValue, "WOWWOW_PATH_RECOVERY_Y"),
         YawPixelsPerDegree: ReadGain("WOWWOW_PATH_YAW_PIXELS_PER_DEGREE", "AION_FACE_TARGET_PIXELS_PER_DEG_ABS",
-            "AION_FACE_TARGET_PIXELS_PER_DEG", 11),
+            "AION_FACE_TARGET_PIXELS_PER_DEG", 5.8),
         PitchPixelsPerDegree: ReadGain("WOWWOW_PATH_PITCH_PIXELS_PER_DEGREE", "AION_CAMERA_PITCH_PIXELS_PER_DEG_ABS",
-            "AION_CAMERA_PITCH_PIXELS_PER_DEG", 13),
+            "AION_CAMERA_PITCH_PIXELS_PER_DEG", 8.4),
         InvertPitch: ReadBool("AION_CAMERA_PITCH_INVERT_MOUSE", false),
         MinCorrectionPixels: ReadInt("AION_FACE_TARGET_MIN_CORRECTION_PIXELS", 20, 0, 500),
         MaxPasses: ReadInt("AION_FACE_TARGET_TWO_PASS_MAX_PASSES", 2, 1, 4),
@@ -48,7 +63,8 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
         UseWorldPitch: ReadBool("AION_CAMERA_USE_WORLD_TARGET_PITCH", true),
         TargetPitch: Math.Clamp(ReadDouble("AION_PATH_FOLLOW_PITCH_DEG", ReadDouble("AION_CAMERA_FIXED_PITCH_DEG", 20)), -65, 85),
         MinTargetPitch: Math.Clamp(ReadDouble("AION_CAMERA_TARGET_PITCH_MIN_DEG", -65), -89, 89),
-        MaxTargetPitch: Math.Clamp(ReadDouble("AION_CAMERA_TARGET_PITCH_MAX_DEG", 85), -89, 89));
+        MaxTargetPitch: Math.Clamp(ReadDouble("AION_CAMERA_TARGET_PITCH_MAX_DEG", 85), -89, 89),
+        UseWowCameraFeedback: true);
 
     private static string? ReadValue(string name, string? preferred = null) =>
         (preferred is null ? null : Environment.GetEnvironmentVariable(preferred)) ?? Environment.GetEnvironmentVariable(name);

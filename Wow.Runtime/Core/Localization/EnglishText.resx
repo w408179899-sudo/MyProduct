@@ -1560,6 +1560,24 @@
   <data name="末尾加点间距" xml:space="preserve">
     <value>Append Point Spacing</value>
   </data>
+  <data name="工具与诊断" xml:space="preserve">
+    <value>Tools and Diagnostics</value>
+  </data>
+  <data name="镜头校准" xml:space="preserve">
+    <value>Camera Calibration</value>
+  </data>
+  <data name="水平" xml:space="preserve">
+    <value>Yaw</value>
+  </data>
+  <data name="俯仰" xml:space="preserve">
+    <value>Pitch</value>
+  </data>
+  <data name="计数/度，留空自动校准" xml:space="preserve">
+    <value>Counts per degree. Leave blank for automatic calibration.</value>
+  </data>
+  <data name="镜头校准请输入 0.1 至 100 之间的数值，或留空使用自动校准。" xml:space="preserve">
+    <value>Enter a camera calibration value from 0.1 to 100, or leave it blank for automatic calibration.</value>
+  </data>
   <data name="本地授权凭证已损坏。" xml:space="preserve">
     <value>The local license credential is corrupted.</value>
   </data>

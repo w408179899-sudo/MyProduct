@@ -31,7 +31,8 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
                     Port = address.Port,
                     Mac = address.Mac
                 });
-                await new RouteFollower(stream.ReadAsync, input, progress, dragOptions: RouteDragOptions.FromEnvironment(), logger: logger)
+                var calibration = request.CameraCalibration ?? account.Automation.CameraCalibration;
+                await new RouteFollower(stream.ReadAsync, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
                     .ExecuteAsync(request, exclusive).ConfigureAwait(false);
                 return true;
             }, cancellation), token).ConfigureAwait(false);

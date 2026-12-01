@@ -31,6 +31,8 @@ internal sealed record AccountAutomationSettings
     public int StalledTargetExclusionSeconds { get; init; } = 60;
     public decimal PathReachDistance { get; init; } = 5;
     public decimal PathPointSpacing { get; init; } = 5;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public CameraTurnCalibration CameraCalibration { get; init; }
     public IReadOnlyList<string> TargetNames { get; init; } = [];
     public HuntRouteSettings ReviveRoute { get; init; } = new();
     public HuntRouteSettings HuntRoute { get; init; } = new();
@@ -54,6 +56,7 @@ internal sealed record AccountAutomationSettings
         StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
+        CameraCalibration = CameraCalibration.Normalize(),
         TargetNames = MonsterSelection.NormalizeNames(TargetNames),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
@@ -61,6 +64,16 @@ internal sealed record AccountAutomationSettings
         Obstacle = (Obstacle ?? new()).Normalize(),
         Skills = (Skills ?? new()).Normalize()
     };
+}
+
+internal readonly record struct CameraTurnCalibration(decimal? YawPixelsPerDegree, decimal? PitchPixelsPerDegree)
+{
+    internal const decimal Minimum = 0.1m;
+    internal const decimal Maximum = 100m;
+
+    internal CameraTurnCalibration Normalize() => new(Normalize(YawPixelsPerDegree), Normalize(PitchPixelsPerDegree));
+
+    private static decimal? Normalize(decimal? value) => value is > 0 ? Math.Clamp(value.Value, Minimum, Maximum) : null;
 }
 
 internal sealed record FreeHuntStart(uint MapId, HuntRoutePoint Point);

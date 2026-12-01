@@ -2,7 +2,8 @@ using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
-internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk);
+internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk,
+    CameraTurnCalibration? CameraCalibration = null);
 
 internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOnlyList<HuntRoutePoint> Waypoints, double Length,
     bool ThroughDoor = false)

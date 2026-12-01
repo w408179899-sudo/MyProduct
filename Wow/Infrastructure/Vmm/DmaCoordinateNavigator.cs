@@ -79,7 +79,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
                 throw new InvalidOperationException(UiText.Get("规划期间角色位置已变化，请停下后重新开始。"));
             if (route.Waypoints.Count == 0) return null;
             stage = "walk";
-            return route.ToWalkRequest();
+            return route.ToWalkRequest() with { CameraCalibration = request.CameraCalibration };
         }
 
         CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation)

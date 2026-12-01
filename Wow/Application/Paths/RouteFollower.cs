@@ -188,16 +188,16 @@ internal sealed partial class RouteFollower(
     {
         var errors = AngleErrors(pose, target);
         var remainingX = Math.Abs(errors.Yaw) > _drag.MovingYawTolerance
-            ? Math.Abs(DragX(errors.Yaw / 2, _drag.YawPixelsPerDegree, false)) : 0;
+            ? Math.Abs(DragX(errors.Yaw / 2, YawGain(errors.Yaw), false)) : 0;
         var remainingY = Math.Abs(errors.Pitch) > _drag.PitchTolerance
-            ? Math.Abs(DragY(errors.Pitch / 2, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) : 0;
+            ? Math.Abs(DragY(errors.Pitch / 2, PitchGain(errors.Pitch), false, invert: _drag.InvertPitch)) : 0;
         while (remainingX > 0 || remainingY > 0)
         {
             if (!CanAdjust()) break;
             var moved = false;
             if (remainingX > 0 && Math.Abs(errors.Yaw) > _drag.MovingYawTolerance)
             {
-                var dx = Math.Sign(DragX(errors.Yaw, _drag.YawPixelsPerDegree, false)) * Math.Min(2, remainingX);
+                var dx = Math.Sign(DragX(errors.Yaw, YawGain(errors.Yaw), false)) * Math.Min(2, remainingX);
                 if (await SendAndReadAsync(dx, 0).ConfigureAwait(false)) return (pose, true);
                 remainingX -= Math.Abs(dx);
                 moved = true;
@@ -206,7 +206,7 @@ internal sealed partial class RouteFollower(
             if (!CanAdjust()) break;
             if (remainingY > 0 && Math.Abs(errors.Pitch) > _drag.PitchTolerance)
             {
-                var dy = Math.Sign(DragY(errors.Pitch, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) *
+                var dy = Math.Sign(DragY(errors.Pitch, PitchGain(errors.Pitch), false, invert: _drag.InvertPitch)) *
                     Math.Min(2, remainingY);
                 if (await SendAndReadAsync(0, dy).ConfigureAwait(false)) return (pose, true);
                 remainingY -= Math.Abs(dy);
@@ -305,13 +305,15 @@ internal sealed partial class RouteFollower(
     private static bool Reached(HuntRoutePoint current, HuntRoutePoint target, double distance, double reach, bool precise) =>
         distance <= reach && (!precise || Math.Abs(current.Z - target.Z) <= NavigationHeightTolerance);
 
-    private (double Yaw, double Pitch) TargetAngles(HuntRoutePoint current, HuntRoutePoint target, double distance)
+    private (double Yaw, double Pitch) TargetAngles(HuntRoutePoint current, HuntRoutePoint target, double distance,
+        bool routeMovement)
     {
         var yaw = Math.Atan2((double)(target.Y - current.Y), (double)(target.X - current.X)) * 180 / Math.PI;
         var pitch = _drag.UseWorldPitch
             ? Math.Clamp(Math.Atan2((double)(current.Z - target.Z), Math.Max(.001, distance)) * 180 / Math.PI + 10,
                 Math.Min(_drag.MinTargetPitch, _drag.MaxTargetPitch), Math.Max(_drag.MinTargetPitch, _drag.MaxTargetPitch))
             : _drag.TargetPitch;
+        if (_drag.UseWowCameraFeedback) pitch = routeMovement ? Math.Clamp(pitch, 5, 35) : Math.Clamp(pitch, -15, 45);
         return (yaw, pitch);
     }
 }

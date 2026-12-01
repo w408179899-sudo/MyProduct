@@ -365,7 +365,7 @@ internal sealed partial class AccountSettingsForm
     private bool HasCloudDraftChanges()
     {
         var saved = _savedLocalDraft ?? _cloudDocument!;
-        return _schemeName.Text.Trim() != saved.Info.Name ||
+        return !TryReadCameraCalibration(out _) || _schemeName.Text.Trim() != saved.Info.Name ||
             CaptureCloudDraft().ToJson().GetRawText() != CloudPlanSettings.Read(saved).ToJson().GetRawText();
     }
 

@@ -52,7 +52,7 @@ dotnet "<脚本目录>\WOWwow.Hardware.dll" --prebuild-navigation-mesh "<脚本�
 
 绑定账号的 DMA 和 KMBox 后，点「执行路径」从最近的路径点起步。勾选「循环路径」会在到达终点后接着去首点，同时勾选「到终点反向」会沿原路径折返。到点距离按 XY 计算，使用账号的「到点距离」。点「停止路径」会释放 W 和鼠标右键。
 
-锁怪和寻路使用 Roadhog 的双轴分段拖动与角度回读。水平和俯仰默认分别为 11 和 13 个鼠标计数每度，可用 `WOWWOW_PATH_YAW_PIXELS_PER_DEGREE` 和 `WOWWOW_PATH_PITCH_PIXELS_PER_DEGREE` 调整。默认使用十段拖动，可用 `WOWWOW_PATH_DRAG_CHUNK_MODE=gradient` 切换梯度拖动。`WOWWOW_PATH_DRAG_PRIME_COUNTS`、`WOWWOW_PATH_DRAG_TAIL_COUNTS`、`WOWWOW_PATH_DRAG_STEP_COUNTS` 和 `WOWWOW_PATH_DRAG_STEP_DELAY_MS` 分别控制开头单格数、末尾单格数、梯度最大步长和段间延时。相机无响应时的光标复位坐标由 `WOWWOW_PATH_RECOVERY_X` 和 `WOWWOW_PATH_RECOVERY_Y` 设置。
+锁怪和寻路使用双轴分段拖动。「账号设置 → 路径 → 工具与诊断」可分别设置水平和俯仰每度使用的鼠标计数。某一轴留空时使用相机回读自动校准，水平和俯仰的默认初始值分别为 5.8 和 8.4，可通过 `WOWWOW_PATH_YAW_PIXELS_PER_DEGREE` 和 `WOWWOW_PATH_PITCH_PIXELS_PER_DEGREE` 调整初始值。走路时的目标俯仰限制在向下 5° 到 35°。默认使用十段拖动，可用 `WOWWOW_PATH_DRAG_CHUNK_MODE=gradient` 切换梯度拖动。`WOWWOW_PATH_DRAG_PRIME_COUNTS`、`WOWWOW_PATH_DRAG_TAIL_COUNTS`、`WOWWOW_PATH_DRAG_STEP_COUNTS` 和 `WOWWOW_PATH_DRAG_STEP_DELAY_MS` 分别控制开头单格数、末尾单格数、梯度最大步长和段间延时。相机无响应时的光标复位坐标由 `WOWWOW_PATH_RECOVERY_X` 和 `WOWWOW_PATH_RECOVERY_Y` 设置。
 
 实机坐标读取使用独立的 [MemProcFS](https://github.com/ufrisk/MemProcFS) Windows x64 运行库。开发时将配套的 `vmm.dll`、`leechcore.dll`、`leechcore_driver.dll` 和 `tinylz4.dll` 放入本地 `Wow/Native/MemProcFS/`，构建会复制到程序目录。独立安装可以将同一套库放在 `WOWwow.Hardware.exe` 旁。
 

@@ -12,10 +12,11 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset, Func<string, CancellationToken, Task<OperationResult>> typeText,
-    INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null) : IHuntSession
+    INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
+    CameraTurnCalibration cameraCalibration = default) : IHuntSession
 {
     private readonly HandDrawnRadar _radar = new();
-    private readonly RouteDragOptions _dragOptions = RouteDragOptions.FromEnvironment();
+    private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
     private readonly RouteCameraInputState _cameraInput = new();
     private SkillGameSession? _cameraSession;
     private DateTimeOffset _nextRadarFailureLog;
