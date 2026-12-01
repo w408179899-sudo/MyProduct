@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Wow.Core.Common;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Processes;
 using Wow.Infrastructure.WorkerProcesses;
 
@@ -184,7 +185,7 @@ public sealed class DeviceLeaseStore
         {
             ProcessIdentityPresence.Alive => true,
             ProcessIdentityPresence.Gone => false,
-            _ => throw new InvalidOperationException($"无法确认进程 {lease.ProcessId} 是否已完全退出，已保留设备占用记录；请稍后重试。")
+            _ => throw new InvalidOperationException(UiText.Format("无法确认进程 {0} 是否已完全退出，已保留设备占用记录；请稍后重试。", lease.ProcessId))
         };
     }
 

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
 
@@ -22,7 +23,7 @@ internal sealed class CascArchive : IDisposable
             product = Marshal.StringToHGlobalUni(WowClientDirectory.Product);
             options.Product = product;
             if (!OpenStorage(IntPtr.Zero, ref options, false, out _handle))
-                throw ReadError("打开客户端地图档案");
+                throw ReadError(UiText.Get("打开客户端地图档案"));
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
@@ -38,14 +39,14 @@ internal sealed class CascArchive : IDisposable
     public byte[] Read(uint fileId)
     {
         if (!OpenFile(_handle, (nint)fileId, AllLocales, ReadByFileIdWithChecks, out var file))
-            throw ReadError($"读取地图资源 {fileId}");
+            throw ReadError(UiText.Format("读取地图资源 {0}", fileId));
         try
         {
-            if (!GetFileSize(file, out var size)) throw ReadError($"获取地图资源 {fileId} 长度");
-            if (size == 0 || size > 128 * 1024 * 1024) throw new InvalidDataException($"地图资源 {fileId} 长度无效。");
+            if (!GetFileSize(file, out var size)) throw ReadError(UiText.Format("获取地图资源 {0} 长度", fileId));
+            if (size == 0 || size > 128 * 1024 * 1024) throw new InvalidDataException(UiText.Format("地图资源 {0} 长度无效。", fileId));
             var data = GC.AllocateUninitializedArray<byte>((int)size);
-            if (!ReadFile(file, data, (uint)size, out var read)) throw ReadError($"读取地图资源 {fileId}");
-            if (read != size) throw new InvalidDataException($"地图资源 {fileId} 数据不完整。");
+            if (!ReadFile(file, data, (uint)size, out var read)) throw ReadError(UiText.Format("读取地图资源 {0}", fileId));
+            if (read != size) throw new InvalidDataException(UiText.Format("地图资源 {0} 数据不完整。", fileId));
             return data;
         }
         finally { CloseFile(file); }
@@ -57,7 +58,7 @@ internal sealed class CascArchive : IDisposable
         if (handle != IntPtr.Zero) CloseStorage(handle);
     }
 
-    private static IOException ReadError(string action) => new($"{action}失败（CASC {Marshal.GetLastPInvokeError()}）。");
+    private static IOException ReadError(string action) => new(UiText.Format("{0}失败（CASC {1}）。", action, Marshal.GetLastPInvokeError()));
 
     [StructLayout(LayoutKind.Sequential)]
     private struct OpenOptions

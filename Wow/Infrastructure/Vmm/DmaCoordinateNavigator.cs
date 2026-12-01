@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Infrastructure.Paths;
@@ -67,15 +68,15 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         {
             stage = "read_position";
             var start = await read(exclusive).ConfigureAwait(false);
-            if (start.IsDead) throw new InvalidOperationException("角色死亡，地面寻路已停止。");
+            if (start.IsDead) throw new InvalidOperationException(UiText.Get("角色死亡，地面寻路已停止。"));
             var route = Plan(start.Position, exclusive);
             stage = "confirm_start";
             var current = await read(exclusive).ConfigureAwait(false);
             if (current.IsDead || current.Position.MapId != route.MapId)
-                throw new InvalidOperationException("规划期间角色状态或地图已变化。");
+                throw new InvalidOperationException(UiText.Get("规划期间角色状态或地图已变化。"));
             AddPoint(fields, "confirmedStart", current.Position.Point);
             if (RouteFollower.Distance(current.Position.Point, start.Position.Point) > 0.75)
-                throw new InvalidOperationException("规划期间角色位置已变化，请停下后重新开始。");
+                throw new InvalidOperationException(UiText.Get("规划期间角色位置已变化，请停下后重新开始。"));
             if (route.Waypoints.Count == 0) return null;
             stage = "walk";
             return route.ToWalkRequest();
@@ -89,7 +90,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["startCapturedAt"] = position.CapturedAt;
             var doors = radarMaps?.Load(position.MapId).Doors;
             fields["savedDoors"] = doors?.Length ?? 0;
-            progress.Report(new($"正在规划 · 地图 {position.MapId}", PlanningStart: position));
+            progress.Report(new(UiText.Format("正在规划 · 地图 {0}", position.MapId), PlanningStart: position));
             logger?.Info("coordinate_navigation.plan_started", LogFields());
             var route = ClientGroundNavigation.Plan(request.ClientDirectory, position, request.Destination, cancellation,
                 logger is null ? null : details =>
@@ -102,8 +103,8 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["length"] = route.Length;
             fields["throughDoor"] = route.ThroughDoor;
             logger?.Info("coordinate_navigation.planned", LogFields());
-            progress.Report(new(route.Waypoints.Count == 0 ? "角色已在目标附近。" :
-                $"路线已生成 · {route.Waypoints.Count} 个航点 · {route.Length:F1} 码{(route.ThroughDoor ? " · 经过门口" : "")}", route));
+            progress.Report(new(route.Waypoints.Count == 0 ? UiText.Get("角色已在目标附近。") :
+                UiText.Format("路线已生成 · {0} 个航点 · {1:F1} 码{2}", route.Waypoints.Count, route.Length, (route.ThroughDoor ? UiText.Get(" · 经过门口") : "")), route));
             return route;
         }
 
@@ -138,8 +139,8 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         public void Report(RouteExecutionProgress point)
         {
             capture(point);
-            progress.Report(new(point.PointNumber == point.PointCount ? "已确认角色停稳。" :
-                $"正在移动 · 航点 {point.PointNumber}/{point.PointCount}", Movement: point));
+            progress.Report(new(point.PointNumber == point.PointCount ? UiText.Get("已确认角色停稳。") :
+                UiText.Format("正在移动 · 航点 {0}/{1}", point.PointNumber, point.PointCount), Movement: point));
         }
     }
 }

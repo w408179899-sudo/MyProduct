@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 namespace Wow.Desktop.Shared;
 
 internal static class ThemedMessage
@@ -8,10 +9,10 @@ internal static class ThemedMessage
     {
         (string Text, DialogResult Result)[] choices = buttons switch
         {
-            MessageBoxButtons.OK => [("确定", DialogResult.OK)],
-            MessageBoxButtons.OKCancel => [("确定", DialogResult.OK), ("取消", DialogResult.Cancel)],
-            MessageBoxButtons.YesNo => [("是", DialogResult.Yes), ("否", DialogResult.No)],
-            MessageBoxButtons.YesNoCancel => [("是", DialogResult.Yes), ("否", DialogResult.No), ("取消", DialogResult.Cancel)],
+            MessageBoxButtons.OK => [(UiText.Get("确定"), DialogResult.OK)],
+            MessageBoxButtons.OKCancel => [(UiText.Get("确定"), DialogResult.OK), (UiText.Get("取消"), DialogResult.Cancel)],
+            MessageBoxButtons.YesNo => [(UiText.Get("是"), DialogResult.Yes), (UiText.Get("否"), DialogResult.No)],
+            MessageBoxButtons.YesNoCancel => [(UiText.Get("是"), DialogResult.Yes), (UiText.Get("否"), DialogResult.No), (UiText.Get("取消"), DialogResult.Cancel)],
             _ => throw new ArgumentOutOfRangeException(nameof(buttons))
         };
 

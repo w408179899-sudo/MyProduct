@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 
 namespace Wow.Desktop.Accounts;
@@ -32,9 +33,9 @@ internal sealed partial class RouteSettingsEditor
         if (_execution is not { IsCancellationRequested: false } execution) return;
         if (!IsDisposed && !Disposing)
         {
-            _execute.Text = "停止中…";
+            _execute.Text = UiText.Get("停止中…");
             _execute.Enabled = false;
-            _status.Text = "正在停止路径…";
+            _status.Text = UiText.Get("正在停止路径…");
         }
         execution.Cancel();
     }
@@ -50,34 +51,34 @@ internal sealed partial class RouteSettingsEditor
         var request = new RouteExecutionRequest(ReadSettings(), _reach?.Invoke() ?? 5);
         using var cancellation = new CancellationTokenSource();
         _execution = cancellation;
-        _execute.Text = "停止路径";
-        _status.Text = "正在读取角色位置并执行路径…";
-        var prefix = request.Route.Loop && request.Route.Points.Count > 1 ? "循环中 · " : "";
+        _execute.Text = UiText.Get("停止路径");
+        _status.Text = UiText.Get("正在读取角色位置并执行路径…");
+        var prefix = request.Route.Loop && request.Route.Points.Count > 1 ? UiText.Get("循环中 · ") : "";
         UpdateActionState();
         try
         {
             await _runRoute(request, new Progress<RouteExecutionProgress>(point =>
             {
                 if (!IsDisposed && _execution == cancellation && !cancellation.IsCancellationRequested)
-                    _status.Text = $"{prefix}到达第 {point.PointNumber}/{point.PointCount} 点，距离 {point.Distance:F2} 米。";
+                    _status.Text = UiText.Format("{0}到达第 {1}/{2} 点，距离 {3:F2} 米。", prefix, point.PointNumber, point.PointCount, point.Distance);
             }), cancellation.Token);
             if (!IsDisposed)
-                _status.Text = cancellation.IsCancellationRequested ? "路径已停止，键鼠已释放。" : "路径已执行完成，键鼠已释放。";
+                _status.Text = cancellation.IsCancellationRequested ? UiText.Get("路径已停止，键鼠已释放。") : UiText.Get("路径已执行完成，键鼠已释放。");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            if (!IsDisposed) _status.Text = "路径已停止，键鼠已释放。";
+            if (!IsDisposed) _status.Text = UiText.Get("路径已停止，键鼠已释放。");
         }
         catch (Exception error)
         {
-            if (!IsDisposed) _status.Text = error.Message;
+            if (!IsDisposed) _status.Text = UiText.Get(error.Message);
         }
         finally
         {
             _execution = null;
             if (!IsDisposed && !Disposing)
             {
-                _execute.Text = "执行路径";
+                _execute.Text = UiText.Get("执行路径");
                 UpdateActionState();
                 ExecutionFinished?.Invoke(this, EventArgs.Empty);
             }

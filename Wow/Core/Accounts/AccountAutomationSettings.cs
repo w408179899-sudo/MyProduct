@@ -1,5 +1,7 @@
 namespace Wow.Core.Accounts;
 
+using System.Text.Json.Serialization;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 
 internal enum HuntMode
@@ -30,8 +32,11 @@ internal sealed record AccountAutomationSettings
     public IReadOnlyList<string> TargetNames { get; init; } = [];
     public HuntRouteSettings ReviveRoute { get; init; } = new();
     public HuntRouteSettings HuntRoute { get; init; } = new();
+    public HuntRouteSettings CleanupRoute { get; init; } = new() { Loop = false };
     public ObstacleSettings Obstacle { get; init; } = new();
     public AccountSkillSettings Skills { get; init; } = new();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PortablePlanRules? PortableRules { get; init; }
 
     internal decimal EffectiveStationaryRadius => ReviveRoute.BindStationaryRadius ? ReviveRoute.StationaryRadius
         : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
@@ -49,6 +54,7 @@ internal sealed record AccountAutomationSettings
         TargetNames = MonsterSelection.NormalizeNames(TargetNames),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
+        CleanupRoute = (CleanupRoute ?? new()).Normalize() with { Loop = false, ReverseAtEnd = false },
         Obstacle = (Obstacle ?? new()).Normalize(),
         Skills = (Skills ?? new()).Normalize()
     };
@@ -65,6 +71,8 @@ internal sealed record HuntRouteSettings
     public bool BindStationaryRadius { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal ClearThreatRadius { get; init; } = 10;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupNpcBinding? CleanupNpc { get; init; }
 
     internal HuntRouteSettings WithSharedStationaryRadius(decimal? radius) => radius is { } value && value is >= 1 and <= 500
         ? this with { BindStationaryRadius = true, StationaryRadius = value } : this;
@@ -73,6 +81,9 @@ internal sealed record HuntRouteSettings
     {
         Name = Name?.Trim() ?? "",
         Points = (Points ?? []).ToArray(),
+        MapId = MapId ?? (CleanupNpc is { IsValid: true } binding ? binding.MapId : null),
+        CleanupNpc = CleanupNpc is { IsValid: true } npc && (MapId is null || MapId == npc.MapId)
+            ? npc with { Name = npc.Name.Trim() } : null,
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         ClearThreatRadius = Math.Clamp(ClearThreatRadius, 1, 500)
     };

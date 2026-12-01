@@ -1,5 +1,6 @@
 using System.Numerics;
 using static Wow.Infrastructure.Paths.WowMapBinary;
+using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
 
@@ -16,7 +17,7 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
         {
             0 => 775971u, // Azeroth
             1 => 782779u, // Kalimdor
-            _ => throw new InvalidOperationException($"地图 {worldId} 暂无地面寻路数据。")
+            _ => throw new InvalidOperationException(UiText.Format("地图 {0} 暂无地面寻路数据。", worldId))
         };
         var table = ReadChunks(archive.Read(id)).Required("MAID");
         if (table.Length != 64 * 64 * 32) throw new InvalidDataException("WDT 地图分块索引格式不匹配。");

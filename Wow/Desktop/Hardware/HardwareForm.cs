@@ -2,6 +2,7 @@ using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
+using Wow.Core.Localization;
 
 using Wow.Desktop.Shared;
 
@@ -9,7 +10,7 @@ namespace Wow.Desktop.Hardware;
 
 internal sealed class HardwareForm : Form
 {
-    private const string UnboundDevice = "未绑定";
+    private static readonly UnboundOption UnboundDevice = new();
 
     private readonly HardwareSetup _setup;
     private readonly AccountSetup? _accounts;
@@ -18,8 +19,8 @@ internal sealed class HardwareForm : Form
     private readonly Func<IWin32Window, CancellationToken, Task<bool>>? _prepare;
     private readonly ListBox _profiles = new() { Dock = DockStyle.Fill, DisplayMember = nameof(HardwareProfile.Name) };
     private readonly TextBox _profileName = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _characterName = new() { Name = "newCharacterName", Dock = DockStyle.Fill, PlaceholderText = "可稍后填写" };
-    private readonly TextBox _loginName = new() { Name = "newGameAccount", Dock = DockStyle.Fill, PlaceholderText = "可稍后填写" };
+    private readonly TextBox _characterName = new() { Name = "newCharacterName", Dock = DockStyle.Fill, PlaceholderText = UiText.Get("可稍后填写") };
+    private readonly TextBox _loginName = new() { Name = "newGameAccount", Dock = DockStyle.Fill, PlaceholderText = UiText.Get("可稍后填写") };
     private readonly TextBox _loginPassword = new() { Name = "newGamePassword", Dock = DockStyle.Fill, UseSystemPasswordChar = true };
     private readonly ComboBox _dma = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 600 };
     private readonly ComboBox _endpoint = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown };
@@ -30,12 +31,12 @@ internal sealed class HardwareForm : Form
     private readonly Label _dmaStatus = StatusLabel();
     private readonly Label _kmStatus = StatusLabel();
     private readonly Label _message = StatusLabel();
-    private readonly Button _refresh = MakeButton("刷新 DMA", "refreshDma");
-    private readonly Button _check = MakeButton("联通测试", "checkHardware");
-    private readonly Button _save = MakeButton("保存配置", "saveProfile", primary: true);
-    private readonly Button _new = MakeButton("新建", "newProfile");
-    private readonly Button _remove = MakeButton("删除", "removeProfile");
-    private readonly Button _cancel = MakeButton("取消当前操作", "cancelOperation");
+    private readonly Button _refresh = MakeButton(UiText.Get("刷新 DMA"), "refreshDma");
+    private readonly Button _check = MakeButton(UiText.Get("联通测试"), "checkHardware");
+    private readonly Button _save = MakeButton(UiText.Get("保存配置"), "saveProfile", primary: true);
+    private readonly Button _new = MakeButton(UiText.Get("新建"), "newProfile");
+    private readonly Button _remove = MakeButton(UiText.Get("删除"), "removeProfile");
+    private readonly Button _cancel = MakeButton(UiText.Get("取消当前操作"), "cancelOperation");
     private DmaDeviceList _discovery = new([], []);
     private IReadOnlyList<HardwareProfile> _saved = [];
     private HardwareProfile? _editing;
@@ -68,7 +69,7 @@ internal sealed class HardwareForm : Form
         _initialProfile = initialProfile;
         _prepare = prepare;
         Name = account is not null ? "deviceRoleDialog" : accounts is null ? "hardwareForm" : "addAccountHardware";
-        var title = account is not null ? "设备/角色" : accounts is null ? "硬件配置" : "添加账号";
+        var title = account is not null ? UiText.Get("设备/角色") : accounts is null ? UiText.Get("硬件配置") : UiText.Get("添加账号");
         Text = $"WOWwow · {title}";
         StartPosition = accounts is null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -79,7 +80,7 @@ internal sealed class HardwareForm : Form
             ShowInTaskbar = MinimizeBox = false;
         BuildLayout(title);
         DesktopTheme.Apply(this, ShowAccountFields);
-        _message.Text = "正在加载设备配置…";
+        _message.Text = UiText.Get("正在加载设备配置…");
         SetBusy(false);
 
         _profiles.SelectedIndexChanged += (_, _) =>
@@ -133,12 +134,12 @@ internal sealed class HardwareForm : Form
         _characterName.Text = _account.CharacterName;
         _loginName.Text = _account.GameLoginAccount;
         if (_account.ProtectedGameLoginPassword.Length > 0)
-            _loginPassword.PlaceholderText = "留空保留已保存的密码";
+            _loginPassword.PlaceholderText = UiText.Get("留空保留已保存的密码");
     }
 
     private async Task InitializeAsync(CancellationToken token)
     {
-        _message.Text = "正在加载设备配置…";
+        _message.Text = UiText.Get("正在加载设备配置…");
         if (_prepare is not null)
         {
             if (!await _prepare(this, token))
@@ -203,7 +204,7 @@ internal sealed class HardwareForm : Form
             sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-            sidebar.Controls.Add(Caption("已保存的配置"), 0, 0);
+            sidebar.Controls.Add(Caption(UiText.Get("已保存的配置")), 0, 0);
             _profiles.Name = "hardwareProfiles";
             _profiles.BorderStyle = BorderStyle.FixedSingle;
             sidebar.Controls.Add(_profiles, 0, 1);
@@ -228,27 +229,27 @@ internal sealed class HardwareForm : Form
         _mac.Name = "kmBoxMac";
         _dmaStatus.Name = "dmaStatus";
         _kmStatus.Name = "kmBoxStatus";
-        _ip.PlaceholderText = "IPv4 地址";
+        _ip.PlaceholderText = UiText.Get("IPv4 地址");
         _port.PlaceholderText = "1–65535";
-        _mac.PlaceholderText = "8 位十六进制";
+        _mac.PlaceholderText = UiText.Get("8 位十六进制");
 
-        AddRow(_accounts is null ? "配置名称" : "账号备注", _profileName, 38);
+        AddRow(_accounts is null ? UiText.Get("配置名称") : UiText.Get("账号备注"), _profileName, 38);
         if (_accounts is not null)
         {
-            AddRow("角色名称", _characterName, 35);
-            AddRow("游戏账号", _loginName, 35);
-            AddRow("游戏密码", _loginPassword, 35);
+            AddRow(UiText.Get("角色名称"), _characterName, 35);
+            AddRow(UiText.Get("游戏账号"), _loginName, 35);
+            AddRow(UiText.Get("游戏密码"), _loginPassword, 35);
         }
-        AddSection("DMA 设备");
-        AddRow("USB 设备", _dma, 36);
+        AddSection(UiText.Get("DMA 设备"));
+        AddRow(UiText.Get("USB 设备"), _dma, 36);
         AddRow("", _deviceNote, 34);
-        AddRow("读取编号", _endpoint, 36);
-        AddRow("DMA 状态", _dmaStatus, 42);
+        AddRow(UiText.Get("读取编号"), _endpoint, 36);
+        AddRow(UiText.Get("DMA 状态"), _dmaStatus, 42);
         AddSection("KMBox Net");
-        AddRow("IP 地址", _ip, 35);
-        AddRow("端口", _port, 35);
+        AddRow(UiText.Get("IP 地址"), _ip, 35);
+        AddRow(UiText.Get("端口"), _port, 35);
         AddRow("MAC", _mac, 35);
-        AddRow("KMBox 状态", _kmStatus, 42);
+        AddRow(UiText.Get("KMBox 状态"), _kmStatus, 42);
         fields.ResumeLayout(false);
         columns.Controls.Add(DesktopTheme.Card(fields, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
         columns.ResumeLayout(false);
@@ -383,7 +384,7 @@ internal sealed class HardwareForm : Form
                     x.Device.Matches(key) && string.Equals(x.Device.InstanceId, instance, StringComparison.OrdinalIgnoreCase));
                 if (match is null)
                 {
-                    match = OfflineDevice(key, instance, previousName ?? "已保存 DMA");
+                    match = OfflineDevice(key, instance, previousName ?? UiText.Get("已保存 DMA"));
                     _dma.Items.Add(match);
                 }
                 _dma.SelectedItem = match;
@@ -428,11 +429,11 @@ internal sealed class HardwareForm : Form
     {
         _deviceNote.Text = _dma.SelectedItem switch
         {
-            UnboundDevice => "保存后，此账号不绑定硬件。",
-            DeviceOption { Online: false } => "已保存设备当前未发现",
-            DeviceOption { Device.CanBind: false } => "USB 设备绑定不唯一",
+            UnboundOption => UiText.Get("保存后，此账号不绑定硬件。"),
+            DeviceOption { Online: false } => UiText.Get("已保存设备当前未发现"),
+            DeviceOption { Device.CanBind: false } => UiText.Get("USB 设备绑定不唯一"),
             DeviceOption choice => choice.Device.Location,
-            _ => "请选择 USB 设备并填写对应的读取编号"
+            _ => UiText.Get("请选择 USB 设备并填写对应的读取编号")
         };
     }
 
@@ -447,7 +448,7 @@ internal sealed class HardwareForm : Form
 
     private async Task RefreshAsync(CancellationToken token)
     {
-        _message.Text = "正在读取已连接的 USB 设备…";
+        _message.Text = UiText.Get("正在读取已连接的 USB 设备…");
         var selected = _selectedDevice;
         var endpoint = _endpoint.Text;
         var unbound = Equals(_dma.SelectedItem, UnboundDevice);
@@ -469,16 +470,16 @@ internal sealed class HardwareForm : Form
         ResetResult(_dmaStatus);
         var available = discovered.Devices.Count(device => !discovered.IsDeviceOccupied(device));
         _message.Text = available == 0 && discovered.Devices.Count > 0
-            ? "暂无空闲 DMA 设备，请先停止占用设备的账号，再刷新。"
-            : $"发现 {discovered.Devices.Count} 个 DMA 设备，可选 {available} 个。";
+            ? UiText.Get("暂无空闲 DMA 设备，请先停止占用设备的账号，再刷新。")
+            : UiText.Format("发现 {0} 个 DMA 设备，可选 {1} 个。", discovered.Devices.Count, available);
         if (discovered.Diagnostics.Count > 0)
             _message.Text += string.Join(" · ", discovered.Diagnostics);
     }
 
     private async Task CheckAsync(CancellationToken token)
     {
-        _message.Text = "正在测试所选读取编号和 KMBox 地址…";
-        _dmaStatus.Text = _kmStatus.Text = "测试中";
+        _message.Text = UiText.Get("正在测试所选读取编号和 KMBox 地址…");
+        _dmaStatus.Text = _kmStatus.Text = UiText.Get("测试中");
         _dmaStatus.ForeColor = _kmStatus.ForeColor = SettingsPalette.Muted;
         try
         {
@@ -489,7 +490,7 @@ internal sealed class HardwareForm : Form
                 return;
             ShowResult(_dmaStatus, result.Dma);
             ShowResult(_kmStatus, result.KmBox);
-            _message.Text = "联通测试完成。请根据实际接线核对 USB 设备与读取编号。";
+            _message.Text = UiText.Get("联通测试完成。请根据实际接线核对 USB 设备与读取编号。");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -506,7 +507,7 @@ internal sealed class HardwareForm : Form
     {
         var draft = Draft();
         var unbound = _account is not null && Equals(_dma.SelectedItem, UnboundDevice);
-        _message.Text = "正在核对设备配置…";
+        _message.Text = UiText.Get("正在核对设备配置…");
         var discovery = unbound ? _discovery : await Task.Run(() => _setup.DiscoverAsync(token), token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed)
@@ -531,7 +532,7 @@ internal sealed class HardwareForm : Form
         _discovery = discovery;
         var id = draft.Id == Guid.Empty ? updated[^1].Id : draft.Id;
         ApplyProfiles(updated, id);
-        _message.Text = "硬件配置已保存。";
+        _message.Text = UiText.Get("硬件配置已保存。");
     }
 
     private async Task RemoveProfileAsync(CancellationToken token)
@@ -539,20 +540,20 @@ internal sealed class HardwareForm : Form
         if (_editing is null)
             return;
         var id = _editing.Id;
-        if (ThemedMessage.Show(this, $"删除「{_editing.Name}」的硬件配置？", Text,
+        if (ThemedMessage.Show(this, UiText.Format("删除「{0}」的硬件配置？", _editing.Name), Text,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return;
         token.ThrowIfCancellationRequested();
         var updated = await CommitAsync(() => _setup.Remove(id));
         ApplyProfiles(updated, null);
-        _message.Text = "硬件配置已删除。";
+        _message.Text = UiText.Get("硬件配置已删除。");
     }
 
     private async Task<T> CommitAsync<T>(Func<T> work)
     {
         _committing = true;
         _cancel.Enabled = false;
-        _message.Text = "正在写入配置…";
+        _message.Text = UiText.Get("正在写入配置…");
         try { return await Task.Run(work); }
         finally
         {
@@ -572,12 +573,12 @@ internal sealed class HardwareForm : Form
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
             if (!IsDisposed)
-                _message.Text = "操作已取消。";
+                _message.Text = UiText.Get("操作已取消。");
         }
         catch (Exception error) when (IsExpected(error))
         {
             if (!IsDisposed)
-                _message.Text = error.Message;
+                _message.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -604,14 +605,19 @@ internal sealed class HardwareForm : Form
 
     private static void ResetResult(Label status)
     {
-        status.Text = "未测试";
+        status.Text = UiText.Get("未测试");
         status.ForeColor = SettingsPalette.Muted;
     }
 
     private static void ShowResult(Label status, ConnectionCheck result)
     {
-        status.Text = result.Message;
+        status.Text = UiText.Get(result.Message);
         status.ForeColor = result.Passed ? SettingsPalette.Border : SettingsPalette.Danger;
+    }
+
+    private sealed class UnboundOption
+    {
+        public override string ToString() => UiText.Get("未绑定");
     }
 
     private sealed record DeviceOption(DmaDeviceChoice Device, bool Online)
@@ -619,7 +625,7 @@ internal sealed class HardwareForm : Form
         public override string ToString()
         {
             if (!Online)
-                return $"{Device.Name} · 未连接";
+                return UiText.Format("{0} · 未连接", Device.Name);
             return Device.Location.Length == 0 ? Device.Name : $"{Device.Name} · {Device.Location}";
         }
     }

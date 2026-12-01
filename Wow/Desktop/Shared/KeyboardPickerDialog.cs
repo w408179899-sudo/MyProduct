@@ -1,12 +1,13 @@
+using Wow.Core.Localization;
 namespace Wow.Desktop.Shared;
 
 public sealed class KeyboardPickerDialog : Form
 {
     private sealed record KeyChoice(string Label, string Value);
 
-    public KeyboardPickerDialog(string? currentKey = null, string title = "选择按键")
+    public KeyboardPickerDialog(string? currentKey = null, string? title = null)
     {
-        Text = title;
+        Text = title ?? UiText.Get("选择按键");
         Name = nameof(KeyboardPickerDialog);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Font;
@@ -22,7 +23,7 @@ public sealed class KeyboardPickerDialog : Form
             : rows.SelectMany(row => row).FirstOrDefault(choice => choice.Value == currentKey)?.Label ?? currentKey;
         Controls.Add(new Label
         {
-            Text = string.IsNullOrWhiteSpace(label) ? "尚未选择按键" : "当前按键 " + label,
+            Text = string.IsNullOrWhiteSpace(label) ? UiText.Get("尚未选择按键") : UiText.Get("当前按键 ") + label,
             AutoSize = true, Location = new Point(15, 15)
         });
         Controls.Add(new Label { Text = "C = Ctrl，A = Alt", AutoSize = true, Location = new Point(485, 15) });
@@ -51,7 +52,7 @@ public sealed class KeyboardPickerDialog : Form
 
         var cancel = new RoundedButton
         {
-            Text = "取消", Name = "cancelKeySelection", DialogResult = DialogResult.Cancel,
+            Text = UiText.Get("取消"), Name = "cancelKeySelection", DialogResult = DialogResult.Cancel,
             Size = new Size(80, 30), Location = new Point(663, 210)
         };
         Controls.Add(cancel);

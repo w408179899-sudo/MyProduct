@@ -1,5 +1,6 @@
 using Wow.Application.Licensing;
 using Wow.Core.Licensing;
+using Wow.Core.Localization;
 
 namespace Wow.Desktop.Shared;
 
@@ -16,7 +17,7 @@ internal sealed class LicenseActivationForm : Form
     {
         _coordinator = coordinator;
 
-        Text = productName + " 授权";
+        Text = productName + UiText.Get(" 授权");
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -41,7 +42,7 @@ internal sealed class LicenseActivationForm : Form
             Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold),
             ForeColor = SettingsPalette.Text,
             Location = new Point(20, 18),
-            Text = "客户端激活"
+            Text = UiText.Get("客户端激活")
         };
 
         var cdkeyLabel = new Label
@@ -87,7 +88,7 @@ internal sealed class LicenseActivationForm : Form
             ForeColor = Color.White,
             Location = new Point(248, 124),
             Size = new Size(94, 32),
-            Text = "激活"
+            Text = UiText.Get("激活")
         };
         _activateButton.Click += ActivateButton_Click;
 
@@ -101,7 +102,7 @@ internal sealed class LicenseActivationForm : Form
             ForeColor = SettingsPalette.Text,
             Location = new Point(350, 124),
             Size = new Size(94, 32),
-            Text = "关闭"
+            Text = UiText.Get("关闭")
         };
 
         panel.Controls.Add(titleLabel);
@@ -135,7 +136,7 @@ internal sealed class LicenseActivationForm : Form
 
         SetBusy(true);
         _statusLabel.ForeColor = SettingsPalette.Border;
-        _statusLabel.Text = "正在验证...";
+        _statusLabel.Text = UiText.Get("正在验证...");
         try
         {
             var state = await _coordinator

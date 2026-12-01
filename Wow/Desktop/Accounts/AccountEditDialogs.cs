@@ -1,5 +1,6 @@
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
@@ -9,26 +10,26 @@ internal static class AccountEditDialogs
     public static bool ShowSchedule(IWin32Window owner, AccountProfile account, Action<DailyScheduleSettings> save)
     {
         var settings = account.Schedule ?? new DailyScheduleSettings();
-        using var dialog = new EditDialog("后台任务计划", "accountScheduleDialog");
-        var window = new CheckBox { Text = "启用每日运行窗口", Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
+        using var dialog = new EditDialog(UiText.Get("后台任务计划"), "accountScheduleDialog");
+        var window = new CheckBox { Text = UiText.Get("启用每日运行窗口"), Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
             AutoSize = true };
         var start = new TextBox { Name = "dailyWindowStart", Text = settings.OnlineStart, MaxLength = 5 };
         var end = new TextBox { Name = "dailyWindowEnd", Text = settings.OnlineEnd, MaxLength = 5 };
-        var restart = new CheckBox { Text = "启用每日重启", Name = "dailyRestartEnabled", Checked = settings.RestartEnabled,
+        var restart = new CheckBox { Text = UiText.Get("启用每日重启"), Name = "dailyRestartEnabled", Checked = settings.RestartEnabled,
             AutoSize = true };
         var slots = new TextBox { Name = "dailyRestartTimes", Text = string.Join(", ", settings.RestartTimes ?? []),
-            PlaceholderText = "例如 12:00, 18:00", Dock = DockStyle.Fill };
+            PlaceholderText = UiText.Get("例如 12:00, 18:00"), Dock = DockStyle.Fill };
         var offset = new NumericUpDown
         {
             Name = "dailyUtcOffsetMinutes", Minimum = -840, Maximum = 840,
             Value = Math.Clamp((decimal)settings.UtcOffset.TotalMinutes, -840, 840), Width = 100
         };
         dialog.AddField("", window);
-        dialog.AddField("开始 HH:mm", start);
-        dialog.AddField("结束 HH:mm", end);
+        dialog.AddField(UiText.Get("开始 HH:mm"), start);
+        dialog.AddField(UiText.Get("结束 HH:mm"), end);
         dialog.AddField("", restart);
-        dialog.AddField("重启时间", slots);
-        dialog.AddField("UTC 分钟", offset);
+        dialog.AddField(UiText.Get("重启时间"), slots);
+        dialog.AddField(UiText.Get("UTC 分钟"), offset);
         window.CheckedChanged += (_, _) => start.Enabled = end.Enabled = window.Checked;
         restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
         start.Enabled = end.Enabled = window.Checked;
@@ -67,7 +68,7 @@ internal static class AccountEditDialogs
             if (saving) return;
             saving = true;
             submit.Enabled = false;
-            status.Text = "正在保存…";
+            status.Text = UiText.Get("正在保存…");
             try
             {
                 var commit = capture();
@@ -78,7 +79,7 @@ internal static class AccountEditDialogs
             }
             catch (Exception error) when (IsSetupError(error))
             {
-                if (!dialog.IsDisposed) status.Text = error.Message;
+                if (!dialog.IsDisposed) status.Text = UiText.Get(error.Message);
             }
             finally
             {
@@ -93,13 +94,13 @@ internal static class AccountEditDialogs
         };
     }
 
-    private sealed class EditDialog : Form
+    internal sealed class EditDialog : Form
     {
         private readonly TableLayoutPanel _fields = new()
         {
             Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(17, 12, 17, 12)
         };
-        private readonly Button _save = DesktopTheme.Button("保存", "saveAccountEdit", primary: true);
+        private readonly Button _save = DesktopTheme.Button(UiText.Get("保存"), "saveAccountEdit", primary: true);
         private readonly Label _message = new()
         {
             Dock = DockStyle.Fill, AutoSize = true, ForeColor = SettingsPalette.Danger,
@@ -120,7 +121,7 @@ internal static class AccountEditDialogs
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             _fields.SuspendLayout();
-            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 89));
+            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UiText.Language == UiText.English ? 125 : 89));
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(_fields);
         }
@@ -142,7 +143,7 @@ internal static class AccountEditDialogs
             _fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             _fields.Controls.Add(_message, 0, row);
             _fields.SetColumnSpan(_message, 2);
-            var cancel = DesktopTheme.Button("取消", "cancelAccountEdit");
+            var cancel = DesktopTheme.Button(UiText.Get("取消"), "cancelAccountEdit");
             cancel.DialogResult = DialogResult.Cancel;
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             buttons.Controls.AddRange([cancel, _save]);

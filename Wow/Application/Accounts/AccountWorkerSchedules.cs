@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Localization;
 
 namespace Wow.Application.Accounts;
 
@@ -60,7 +61,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
             catch (Exception error) when (!token.IsCancellationRequested)
             {
                 logger.Error("worker.batch_item_failed", error, new Dictionary<string, object?> { ["workerId"] = profile.Id });
-                return $"{profile.Name}（{error.Message}）";
+                return UiText.Format("{0}（{1}）", profile.Name, UiText.Get(error.Message));
             }
         }
     }

@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Shell;
@@ -37,8 +38,8 @@ internal sealed partial class RouteSettingsEditor
     public async Task<bool> ResolveDraftAsync()
     {
         if (!HasUnsavedDraft) return true;
-        var choice = ThemedMessage.Show(this, $"路径「{_routeName.Text}」有未保存修改。选择「是」保存后继续，选择「否」放弃修改。",
-            "保存路径修改", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+        var choice = ThemedMessage.Show(this, UiText.Format("路径「{0}」有未保存修改。选择「是」保存后继续，选择「否」放弃修改。", _routeName.Text),
+            UiText.Get("保存路径修改"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
         if (choice == DialogResult.No) return true;
         if (choice != DialogResult.Yes || IsReading || IsEditingLibrary) return false;
         await EditLibraryAsync(SaveRouteAsync);
@@ -57,15 +58,15 @@ internal sealed partial class RouteSettingsEditor
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         _positionRead = request;
         UpdateActionState();
-        _status.Text = "正在读取当前位置…";
+        _status.Text = UiText.Get("正在读取当前位置…");
         try
         {
             var position = await _readPosition(request.Token);
             request.Token.ThrowIfCancellationRequested();
             if (IsDisposed || Disposing) return;
-            if (!_buffer.AcceptsMap(position.MapId))
+            if (RouteMap is { } map && map != position.MapId)
             {
-                _status.Text = "当前地图与路径不一致，已停止本次录点。";
+                _status.Text = UiText.Get("当前地图与路径不一致，已停止本次录点。");
                 return;
             }
 
@@ -74,23 +75,23 @@ internal sealed partial class RouteSettingsEditor
                 SetInputValue(_x, position.Point.X);
                 SetInputValue(_y, position.Point.Y);
                 SetInputValue(_z, position.Point.Z);
-                _status.Text = "已读取当前位置，请选择替换、前插入或后插入。";
+                _status.Text = UiText.Get("已读取当前位置，请选择替换、前插入或后插入。");
                 return;
             }
 
             var selection = SelectedIndex;
             if (_buffer.Append(position, _spacing(), selection, out var distance) == RecordPointResult.Added)
-                CommitPointEdit(_buffer.Points.Count - 1, "手动录点成功。");
+                CommitPointEdit(_buffer.Points.Count - 1, UiText.Get("手动录点成功。"));
             else
             {
                 RefreshPoints(selection);
-                _status.Text = $"与末点相距 {distance:F2} 米，低于最小录制距离，已跳过。";
+                _status.Text = UiText.Format("与末点相距 {0:F2} 米，低于最小录制距离，已跳过。", distance);
             }
         }
-        catch (OperationCanceledException) { if (!IsDisposed) _status.Text = "读取已取消或超时，请重试。"; }
+        catch (OperationCanceledException) { if (!IsDisposed) _status.Text = UiText.Get("读取已取消或超时，请重试。"); }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (!IsDisposed) _status.Text = error.Message;
+            if (!IsDisposed) _status.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -117,6 +118,8 @@ internal sealed partial class RouteSettingsEditor
         _library.Enabled = idle;
         if (_saveRoute is not null) _saveRoute.Enabled = idle;
         if (_more is not null) _more.Enabled = idle;
+        if (_bindCleanupNpc is not null) _bindCleanupNpc.Enabled = idle && _readCleanupNpc is not null;
+        if (_clearCleanupNpc is not null) _clearCleanupNpc.Enabled = idle && _cleanupNpc is not null;
     }
 
     private Control CreateLibraryRow(string prefix)
@@ -128,36 +131,35 @@ internal sealed partial class RouteSettingsEditor
             if (await ResolveDraftAsync()) await EditLibraryAsync(() => LoadRouteAsync(route));
             else RefreshLibrary();
         };
-        _saveRoute = ActionButton(prefix + "SaveRoute", "保存路径", async (_, _) => await EditLibraryAsync(SaveRouteAsync));
-        _more = ActionButton(prefix + "MoreRouteActions", "更多操作 ▾", (_, _) =>
+        _saveRoute = ActionButton(prefix + "SaveRoute", UiText.Get("保存路径"), async (_, _) => await EditLibraryAsync(SaveRouteAsync));
+        _more = ActionButton(prefix + "MoreRouteActions", UiText.Get("更多操作 ▾"), (_, _) =>
             _more!.ContextMenuStrip?.Show(_more, new Point(0, _more.Height)));
         var menu = DesktopTheme.Menu();
         _more.ContextMenuStrip = menu;
         _more.Disposed += (_, _) => menu.Dispose();
-        menu.Items.Add("清空当前坐标", null, (_, _) => ClearPoints());
-        menu.Items.Add("删除已保存路径", null, async (_, _) => await EditLibraryAsync(DeleteRouteAsync));
-        var folder = ActionButton(prefix + "OpenRoutesFolder", "打开路径文件夹", (_, _) => TryEdit(() =>
+        menu.Items.Add(UiText.Get("清空当前坐标"), null, (_, _) => ClearPoints());
+        menu.Items.Add(UiText.Get("删除已保存路径"), null, async (_, _) => await EditLibraryAsync(DeleteRouteAsync));
+        var folder = ActionButton(prefix + "OpenRoutesFolder", UiText.Get("打开路径文件夹"), (_, _) => TryEdit(() =>
         {
             Directory.CreateDirectory(_routesFolder!);
             var result = new WindowsFolderLauncher().Open(_routesFolder!);
             if (!result.Success) throw new InvalidOperationException(result.Error);
         }));
         folder.Visible = _routesFolder is not null;
-        var label = FieldLabel("共享路径");
-        label.AutoSize = false;
-        label.Width = 69;
+        var label = FieldLabel(UiText.Get("共享路径"));
+        label.MinimumSize = new Size(69, 0);
         label.TextAlign = ContentAlignment.MiddleLeft;
         return Toolbar(label, _library, _saveRoute, folder, _more);
     }
 
-    private SharedRoute Draft() => new(_routeName.Text.Trim(), _buffer.MapId, _buffer.Points.ToArray(),
-        _bindStationaryRadius.Checked ? _stationaryRadius.Value : null);
+    private SharedRoute Draft() => new(_routeName.Text.Trim(), RouteMap, _buffer.Points.ToArray(),
+        _bindStationaryRadius.Checked ? _stationaryRadius.Value : null) { CleanupNpc = _cleanupNpc };
 
     private bool HasDraftChanges()
     {
         var current = Draft();
         return _savedDraft is { } saved
-            ? current.Name != saved.Name || current.MapId != saved.MapId ||
+            ? current.Name != saved.Name || current.MapId != saved.MapId || current.CleanupNpc != saved.CleanupNpc ||
                 current.BoundStationaryRadius != saved.BoundStationaryRadius || !current.Points.SequenceEqual(saved.Points)
             : current.Points.Length > 0;
     }
@@ -167,27 +169,30 @@ internal sealed partial class RouteSettingsEditor
         if (IsReading || _routes is null) return;
         var draft = Draft();
         var loaded = _loadedRoute;
-        _status.Text = "正在保存路径…";
+        _status.Text = UiText.Get("正在保存路径…");
         var saved = await Task.Run(() => _routes.Save(draft, loaded));
         _loadedRoute = saved;
         _routeName.Text = saved.Name;
         ApplyRadius(saved);
+        SetCleanupNpc(saved.CleanupNpc);
+        if (_isCleanup) RefreshPoints(SelectedIndex);
         MarkDraftSaved();
         RoutesChanged?.Invoke(this, EventArgs.Empty);
-        _status.Text = $"已保存路径「{saved.Name}」。";
+        _status.Text = UiText.Format("已保存路径「{0}」。", saved.Name);
     }
 
     private async Task LoadRouteAsync(SharedRoute selection)
     {
-        _status.Text = "正在加载路径…";
+        _status.Text = UiText.Get("正在加载路径…");
         var route = await Task.Run(() => _routes!.Load().SingleOrDefault(item => item.Name.Equals(selection.Name, StringComparison.OrdinalIgnoreCase)))
-            ?? throw new InvalidOperationException("所选路径已删除，请重新选择。");
+            ?? throw new InvalidOperationException(UiText.Get("所选路径已删除，请重新选择。"));
         _loadedRoute = route;
         _routeName.Text = route.Name;
         _buffer.Load(route.Points, route.MapId);
         ApplyRadius(route);
+        SetCleanupNpc(route.CleanupNpc);
         MarkDraftSaved();
-        CommitPointEdit(route.Points.Length == 0 ? -1 : 0, $"已加载路径「{route.Name}」。");
+        CommitPointEdit(route.Points.Length == 0 ? -1 : 0, UiText.Format("已加载路径「{0}」。", route.Name));
         RefreshLibrary();
     }
 
@@ -200,23 +205,23 @@ internal sealed partial class RouteSettingsEditor
     private void ClearPoints()
     {
         if (IsReading || _buffer.Points.Count == 0) return;
-        if (ThemedMessage.Show(this, "清空当前路径的全部坐标？可以撤销恢复。", "清空路径",
+        if (ThemedMessage.Show(this, UiText.Get("清空当前路径的全部坐标？可以撤销恢复。"), UiText.Get("清空路径"),
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         _buffer.Clear(SelectedIndex);
-        CommitPointEdit(-1, "路径点已清空。");
+        CommitPointEdit(-1, UiText.Get("路径点已清空。"));
     }
 
     private async Task DeleteRouteAsync()
     {
         var name = _loadedRoute?.Name;
         if (IsReading || _routes is null || name is null) return;
-        if (ThemedMessage.Show(this, $"删除共享路径「{name}」？", "删除路径",
+        if (ThemedMessage.Show(this, UiText.Format("删除共享路径「{0}」？", name), UiText.Get("删除路径"),
             MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        _status.Text = "正在删除路径…";
-        if (!await Task.Run(() => _routes.Delete(name))) throw new InvalidOperationException("路径已删除。");
+        _status.Text = UiText.Get("正在删除路径…");
+        if (!await Task.Run(() => _routes.Delete(name))) throw new InvalidOperationException(UiText.Get("路径已删除。"));
         _loadedRoute = _savedDraft = null;
         RoutesChanged?.Invoke(this, EventArgs.Empty);
-        _status.Text = "共享路径已删除，当前坐标仍在编辑器中。";
+        _status.Text = UiText.Get("共享路径已删除，当前坐标仍在编辑器中。");
     }
 
     private void FillLibrary(IReadOnlyList<SharedRoute> routes, string? selected)
@@ -234,7 +239,7 @@ internal sealed partial class RouteSettingsEditor
     private void TryEdit(Action edit)
     {
         try { edit(); }
-        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = error.Message; }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = UiText.Get(error.Message); }
     }
 
     private async Task EditLibraryAsync(Func<Task> edit)
@@ -243,7 +248,7 @@ internal sealed partial class RouteSettingsEditor
         IsEditingLibrary = true;
         UpdateActionState();
         try { await edit(); }
-        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = error.Message; }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = UiText.Get(error.Message); }
         finally
         {
             IsEditingLibrary = false;

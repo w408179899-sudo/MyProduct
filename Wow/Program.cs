@@ -3,6 +3,7 @@ using System.Text.Json;
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
@@ -29,7 +30,7 @@ internal static class Program
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
             catch (ArgumentException) { return Ft601TransportProbe.InvalidEndpoint; }
         }
-        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command,
+        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand,
             var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
@@ -39,6 +40,7 @@ internal static class Program
             {
                 WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
                 WowSkillProbe.Command => WowSkillProbe.Run(probeEndpoint),
+                WowSkillProbe.CleanupNpcCommand => WowSkillProbe.Run(probeEndpoint, cleanupNpc: true),
                 WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
                 _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
             };
@@ -57,6 +59,15 @@ internal static class Program
             }
             if (args is ["--pick-key"] or ["--pick-key", _])
             {
+                try
+                {
+                    var pickerPaths = new WowServiceEnvironment().ResolvePaths(root, ProductConfiguration.Load(root));
+                    UiText.Language = new JsonManagerSettingsStore(pickerPaths.Settings).ReadPublished().UiLanguage;
+                }
+                catch (Exception error) when (error is JsonException || AccountEditDialogs.IsSetupError(error))
+                {
+                    UiText.Language = UiText.Chinese;
+                }
                 ApplicationConfiguration.Initialize();
                 using var picker = new KeyboardPickerDialog(args.Length == 2 ? args[1] : null);
                 if (picker.ShowDialog() != DialogResult.OK) return 2;
@@ -77,7 +88,7 @@ internal static class Program
             paths = serviceEnvironment.ResolvePaths(root, product);
 
             if (args is ["--worker", var launch, var expectedPipe])
-                return RunWorker(launch, paths, product, expectedPipe, serviceEnvironment.FileLoggingOverride);
+                return RunWorker(launch, paths, product, expectedPipe, serviceEnvironment);
             if (args is ["--device-id"])
             {
                 var identity = new WindowsDeviceIdentityProvider(product.PackageId).GetDeviceHash();
@@ -102,14 +113,14 @@ internal static class Program
             var commandWorker = args is ["--worker-start" or "--worker-status" or "--worker-stop", _];
             if (!desktop && !commandWorker) return 2;
             if (!UpdateClient.ManagerCanStart(root))
-                throw new InvalidOperationException("有更新正在安装或等待恢复，请运行 " + product.InstallerExecutable + "。");
+                throw new InvalidOperationException(UiText.Format("有更新正在安装或等待恢复，请运行 {0}。", product.InstallerExecutable));
 
             using var manager = new Mutex(false, @"Local\WOWwow.Manager." + WorkerProcessFiles.Identity(paths.Root), out var first);
-            if (!first) throw new InvalidOperationException("这个数据目录已有主界面或管理命令正在运行。");
+            if (!first) throw new InvalidOperationException(UiText.Get("这个数据目录已有主界面或管理命令正在运行。"));
             if (!UpdateClient.ManagerCanStart(root))
-                throw new InvalidOperationException("更新已开始，客户端稍后自动打开。");
+                throw new InvalidOperationException(UiText.Get("更新已开始，客户端稍后自动打开。"));
             if (commandWorker && args[0] == "--worker-start" && product.RequireAuthorization)
-                throw new InvalidOperationException("启用授权的后台任务请从主界面启动，主界面负责续期。");
+                throw new InvalidOperationException(UiText.Get("启用授权的后台任务请从主界面启动，主界面负责续期。"));
 
             workspace = new ConsoleWorkspace(root, paths, product, serviceEnvironment: serviceEnvironment);
             if (commandWorker)
@@ -135,8 +146,8 @@ internal static class Program
         {
             if (workspace is not null) workspace.Logger.Error("manager.unhandled_failure", error);
             else if (desktop) WriteStartupError(paths, error);
-            if (desktop) ThemedMessage.Show(null, error.Message, "启动错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            else Console.Error.WriteLine(error.Message);
+            if (desktop) ThemedMessage.Show(null, UiText.Get(error.Message), UiText.Get("启动错误"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else Console.Error.WriteLine(UiText.Get(error.Message));
             return 1;
         }
         finally
@@ -151,6 +162,7 @@ internal static class Program
 
     private static Form CreateForm(ConsoleWorkspace workspace, bool hardwareOnly)
     {
+        UiText.Language = workspace.CurrentSettings.UiLanguage;
         var guard = CreateDeviceGuard(workspace.Paths, workspace.Product);
         var hardware = new JsonHardwareProfileStore(workspace.Paths.Hardware);
         var accounts = new JsonAccountProfileStore(workspace.Paths.Accounts);
@@ -162,12 +174,13 @@ internal static class Program
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision);
         var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps);
-        return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + " · 硬件配置" }
+        return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") }
             : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
                 (account, token) => Task.Run(() => snapshots.ReadPositionAsync(account, token), token),
                 (account, request, progress, token) => Task.Run(() => routeExecutor.ExecuteAsync(account, request, progress, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token),
+                readCleanupNpc: (account, token) => Task.Run(() => snapshots.ReadCleanupNpcAsync(account, token), token),
                 navigate: (account, request, progress, token) =>
                     Task.Run(() => coordinateNavigator.NavigateAsync(account, request, progress, token), token),
                 readNavigationPosition: (account, token) => Task.Run(() => coordinateNavigator.ReadCurrentAsync(account, token), token),
@@ -179,48 +192,46 @@ internal static class Program
     }
 
     private static int RunWorker(string launch, WowDataPaths paths, ProductConfiguration product, string expectedPipe,
-        bool? loggingOverride)
+        WowServiceEnvironment environment)
     {
         var file = Path.GetFullPath(launch);
         var folder = Path.GetDirectoryName(file)!;
         if (!string.Equals(Path.GetDirectoryName(folder), paths.Workers, StringComparison.OrdinalIgnoreCase) ||
             !Guid.TryParseExact(Path.GetFileName(folder), "N", out var workerId) || Path.GetFileName(file) != "launch.json")
-            throw new InvalidDataException("后台启动配置不在当前数据目录。");
-        var settings = new WorkerLogSettings(paths, workerId, loggingOverride);
+            throw new InvalidDataException(UiText.Get("后台启动配置不在当前数据目录。"));
+        var settings = new WorkerLogSettings(paths, workerId, environment.FileLoggingOverride);
         using var logger = new FileAppLogger(paths.WorkerLogs(workerId), globalSettings: settings.Read);
         try
         {
             var accounts = new JsonAccountProfileStore(paths.Accounts);
             var hardware = new JsonHardwareProfileStore(paths.Hardware);
-            var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger,
-                new JsonNavigationRadarStore(paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision));
-            return WorkerProcessHost.RunAsync(file, (id, token) =>
+            using var cloud = new CloudPlanClient(paths, environment);
+            var routes = new JsonSharedRouteStore(paths.SharedRoutes);
+            var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
+            var build = WowClientOffsets.Current.SourceBuild.Revision;
+            var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, build);
+            return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
                 if (!Authorized())
-                    throw new InvalidOperationException("主界面的授权会话已结束。");
+                    throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
-                var automation = account?.Automation?.Normalize();
+                var configuration = account is null ? null :
+                    await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token);
+                var automation = configuration?.Automation;
                 if (automation is { AutoHuntEnabled: true, Skills.HasWork: false })
-                    throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
-                if (automation is { Skills.HasWork: true } && account is not null)
+                    throw new InvalidOperationException(UiText.Get("自动挂机需要启用技能释放并配置至少一个技能。"));
+                if (configuration is not null && automation is { Skills.HasWork: true } && account is not null)
                 {
                     var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
-                        ?? throw new InvalidOperationException("请先为这个账号绑定 DMA 和 KMBox。");
-                    var excluded = automation.AutoHuntEnabled ? new JsonSharedMonsterFilters(paths.SharedMonsterFilters).Load() : [];
-                    var routes = automation.AutoHuntEnabled ? new JsonSharedRouteStore(paths.SharedRoutes).Load() : [];
-                    var revive = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.ReviveRoute.Name));
-                    if (automation.AutoHuntEnabled && automation.Mode == HuntMode.Stationary)
-                    {
-                        var hunt = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.HuntRoute.Name));
-                        automation = automation with
-                        {
-                            ReviveRoute = automation.ReviveRoute.WithSharedStationaryRadius(revive?.BoundStationaryRadius),
-                            HuntRoute = automation.HuntRoute.WithSharedStationaryRadius(hunt?.BoundStationaryRadius)
-                        };
-                    }
-                    return worker.RunAsync(automation, binding, Authorized, excluded, revive?.MonsterKillPriorities ?? [], token);
+                        ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));
+                    Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
+                        ? new CloudNavigationRadarStore(build, maps) : localRadar;
+                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar);
+                    await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
+                        configuration.RevivePriorities, token);
+                    return;
                 }
-                return Task.Delay(100, token);
+                await Task.Delay(100, token);
             }, logger,
                 TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe).GetAwaiter().GetResult();
 

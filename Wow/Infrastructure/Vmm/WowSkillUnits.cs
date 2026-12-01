@@ -7,7 +7,7 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowSkillUnits(WowSkillMemory memory)
+internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 {
     private UnitRef? _player;
     private UnitRef? _target;

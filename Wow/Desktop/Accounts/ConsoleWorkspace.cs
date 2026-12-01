@@ -2,6 +2,7 @@ using Wow.Application.Accounts;
 using Wow.Application.Licensing;
 using Wow.Core.Configuration;
 using Wow.Core.Diagnostics;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Licensing;
@@ -33,6 +34,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         AssemblyVersion = typeof(ConsoleWorkspace).Assembly.GetName().Version?.ToString() ?? "1.0.0.0";
         try { License = CreateLicense(product, paths, AssemblyVersion, Logger, serviceEnvironment); }
         catch { Logger.Dispose(); throw; }
+        CloudPlans = new(paths, serviceEnvironment);
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);
         Runtime = runtime ?? new AccountWorkerRuntime(new WorkerProcessManager(paths.Workers,
@@ -50,6 +52,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
     public ManagerSettings CurrentSettings => Volatile.Read(ref _currentSettings);
     public FileAppLogger Logger { get; }
     public LicenseCoordinator License { get; }
+    public Wow.Infrastructure.Accounts.CloudPlanClient CloudPlans { get; }
     public string AssemblyVersion { get; }
 
     public void SaveSettings(ManagerSettings settings)
@@ -64,6 +67,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         finally
         {
             _workerAuthorization?.Dispose();
+            CloudPlans.Dispose();
             Logger.Dispose();
         }
     }
@@ -78,7 +82,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
             if (!Uri.TryCreate(serverUrl.TrimEnd('/') + "/", UriKind.Absolute, out var address) ||
                 address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
                 address.Query.Length != 0 || address.Fragment.Length != 0)
-                throw new InvalidDataException("授权服务地址必须是有效的 HTTPS 基础地址。");
+                throw new InvalidDataException(UiText.Get("授权服务地址必须是有效的 HTTPS 基础地址。"));
             client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
             {
                 BaseAddress = address,

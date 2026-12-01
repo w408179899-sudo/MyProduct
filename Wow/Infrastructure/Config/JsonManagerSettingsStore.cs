@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Wow.Core.Configuration;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Persistence;
 
 namespace Wow.Infrastructure.Config;
@@ -9,7 +10,7 @@ internal sealed class JsonManagerSettingsStore(string path)
     private static readonly JsonSerializerOptions LegacyJson = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> LegacySettings = new(StringComparer.OrdinalIgnoreCase)
     {
-        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB"
+        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB", "uiLanguage"
     };
 
     private readonly JsonProfileFile<ManagerSettings> _file = new(path, "ManagerSettings", "全局设置",
@@ -32,7 +33,8 @@ internal sealed class JsonManagerSettingsStore(string path)
     {
         var result = value ?? new ManagerSettings();
         result.Validate();
-        return result;
+        var language = UiText.NormalizeLanguage(result.UiLanguage);
+        return language == result.UiLanguage ? result : result with { UiLanguage = language };
     }
 
     public void Save(ManagerSettings settings)

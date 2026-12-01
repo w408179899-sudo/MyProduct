@@ -8,16 +8,19 @@ namespace Wow.Infrastructure.Vmm;
 internal static class WowSkillProbe
 {
     internal const string Command = "--capture-skill-catalog";
+    internal const string CleanupNpcCommand = "--capture-cleanup-npc";
 
-    internal static int Run(string endpoint)
+    internal static int Run(string endpoint, bool cleanupNpc = false)
     {
         try
         {
             using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(endpoint).ToString());
             using var provider = new WowSkillSnapshotProvider(new WowSkillReader(vmm), new ProbeLog());
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-            var value = provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult();
-            Console.WriteLine(JsonSerializer.Serialize(value));
+            var output = cleanupNpc
+                ? JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult())
+                : JsonSerializer.Serialize(provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult());
+            Console.WriteLine(output);
             return 0;
         }
         catch (OperationCanceledException) { return 2; }

@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Desktop.Shared;
 
@@ -13,10 +14,10 @@ internal sealed partial class AccountSettingsForm
     {
         Name = "currentMonsters", Width = 224, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = SettingsPalette.Input
     };
-    private readonly Button _refreshMonsters = Button("刷新当前怪物", "refreshCurrentMonsters", primary: true);
-    private readonly Button _addMonsterFilter = Button("添加到过滤", "addMonsterFilter");
-    private readonly Button _addMonsterPriority = Button("加入击杀优先级", "addMonsterPriority");
-    private readonly Label _monsterStatus = Caption("等待刷新");
+    private readonly Button _refreshMonsters = Button(UiText.Get("刷新当前怪物"), "refreshCurrentMonsters", primary: true);
+    private readonly Button _addMonsterFilter = Button(UiText.Get("添加到过滤"), "addMonsterFilter");
+    private readonly Button _addMonsterPriority = Button(UiText.Get("加入击杀优先级"), "addMonsterPriority");
+    private readonly Label _monsterStatus = Caption(UiText.Get("等待刷新"));
     private readonly Label _priorityPath = Caption("");
     private readonly ListBox _excludedMonsters = MonsterList("monsterFilters", SelectionMode.MultiExtended);
     private readonly ListBox _monsterPriorities = MonsterList("monsterKillPriorities", SelectionMode.One);
@@ -35,7 +36,7 @@ internal sealed partial class AccountSettingsForm
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var header = Row(Caption("当前怪物"), _currentMonsters, _refreshMonsters, _addMonsterFilter, _addMonsterPriority);
+        var header = Row(Caption(UiText.Get("当前怪物")), _currentMonsters, _refreshMonsters, _addMonsterFilter, _addMonsterPriority);
         var top = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, AutoSize = true,
             BackColor = SettingsPalette.Input, Padding = new Padding(6) };
         top.Controls.Add(header, 0, 0);
@@ -47,27 +48,27 @@ internal sealed partial class AccountSettingsForm
 
         _filterActions =
         [
-            MonsterButton("移除", "removeMonsterFilter", () =>
+            MonsterButton(UiText.Get("移除"), "removeMonsterFilter", () =>
             {
                 var selected = _excludedMonsters.SelectedItems.Cast<string>().ToHashSet(MonsterSelection.Names);
                 return SaveFiltersAsync(ListNames(_excludedMonsters).Where(name => !selected.Contains(name)).ToArray());
             }),
-            MonsterButton("清空", "clearMonsterFilters", () => SaveFiltersAsync([]))
+            MonsterButton(UiText.Get("清空"), "clearMonsterFilters", () => SaveFiltersAsync([]))
         ];
         _priorityActions =
         [
-            MonsterButton("上移", "moveMonsterPriorityUp", () => MovePriorityAsync(-1)),
-            MonsterButton("下移", "moveMonsterPriorityDown", () => MovePriorityAsync(1)),
-            MonsterButton("移除", "removeMonsterPriority", RemovePriorityAsync),
-            MonsterButton("清空", "clearMonsterPriorities", () => SavePrioritiesAsync([]))
+            MonsterButton(UiText.Get("上移"), "moveMonsterPriorityUp", () => MovePriorityAsync(-1)),
+            MonsterButton(UiText.Get("下移"), "moveMonsterPriorityDown", () => MovePriorityAsync(1)),
+            MonsterButton(UiText.Get("移除"), "removeMonsterPriority", RemovePriorityAsync),
+            MonsterButton(UiText.Get("清空"), "clearMonsterPriorities", () => SavePrioritiesAsync([]))
         ];
         var lists = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         lists.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         lists.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        lists.Controls.Add(MonsterListPanel("已过滤怪物（全账号共享）", _excludedMonsters, _filterActions,
-            Caption("名单中的怪物会被排除。")), 0, 0);
-        lists.Controls.Add(MonsterListPanel("怪物击杀优先级", _monsterPriorities, _priorityActions, _priorityPath,
-            Caption("越靠上越先打，名单内没有可打的怪物时再选其他怪物。")), 1, 0);
+        lists.Controls.Add(MonsterListPanel(UiText.Get("已过滤怪物（全账号共享）"), _excludedMonsters, _filterActions,
+            Caption(UiText.Get("名单中的怪物会被排除。"))), 0, 0);
+        lists.Controls.Add(MonsterListPanel(UiText.Get("怪物击杀优先级"), _monsterPriorities, _priorityActions, _priorityPath,
+            Caption(UiText.Get("越靠上越先打，名单内没有可打的怪物时再选其他怪物。"))), 1, 0);
         content.Controls.Add(lists, 0, 1);
         page.Controls.Add(content);
 
@@ -107,18 +108,26 @@ internal sealed partial class AccountSettingsForm
         UpdateMonsterActions();
         try
         {
+            if (_settings.PortableRules is { } portable)
+            {
+                _priorityRoute = null;
+                FillMonsterList(_excludedMonsters, portable.ExcludedMonsters ?? []);
+                FillMonsterList(_monsterPriorities, portable.RevivePriorities ?? []);
+                _priorityPath.Text = UiText.Get("保存在当前方案");
+                return;
+            }
             var (route, names) = await Task.Run(() => (_monsterRoutes?.Load().SingleOrDefault(item => MonsterSelection.Names.Equals(item.Name, path)),
                 _monsterFilters?.Load() ?? []));
             if (IsDisposed || version != _monsterRulesVersion) return;
             _priorityRoute = route;
             FillMonsterList(_excludedMonsters, names);
             FillMonsterList(_monsterPriorities, route?.MonsterKillPriorities ?? []);
-            _priorityPath.Text = route is not null ? $"绑定复活路径 · {route.Name}" : "请选择已保存的复活路径";
+            _priorityPath.Text = route is not null ? UiText.Format("绑定复活路径 · {0}", route.Name) : UiText.Get("请选择已保存的复活路径");
             if (_currentMonsters.Items.Count != 0 && _monsterRefresh is null) ShowMonsterSummary();
         }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (!IsDisposed && version == _monsterRulesVersion) _monsterStatus.Text = error.Message;
+            if (!IsDisposed && version == _monsterRulesVersion) _monsterStatus.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -135,7 +144,7 @@ internal sealed partial class AccountSettingsForm
         if (_readMonsters is null || _monsterRefresh is not null) return;
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         _monsterRefresh = request;
-        _monsterStatus.Text = "正在刷新当前怪物…";
+        _monsterStatus.Text = UiText.Get("正在刷新当前怪物…");
         UpdateMonsterActions();
         try
         {
@@ -149,11 +158,11 @@ internal sealed partial class AccountSettingsForm
         }
         catch (OperationCanceledException)
         {
-            if (!IsDisposed && !Disposing) _monsterStatus.Text = "刷新等待超时，可再次刷新。";
+            if (!IsDisposed && !Disposing) _monsterStatus.Text = UiText.Get("刷新等待超时，可再次刷新。");
         }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (!IsDisposed && !Disposing) _monsterStatus.Text = error.Message;
+            if (!IsDisposed && !Disposing) _monsterStatus.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -183,8 +192,8 @@ internal sealed partial class AccountSettingsForm
             : MonsterSelection.OrderEligible(names, ListNames(_excludedMonsters), priorities,
                 MonsterSelection.NormalizeNames(_targetNames.Lines)).FirstOrDefault();
         _monsterStatus.Text = first is null
-            ? $"已刷新 {names.Length} 种怪物候选"
-            : $"已刷新 {names.Length} 种怪物候选 · 名单首选 {first}";
+            ? UiText.Format("已刷新 {0} 种怪物候选", names.Length)
+            : UiText.Format("已刷新 {0} 种怪物候选 · 名单首选 {1}", names.Length, first);
     }
 
     private Task AddMonsterAsync(ListBox list, Func<string[], int, Task> save)
@@ -198,9 +207,19 @@ internal sealed partial class AccountSettingsForm
 
     private async Task SaveFiltersAsync(string[] names, int selected = -1)
     {
+        if (_settings.PortableRules is { } portable)
+        {
+            var normalized = MonsterSelection.NormalizeNames(names);
+            _settings = _settings with { PortableRules = portable with { ExcludedMonsters = normalized } };
+            FillMonsterList(_excludedMonsters, normalized, selected);
+            ShowMonsterSummary();
+            UpdateMonsterActions();
+            MarkDirty();
+            return;
+        }
         if (_monsterFilters is null) return;
         var previous = ListNames(_excludedMonsters);
-        _monsterStatus.Text = "正在保存怪物过滤…";
+        _monsterStatus.Text = UiText.Get("正在保存怪物过滤…");
         var persisted = await Task.Run(() => _monsterFilters.Save(previous, names));
         FillMonsterList(_excludedMonsters, persisted, selected);
         ShowMonsterSummary();
@@ -209,10 +228,20 @@ internal sealed partial class AccountSettingsForm
 
     private async Task SavePrioritiesAsync(string[] names, int selected = -1)
     {
+        if (_settings.PortableRules is { } portable)
+        {
+            var normalized = MonsterSelection.NormalizeNames(names);
+            _settings = _settings with { PortableRules = portable with { RevivePriorities = normalized } };
+            FillMonsterList(_monsterPriorities, normalized, selected);
+            ShowMonsterSummary();
+            UpdateMonsterActions();
+            MarkDirty();
+            return;
+        }
         if (_monsterRoutes is null || _priorityRoute is null) return;
         var path = _priorityRoute.Name;
         var previous = ListNames(_monsterPriorities);
-        _monsterStatus.Text = "正在保存击杀优先级…";
+        _monsterStatus.Text = UiText.Get("正在保存击杀优先级…");
         var persisted = await Task.Run(() => _monsterRoutes.SaveMonsterKillPriorities(path, previous, names));
         FillMonsterList(_monsterPriorities, persisted, selected);
         ShowMonsterSummary();
@@ -242,9 +271,9 @@ internal sealed partial class AccountSettingsForm
     {
         _refreshMonsters.Enabled = _readMonsters is not null && _monsterRefresh is null;
         var chosen = _currentMonsters.SelectedIndex >= 0 && _monsterRefresh is null;
-        var canFilter = !_monsterRulesLoading && _monsterFilters is not null;
+        var canFilter = !_monsterRulesLoading && (_monsterFilters is not null || _settings.PortableRules is not null);
         _addMonsterFilter.Enabled = chosen && canFilter;
-        var hasPath = !_monsterRulesLoading && _priorityRoute is not null;
+        var hasPath = !_monsterRulesLoading && (_priorityRoute is not null || _settings.PortableRules is not null);
         _addMonsterPriority.Enabled = chosen && hasPath;
         _filterActions[0].Enabled = canFilter && _excludedMonsters.SelectedItems.Count != 0;
         _filterActions[1].Enabled = canFilter && _excludedMonsters.Items.Count != 0;
@@ -272,7 +301,7 @@ internal sealed partial class AccountSettingsForm
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
             await LoadMonsterRulesAsync();
-            _monsterStatus.Text = error.Message;
+            _monsterStatus.Text = UiText.Get(error.Message);
         }
     });
 

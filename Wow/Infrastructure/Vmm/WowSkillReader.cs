@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Vmmsharp;
 using Wow.Core.Skills;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 using NativeVmm = Vmmsharp.Vmm;
@@ -9,7 +10,7 @@ using NativeVmm = Vmmsharp.Vmm;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? configuredSpells = null,
-    bool contest = true) : IWowSkillObservationSource, IWowHuntObservationSource
+    bool contest = true) : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -100,6 +101,9 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             slots.Add(new(slot, petBar, kind, id, keys));
         }
     }
+
+    public SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token) =>
+        new(_units.ReadCleanupNpc(session, token), true);
 
     public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token)
     {

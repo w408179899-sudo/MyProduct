@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Wow.Application.Scheduling;
 
 namespace Wow.Core.Accounts;
@@ -9,6 +10,8 @@ internal sealed record AccountProfile(Guid Id, string Name, string CharacterName
     public bool EnableFileLogging { get; init; } = true;
     public DailyScheduleSettings? Schedule { get; init; }
     public string SchemeName { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CloudPlanBinding? CloudPlan { get; init; }
     public AccountAutomationSettings Automation { get; init; } = new();
 }
 

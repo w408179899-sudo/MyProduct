@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Core.Radar;
 
 namespace Wow.Desktop.Accounts;
@@ -20,7 +21,7 @@ internal sealed class NavigationRadarCanvas : Control
     public NavigationRadarCanvas()
     {
         Name = "navigationRadarCanvas";
-        AccessibleName = "世界坐标雷达";
+        AccessibleName = UiText.Get("世界坐标雷达");
         Dock = DockStyle.Fill;
         DoubleBuffered = ResizeRedraw = true;
         TabStop = true;
@@ -136,12 +137,12 @@ internal sealed class NavigationRadarCanvas : Control
             if (Route.Length > 0)
                 g.DrawLines(Reached ? preview : incomplete, Route.Prepend(player).Select(Project).ToArray());
             Dot(Color.FromArgb(110, 198, 255), player, 5);
-            Label("角色", player);
+            Label(UiText.Get("角色"), player);
         }
         if (Goal is { } goal)
         {
             Dot(preview.Color, goal, 5);
-            Label("目标", goal);
+            Label(UiText.Get("目标"), goal);
         }
         if (StrokeStart is { } anchor)
         {
@@ -150,7 +151,7 @@ internal sealed class NavigationRadarCanvas : Control
         }
         var scale = (float)(step * _scale);
         g.DrawLine(collision, 12, Height - 13, 12 + scale, Height - 13);
-        TextRenderer.DrawText(g, $"{step} 码", Font, new Point(10, Height - 34), ForeColor, BackColor);
+        TextRenderer.DrawText(g, UiText.Format("{0} 码", step), Font, new Point(10, Height - 34), ForeColor, BackColor);
         if (_hover is { } position)
             TextRenderer.DrawText(g, $"X {position.X:F2}   Y {position.Y:F2}   Z {position.Z:F2}", Font,
                 new Rectangle(0, Height - 27, Width - 12, 22), ForeColor, BackColor, TextFormatFlags.Right);

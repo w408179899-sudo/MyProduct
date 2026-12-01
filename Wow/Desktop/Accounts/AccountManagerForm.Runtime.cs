@@ -1,6 +1,7 @@
 using Wow.Application.Licensing;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 using Wow.Updater;
 
@@ -32,12 +33,12 @@ internal sealed partial class AccountManagerForm
             await ConfigureAndReportAsync(async token =>
             {
                 await ReloadAsync(token);
-                return _grid.Rows.Count == 0 ? "点击「添加账号」创建第一条配置。" : "账号配置已载入。";
+                return _grid.Rows.Count == 0 ? UiText.Get("点击「添加账号」创建第一条配置。") : UiText.Get("账号配置已载入。");
             });
             await RunUiAsync(async token =>
             {
                 var result = await Task.Run(() => UpdateClient.TakeResult(_workspace.InstallRoot), token);
-                if (result is not null) _status.Text = result;
+                if (result is not null) _status.Text = TranslateUpdateMessage(result);
                 var state = await Task.Run(() => _workspace.License.InitializeAsync(token), token);
                 if (_workspace.Product.RequireAuthorization && state.RequiresStop)
                     await _workspace.Runtime.StopAllAsync(token);
@@ -71,11 +72,11 @@ internal sealed partial class AccountManagerForm
             var selection = ids.ToHashSet();
             var profiles = ProfilesOnScreen().Where(profile => selection.Contains(profile.Id)).ToArray();
             if (profiles.Length == 0) return;
-            _status.Text = start ? "正在启动后台任务…" : "正在停止后台任务…";
+            _status.Text = start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…");
             var errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
             RefreshWorkerRows();
-            _status.Text = errors.Length > 0 ? "部分任务未完成。 " + string.Join("；", errors)
-                : start ? "后台任务已启动。" : "后台任务已停止。";
+            _status.Text = errors.Length > 0 ? UiText.Get("部分任务未完成。 ") + string.Join(UiText.Get("；"), errors)
+                : start ? UiText.Get("后台任务已启动。") : UiText.Get("后台任务已停止。");
         });
     }
 
@@ -110,7 +111,7 @@ internal sealed partial class AccountManagerForm
         foreach (DataGridViewRow row in _grid.Rows)
             if (row.Tag is AccountProfile account)
             {
-                var status = _workspace.Runtime.Get(account.Id).Status;
+                var status = UiText.Get(_workspace.Runtime.Get(account.Id).Status);
                 if (!Equals(row.Cells["state"].Value, status)) row.Cells["state"].Value = status;
             }
     }
@@ -122,7 +123,7 @@ internal sealed partial class AccountManagerForm
         catch (Exception error)
         {
             _workspace.Logger.Error("manager.operation_failed", error);
-            if (!IsDisposed) _status.Text = error.Message;
+            if (!IsDisposed) _status.Text = UiText.Get(error.Message);
         }
     }
 
@@ -135,7 +136,7 @@ internal sealed partial class AccountManagerForm
     private Task ConfigureAndReportAsync(Func<CancellationToken, Task<string?>> action) => RunUiAsync(async token =>
     {
         if (!await _configurationGate.WaitAsync(0, token))
-            throw new InvalidOperationException("正在修改配置，请完成当前操作后再试。");
+            throw new InvalidOperationException(UiText.Get("正在修改配置，请完成当前操作后再试。"));
         string? result;
         try { result = await action(token); }
         finally { _configurationGate.Release(); }
@@ -151,7 +152,7 @@ internal sealed partial class AccountManagerForm
             {
                 await _workspace.Runtime.StopAllAsync(token);
                 RefreshWorkerRows();
-                _status.Text = LicenseUiText.FormatStatus(e.State) + "，后台任务已停止。";
+                _status.Text = LicenseUiText.FormatStatus(e.State) + UiText.Get("，后台任务已停止。");
             })));
         }
         catch (InvalidOperationException) when (IsDisposed || !IsHandleCreated) { }
@@ -187,7 +188,13 @@ internal sealed partial class AccountManagerForm
                     OwnedDialogs.Show(action, owner);
                 }
             }, _workspace.SaveSettings);
-        OwnedDialogs.Show(settings, this);
+        if (OwnedDialogs.Show(settings, this) == DialogResult.OK &&
+            UiText.Language != _workspace.CurrentSettings.UiLanguage)
+        {
+            UiText.Language = _workspace.CurrentSettings.UiLanguage;
+            ApplyLanguage();
+            _status.Text = UiText.Get("语言设置已保存。");
+        }
         if (hardwareOpened) await ReloadAsync(token);
     }
 
@@ -195,24 +202,38 @@ internal sealed partial class AccountManagerForm
     {
         if (_checkingUpdate || _closing) return;
         _checkingUpdate = true;
-        _status.Text = "正在检查更新…";
+        _status.Text = UiText.Get("正在检查更新…");
         try
         {
             await RunUiAsync(async token =>
             {
-                var progress = new Progress<string>(message => { if (!IsDisposed) _status.Text = message; });
+                var progress = new Progress<string>(message =>
+                {
+                    if (!IsDisposed) _status.Text = TranslateUpdateMessage(message);
+                });
                 _prepared = await Task.Run(() => UpdateClient.PrepareAsync(_workspace.InstallRoot, _workspace.AssemblyVersion,
                     ((IProgress<string>)progress).Report, token), token);
-                if (_prepared is not { } update) { _status.Text = "当前已经是最新版本。"; return; }
-                if (ThemedMessage.Show(this, $"安装版本 {update.Version}？安装前会关闭后台任务，安装后会重新打开主界面。",
+                if (_prepared is not { } update) { _status.Text = UiText.Get("当前已经是最新版本。"); return; }
+                if (ThemedMessage.Show(this, UiText.Format("安装版本 {0}？安装前会关闭后台任务，安装后会重新打开主界面。", update.Version),
                         _workspace.Product.ProductName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
                     return;
                 DiscardUpdate();
-                _status.Text = "已取消安装。";
+                _status.Text = UiText.Get("已取消安装。");
             });
             if (_prepared is not null && !_closing) ExitApplication();
         }
         finally { _checkingUpdate = false; }
+    }
+
+    private static string TranslateUpdateMessage(string message)
+    {
+        const string download = "正在下载版本 ";
+        const string installed = "已更新到 ";
+        if (message.StartsWith(download, StringComparison.Ordinal) && message.EndsWith('…'))
+            return UiText.Format("正在下载版本 {0}…", message[download.Length..^1]);
+        if (message.StartsWith(installed, StringComparison.Ordinal) && message.EndsWith('。'))
+            return UiText.Format("已更新到 {0}。", message[installed.Length..^1]);
+        return UiText.Get(message);
     }
 
     private void ExitApplication()
@@ -233,7 +254,7 @@ internal sealed partial class AccountManagerForm
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
-        _status.Text = "正在退出程序…";
+        _status.Text = UiText.Get("正在退出程序…");
         Enabled = false;
         _poll.Stop();
         _schedulePoll.Stop();
@@ -256,7 +277,7 @@ internal sealed partial class AccountManagerForm
         {
             DiscardUpdate();
             _workspace.Logger.Error("manager.shutdown_failed", error);
-            _status.Text = error.Message;
+            _status.Text = UiText.Get(error.Message);
             Enabled = true;
             _explicitExit = _closing = false;
             if (_operations.DrainAsync().IsCompleted)
@@ -283,8 +304,8 @@ internal sealed partial class AccountManagerForm
             _tray = new NotifyIcon { Icon = DesktopTheme.ApplicationIcon,
                 Text = _workspace.Product.ProductName[..Math.Min(_workspace.Product.ProductName.Length, 63)] };
             var menu = DesktopTheme.Menu();
-            menu.Items.Add("还原窗口", null, (_, _) => RestoreFromTray());
-            menu.Items.Add("退出程序", null, (_, _) => ExitApplication());
+            menu.Items.Add(UiText.Get("还原窗口"), null, (_, _) => RestoreFromTray());
+            menu.Items.Add(UiText.Get("退出程序"), null, (_, _) => ExitApplication());
             _tray.ContextMenuStrip = menu;
             _tray.DoubleClick += (_, _) => RestoreFromTray();
         }

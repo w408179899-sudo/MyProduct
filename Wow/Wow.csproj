@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
     <ProjectReference Include="..\SkillScheduling\SkillScheduling.csproj" />
     <ProjectReference Include="..\Wow.Runtime\Wow.Runtime.csproj" />
+    <ProjectReference Include="..\Wow.Cloud.Contracts\Wow.Cloud.Contracts.csproj" />
     <ProjectReference Include="..\Wow.Updater\Wow.Updater.csproj" GlobalPropertiesToRemove="AssemblyVersion" />
     <InternalsVisibleTo Include="Wow.Tests" />
   </ItemGroup>

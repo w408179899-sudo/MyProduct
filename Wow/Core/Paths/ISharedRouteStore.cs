@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
@@ -5,6 +6,8 @@ namespace Wow.Core.Paths;
 internal sealed record SharedRoute(string Name, uint? MapId, HuntRoutePoint[] Points, decimal? BoundStationaryRadius)
 {
     public string[] MonsterKillPriorities { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupNpcBinding? CleanupNpc { get; init; }
 }
 
 internal interface ISharedRouteStore

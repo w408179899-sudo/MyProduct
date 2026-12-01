@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 namespace Wow.Desktop.Shared;
 
 /// <summary>A tri-state header for the writable checkboxes in a grid column.</summary>
@@ -14,7 +15,7 @@ public sealed class GridSelectionHeader : CheckBox
         ArgumentNullException.ThrowIfNull(column);
         _grid = column.DataGridView ?? throw new ArgumentException("Attach the column to a grid first.", nameof(column));
         _column = column;
-        AccessibleName = "选择列表中的所有项目";
+        AccessibleName = UiText.Get("选择列表中的所有项目");
         AutoCheck = false;
         ThreeState = true;
         Size = new Size(18, 18);

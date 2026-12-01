@@ -1,13 +1,19 @@
 using Wow.Core.Configuration;
+using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
 
 internal sealed class GlobalSettingsDialog : Form
 {
+    private static readonly LanguageOption[] Languages =
+    [
+        new(UiText.Chinese, "中文"),
+        new(UiText.English, "English")
+    ];
     private readonly CheckBox _closeToTray = new()
     {
-        Name = "closeToTray", Text = "关闭窗口时最小化到系统托盘", AutoSize = true, Margin = new Padding(0, 8, 0, 12)
+        Name = "closeToTray", Text = UiText.Get("关闭窗口时最小化到系统托盘"), AutoSize = true, Margin = new Padding(0, 8, 0, 12)
     };
     private readonly Label _message = new() { AutoSize = true, ForeColor = SettingsPalette.Danger, Margin = new Padding(0, 6, 0, 0) };
 
@@ -15,13 +21,13 @@ internal sealed class GlobalSettingsDialog : Form
         Action logsDirectory, Action<IWin32Window> authorization, Action<ManagerSettings> save)
     {
         Name = "globalSettingsDialog";
-        Text = product + " · 全局设置";
+        Text = product + UiText.Get(" · 全局设置");
         Font = new Font("Microsoft YaHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
-        ClientSize = new Size(560, 265);
+        ClientSize = new Size(600, 302);
         _closeToTray.Checked = settings.CloseToTray;
 
         var root = new FlowLayoutPanel
@@ -30,29 +36,42 @@ internal sealed class GlobalSettingsDialog : Form
             FlowDirection = FlowDirection.TopDown, WrapContents = false
         };
         Controls.Add(root);
+        var language = new ComboBox
+        {
+            Name = "uiLanguage", DropDownStyle = ComboBoxStyle.DropDownList, Width = 160,
+            DisplayMember = nameof(LanguageOption.Label)
+        };
+        language.Items.AddRange(Languages);
+        language.SelectedIndex = Array.FindIndex(Languages, option => option.Code == UiText.NormalizeLanguage(settings.UiLanguage));
+        var languageRow = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
+        languageRow.Controls.AddRange([new Label
+        {
+            Text = UiText.Get("语言"), AutoSize = true, Anchor = AnchorStyles.Left
+        }, language]);
+        root.Controls.Add(languageRow);
         root.Controls.Add(_closeToTray);
-        var fileLogging = new CheckBox { Text = "保存诊断日志", AutoSize = true, Checked = settings.EnableFileLogging };
+        var fileLogging = new CheckBox { Text = UiText.Get("保存诊断日志"), AutoSize = true, Checked = settings.EnableFileLogging };
         root.Controls.Add(fileLogging);
         var limits = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         var retention = new NumericUpDown { Minimum = 1, Maximum = (int)TimeSpan.MaxValue.TotalHours,
             Value = settings.LogRetentionHours, Width = 90, Name = "logRetentionHours" };
         var logSize = new NumericUpDown { Minimum = 1, Maximum = int.MaxValue,
             Value = settings.LogDirectoryMiB, Width = 90, Name = "logDirectoryMiB" };
-        limits.Controls.AddRange([new Label { Text = "保留小时数", AutoSize = true }, retention,
-            new Label { Text = "日志上限 MiB", AutoSize = true }, logSize]);
+        limits.Controls.AddRange([new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
+            new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize]);
         root.Controls.Add(limits);
         var links = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         links.Controls.AddRange([
-            Button("硬件配置", "openHardware", () => hardware(this)),
-            Button("配置目录", "openConfig", configDirectory),
-            Button("管理日志", "openManagerLogs", logsDirectory),
-            Button("授权状态", "authorizationStatus", () => authorization(this))
+            Button(UiText.Get("硬件配置"), "openHardware", () => hardware(this)),
+            Button(UiText.Get("配置目录"), "openConfig", configDirectory),
+            Button(UiText.Get("管理日志"), "openManagerLogs", logsDirectory),
+            Button(UiText.Get("授权状态"), "authorizationStatus", () => authorization(this))
         ]);
         root.Controls.Add(links);
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 12, 0, 0), WrapContents = false };
-        var saveButton = DesktopTheme.Button("保存设置", "saveGlobalSettings", primary: true);
+        var saveButton = DesktopTheme.Button(UiText.Get("保存设置"), "saveGlobalSettings", primary: true);
         saveButton.Margin = new Padding(0, 2, 9, 2);
-        var cancel = DesktopTheme.Button("取消", "cancelGlobalSettings");
+        var cancel = DesktopTheme.Button(UiText.Get("取消"), "cancelGlobalSettings");
         cancel.DialogResult = DialogResult.Cancel;
         buttons.Controls.AddRange([saveButton, cancel]);
         root.Controls.Add(buttons);
@@ -62,7 +81,8 @@ internal sealed class GlobalSettingsDialog : Form
         DesktopTheme.Apply(this);
         AccountEditDialogs.BindSave(this, saveButton, _message, () =>
         {
-            var draft = settings with { CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
+            var draft = settings with { UiLanguage = ((LanguageOption)language.SelectedItem!).Code,
+                CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
                 LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value };
             return () => save(draft);
         });
@@ -75,8 +95,10 @@ internal sealed class GlobalSettingsDialog : Form
         button.Click += (_, _) =>
         {
             try { click(); }
-            catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _message.Text = error.Message; }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _message.Text = UiText.Get(error.Message); }
         };
         return button;
     }
+
+    private sealed record LanguageOption(string Code, string Label);
 }

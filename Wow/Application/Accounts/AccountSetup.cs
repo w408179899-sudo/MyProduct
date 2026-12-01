@@ -51,6 +51,18 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public void SaveSettings(Guid id, string name, string loginAccount, string? newPassword, bool? enableFileLogging = null) =>
         Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging));
 
+    public void SaveCloudPlan(Guid id, string name, string loginAccount, string? newPassword, bool enableFileLogging,
+        CloudPlanBinding binding, CloudPlanSettings? applyPreferences)
+    {
+        Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword,
+            applyPreferences?.EnableFileLogging ?? enableFileLogging) with
+        {
+            CloudPlan = binding,
+            Schedule = applyPreferences is null ? account.Schedule :
+                applyPreferences.Schedule is { Enabled: true } schedule ? schedule.Normalize() : null
+        });
+    }
+
     public void SaveConfiguration(Guid id, string name, string loginAccount, string? newPassword, bool enableFileLogging,
         string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes)
     {
@@ -68,7 +80,8 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             var updated = ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging) with
             {
                 SchemeName = normalizedName,
-                Automation = automation
+                Automation = automation,
+                CloudPlan = null
             };
             if (candidate is not null)
             {

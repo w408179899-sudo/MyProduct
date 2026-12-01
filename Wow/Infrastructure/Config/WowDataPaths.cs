@@ -18,6 +18,7 @@ internal sealed class WowDataPaths(string root)
     public string Accounts => AccountsFile ?? Path.Combine(Config, "accounts.json");
     public string AccountSchemes => Path.Combine(Config, "account-schemes.json");
     public string SharedRoutes => Path.Combine(Config, "shared-routes.json");
+    public string CleanupRoutes => Path.Combine(Config, "cleanup-routes.json");
     public string SharedMonsterFilters => Path.Combine(Config, "shared-monster-filters.json");
     public string Hardware => Path.Combine(Config, "hardware.json");
     public string Settings => Path.Combine(Config, "settings.json");

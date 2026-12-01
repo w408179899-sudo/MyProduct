@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Infrastructure.Paths;
@@ -31,7 +32,7 @@ internal static class WowClientDirectory
         if (product >= 0 && active >= 0 && version >= 0 && lines.Skip(1).Select(line => line.Split('|')).Any(fields =>
                 fields.Length == columns.Length && fields[product] == Product && fields[active] == "1" && fields[version] == expected))
             return path;
-        throw new InvalidOperationException($"客户端目录需要安装当前支持的 WoW Forever {expected}。");
+        throw new InvalidOperationException(UiText.Format("客户端目录需要安装当前支持的 WoW Forever {0}。", expected));
     }
 
     private static string? Normalize(string directory)

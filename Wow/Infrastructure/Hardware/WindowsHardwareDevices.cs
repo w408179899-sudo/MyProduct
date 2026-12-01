@@ -3,6 +3,7 @@ using System.Net;
 using Hardware.Dma;
 using Hardware.KmBox;
 using Wow.Core.Hardware;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Processes;
 
 namespace Wow.Infrastructure.Hardware;
@@ -64,7 +65,7 @@ internal sealed class WindowsHardwareDevices(string? executable = null, DevicePr
         }
         catch (Win32Exception error)
         {
-            return new ConnectionCheck(false, $"无法启动 FT601 探测进程（{error.NativeErrorCode}）。");
+            return new ConnectionCheck(false, UiText.Format("无法启动 FT601 探测进程（{0}）。", error.NativeErrorCode));
         }
 
         catch (TimeoutException) { return new ConnectionCheck(false, "FT601 驱动连通测试超时。"); }
@@ -74,7 +75,7 @@ internal sealed class WindowsHardwareDevices(string? executable = null, DevicePr
             Ft601TransportProbe.LibraryUnavailable => new ConnectionCheck(false, "FTD3XX 驱动库缺失或不兼容。"),
             Ft601TransportProbe.CloseFailed => new ConnectionCheck(false, "FT601 通道打开成功，驱动关闭失败。"),
             Ft601TransportProbe.AlreadyOpen => new ConnectionCheck(false, "FT601 读取编号已被占用。"),
-            _ => new ConnectionCheck(false, $"无法打开 FT601 读取编号，驱动状态 {exitCode}。")
+            _ => new ConnectionCheck(false, UiText.Format("无法打开 FT601 读取编号，驱动状态 {0}。", exitCode))
         };
     }
 }

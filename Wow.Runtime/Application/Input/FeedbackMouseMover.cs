@@ -1,6 +1,7 @@
 using System.Drawing;
 using Wow.Core.Common;
 using Wow.Core.Input;
+using Wow.Core.Localization;
 
 namespace Wow.Application.Input;
 
@@ -50,7 +51,7 @@ public sealed class FeedbackMouseMover
                 last = position;
                 if (Arrived(position, target, arrivalTolerance)) return;
                 if (commands == MaximumCommands)
-                    throw new MouseMovementTimeoutException($"鼠标未到达目标 {target}，最后位置 {last}，已发送 {commands} 步。");
+                    throw new MouseMovementTimeoutException(UiText.Format("鼠标未到达目标 {0}，最后位置 {1}，已发送 {2} 步。", target, last, commands));
 
                 var dx = (int)Math.Clamp((long)target.X - position.X, -MaximumStep, MaximumStep);
                 var dy = (int)Math.Clamp((long)target.Y - position.Y, -MaximumStep, MaximumStep);
@@ -65,7 +66,7 @@ public sealed class FeedbackMouseMover
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timer.IsCancellationRequested)
         {
-            throw new MouseMovementTimeoutException($"鼠标移动超时，目标 {target}，最后位置 {last}，已发送 {commands} 步。");
+            throw new MouseMovementTimeoutException(UiText.Format("鼠标移动超时，目标 {0}，最后位置 {1}，已发送 {2} 步。", target, last, commands));
         }
         finally { deadline.Cancel(); }
     }
@@ -95,7 +96,7 @@ public sealed class FeedbackMouseMover
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && timer.IsCancellationRequested)
         {
-            throw new MouseMovementTimeoutException($"鼠标移动响应超时，起点 {origin}，本步目标 {expected}，最后位置 {last}。");
+            throw new MouseMovementTimeoutException(UiText.Format("鼠标移动响应超时，起点 {0}，本步目标 {1}，最后位置 {2}。", origin, expected, last));
         }
         finally { deadline.Cancel(); }
     }

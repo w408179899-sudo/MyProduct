@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Wow.Core.Localization;
 
 namespace Wow.Application.Input;
 
@@ -28,7 +29,7 @@ public static class ForegroundWindowFocus
             cancellationToken.ThrowIfCancellationRequested();
             if (actual == targetProcessId) return;
             if (attempt == maximumSwitches)
-                throw new InvalidOperationException($"无法切换到目标进程 {targetProcessId} 的窗口，当前前台进程为 {actual}。");
+                throw new InvalidOperationException(UiText.Format("无法切换到目标进程 {0} 的窗口，当前前台进程为 {1}。", targetProcessId, actual));
 
             await validateTarget(cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
             var restore = attempt % 4 == 0;

@@ -1,5 +1,7 @@
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Paths;
 using Wow.Infrastructure.Processes;
 using Wow.Infrastructure.Vmm;
@@ -89,6 +91,39 @@ internal static class RouteRecordingTests
         start.StandardOutputEncoding = start.StandardErrorEncoding = System.Text.Encoding.UTF8;
         var result = await ChildProcess.RunCapturedAsync(start, TimeSpan.FromSeconds(4));
         Check(result.ExitCode == 1 && result.StandardOutput.Length == 0 && result.StandardError.Contains("读取编号"));
+    }
+
+    public static async Task CleanupNpcSnapshotsAsync()
+    {
+        var source = new CleanupNpcSource { Session = new(1, 0x140000000, 5, Guid.NewGuid(), 1) };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = deadline.Token;
+        var merchant = new CleanupNpcBinding(3488, "阿瑟罗克", 1);
+        var attempts = 0;
+        source.Capture = () => ++attempts == 1 ? throw new IOException("short read") : new(merchant);
+        Check((await provider.ReadCleanupNpcAsync(token)).Npc == merchant && attempts == 2);
+
+        source.Capture = () => throw new IOException("short read");
+        Check((await provider.ReadCleanupNpcAsync(token)).Npc == merchant);
+
+        source.Capture = () =>
+        {
+            source.Session = source.Session with { Map = 0 };
+            source.Capture = () => new(null);
+            return new(merchant);
+        };
+        Check((await provider.ReadCleanupNpcAsync(token)).Npc is null);
+    }
+
+    private sealed class CleanupNpcSource : IWowSkillObservationSource, IWowCleanupNpcObservationSource
+    {
+        public SkillGameSession Session { get; set; }
+        public Func<SelectedCleanupNpc> Capture { get; set; } = () => new(null);
+        public SkillGameSession? GetSession() => Session;
+        public SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token) => new(Capture(), true);
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
     }
 
     private static void Check(bool condition)

@@ -20,6 +20,11 @@ internal interface IWowSkillObservationSource
     SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token);
 }
 
+internal interface IWowCleanupNpcObservationSource
+{
+    SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token);
+}
+
 internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null) : ISkillCombatSession, IDisposable
 {
@@ -32,6 +37,8 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
         (source, session, token) => ((IWowHuntObservationSource)source).ObserveHuntMonsters(session, token), MergeMonsters);
     private static readonly Channel<HuntPoseObservation> Pose = new("hunt.pose",
         (source, session, token) => ((IWowHuntObservationSource)source).ObserveHuntPose(session, token), MergePose);
+    private static readonly Channel<SelectedCleanupNpc> CleanupNpc = new("cleanup.selected_npc",
+        (source, session, token) => ((IWowCleanupNpcObservationSource)source).ObserveCleanupNpc(session, token), (now, _) => now.Value);
     private readonly Dictionary<object, object> _published = [];
     private readonly SemaphoreSlim _gate = new(1);
     private SkillGameSession? _session;
@@ -41,6 +48,7 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token) => ReadAsync(World, token);
     internal Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
+    internal Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     internal async Task<(SkillGameSession Session, RouteFollowPose Pose)> ReadPoseAsync(CancellationToken token)
     {
         var value = await ReadAsync(Pose, token).ConfigureAwait(false);

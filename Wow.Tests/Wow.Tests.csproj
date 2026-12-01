@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Wow\Wow.csproj" />
+    <ProjectReference Include="..\Wow.Cloud.Server\Wow.Cloud.Server.csproj"
+                      ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 </Project>

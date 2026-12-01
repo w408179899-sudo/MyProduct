@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
+using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
 
@@ -35,14 +36,14 @@ internal static class WowMapBinary
             var length = checked((int)U32(bytes.Span, offset + 4));
             offset += 8;
             if (length > bytes.Length - offset)
-                throw new InvalidDataException($"客户端地图块 {kind} 数据不完整。");
+                throw new InvalidDataException(UiText.Format("客户端地图块 {0} 数据不完整。", kind));
             yield return (kind, bytes.Slice(offset, length));
             offset += length;
         }
     }
 
     public static ReadOnlyMemory<byte> Required(this Dictionary<string, ReadOnlyMemory<byte>> chunks, string kind) =>
-        chunks.TryGetValue(kind, out var bytes) ? bytes : throw new InvalidDataException($"客户端文件缺少 {kind} 地图块。");
+        chunks.TryGetValue(kind, out var bytes) ? bytes : throw new InvalidDataException(UiText.Format("客户端文件缺少 {0} 地图块。", kind));
 
     private static string ReadChunkKind(ReadOnlySpan<byte> bytes, int offset)
     {

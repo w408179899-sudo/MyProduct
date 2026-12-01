@@ -30,6 +30,9 @@ internal sealed class WowServiceEnvironment
 
     public string? LicenseServer(ProductConfiguration product) => Text("LICENSE_SERVER_URL") ?? product.LicenseServerUrl;
 
+    public string? CloudUrl => Text("CLOUD_URL");
+    public string? CloudToken => Text("CLOUD_TOKEN");
+
     public TimeSpan LicenseRequestTimeout(ProductConfiguration product) =>
         Seconds("LICENSE_REQUEST_TIMEOUT_SECONDS", product.LicenseRequestTimeoutSeconds);
 

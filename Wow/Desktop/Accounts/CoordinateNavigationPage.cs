@@ -1,5 +1,6 @@
 using System.Globalization;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Paths;
@@ -12,12 +13,12 @@ internal sealed class CoordinateNavigationPage : UserControl
     private readonly TextBox _x = Field("navigationX");
     private readonly TextBox _y = Field("navigationY");
     private readonly TextBox _z = Field("navigationZ");
-    private readonly Button _browse = DesktopTheme.Button("选择目录");
-    private readonly Button _read = DesktopTheme.Button("读取当前位置");
-    private readonly Button _preview = DesktopTheme.Button("预览路线");
-    private readonly Button _walk = DesktopTheme.Button("开始寻路", primary: true);
-    private readonly Button _stop = DesktopTheme.Button("停止");
-    private readonly Button _radar = DesktopTheme.Button("打开雷达", "navigationOpenRadar");
+    private readonly Button _browse = DesktopTheme.Button(UiText.Get("选择目录"));
+    private readonly Button _read = DesktopTheme.Button(UiText.Get("读取当前位置"));
+    private readonly Button _preview = DesktopTheme.Button(UiText.Get("预览路线"));
+    private readonly Button _walk = DesktopTheme.Button(UiText.Get("开始寻路"), primary: true);
+    private readonly Button _stop = DesktopTheme.Button(UiText.Get("停止"));
+    private readonly Button _radar = DesktopTheme.Button(UiText.Get("打开雷达"), "navigationOpenRadar");
     private readonly Label _status = new()
     {
         Name = "navigationStatus", Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
@@ -42,8 +43,8 @@ internal sealed class CoordinateNavigationPage : UserControl
         _readPosition = readPosition;
         Dock = DockStyle.Fill;
         _client.Text = WowClientDirectory.Find() ?? "";
-        _status.Text = "输入同一张地图上的世界坐标 XYZ。";
-        _position.Text = "当前位置";
+        _status.Text = UiText.Get("输入同一张地图上的世界坐标 XYZ。");
+        _position.Text = UiText.Get("当前位置");
         _read.Name = "navigationReadPosition";
         _preview.Name = "navigationPreview";
         _walk.Name = "navigationWalk";
@@ -53,10 +54,10 @@ internal sealed class CoordinateNavigationPage : UserControl
         for (var row = 0; row < 5; row++) layout.RowStyles.Add(new(SizeType.Absolute, 40));
         layout.RowStyles.Add(new(SizeType.Percent, 100));
         var client = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty };
-        client.ColumnStyles.Add(new(SizeType.Absolute, 93));
+        client.ColumnStyles.Add(new(SizeType.AutoSize));
         client.ColumnStyles.Add(new(SizeType.Percent, 100));
         client.ColumnStyles.Add(new(SizeType.AutoSize));
-        client.Controls.Add(new Label { Text = "客户端目录", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        client.Controls.Add(new Label { Text = UiText.Get("客户端目录"), AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         client.Controls.Add(_client, 1, 0);
         client.Controls.Add(_browse, 2, 0);
         layout.Controls.Add(client, 0, 0);
@@ -69,7 +70,7 @@ internal sealed class CoordinateNavigationPage : UserControl
 
         _browse.Click += (_, _) =>
         {
-            using var folder = new FolderBrowserDialog { Description = "选择魔兽世界安装目录", SelectedPath = _client.Text };
+            using var folder = new FolderBrowserDialog { Description = UiText.Get("选择魔兽世界安装目录"), SelectedPath = _client.Text };
             if (folder.ShowDialog(this) == DialogResult.OK) _client.Text = folder.SelectedPath;
         };
         _read.Click += async (_, _) => await RunAsync(async token =>
@@ -81,7 +82,7 @@ internal sealed class CoordinateNavigationPage : UserControl
             _y.Text = FormatAxis(pos.Point.Y);
             _z.Text = FormatAxis(pos.Point.Z);
             _route.Clear();
-            _status.Text = "当前位置已填入 XYZ。";
+            _status.Text = UiText.Get("当前位置已填入 XYZ。");
         });
         _preview.Click += async (_, _) => await NavigateAsync(walk: false);
         _walk.Click += async (_, _) => await NavigateAsync(walk: true);
@@ -97,7 +98,7 @@ internal sealed class CoordinateNavigationPage : UserControl
                 _y.Text = FormatAxis(point.Y);
                 _z.Text = FormatAxis(point.Z);
                 _route.Clear();
-                _status.Text = "已从雷达填入目标坐标。";
+                _status.Text = UiText.Get("已从雷达填入目标坐标。");
             });
         };
         UpdateControls();
@@ -110,7 +111,7 @@ internal sealed class CoordinateNavigationPage : UserControl
     internal void Cancel()
     {
         if (_operation is not { IsCancellationRequested: false } operation) return;
-        _status.Text = "正在停止…";
+        _status.Text = UiText.Get("正在停止…");
         _stop.Enabled = false;
         operation.Cancel();
     }
@@ -124,13 +125,13 @@ internal sealed class CoordinateNavigationPage : UserControl
         var updates = new NavigationPageProgress(this, update =>
         {
             if (IsDisposed || _operation?.Token != token || token.IsCancellationRequested) return;
-            _status.Text = update.Message;
+            _status.Text = UiText.Get(update.Message);
             if (update.PlanningStart is { } position)
-                _position.Text = $"规划起点 · 地图 {position.MapId} · {FormatPoint(position.Point)}";
+                _position.Text = UiText.Format("规划起点 · 地图 {0} · {1}", position.MapId, FormatPoint(position.Point));
             if (update.Route is { } route)
             {
                 planned = route;
-                _position.Text = $"规划起点 · 地图 {route.MapId} · {FormatPoint(route.Start)}";
+                _position.Text = UiText.Format("规划起点 · 地图 {0} · {1}", route.MapId, FormatPoint(route.Start));
                 _route.Lines = route.Waypoints.Select((point, index) => $"{index + 1,3}   {FormatPoint(point)}").ToArray();
             }
             if (update.Movement is { } movement)
@@ -141,8 +142,8 @@ internal sealed class CoordinateNavigationPage : UserControl
         });
         await _navigate!(new(_client.Text.Trim(), destination, walk), updates, token);
         if (IsDisposed) return;
-        _status.Text = stoppedAt is { } stop ? $"已停稳 · 距规划终点 {stop.Distance:F2} 码" :
-            planned is { Waypoints.Count: 0 } || walk ? "角色已在目标附近。" : "路线预览已生成。";
+        _status.Text = stoppedAt is { } stop ? UiText.Format("已停稳 · 距规划终点 {0:F2} 码", stop.Distance) :
+            planned is { Waypoints.Count: 0 } || walk ? UiText.Get("角色已在目标附近。") : UiText.Get("路线预览已生成。");
     });
 
     private async Task RunAsync(Func<CancellationToken, Task> action)
@@ -151,18 +152,18 @@ internal sealed class CoordinateNavigationPage : UserControl
         using var operation = new CancellationTokenSource();
         _operation = operation;
         UpdateControls();
-        _status.Text = "正在读取角色位置…";
+        _status.Text = UiText.Get("正在读取角色位置…");
         try
         {
             await action(operation.Token);
         }
         catch (OperationCanceledException)
         {
-            if (!IsDisposed) _status.Text = operation.IsCancellationRequested ? "已停止。" : "读取角色位置超时。";
+            if (!IsDisposed) _status.Text = operation.IsCancellationRequested ? UiText.Get("已停止。") : UiText.Get("读取角色位置超时。");
         }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (!IsDisposed) _status.Text = error.Message;
+            if (!IsDisposed) _status.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -185,13 +186,13 @@ internal sealed class CoordinateNavigationPage : UserControl
     }
 
     private void ShowPosition(RoutePosition position) =>
-        _position.Text = $"当前位置 · 地图 {position.MapId} · {FormatPoint(position.Point)}";
+        _position.Text = UiText.Format("当前位置 · 地图 {0} · {1}", position.MapId, FormatPoint(position.Point));
 
     private static string FormatAxis(decimal value) => value.ToString("0.###", CultureInfo.InvariantCulture);
     private static string FormatPoint(HuntRoutePoint p) => $"X {FormatAxis(p.X)}   Y {FormatAxis(p.Y)}   Z {FormatAxis(p.Z)}";
     private static decimal ParseAxis(TextBox field, string name) =>
         TryParseAxis(field, out var value)
-            ? value : throw new FormatException($"请输入有效的 {name} 坐标，使用小数点。");
+            ? value : throw new FormatException(UiText.Format("请输入有效的 {0} 坐标，使用小数点。", name));
     private static bool TryParseAxis(TextBox field, out decimal value) => decimal.TryParse(field.Text.Trim(),
         NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
     private static TextBox Field(string name, DockStyle dock = DockStyle.None) =>

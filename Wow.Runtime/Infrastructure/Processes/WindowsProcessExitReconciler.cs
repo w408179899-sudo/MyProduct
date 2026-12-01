@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Processes;
 
@@ -77,7 +78,7 @@ public sealed class WindowsProcessExitReconciler : IProcessExitReconciler
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"后台进程 {processId} 的残留清理超时，仍保留该进程身份。");
+            throw new TimeoutException(UiText.Format("后台进程 {0} 的残留清理超时，仍保留该进程身份。", processId));
         }
         finally
         {

@@ -10,6 +10,7 @@ internal sealed class JsonSharedRouteStore(string path) : ISharedRouteStore
     private readonly JsonProfileFile<SharedRoute> _routes = new(path, "SharedRoutes", "共享路径",
         routes => routes.All(route => route is not null && !string.IsNullOrWhiteSpace(route.Name) && route.Points is not null
             && route.BoundStationaryRadius is null or >= 1 and <= 500
+            && (route.CleanupNpc is null || route.CleanupNpc.IsValid && route.MapId == route.CleanupNpc.MapId)
             && route.MonsterKillPriorities is not null
             && route.MonsterKillPriorities.SequenceEqual(MonsterSelection.NormalizeNames(route.MonsterKillPriorities)))
             && routes.Select(route => route.Name).Distinct(Names).Count() == routes.Length);
@@ -20,14 +21,20 @@ internal sealed class JsonSharedRouteStore(string path) : ISharedRouteStore
     {
         var name = draft.Name.Trim();
         if (name.Length == 0) throw new ArgumentException("路径名不能为空。");
-        var saved = draft with { Name = name, Points = draft.Points.ToArray() };
+        var saved = draft with { Name = name, Points = draft.Points.ToArray(), MapId = draft.MapId ?? draft.CleanupNpc?.MapId };
         _routes.Update(routes =>
         {
             var existing = routes.SingleOrDefault(route => Names.Equals(route.Name, name));
             saved = saved with { MonsterKillPriorities = existing?.MonsterKillPriorities ?? [] };
-            if (existing is not null && loaded is not null && Names.Equals(loaded.Name, name)
-                && loaded.BoundStationaryRadius == draft.BoundStationaryRadius)
-                saved = saved with { BoundStationaryRadius = existing.BoundStationaryRadius };
+            if (existing is not null && loaded is not null && Names.Equals(loaded.Name, name))
+            {
+                if (loaded.BoundStationaryRadius == draft.BoundStationaryRadius)
+                    saved = saved with { BoundStationaryRadius = existing.BoundStationaryRadius };
+                if (loaded.CleanupNpc == draft.CleanupNpc)
+                    saved = saved with { CleanupNpc = existing.CleanupNpc, MapId = saved.MapId ?? existing.CleanupNpc?.MapId };
+                else if (loaded.CleanupNpc != existing.CleanupNpc && existing.CleanupNpc != draft.CleanupNpc)
+                    throw new InvalidOperationException("清包路径的 NPC 绑定已被修改，请重新加载路径后再保存。");
+            }
             return [.. routes.Where(route => !Names.Equals(route.Name, name)), saved];
         });
         return saved;

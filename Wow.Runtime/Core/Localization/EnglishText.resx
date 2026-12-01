@@ -1,0 +1,2499 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms</value>
+  </resheader>
+  <data name="  [未匹配键位]" xml:space="preserve">
+    <value>  [No matching key]</value>
+  </data>
+  <data name=" · 全局设置" xml:space="preserve">
+    <value> · Global Settings</value>
+  </data>
+  <data name=" · 添加账号" xml:space="preserve">
+    <value> · Add Account</value>
+  </data>
+  <data name=" · 硬件配置" xml:space="preserve">
+    <value> · Hardware Setup</value>
+  </data>
+  <data name=" · 经过门口" xml:space="preserve">
+    <value> · Via doorway</value>
+  </data>
+  <data name=" · 账号管理" xml:space="preserve">
+    <value> · Account Manager</value>
+  </data>
+  <data name=" 授权" xml:space="preserve">
+    <value> License</value>
+  </data>
+  <data name="8 位十六进制" xml:space="preserve">
+    <value>8 hexadecimal digits</value>
+  </data>
+  <data name="A* 寻路" xml:space="preserve">
+    <value>A* Navigation</value>
+  </data>
+  <data name="ADT 地形块不完整。" xml:space="preserve">
+    <value>The ADT terrain chunk is incomplete.</value>
+  </data>
+  <data name="DMA {0}读取进程未正常完成。" xml:space="preserve">
+    <value>The DMA reader for {0} did not exit successfully.</value>
+  </data>
+  <data name="DMA 占用记录正在更新，请稍后刷新。" xml:space="preserve">
+    <value>DMA lease records are being updated. Refresh shortly.</value>
+  </data>
+  <data name="DMA 占用记录正在更新，请稍后重试。" xml:space="preserve">
+    <value>DMA lease records are being updated. Try again shortly.</value>
+  </data>
+  <data name="DMA 占用记录缺少进程或设备身份。" xml:space="preserve">
+    <value>The DMA lease record is missing process or device identity.</value>
+  </data>
+  <data name="DMA 未返回完整的怪物读取数据。" xml:space="preserve">
+    <value>DMA did not return complete mob data.</value>
+  </data>
+  <data name="DMA 未返回完整的技能数据。" xml:space="preserve">
+    <value>DMA did not return complete skill data.</value>
+  </data>
+  <data name="DMA 正在使用，请先释放设备。" xml:space="preserve">
+    <value>DMA is in use. Release the device first.</value>
+  </data>
+  <data name="DMA 状态" xml:space="preserve">
+    <value>DMA Status</value>
+  </data>
+  <data name="DMA 的 USB 绑定不唯一，请重新选择设备。" xml:space="preserve">
+    <value>The DMA USB binding is ambiguous. Select the device again.</value>
+  </data>
+  <data name="DMA 的设备身份已变化，请刷新后重新选择。" xml:space="preserve">
+    <value>The DMA device identity changed. Refresh and select the device again.</value>
+  </data>
+  <data name="DMA 设备" xml:space="preserve">
+    <value>DMA Device</value>
+  </data>
+  <data name="DMA 读取未返回完整数据。" xml:space="preserve">
+    <value>DMA did not return complete data.</value>
+  </data>
+  <data name="FT601 读取编号已被占用。" xml:space="preserve">
+    <value>The FT601 read index is already in use.</value>
+  </data>
+  <data name="FT601 通道打开成功，驱动关闭失败。" xml:space="preserve">
+    <value>The FT601 channel opened, but the driver could not close it.</value>
+  </data>
+  <data name="FT601 驱动连通测试超时。" xml:space="preserve">
+    <value>The FT601 driver connection test timed out.</value>
+  </data>
+  <data name="FT601 驱动通道打开并关闭成功。" xml:space="preserve">
+    <value>The FT601 driver channel opened and closed successfully.</value>
+  </data>
+  <data name="FTD3XX 无法枚举驱动读取编号。" xml:space="preserve">
+    <value>FTD3XX could not enumerate driver read indexes.</value>
+  </data>
+  <data name="FTD3XX 驱动库缺失或不兼容。" xml:space="preserve">
+    <value>The FTD3XX driver library is missing or incompatible.</value>
+  </data>
+  <data name="IP 地址" xml:space="preserve">
+    <value>IP Address</value>
+  </data>
+  <data name="IPv4 地址" xml:space="preserve">
+    <value>IPv4 address</value>
+  </data>
+  <data name="KMBox 协议握手通过。" xml:space="preserve">
+    <value>KMBox protocol handshake succeeded.</value>
+  </data>
+  <data name="KMBox 握手失败。" xml:space="preserve">
+    <value>KMBox handshake failed.</value>
+  </data>
+  <data name="KMBox 未返回有效握手，请检查网线、IP、端口和 MAC。" xml:space="preserve">
+    <value>KMBox did not return a valid handshake. Check its cable, IP address, port, and MAC.</value>
+  </data>
+  <data name="KMBox 正在被其他后台使用。" xml:space="preserve">
+    <value>Another worker is using KMBox.</value>
+  </data>
+  <data name="KMBox 状态" xml:space="preserve">
+    <value>KMBox Status</value>
+  </data>
+  <data name="KMBox 诊断步骤无效。" xml:space="preserve">
+    <value>The KMBox diagnostic step is invalid.</value>
+  </data>
+  <data name="KMBox 诊断计划为空，或步骤、预热时间超出范围。" xml:space="preserve">
+    <value>The KMBox diagnostic plan is empty, or the steps or warmup time are out of range.</value>
+  </data>
+  <data name="M2 碰撞模型头无效。" xml:space="preserve">
+    <value>The M2 collision model header is invalid.</value>
+  </data>
+  <data name="M2 碰撞顶点或索引数量无效。" xml:space="preserve">
+    <value>The M2 collision vertex or index count is invalid.</value>
+  </data>
+  <data name="USB 设备" xml:space="preserve">
+    <value>USB Device</value>
+  </data>
+  <data name="USB 设备绑定不唯一" xml:space="preserve">
+    <value>The USB device binding is ambiguous.</value>
+  </data>
+  <data name="UTC 偏移量必须介于 −14:00 和 +14:00 之间，精确到分钟。" xml:space="preserve">
+    <value>The UTC offset must be between −14:00 and +14:00, in whole minutes.</value>
+  </data>
+  <data name="UTC 分钟" xml:space="preserve">
+    <value>UTC Offset (min)</value>
+  </data>
+  <data name="WDT 地图分块索引格式不匹配。" xml:space="preserve">
+    <value>The WDT map tile index format does not match.</value>
+  </data>
+  <data name="WMO 碰撞顶点或索引数量不一致。" xml:space="preserve">
+    <value>The WMO collision vertex or index count does not match.</value>
+  </data>
+  <data name="Windows 未提供 USB 设备列表。" xml:space="preserve">
+    <value>Windows did not provide a USB device list.</value>
+  </data>
+  <data name="Wow.exe 主模块尚未加载。" xml:space="preserve">
+    <value>The Wow.exe main module has not loaded.</value>
+  </data>
+  <data name="product.json 含有无效的产品、程序文件名或授权超时设置。" xml:space="preserve">
+    <value>product.json contains invalid product, program filename, or license timeout settings.</value>
+  </data>
+  <data name="product.json 的运行时资源须为 assets/ 下互不重复的文件路径。" xml:space="preserve">
+    <value>Runtime assets in product.json must use unique file paths under assets/.</value>
+  </data>
+  <data name="{0} · {1}（{2} 点）" xml:space="preserve">
+    <value>{0} · {1} ({2} pts)</value>
+  </data>
+  <data name="{0} · 无未保存修改" xml:space="preserve">
+    <value>{0} · No unsaved changes</value>
+  </data>
+  <data name="{0} · 有未保存修改" xml:space="preserve">
+    <value>{0} · Unsaved changes</value>
+  </data>
+  <data name="{0} · 未连接" xml:space="preserve">
+    <value>{0} · Disconnected</value>
+  </data>
+  <data name="{0} · 未选" xml:space="preserve">
+    <value>{0} · None</value>
+  </data>
+  <data name="{0} · 设备/角色" xml:space="preserve">
+    <value>{0} · Device / Role</value>
+  </data>
+  <data name="{0} 个账号  ·  已选 {1}" xml:space="preserve">
+    <value>Accounts: {0}  ·  Selected: {1}</value>
+  </data>
+  <data name="{0} 码" xml:space="preserve">
+    <value>{0} yd</value>
+  </data>
+  <data name="{0} 配置回退失败：{1}" xml:space="preserve">
+    <value>{0} Configuration rollback failed: {1}</value>
+  </data>
+  <data name="{0}到达第 {1}/{2} 点，距离 {3:F2} 米。" xml:space="preserve">
+    <value>{0}Reached point {1}/{2} at {3:F2} m.</value>
+  </data>
+  <data name="{0}包含无效数据。" xml:space="preserve">
+    <value>{0} contains invalid data.</value>
+  </data>
+  <data name="{0}失败（CASC {1}）。" xml:space="preserve">
+    <value>{0} failed (CASC {1}).</value>
+  </data>
+  <data name="{0}文件无法解析。" xml:space="preserve">
+    <value>Could not parse the {0} file.</value>
+  </data>
+  <data name="{0}文件的格式无效或版本不受支持。" xml:space="preserve">
+    <value>The {0} file has an invalid format or an unsupported version.</value>
+  </data>
+  <data name="{0}正在被另一个进程修改。" xml:space="preserve">
+    <value>Another process is editing {0}.</value>
+  </data>
+  <data name="{0}读取进程返回的数据无效。" xml:space="preserve">
+    <value>The reader returned invalid data for {0}.</value>
+  </data>
+  <data name="{0}（{1}）" xml:space="preserve">
+    <value>{0} ({1})</value>
+  </data>
+  <data name="　地图 {0}" xml:space="preserve">
+    <value> · Map {0}</value>
+  </data>
+  <data name="、" xml:space="preserve">
+    <value>, </value>
+  </data>
+  <data name="上移" xml:space="preserve">
+    <value>Move Up</value>
+  </data>
+  <data name="下移" xml:space="preserve">
+    <value>Move Down</value>
+  </data>
+  <data name="下载的更新数据超出允许大小。" xml:space="preserve">
+    <value>The download exceeded the allowed size.</value>
+  </data>
+  <data name="与上一点距离 (米)" xml:space="preserve">
+    <value>Segment Distance (m)</value>
+  </data>
+  <data name="与末点相距 {0:F2} 米，低于最小录制距离，已跳过。" xml:space="preserve">
+    <value>The position is {0:F2} m from the last point, below the minimum recording distance. It was skipped.</value>
+  </data>
+  <data name="世界坐标雷达" xml:space="preserve">
+    <value>World Coordinate Radar</value>
+  </data>
+  <data name="主动怪清除半径" xml:space="preserve">
+    <value>Aggressive Mob Clear Radius</value>
+  </data>
+  <data name="主界面的授权会话已结束。" xml:space="preserve">
+    <value>The main window's authorization session has ended.</value>
+  </data>
+  <data name="主界面还没有退出。请关闭后重新点击更新。" xml:space="preserve">
+    <value>The main window is still open. Close it and try updating again.</value>
+  </data>
+  <data name="优先攻击主动怪" xml:space="preserve">
+    <value>Prioritize Aggressive Mobs</value>
+  </data>
+  <data name="例如 12:00, 18:00" xml:space="preserve">
+    <value>For example 12:00, 18:00</value>
+  </data>
+  <data name="依次释放全部" xml:space="preserve">
+    <value>Cast All in Order</value>
+  </data>
+  <data name="保存" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="保存为" xml:space="preserve">
+    <value>Save As</value>
+  </data>
+  <data name="保存后，此账号不绑定硬件。" xml:space="preserve">
+    <value>Saving will leave this account without a hardware binding.</value>
+  </data>
+  <data name="保存此后台的诊断日志" xml:space="preserve">
+    <value>Save Diagnostic Logs for This Worker</value>
+  </data>
+  <data name="保存设置" xml:space="preserve">
+    <value>Save Settings</value>
+  </data>
+  <data name="保存诊断日志" xml:space="preserve">
+    <value>Save Diagnostic Logs</value>
+  </data>
+  <data name="保存账号设置" xml:space="preserve">
+    <value>Save Account Settings</value>
+  </data>
+  <data name="保存路径" xml:space="preserve">
+    <value>Save Route</value>
+  </data>
+  <data name="保存路径修改" xml:space="preserve">
+    <value>Save Route Changes</value>
+  </data>
+  <data name="保存配置" xml:space="preserve">
+    <value>Save Configuration</value>
+  </data>
+  <data name="保存雷达地图" xml:space="preserve">
+    <value>Save Radar Map</value>
+  </data>
+  <data name="保留小时数" xml:space="preserve">
+    <value>Retention (hours)</value>
+  </data>
+  <data name="停止" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="停止中…" xml:space="preserve">
+    <value>Stopping…</value>
+  </data>
+  <data name="停止所选" xml:space="preserve">
+    <value>Stop Selected</value>
+  </data>
+  <data name="停止路径" xml:space="preserve">
+    <value>Stop Route</value>
+  </data>
+  <data name="先恢复上次未完成的更新。" xml:space="preserve">
+    <value>Recover the previous update before continuing.</value>
+  </data>
+  <data name="全局设置" xml:space="preserve">
+    <value>Global Settings</value>
+  </data>
+  <data name="共享怪物过滤" xml:space="preserve">
+    <value>shared mob filter</value>
+  </data>
+  <data name="共享路径" xml:space="preserve">
+    <value>Shared Routes</value>
+  </data>
+  <data name="共享路径已删除，当前坐标仍在编辑器中。" xml:space="preserve">
+    <value>The shared route was deleted. Its coordinates are still in the editor.</value>
+  </data>
+  <data name="共享过滤名单已被修改，请核对当前名单后重试。" xml:space="preserve">
+    <value>The shared filter was changed. Check the current list and try again.</value>
+  </data>
+  <data name="关闭" xml:space="preserve">
+    <value>Close</value>
+  </data>
+  <data name="关闭窗口时最小化到系统托盘" xml:space="preserve">
+    <value>Minimize to the system tray when closing the window</value>
+  </data>
+  <data name="其他已学技能" xml:space="preserve">
+    <value>Other Learned Skills</value>
+  </data>
+  <data name="其他进程正在准备本机运行库。" xml:space="preserve">
+    <value>Another process is preparing the native libraries.</value>
+  </data>
+  <data name="击杀优先级已被修改，请核对当前顺序后重试。" xml:space="preserve">
+    <value>Kill priority was changed. Check the current order and try again.</value>
+  </data>
+  <data name="分别选择门外和门内的地面，也可记录脚下。" xml:space="preserve">
+    <value>Choose ground outside and inside the door, or mark your current position.</value>
+  </data>
+  <data name="删除" xml:space="preserve">
+    <value>Delete</value>
+  </data>
+  <data name="删除「{0}」的硬件配置？" xml:space="preserve">
+    <value>Delete the hardware configuration for “{0}”?</value>
+  </data>
+  <data name="删除共享方案「{0}」？" xml:space="preserve">
+    <value>Delete shared preset “{0}”?</value>
+  </data>
+  <data name="删除共享路径「{0}」？" xml:space="preserve">
+    <value>Delete shared route “{0}”?</value>
+  </data>
+  <data name="删除已保存路径" xml:space="preserve">
+    <value>Delete Saved Route</value>
+  </data>
+  <data name="删除已勾选的 {0} 条账号配置？" xml:space="preserve">
+    <value>Delete the {0} selected account configurations?</value>
+  </data>
+  <data name="删除所选" xml:space="preserve">
+    <value>Delete Selected</value>
+  </data>
+  <data name="删除方案" xml:space="preserve">
+    <value>Delete Preset</value>
+  </data>
+  <data name="删除路径" xml:space="preserve">
+    <value>Delete Route</value>
+  </data>
+  <data name="删除选中" xml:space="preserve">
+    <value>Delete Selected</value>
+  </data>
+  <data name="删除选中点" xml:space="preserve">
+    <value>Delete Point</value>
+  </data>
+  <data name="到点判定距离" xml:space="preserve">
+    <value>Waypoint Tolerance</value>
+  </data>
+  <data name="到终点反向" xml:space="preserve">
+    <value>Reverse at End</value>
+  </data>
+  <data name="到达终点后重新释放键鼠" xml:space="preserve">
+    <value>Release keyboard and mouse again at the endpoint</value>
+  </data>
+  <data name="刷新 DMA" xml:space="preserve">
+    <value>Refresh DMA</value>
+  </data>
+  <data name="刷新全部已配置技能" xml:space="preserve">
+    <value>Refresh Configured Skills</value>
+  </data>
+  <data name="刷新后可查看技能和绑定。" xml:space="preserve">
+    <value>Refresh to see skills and key bindings.</value>
+  </data>
+  <data name="刷新当前怪物" xml:space="preserve">
+    <value>Refresh Nearby Mobs</value>
+  </data>
+  <data name="刷新技能栏" xml:space="preserve">
+    <value>Refresh Action Bar</value>
+  </data>
+  <data name="刷新等待超时，可再次刷新。" xml:space="preserve">
+    <value>Refresh timed out. Try again.</value>
+  </data>
+  <data name="加入击杀优先级" xml:space="preserve">
+    <value>Add to Kill Priority</value>
+  </data>
+  <data name="加载到本账号" xml:space="preserve">
+    <value>Load to Account</value>
+  </data>
+  <data name="单位阵营模板未通过校验。" xml:space="preserve">
+    <value>The unit faction template failed validation.</value>
+  </data>
+  <data name="卡密不存在。" xml:space="preserve">
+    <value>The license key was not found.</value>
+  </data>
+  <data name="卡密尚未启用。" xml:space="preserve">
+    <value>The license key has not been enabled.</value>
+  </data>
+  <data name="卡密尚未激活。" xml:space="preserve">
+    <value>The license key has not been activated.</value>
+  </data>
+  <data name="卡密已临时锁定。" xml:space="preserve">
+    <value>The license key is temporarily locked.</value>
+  </data>
+  <data name="卡密已永久废弃。" xml:space="preserve">
+    <value>The license key has been revoked.</value>
+  </data>
+  <data name="卡密已绑定其他客户端。" xml:space="preserve">
+    <value>The license key is bound to another client.</value>
+  </data>
+  <data name="卡密已被禁用。" xml:space="preserve">
+    <value>The license key has been disabled.</value>
+  </data>
+  <data name="卡密已过期。" xml:space="preserve">
+    <value>The license key has expired.</value>
+  </data>
+  <data name="卡密格式不正确。" xml:space="preserve">
+    <value>The license key format is invalid.</value>
+  </data>
+  <data name="卡怪排除时长" xml:space="preserve">
+    <value>Stuck Target Exclusion</value>
+  </data>
+  <data name="原地打怪" xml:space="preserve">
+    <value>Stationary</value>
+  </data>
+  <data name="友方阵营掩码索引无效。" xml:space="preserve">
+    <value>The friendly faction mask index is invalid.</value>
+  </data>
+  <data name="反击敌对种族" xml:space="preserve">
+    <value>Fight Back Against Enemy Races</value>
+  </data>
+  <data name="发现 {0} 个 DMA 设备，可选 {1} 个。" xml:space="preserve">
+    <value>Found {0} DMA devices. {1} available.</value>
+  </data>
+  <data name="取消" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="取消当前操作" xml:space="preserve">
+    <value>Cancel Operation</value>
+  </data>
+  <data name="取消读取" xml:space="preserve">
+    <value>Cancel Read</value>
+  </data>
+  <data name="可直接到达目标。" xml:space="preserve">
+    <value>The target is directly reachable.</value>
+  </data>
+  <data name="可稍后填写" xml:space="preserve">
+    <value>Optional</value>
+  </data>
+  <data name="同一进程存在多条设备占用记录，无法确认哪个设备仍在使用。" xml:space="preserve">
+    <value>This process has multiple device leases. The device still in use could not be determined.</value>
+  </data>
+  <data name="名单中的怪物会被排除。" xml:space="preserve">
+    <value>Mobs on this list are excluded.</value>
+  </data>
+  <data name="后台任务尚未退出，请停止后再编辑设备。" xml:space="preserve">
+    <value>The worker is still running. Stop it before editing the device.</value>
+  </data>
+  <data name="后台任务已停止。" xml:space="preserve">
+    <value>Workers stopped.</value>
+  </data>
+  <data name="后台任务已启动。" xml:space="preserve">
+    <value>Workers started.</value>
+  </data>
+  <data name="后台任务已开始。" xml:space="preserve">
+    <value>Worker started.</value>
+  </data>
+  <data name="后台任务计划" xml:space="preserve">
+    <value>Worker Schedule</value>
+  </data>
+  <data name="后台任务计划已保存。" xml:space="preserve">
+    <value>Worker schedule saved.</value>
+  </data>
+  <data name="后台任务计划状态无法解析。" xml:space="preserve">
+    <value>Could not parse the worker schedule state.</value>
+  </data>
+  <data name="后台任务计划状态格式无效。" xml:space="preserve">
+    <value>The worker schedule state has an invalid format.</value>
+  </data>
+  <data name="后台启动配置不在当前数据目录。" xml:space="preserve">
+    <value>The worker launch settings are outside the current data folder.</value>
+  </data>
+  <data name="后台启动配置无效。" xml:space="preserve">
+    <value>The worker launch configuration is invalid.</value>
+  </data>
+  <data name="后台状态文件为空。" xml:space="preserve">
+    <value>The worker status file is empty.</value>
+  </data>
+  <data name="后台缺少已验证的进程身份，拒绝清理残留进程。" xml:space="preserve">
+    <value>The worker identity could not be verified, so cleanup was blocked.</value>
+  </data>
+  <data name="后台运行中" xml:space="preserve">
+    <value>Running</value>
+  </data>
+  <data name="后台进程 {0} 的残留清理超时，仍保留该进程身份。" xml:space="preserve">
+    <value>Cleanup for worker process {0} timed out. Its process identity was kept.</value>
+  </data>
+  <data name="后台进程在就绪前退出。" xml:space="preserve">
+    <value>The worker exited before it was ready.</value>
+  </data>
+  <data name="后台进程报告的身份不匹配。" xml:space="preserve">
+    <value>The identity reported by the worker did not match.</value>
+  </data>
+  <data name="后台进程清理助手未返回有效结果，仍保留该进程身份。" xml:space="preserve">
+    <value>The worker cleanup helper returned an invalid result. The process identity was kept.</value>
+  </data>
+  <data name="后台进程身份已变化，拒绝终止进程。" xml:space="preserve">
+    <value>The worker identity changed, so the process was not terminated.</value>
+  </data>
+  <data name="后台进程身份文件无效。" xml:space="preserve">
+    <value>The worker identity file is invalid.</value>
+  </data>
+  <data name="否" xml:space="preserve">
+    <value>No</value>
+  </data>
+  <data name="启动" xml:space="preserve">
+    <value>Start</value>
+  </data>
+  <data name="启动后台时重新匹配键位。" xml:space="preserve">
+    <value>Key bindings will be matched again when the worker starts.</value>
+  </data>
+  <data name="启动所选" xml:space="preserve">
+    <value>Start Selected</value>
+  </data>
+  <data name="启动检查与当前更新任务不匹配。" xml:space="preserve">
+    <value>The startup check does not match the current update job.</value>
+  </data>
+  <data name="启动错误" xml:space="preserve">
+    <value>Startup Error</value>
+  </data>
+  <data name="启用技能释放" xml:space="preserve">
+    <value>Enable Skill Casting</value>
+  </data>
+  <data name="启用授权的后台任务请从主界面启动，主界面负责续期。" xml:space="preserve">
+    <value>Start licensed workers from the main window so it can renew their authorization.</value>
+  </data>
+  <data name="启用每日运行窗口" xml:space="preserve">
+    <value>Enable Daily Run Window</value>
+  </data>
+  <data name="启用每日重启" xml:space="preserve">
+    <value>Enable Daily Restart</value>
+  </data>
+  <data name="启用绕障" xml:space="preserve">
+    <value>Enable Obstacle Avoidance</value>
+  </data>
+  <data name="启用自动挂机" xml:space="preserve">
+    <value>Enable Auto Hunt</value>
+  </data>
+  <data name="启用起手技能" xml:space="preserve">
+    <value>Enable Opening Skills</value>
+  </data>
+  <data name="在选中点前插入" xml:space="preserve">
+    <value>Insert Before</value>
+  </data>
+  <data name="在选中点后插入" xml:space="preserve">
+    <value>Insert After</value>
+  </data>
+  <data name="在雷达上选择目标，Z 取当前楼层。" xml:space="preserve">
+    <value>Select a target on the radar. Z uses the current floor.</value>
+  </data>
+  <data name="地图 {0} 已保存 · {1} 段墙 · {2} 个门口。" xml:space="preserve">
+    <value>Map {0} saved · {1} wall segments · {2} doorways.</value>
+  </data>
+  <data name="地图 {0} 暂无地面寻路数据。" xml:space="preserve">
+    <value>Ground navigation data is unavailable for map {0}.</value>
+  </data>
+  <data name="地图块无法生成可用的寻路网格。" xml:space="preserve">
+    <value>This map tile did not produce a walkable navigation mesh.</value>
+  </data>
+  <data name="地图碰撞坐标无效。" xml:space="preserve">
+    <value>A map collision coordinate is invalid.</value>
+  </data>
+  <data name="地图资源 {0} 数据不完整。" xml:space="preserve">
+    <value>Map asset {0} is incomplete.</value>
+  </data>
+  <data name="地图资源 {0} 长度无效。" xml:space="preserve">
+    <value>Map asset {0} has an invalid length.</value>
+  </data>
+  <data name="场景对象表出现重复的目标。" xml:space="preserve">
+    <value>The scene object table contains duplicate targets.</value>
+  </data>
+  <data name="场景对象表在读取期间变化。" xml:space="preserve">
+    <value>The scene object table changed during the read.</value>
+  </data>
+  <data name="场景对象表尚未初始化。" xml:space="preserve">
+    <value>The scene object table has not initialized.</value>
+  </data>
+  <data name="坐标" xml:space="preserve">
+    <value>Coordinates</value>
+  </data>
+  <data name="坐标值无效。" xml:space="preserve">
+    <value>The coordinates are invalid.</value>
+  </data>
+  <data name="坐标已填入 A* 寻路页。" xml:space="preserve">
+    <value>Coordinates copied to A* Navigation.</value>
+  </data>
+  <data name="坐标缓存暂未更新。" xml:space="preserve">
+    <value>The position cache has not updated yet.</value>
+  </data>
+  <data name="坐标读取进程已退出。" xml:space="preserve">
+    <value>The position reader has exited.</value>
+  </data>
+  <data name="坐标超出地图范围。" xml:space="preserve">
+    <value>The coordinates are outside the map bounds.</value>
+  </data>
+  <data name="基本设置" xml:space="preserve">
+    <value>General</value>
+  </data>
+  <data name="填入 A* 目标" xml:space="preserve">
+    <value>Set A* Target</value>
+  </data>
+  <data name="复位光标" xml:space="preserve">
+    <value>Reset cursor</value>
+  </data>
+  <data name="复活路径" xml:space="preserve">
+    <value>Revive Route</value>
+  </data>
+  <data name="复活路径 · 未选" xml:space="preserve">
+    <value>Revive Route · None</value>
+  </data>
+  <data name="复活路径已删除，请重新选择。" xml:space="preserve">
+    <value>The revive route was deleted. Select another route.</value>
+  </data>
+  <data name="失败。" xml:space="preserve">
+    <value> failed.</value>
+  </data>
+  <data name="子进程操作超时。" xml:space="preserve">
+    <value>The child process operation timed out.</value>
+  </data>
+  <data name="存在未完成的更新，请先运行更新器恢复。" xml:space="preserve">
+    <value>An update is incomplete. Run the updater to recover it first.</value>
+  </data>
+  <data name="存在重复的 USB 绑定键。" xml:space="preserve">
+    <value>Duplicate USB binding keys were found.</value>
+  </data>
+  <data name="安装版本 {0}？安装前会关闭后台任务，安装后会重新打开主界面。" xml:space="preserve">
+    <value>Install version {0}? Workers will stop before installation and the main window will reopen afterward.</value>
+  </data>
+  <data name="定位角色" xml:space="preserve">
+    <value>Locate Character</value>
+  </data>
+  <data name="定时时间必须为 HH:mm（00:00 至 23:59）。" xml:space="preserve">
+    <value>Enter the schedule time as HH:mm (00:00 to 23:59).</value>
+  </data>
+  <data name="定时计划 · 当前账号" xml:space="preserve">
+    <value>Current Account Schedule</value>
+  </data>
+  <data name="宝宝已学技能" xml:space="preserve">
+    <value>Learned Pet Skills</value>
+  </data>
+  <data name="宝宝技能簿在读取期间发生变化。" xml:space="preserve">
+    <value>The pet spellbook changed during the read.</value>
+  </data>
+  <data name="实际按键表尚未初始化。" xml:space="preserve">
+    <value>The active key binding table is not initialized.</value>
+  </data>
+  <data name="客户端 A* 预览" xml:space="preserve">
+    <value>Client A* Preview</value>
+  </data>
+  <data name="客户端地图块 {0} 数据不完整。" xml:space="preserve">
+    <value>Client map chunk {0} is incomplete.</value>
+  </data>
+  <data name="客户端地图块的偏移或长度无效。" xml:space="preserve">
+    <value>The client map chunk offset or length is invalid.</value>
+  </data>
+  <data name="客户端或后台进程尚未退出，请先正常关闭。" xml:space="preserve">
+    <value>The client or its workers are still running. Close them before continuing.</value>
+  </data>
+  <data name="客户端文件缺少 {0} 地图块。" xml:space="preserve">
+    <value>The client file is missing the {0} map chunk.</value>
+  </data>
+  <data name="客户端激活" xml:space="preserve">
+    <value>Client Activation</value>
+  </data>
+  <data name="客户端目录" xml:space="preserve">
+    <value>Client Folder</value>
+  </data>
+  <data name="客户端目录需要安装当前支持的 WoW Forever {0}。" xml:space="preserve">
+    <value>The client folder must contain the supported WoW Forever build {0}.</value>
+  </data>
+  <data name="寻路区域太大，请先输入更近的中途坐标。" xml:space="preserve">
+    <value>The navigation area is too large. Enter a closer waypoint first.</value>
+  </data>
+  <data name="导航雷达" xml:space="preserve">
+    <value>Navigation Radar</value>
+  </data>
+  <data name="导航雷达 · 地图 {0}" xml:space="preserve">
+    <value>Navigation Radar · Map {0}</value>
+  </data>
+  <data name="尚未选择按键" xml:space="preserve">
+    <value>No key selected</value>
+  </data>
+  <data name="尚未配置在线授权服务。" xml:space="preserve">
+    <value>Online licensing is not configured.</value>
+  </data>
+  <data name="尚未配置更新地址，请联系发版人员。" xml:space="preserve">
+    <value>No update URL is configured. Contact the release provider.</value>
+  </data>
+  <data name="尸体动态标志布局不一致。" xml:space="preserve">
+    <value>The corpse dynamic flag layout did not match.</value>
+  </data>
+  <data name="局部客户端 A* 路线已生成。" xml:space="preserve">
+    <value>Local client A* route ready.</value>
+  </data>
+  <data name="左键画墙或记录脚下，右键结束一条线。" xml:space="preserve">
+    <value>Left-click to draw a wall or mark your position. Right-click to end a wall.</value>
+  </data>
+  <data name="左键选择，滚轮缩放，按住中键平移。" xml:space="preserve">
+    <value>Left-click to select, scroll to zoom, and drag with the middle button to pan.</value>
+  </data>
+  <data name="已从雷达填入目标坐标。" xml:space="preserve">
+    <value>Target coordinates copied from radar.</value>
+  </data>
+  <data name="已保存 DMA" xml:space="preserve">
+    <value>Saved DMA Device</value>
+  </data>
+  <data name="已保存方案" xml:space="preserve">
+    <value>Saved Presets</value>
+  </data>
+  <data name="已保存的配置" xml:space="preserve">
+    <value>Saved Configurations</value>
+  </data>
+  <data name="已保存设备当前未发现" xml:space="preserve">
+    <value>The saved device is currently unavailable.</value>
+  </data>
+  <data name="已保存路径「{0}」。" xml:space="preserve">
+    <value>Saved route “{0}”.</value>
+  </data>
+  <data name="已停止。" xml:space="preserve">
+    <value>Stopped.</value>
+  </data>
+  <data name="已停稳 · 距规划终点 {0:F2} 码" xml:space="preserve">
+    <value>Stopped · {0:F2} yd from planned endpoint</value>
+  </data>
+  <data name="已切换楼层。可扫描这个高度的客户端碰撞。" xml:space="preserve">
+    <value>Floor changed. You can scan client collision at this height.</value>
+  </data>
+  <data name="已删除 {0} 条账号配置。" xml:space="preserve">
+    <value>Deleted {0} account configurations.</value>
+  </data>
+  <data name="已删除方案「{0}」。" xml:space="preserve">
+    <value>Deleted preset “{0}”.</value>
+  </data>
+  <data name="已删除选中项。" xml:space="preserve">
+    <value>Selection deleted.</value>
+  </data>
+  <data name="已刷新 {0} 种怪物候选" xml:space="preserve">
+    <value>Found {0} mob types</value>
+  </data>
+  <data name="已刷新 {0} 种怪物候选 · 名单首选 {1}" xml:space="preserve">
+    <value>Found {0} mob types · First priority: {1}</value>
+  </data>
+  <data name="已加载路径「{0}」。" xml:space="preserve">
+    <value>Loaded route “{0}”.</value>
+  </data>
+  <data name="已取消安装。" xml:space="preserve">
+    <value>Installation canceled.</value>
+  </data>
+  <data name="已存密码无法在当前 Windows 用户下解密，请重新输入。" xml:space="preserve">
+    <value>The saved password cannot be decrypted by this Windows user. Enter it again.</value>
+  </data>
+  <data name="已学技能簿数量不一致。" xml:space="preserve">
+    <value>The learned spellbook counts do not match.</value>
+  </data>
+  <data name="已学技能簿链表无效。" xml:space="preserve">
+    <value>The learned spellbook list is invalid.</value>
+  </data>
+  <data name="已学技能记录不一致。" xml:space="preserve">
+    <value>The learned skill record does not match.</value>
+  </data>
+  <data name="已恢复到更新前的版本。" xml:space="preserve">
+    <value>Restored the previous version.</value>
+  </data>
+  <data name="已找到静态可通行段，可采用。" xml:space="preserve">
+    <value>Found a walkable passage. You can use it.</value>
+  </data>
+  <data name="已撤销上一次修改。" xml:space="preserve">
+    <value>Undid the last change.</value>
+  </data>
+  <data name="已撤销上一步。" xml:space="preserve">
+    <value>Last edit undone.</value>
+  </data>
+  <data name="已放入快捷栏" xml:space="preserve">
+    <value>On Action Bar</value>
+  </data>
+  <data name="已更新到 {0}。" xml:space="preserve">
+    <value>Updated to {0}.</value>
+  </data>
+  <data name="已更新路径点，可撤销。" xml:space="preserve">
+    <value>Route points updated. You can undo this change.</value>
+  </data>
+  <data name="已有同名账号。" xml:space="preserve">
+    <value>An account with this name already exists.</value>
+  </data>
+  <data name="已有同名配置。" xml:space="preserve">
+    <value>A configuration with this name already exists.</value>
+  </data>
+  <data name="已有更新器正在运行。" xml:space="preserve">
+    <value>An updater is already running.</value>
+  </data>
+  <data name="已标出 {0} 个怪物。点击粉色标记可预览过去的路线。" xml:space="preserve">
+    <value>Marked {0} mobs. Click a pink marker to preview a route to it.</value>
+  </data>
+  <data name="已标记双向门口。保存后，A* 会尝试把它连接到两端网格。" xml:space="preserve">
+    <value>Two-way doorway marked. After saving, A* will try to connect it to the mesh on both sides.</value>
+  </data>
+  <data name="已留下 {0:F2} 码的缺口。" xml:space="preserve">
+    <value>Created a {0:F2} yd gap.</value>
+  </data>
+  <data name="已确认角色停稳。" xml:space="preserve">
+    <value>Character confirmed stopped.</value>
+  </data>
+  <data name="已绑定「{0}」，请保存路径。" xml:space="preserve">
+    <value>Bound “{0}”. Save the route to apply it.</value>
+  </data>
+  <data name="已解除 NPC 绑定。" xml:space="preserve">
+    <value>NPC binding cleared.</value>
+  </data>
+  <data name="已记录门外端。请在门内空地选择另一端。" xml:space="preserve">
+    <value>Outside point recorded. Choose the other endpoint on open ground inside.</value>
+  </data>
+  <data name="已读取 {0} 个地面多边形，找到 {1} 个门口候选。" xml:space="preserve">
+    <value>Read {0} ground polygons and found {1} door candidates.</value>
+  </data>
+  <data name="已读取当前位置，请选择替换、前插入或后插入。" xml:space="preserve">
+    <value>Position read. Choose Replace, Insert Before, or Insert After.</value>
+  </data>
+  <data name="已载入「{0}」，请保存账号设置。" xml:space="preserve">
+    <value>Loaded “{0}”. Save the account settings to apply it.</value>
+  </data>
+  <data name="已过滤怪物（全账号共享）" xml:space="preserve">
+    <value>Excluded Mobs (Shared Across Accounts)</value>
+  </data>
+  <data name="已选中墙。请在墙上点击缺口的第一端。" xml:space="preserve">
+    <value>Wall selected. Click the first endpoint of the gap on the wall.</value>
+  </data>
+  <data name="已选中手绘墙。" xml:space="preserve">
+    <value>Drawn wall selected.</value>
+  </data>
+  <data name="已选中手绘门口。" xml:space="preserve">
+    <value>Drawn doorway selected.</value>
+  </data>
+  <data name="已释放脚本按键，但角色仍在移动。请检查游戏自动奔跑或其他输入。" xml:space="preserve">
+    <value>The script keys were released, but the character is still moving. Check auto-run and other inputs.</value>
+  </data>
+  <data name="序号" xml:space="preserve">
+    <value>Index</value>
+  </data>
+  <data name="开始 HH:mm" xml:space="preserve">
+    <value>Start HH:mm</value>
+  </data>
+  <data name="开始寻路" xml:space="preserve">
+    <value>Start Navigation</value>
+  </data>
+  <data name="当前位置" xml:space="preserve">
+    <value>Current Position</value>
+  </data>
+  <data name="当前位置 · 地图 {0} · {1}" xml:space="preserve">
+    <value>Current Position · Map {0} · {1}</value>
+  </data>
+  <data name="当前位置已填入 XYZ。" xml:space="preserve">
+    <value>Current position copied to XYZ.</value>
+  </data>
+  <data name="当前位置附近没有可走的地面，请先移动到开阔地。" xml:space="preserve">
+    <value>No walkable ground near the current position. Move to an open area first.</value>
+  </data>
+  <data name="当前动作页 {0} · 已读 {1} 条技能 · " xml:space="preserve">
+    <value>Action page {0} · {1} skills read · </value>
+  </data>
+  <data name="当前地图与执行路径不一致。" xml:space="preserve">
+    <value>The current map does not match the route map.</value>
+  </data>
+  <data name="当前地图与路径不一致，已停止本次录点。" xml:space="preserve">
+    <value>The current map differs from the route map. Point capture stopped.</value>
+  </data>
+  <data name="当前客户端已经保存了另一张卡密。" xml:space="preserve">
+    <value>This client already has a different license key saved.</value>
+  </data>
+  <data name="当前已经是最新版本。" xml:space="preserve">
+    <value>You are running the latest version.</value>
+  </data>
+  <data name="当前怪物" xml:space="preserve">
+    <value>Nearby Mobs</value>
+  </data>
+  <data name="当前扫描范围只找到部分路线，虚线到达可走边界。" xml:space="preserve">
+    <value>The scan found a partial route. The dashed line ends at the reachable boundary.</value>
+  </data>
+  <data name="当前扫描范围没有路线。可在 A* 页预览更大范围。" xml:space="preserve">
+    <value>No route was found in the scanned area. Preview a larger area in A* Navigation.</value>
+  </data>
+  <data name="当前技能会话世界指针无效。" xml:space="preserve">
+    <value>The current skill session world pointer is invalid.</value>
+  </data>
+  <data name="当前技能的实际键位无法完整读取。" xml:space="preserve">
+    <value>The current skill key binding could not be fully read.</value>
+  </data>
+  <data name="当前按键 " xml:space="preserve">
+    <value>Current key </value>
+  </data>
+  <data name="当前方案 · {0}" xml:space="preserve">
+    <value>Current Preset · {0}</value>
+  </data>
+  <data name="当前方案 · 未使用" xml:space="preserve">
+    <value>Current Preset · None</value>
+  </data>
+  <data name="当前时间在设置的后台运行窗口之外。" xml:space="preserve">
+    <value>The current time is outside the configured run window.</value>
+  </data>
+  <data name="当前未发现所选 USB 设备，请检查接线并刷新。" xml:space="preserve">
+    <value>The selected USB device is unavailable. Check its connection and refresh.</value>
+  </data>
+  <data name="当前未发现账号绑定的 DMA 设备。" xml:space="preserve">
+    <value>The DMA device bound to this account is unavailable.</value>
+  </data>
+  <data name="当前没有需要恢复的更新。" xml:space="preserve">
+    <value>No update needs recovery.</value>
+  </data>
+  <data name="当前版本已经更新，无需重新安装。" xml:space="preserve">
+    <value>This version is already installed.</value>
+  </data>
+  <data name="当前路线" xml:space="preserve">
+    <value>Current Routes</value>
+  </data>
+  <data name="当前进程仍占用原 DMA 设备，请先关闭持有设备的进程，再切换绑定。" xml:space="preserve">
+    <value>The current process is still using the original DMA device. Close the process holding it before changing the binding.</value>
+  </data>
+  <data name="循环中 · " xml:space="preserve">
+    <value>Looping · </value>
+  </data>
+  <data name="循环路径" xml:space="preserve">
+    <value>Loop Route</value>
+  </data>
+  <data name="微调鼠标" xml:space="preserve">
+    <value>Adjust mouse position</value>
+  </data>
+  <data name="快捷键哈希容量无效。" xml:space="preserve">
+    <value>The key binding hash capacity is invalid.</value>
+  </data>
+  <data name="快捷键哈希链无效。" xml:space="preserve">
+    <value>The key binding hash chain is invalid.</value>
+  </data>
+  <data name="怪物击杀优先级" xml:space="preserve">
+    <value>Kill Priority</value>
+  </data>
+  <data name="怪物名称为空或超过读取长度。" xml:space="preserve">
+    <value>The mob name is empty or exceeds the read limit.</value>
+  </data>
+  <data name="怪物名称没有通过校验。" xml:space="preserve">
+    <value>The mob name failed validation.</value>
+  </data>
+  <data name="怪物坐标尚未完成更新。" xml:space="preserve">
+    <value>The mob coordinates have not updated yet.</value>
+  </data>
+  <data name="怪物对象 GUID 或回指未通过校验。" xml:space="preserve">
+    <value>The mob object GUID or back-reference failed validation.</value>
+  </data>
+  <data name="怪物对象类型下标超出范围。" xml:space="preserve">
+    <value>The mob object type index is out of range.</value>
+  </data>
+  <data name="怪物对象组件偏移超出范围。" xml:space="preserve">
+    <value>The mob object component offset is out of range.</value>
+  </data>
+  <data name="怪物对象表出现重复 GUID。" xml:space="preserve">
+    <value>The mob object table contains a duplicate GUID.</value>
+  </data>
+  <data name="怪物对象表在读取期间变化。" xml:space="preserve">
+    <value>The mob object table changed during the read.</value>
+  </data>
+  <data name="怪物对象表容量超出范围。" xml:space="preserve">
+    <value>The mob object table capacity is out of range.</value>
+  </data>
+  <data name="怪物指针链包含无效地址。" xml:space="preserve">
+    <value>A mob pointer chain contains an invalid address.</value>
+  </data>
+  <data name="怪物模板编号与 GUID 不一致。" xml:space="preserve">
+    <value>The mob template ID does not match the GUID.</value>
+  </data>
+  <data name="怪物生命字段间距无效。" xml:space="preserve">
+    <value>The mob health field spacing is invalid.</value>
+  </data>
+  <data name="怪物血量没有通过范围校验。" xml:space="preserve">
+    <value>The mob health value is out of range.</value>
+  </data>
+  <data name="怪物读取全局地址超出模块。" xml:space="preserve">
+    <value>The mob reader global address is outside the module.</value>
+  </data>
+  <data name="怪物读取当前支持 1.60.1.71139，请核对游戏版本。" xml:space="preserve">
+    <value>Mob reading supports build 1.60.1.71139. Check the game version.</value>
+  </data>
+  <data name="怪物部分槽位在读取期间变化。" xml:space="preserve">
+    <value>Some mob slots changed during the read.</value>
+  </data>
+  <data name="怪物间接组件索引超出范围。" xml:space="preserve">
+    <value>The mob indirect component index is out of range.</value>
+  </data>
+  <data name="恢复转向时按下右键" xml:space="preserve">
+    <value>Press right mouse button to recover turning</value>
+  </data>
+  <data name="恢复转向时松开右键" xml:space="preserve">
+    <value>Release right mouse button to recover turning</value>
+  </data>
+  <data name="战斗单位组件偏移无效。" xml:space="preserve">
+    <value>The combat unit component offset is invalid.</value>
+  </data>
+  <data name="战斗单位血量无效。" xml:space="preserve">
+    <value>The combat unit health value is invalid.</value>
+  </data>
+  <data name="战斗单位间接组件索引无效。" xml:space="preserve">
+    <value>The combat unit indirect component index is invalid.</value>
+  </data>
+  <data name="战斗坐标尚未更新。" xml:space="preserve">
+    <value>Combat coordinates have not updated yet.</value>
+  </data>
+  <data name="战斗坐标无效。" xml:space="preserve">
+    <value>The combat coordinates are invalid.</value>
+  </data>
+  <data name="战斗技能槽位在读取期间变化。" xml:space="preserve">
+    <value>The combat skill slot changed during the read.</value>
+  </data>
+  <data name="战斗碰撞半径无效。" xml:space="preserve">
+    <value>The combat collision radius is invalid.</value>
+  </data>
+  <data name="战斗结束回原点" xml:space="preserve">
+    <value>Return After Combat</value>
+  </data>
+  <data name="战斗行为" xml:space="preserve">
+    <value>Combat Behavior</value>
+  </data>
+  <data name="所选 DMA 当前不可识别，请刷新设备列表。" xml:space="preserve">
+    <value>The selected DMA device could not be identified. Refresh the device list.</value>
+  </data>
+  <data name="所选 USB 设备正在被占用，请刷新后重新选择。" xml:space="preserve">
+    <value>The selected USB device is in use. Refresh and choose another device.</value>
+  </data>
+  <data name="所选路径已删除，请重新选择。" xml:space="preserve">
+    <value>The selected route was deleted. Choose another one.</value>
+  </data>
+  <data name="手动录点成功。" xml:space="preserve">
+    <value>Point recorded.</value>
+  </data>
+  <data name="手填点到末尾" xml:space="preserve">
+    <value>Append Manual Point</value>
+  </data>
+  <data name="手绘墙之间没有可行路线。请检查缺口、墙线以及绕障精度。" xml:space="preserve">
+    <value>No route through the drawn walls. Check gaps, wall segments, and avoidance precision.</value>
+  </data>
+  <data name="手绘绕障预览" xml:space="preserve">
+    <value>Drawn Wall Preview</value>
+  </data>
+  <data name="打哪些怪" xml:space="preserve">
+    <value>Targets</value>
+  </data>
+  <data name="打开客户端地图档案" xml:space="preserve">
+    <value>Open client map archive</value>
+  </data>
+  <data name="打开路径文件夹" xml:space="preserve">
+    <value>Open Routes Folder</value>
+  </data>
+  <data name="打开雷达" xml:space="preserve">
+    <value>Open Radar</value>
+  </data>
+  <data name="打怪半径" xml:space="preserve">
+    <value>Hunt Radius</value>
+  </data>
+  <data name="打怪路径" xml:space="preserve">
+    <value>Hunt Route</value>
+  </data>
+  <data name="打怪路径 · 未选" xml:space="preserve">
+    <value>Hunt Route · None</value>
+  </data>
+  <data name="打怪跳跃" xml:space="preserve">
+    <value>Jump in Combat</value>
+  </data>
+  <data name="执行路径" xml:space="preserve">
+    <value>Run Route</value>
+  </data>
+  <data name="扫描客户端" xml:space="preserve">
+    <value>Scan Client</value>
+  </data>
+  <data name="技能" xml:space="preserve">
+    <value>Skills</value>
+  </data>
+  <data name="技能 #{0}" xml:space="preserve">
+    <value>Skill #{0}</value>
+  </data>
+  <data name="技能冷却记录链无效。" xml:space="preserve">
+    <value>The skill cooldown record chain is invalid.</value>
+  </data>
+  <data name="技能冷却链在读取期间变化。" xml:space="preserve">
+    <value>The skill cooldown chain changed during the read.</value>
+  </data>
+  <data name="技能动作页编号无效。" xml:space="preserve">
+    <value>The skill action page index is invalid.</value>
+  </data>
+  <data name="技能名称表在读取期间变化。" xml:space="preserve">
+    <value>The skill name table changed during the read.</value>
+  </data>
+  <data name="技能名称表记录布局无效。" xml:space="preserve">
+    <value>The skill name table record layout is invalid.</value>
+  </data>
+  <data name="技能名称表身份无效。" xml:space="preserve">
+    <value>The skill name table identity is invalid.</value>
+  </data>
+  <data name="技能射程字段无效。" xml:space="preserve">
+    <value>The skill range field is invalid.</value>
+  </data>
+  <data name="技能射程浮点存储模式无效。" xml:space="preserve">
+    <value>The skill range floating-point storage mode is invalid.</value>
+  </data>
+  <data name="技能射程编号超出表范围。" xml:space="preserve">
+    <value>The skill range ID is outside the table.</value>
+  </data>
+  <data name="技能射程记录不在已验证的压缩存储中。" xml:space="preserve">
+    <value>The skill range record is outside verified compressed storage.</value>
+  </data>
+  <data name="技能射程记录长度无效。" xml:space="preserve">
+    <value>The skill range record length is invalid.</value>
+  </data>
+  <data name="技能属性位宽无效。" xml:space="preserve">
+    <value>The skill attribute bit width is invalid.</value>
+  </data>
+  <data name="技能属性读取遇到未识别的存储模式。" xml:space="preserve">
+    <value>An unknown storage mode was encountered when reading skill attributes.</value>
+  </data>
+  <data name="技能快捷栏在读取期间变化。" xml:space="preserve">
+    <value>The skill action bar changed during the read.</value>
+  </data>
+  <data name="技能执行顺序" xml:space="preserve">
+    <value>Skill Priority</value>
+  </data>
+  <data name="技能文字超出读取边界。" xml:space="preserve">
+    <value>The skill text exceeds the read bounds.</value>
+  </data>
+  <data name="技能栏" xml:space="preserve">
+    <value>Action bar</value>
+  </data>
+  <data name="技能栏绑定上下文超出范围。" xml:space="preserve">
+    <value>The action bar binding context is out of range.</value>
+  </data>
+  <data name="技能簿哈希表桶数量无效。" xml:space="preserve">
+    <value>The spellbook hash table bucket count is invalid.</value>
+  </data>
+  <data name="技能簿在读取期间发生变化。" xml:space="preserve">
+    <value>The spellbook changed during the read.</value>
+  </data>
+  <data name="技能簿记录数量或桶指针发生变化。" xml:space="preserve">
+    <value>The spellbook record count or bucket pointer changed.</value>
+  </data>
+  <data name="技能详情哈希容量无效。" xml:space="preserve">
+    <value>The skill details hash capacity is invalid.</value>
+  </data>
+  <data name="技能详情哈希链无效。" xml:space="preserve">
+    <value>The skill details hash chain is invalid.</value>
+  </data>
+  <data name="技能详情索引在读取期间变化。" xml:space="preserve">
+    <value>The skill details index changed during the read.</value>
+  </data>
+  <data name="技能详情缓存与当前难度不同。" xml:space="preserve">
+    <value>The skill details cache does not match the current difficulty.</value>
+  </data>
+  <data name="技能读取地址或长度无效。" xml:space="preserve">
+    <value>The skill read address or length is invalid.</value>
+  </data>
+  <data name="技能读取容器数量超出上限。" xml:space="preserve">
+    <value>The skill container count exceeds the limit.</value>
+  </data>
+  <data name="技能读取指针无效。" xml:space="preserve">
+    <value>The skill read pointer is invalid.</value>
+  </data>
+  <data name="技能读取数据不完整。" xml:space="preserve">
+    <value>The skill data is incomplete.</value>
+  </data>
+  <data name="技能预览会话无法发键。" xml:space="preserve">
+    <value>The skill preview session cannot send key input.</value>
+  </data>
+  <data name="抢怪" xml:space="preserve">
+    <value>Contest Targets</value>
+  </data>
+  <data name="拾取物品" xml:space="preserve">
+    <value>Loot Items</value>
+  </data>
+  <data name="挂机" xml:space="preserve">
+    <value>Hunting</value>
+  </data>
+  <data name="挂机世界坐标非法。" xml:space="preserve">
+    <value>The hunt world coordinates are invalid.</value>
+  </data>
+  <data name="挂机字段布局未通过校验。" xml:space="preserve">
+    <value>The auto hunt field layout failed validation.</value>
+  </data>
+  <data name="挂机怪物快照与当前角色会话不一致。" xml:space="preserve">
+    <value>The hunt mob snapshot does not match the current character session.</value>
+  </data>
+  <data name="挂机方式" xml:space="preserve">
+    <value>Hunt Mode</value>
+  </data>
+  <data name="挂机无法释放键鼠输入。" xml:space="preserve">
+    <value>Auto hunt could not release keyboard and mouse input.</value>
+  </data>
+  <data name="挂机特征码读取长度不匹配。" xml:space="preserve">
+    <value>The auto hunt signature read length did not match.</value>
+  </data>
+  <data name="挂机目标对象已变化。" xml:space="preserve">
+    <value>The hunt target object changed.</value>
+  </data>
+  <data name="挂机目标类型下标无效。" xml:space="preserve">
+    <value>The hunt target type index is invalid.</value>
+  </data>
+  <data name="挂机角色或锁定目标发生变化。" xml:space="preserve">
+    <value>The hunting character or selected target changed.</value>
+  </data>
+  <data name="挂机路径快照与当前角色会话不一致。" xml:space="preserve">
+    <value>The hunt route snapshot does not match the current character session.</value>
+  </data>
+  <data name="指针链包含无效地址。" xml:space="preserve">
+    <value>A pointer chain contains an invalid address.</value>
+  </data>
+  <data name="按下 W" xml:space="preserve">
+    <value>Press W</value>
+  </data>
+  <data name="按下空格" xml:space="preserve">
+    <value>Press Space</value>
+  </data>
+  <data name="按下鼠标右键" xml:space="preserve">
+    <value>Press right mouse button</value>
+  </data>
+  <data name="按键链表无效。" xml:space="preserve">
+    <value>The key binding list is invalid.</value>
+  </data>
+  <data name="按键链表链接偏移无效。" xml:space="preserve">
+    <value>The key binding list link offset is invalid.</value>
+  </data>
+  <data name="授权会话不存在。" xml:space="preserve">
+    <value>The license session was not found.</value>
+  </data>
+  <data name="授权会话已被替换或撤销。" xml:space="preserve">
+    <value>The license session was replaced or revoked.</value>
+  </data>
+  <data name="授权会话已过期。" xml:space="preserve">
+    <value>The license session has expired.</value>
+  </data>
+  <data name="授权失败：" xml:space="preserve">
+    <value>Authorization failed: </value>
+  </data>
+  <data name="授权已被管理员重置。" xml:space="preserve">
+    <value>An administrator reset the license.</value>
+  </data>
+  <data name="授权心跳发生内部错误。" xml:space="preserve">
+    <value>The license heartbeat encountered an internal error.</value>
+  </data>
+  <data name="授权服务器暂时不可用。" xml:space="preserve">
+    <value>The license server is temporarily unavailable.</value>
+  </data>
+  <data name="授权服务器返回了无效响应。" xml:space="preserve">
+    <value>The license server returned an invalid response.</value>
+  </data>
+  <data name="授权服务地址必须是有效的 HTTPS 基础地址。" xml:space="preserve">
+    <value>The license server must have a valid HTTPS base URL.</value>
+  </data>
+  <data name="授权检查中" xml:space="preserve">
+    <value>Checking license</value>
+  </data>
+  <data name="授权状态" xml:space="preserve">
+    <value>License Status</value>
+  </data>
+  <data name="授权状态已变化，后台进程已退出。" xml:space="preserve">
+    <value>The license status changed. The worker has exited.</value>
+  </data>
+  <data name="授权网络异常" xml:space="preserve">
+    <value>License server unreachable</value>
+  </data>
+  <data name="授权至 " xml:space="preserve">
+    <value>Licensed until </value>
+  </data>
+  <data name="授权：已停止" xml:space="preserve">
+    <value>License: suspended</value>
+  </data>
+  <data name="授权：未检查" xml:space="preserve">
+    <value>License: unchecked</value>
+  </data>
+  <data name="授权：未激活" xml:space="preserve">
+    <value>License: not activated</value>
+  </data>
+  <data name="授权：永久" xml:space="preserve">
+    <value>License: permanent</value>
+  </data>
+  <data name="授权：离线" xml:space="preserve">
+    <value>License: offline</value>
+  </data>
+  <data name="撤销" xml:space="preserve">
+    <value>Undo</value>
+  </data>
+  <data name="撤销上一步" xml:space="preserve">
+    <value>Undo Last Edit</value>
+  </data>
+  <data name="操作已取消。" xml:space="preserve">
+    <value>Operation canceled.</value>
+  </data>
+  <data name="文件校验失败：" xml:space="preserve">
+    <value>File verification failed: </value>
+  </data>
+  <data name="新建" xml:space="preserve">
+    <value>New</value>
+  </data>
+  <data name="新版管理界面启动检查失败。" xml:space="preserve">
+    <value>The updated manager failed its startup check.</value>
+  </data>
+  <data name="方案" xml:space="preserve">
+    <value>Preset</value>
+  </data>
+  <data name="方案名不能超过 {0} 个字符。" xml:space="preserve">
+    <value>Preset names must be {0} characters or fewer.</value>
+  </data>
+  <data name="方案已有其他修改，请核对后重试。" xml:space="preserve">
+    <value>The preset was changed. Check it and try again.</value>
+  </data>
+  <data name="无法保存本地授权凭证。" xml:space="preserve">
+    <value>Could not save the local license credential.</value>
+  </data>
+  <data name="无法切换到目标进程 {0} 的窗口，当前前台进程为 {1}。" xml:space="preserve">
+    <value>Could not focus the window for process {0}. The foreground process is {1}.</value>
+  </data>
+  <data name="无法初始化 DMA 坐标读取，请检查设备联通。" xml:space="preserve">
+    <value>Could not initialize DMA for position reading. Check the device connection.</value>
+  </data>
+  <data name="无法初始化 DMA 怪物读取，请检查设备联通。" xml:space="preserve">
+    <value>Could not initialize DMA for mob reading. Check the device connection.</value>
+  </data>
+  <data name="无法初始化地面导航网格。" xml:space="preserve">
+    <value>Could not initialize the ground navigation mesh.</value>
+  </data>
+  <data name="无法加密游戏密码，请检查 Windows 用户配置。" xml:space="preserve">
+    <value>Could not encrypt the game password. Check your Windows user settings.</value>
+  </data>
+  <data name="无法启动 FT601 探测进程（{0}）。" xml:space="preserve">
+    <value>Could not start the FT601 probe process ({0}).</value>
+  </data>
+  <data name="无法启动后台进程。" xml:space="preserve">
+    <value>Could not start the worker process.</value>
+  </data>
+  <data name="无法启动后台进程清理助手。" xml:space="preserve">
+    <value>Could not start the worker cleanup helper.</value>
+  </data>
+  <data name="无法启动探测进程。" xml:space="preserve">
+    <value>Could not start the probe process.</value>
+  </data>
+  <data name="无法启动新版检查。" xml:space="preserve">
+    <value>Could not launch the updated version for verification.</value>
+  </data>
+  <data name="无法启动更新器。" xml:space="preserve">
+    <value>Could not start the updater.</value>
+  </data>
+  <data name="无法启动路径坐标读取进程。" xml:space="preserve">
+    <value>Could not start the route position reader.</value>
+  </data>
+  <data name="无法将建筑门口接入导航网格。" xml:space="preserve">
+    <value>Could not connect the building doorway to the navigation mesh.</value>
+  </data>
+  <data name="无法打开 FT601 读取编号，驱动状态 {0}。" xml:space="preserve">
+    <value>Could not open the FT601 read index. Driver status: {0}.</value>
+  </data>
+  <data name="无法打开文件资源管理器：" xml:space="preserve">
+    <value>Could not open File Explorer: </value>
+  </data>
+  <data name="无法拼接地面导航网格。" xml:space="preserve">
+    <value>Could not assemble the ground navigation mesh.</value>
+  </data>
+  <data name="无法拼接门口两侧的导航网格。" xml:space="preserve">
+    <value>Could not assemble a navigation mesh on both sides of the door.</value>
+  </data>
+  <data name="无法拼接雷达导航网格。" xml:space="preserve">
+    <value>Could not assemble the radar navigation mesh.</value>
+  </data>
+  <data name="无法确认后台进程已完全退出，仍保留该进程身份。" xml:space="preserve">
+    <value>Could not confirm that the worker fully exited. Its process identity was kept.</value>
+  </data>
+  <data name="无法确认进程 {0} 是否已完全退出，已保留设备占用记录；请稍后重试。" xml:space="preserve">
+    <value>Could not confirm that process {0} exited. Its device lease was kept. Try again shortly.</value>
+  </data>
+  <data name="无法解析 DMA 占用记录。" xml:space="preserve">
+    <value>Could not parse the DMA lease records.</value>
+  </data>
+  <data name="无法读取当前电脑标识。" xml:space="preserve">
+    <value>Could not read this PC's device ID.</value>
+  </data>
+  <data name="无法读取本地授权凭证。" xml:space="preserve">
+    <value>Could not read the local license credential.</value>
+  </data>
+  <data name="无法读取程序版本。" xml:space="preserve">
+    <value>Could not read the program version.</value>
+  </data>
+  <data name="无法连接授权服务器。" xml:space="preserve">
+    <value>Could not connect to the license server.</value>
+  </data>
+  <data name="日志上限 MiB" xml:space="preserve">
+    <value>Log Limit (MiB)</value>
+  </data>
+  <data name="日志保留时间和目录上限必须是有效的正整数。" xml:space="preserve">
+    <value>Log retention and the folder size limit must be positive whole numbers.</value>
+  </data>
+  <data name="是" xml:space="preserve">
+    <value>Yes</value>
+  </data>
+  <data name="暂无空闲 DMA 设备，请先停止占用设备的账号，再刷新。" xml:space="preserve">
+    <value>No DMA devices are available. Stop the accounts using them, then refresh.</value>
+  </data>
+  <data name="更多操作 ▾" xml:space="preserve">
+    <value>More Actions ▾</value>
+  </data>
+  <data name="更新任务编号无效。" xml:space="preserve">
+    <value>Invalid update job ID.</value>
+  </data>
+  <data name="更新包下载不完整。" xml:space="preserve">
+    <value>The update package download is incomplete.</value>
+  </data>
+  <data name="更新包包含未登记、重复或大小异常的文件。" xml:space="preserve">
+    <value>The update package contains an unlisted, duplicate, or incorrectly sized file.</value>
+  </data>
+  <data name="更新包文件超出登记大小。" xml:space="preserve">
+    <value>A file in the update package exceeds its declared size.</value>
+  </data>
+  <data name="更新包缺少清单中的文件。" xml:space="preserve">
+    <value>The update package is missing a file listed in the manifest.</value>
+  </data>
+  <data name="更新包超出容量限制，或缺少必需的程序文件。" xml:space="preserve">
+    <value>The update package exceeds the size limit or is missing required program files.</value>
+  </data>
+  <data name="更新器和客户端必须在同一个目录。" xml:space="preserve">
+    <value>The updater and client must be in the same folder.</value>
+  </data>
+  <data name="更新地址必须是有效的 HTTPS 地址。" xml:space="preserve">
+    <value>The update URL must be a valid HTTPS address.</value>
+  </data>
+  <data name="更新备份校验数据无效。" xml:space="preserve">
+    <value>The update backup verification data is invalid.</value>
+  </data>
+  <data name="更新已开始，客户端稍后自动打开。" xml:space="preserve">
+    <value>The update has started. The client will reopen shortly.</value>
+  </data>
+  <data name="更新恢复记录含有无效文件。" xml:space="preserve">
+    <value>The update recovery record contains an invalid file.</value>
+  </data>
+  <data name="更新恢复记录无效。" xml:space="preserve">
+    <value>The update recovery record is invalid.</value>
+  </data>
+  <data name="更新数据为空。" xml:space="preserve">
+    <value>The update data is empty.</value>
+  </data>
+  <data name="更新数据文件过大。" xml:space="preserve">
+    <value>The update data file is too large.</value>
+  </data>
+  <data name="更新未完成。" xml:space="preserve">
+    <value>The update did not finish.</value>
+  </data>
+  <data name="更新未完成，已保留上一版。" xml:space="preserve">
+    <value>The update did not finish. The previous version was kept.</value>
+  </data>
+  <data name="更新清单含有无效文件。" xml:space="preserve">
+    <value>The update manifest contains an invalid file.</value>
+  </data>
+  <data name="更新清单格式无效。" xml:space="preserve">
+    <value>The update manifest format is invalid.</value>
+  </data>
+  <data name="更新清单签名校验失败。" xml:space="preserve">
+    <value>The update manifest signature could not be verified.</value>
+  </data>
+  <data name="更新清单过大。" xml:space="preserve">
+    <value>The update manifest is too large.</value>
+  </data>
+  <data name="更新版本号无效。" xml:space="preserve">
+    <value>The update version is invalid.</value>
+  </data>
+  <data name="更新目录或文件包含链接，无法确认安装位置。" xml:space="preserve">
+    <value>The update folder or file contains a link. The install location cannot be verified.</value>
+  </data>
+  <data name="更新签名密钥需要至少 2048 位。" xml:space="preserve">
+    <value>The update signing key must be at least 2048 bits.</value>
+  </data>
+  <data name="更新路径无效。" xml:space="preserve">
+    <value>Invalid update path.</value>
+  </data>
+  <data name="替换选中点" xml:space="preserve">
+    <value>Replace Point</value>
+  </data>
+  <data name="有 FT601 设备缺少唯一的在线 MI_00 接口。" xml:space="preserve">
+    <value>An FT601 device is missing a unique online MI_00 interface.</value>
+  </data>
+  <data name="有更新正在安装或等待恢复，请运行 {0}。" xml:space="preserve">
+    <value>An update is being installed or awaiting recovery. Run {0}.</value>
+  </data>
+  <data name="服务器返回的更新文件大小不正确。" xml:space="preserve">
+    <value>The update file size returned by the server is incorrect.</value>
+  </data>
+  <data name="未命名" xml:space="preserve">
+    <value>Untitled</value>
+  </data>
+  <data name="未开启" xml:space="preserve">
+    <value>Disabled</value>
+  </data>
+  <data name="未测试" xml:space="preserve">
+    <value>Untested</value>
+  </data>
+  <data name="未知后台命令。" xml:space="preserve">
+    <value>Unknown worker command.</value>
+  </data>
+  <data name="未绑定" xml:space="preserve">
+    <value>Unbound</value>
+  </data>
+  <data name="未运行" xml:space="preserve">
+    <value>Stopped</value>
+  </data>
+  <data name="末尾加点间距" xml:space="preserve">
+    <value>Append Point Spacing</value>
+  </data>
+  <data name="本地授权凭证已损坏。" xml:space="preserve">
+    <value>The local license credential is corrupted.</value>
+  </data>
+  <data name="本机运行库文件名无效。" xml:space="preserve">
+    <value>The native library filename is invalid.</value>
+  </data>
+  <data name="本机运行库文件校验失败。" xml:space="preserve">
+    <value>Native library verification failed.</value>
+  </data>
+  <data name="本机运行库需要 ASCII 缓存路径，请提供兼容的目录。" xml:space="preserve">
+    <value>The native libraries require a cache path that uses ASCII characters.</value>
+  </data>
+  <data name="本次读取已取消。" xml:space="preserve">
+    <value>Read canceled.</value>
+  </data>
+  <data name="本程序已有手动路径正在执行。" xml:space="preserve">
+    <value>A manual route is already running in this application.</value>
+  </data>
+  <data name="松开 W" xml:space="preserve">
+    <value>Release W</value>
+  </data>
+  <data name="松开鼠标右键" xml:space="preserve">
+    <value>Release right mouse button</value>
+  </data>
+  <data name="查看 / 选择" xml:space="preserve">
+    <value>View / Select</value>
+  </data>
+  <data name="标记 A* 门口" xml:space="preserve">
+    <value>Mark A* Doorway</value>
+  </data>
+  <data name="检查更新" xml:space="preserve">
+    <value>Check for Updates</value>
+  </data>
+  <data name="楼层 Z" xml:space="preserve">
+    <value>Floor Z</value>
+  </data>
+  <data name="模型碰撞索引越界。" xml:space="preserve">
+    <value>The model collision index is out of bounds.</value>
+  </data>
+  <data name="正在下载版本 {0}…" xml:space="preserve">
+    <value>Downloading version {0}…</value>
+  </data>
+  <data name="正在保存…" xml:space="preserve">
+    <value>Saving…</value>
+  </data>
+  <data name="正在保存击杀优先级…" xml:space="preserve">
+    <value>Saving kill priority…</value>
+  </data>
+  <data name="正在保存怪物过滤…" xml:space="preserve">
+    <value>Saving mob filter…</value>
+  </data>
+  <data name="正在保存账号设置…" xml:space="preserve">
+    <value>Saving account settings…</value>
+  </data>
+  <data name="正在保存路径…" xml:space="preserve">
+    <value>Saving route…</value>
+  </data>
+  <data name="正在修改配置，请完成当前操作后再试。" xml:space="preserve">
+    <value>A configuration change is in progress. Finish it and try again.</value>
+  </data>
+  <data name="正在停止…" xml:space="preserve">
+    <value>Stopping…</value>
+  </data>
+  <data name="正在停止后台任务…" xml:space="preserve">
+    <value>Stopping workers…</value>
+  </data>
+  <data name="正在停止路径…" xml:space="preserve">
+    <value>Stopping route…</value>
+  </data>
+  <data name="正在写入配置…" xml:space="preserve">
+    <value>Writing configuration…</value>
+  </data>
+  <data name="正在删除所选账号…" xml:space="preserve">
+    <value>Deleting selected accounts…</value>
+  </data>
+  <data name="正在删除方案…" xml:space="preserve">
+    <value>Deleting preset…</value>
+  </data>
+  <data name="正在删除路径…" xml:space="preserve">
+    <value>Deleting route…</value>
+  </data>
+  <data name="正在刷新当前怪物…" xml:space="preserve">
+    <value>Refreshing nearby mobs…</value>
+  </data>
+  <data name="正在加载方案…" xml:space="preserve">
+    <value>Loading preset…</value>
+  </data>
+  <data name="正在加载设备配置…" xml:space="preserve">
+    <value>Loading device configuration…</value>
+  </data>
+  <data name="正在加载路径…" xml:space="preserve">
+    <value>Loading route…</value>
+  </data>
+  <data name="正在启动后台任务…" xml:space="preserve">
+    <value>Starting workers…</value>
+  </data>
+  <data name="正在安装更新，程序将在检查通过后重新打开…" xml:space="preserve">
+    <value>Installing the update. The program will reopen after startup checks pass…</value>
+  </data>
+  <data name="正在校验和解压更新包…" xml:space="preserve">
+    <value>Verifying and extracting the update package…</value>
+  </data>
+  <data name="正在核对设备配置…" xml:space="preserve">
+    <value>Checking device configuration…</value>
+  </data>
+  <data name="正在检查新版本…" xml:space="preserve">
+    <value>Checking for a new version…</value>
+  </data>
+  <data name="正在检查更新…" xml:space="preserve">
+    <value>Checking for updates…</value>
+  </data>
+  <data name="正在测试所选读取编号和 KMBox 地址…" xml:space="preserve">
+    <value>Testing the selected read index and KMBox address…</value>
+  </data>
+  <data name="正在等待当前角色进入游戏世界。" xml:space="preserve">
+    <value>Waiting for the current character to enter the game world.</value>
+  </data>
+  <data name="正在规划 · 地图 {0}" xml:space="preserve">
+    <value>Planning · Map {0}</value>
+  </data>
+  <data name="正在计算手绘绕障路线…" xml:space="preserve">
+    <value>Calculating a route around drawn walls…</value>
+  </data>
+  <data name="正在读取客户端地面、碰撞和建筑门口…" xml:space="preserve">
+    <value>Reading client terrain, collision, and doorways…</value>
+  </data>
+  <data name="正在读取已连接的 USB 设备…" xml:space="preserve">
+    <value>Reading connected USB devices…</value>
+  </data>
+  <data name="正在读取当前位置…" xml:space="preserve">
+    <value>Reading current position…</value>
+  </data>
+  <data name="正在读取当前技能栏…" xml:space="preserve">
+    <value>Reading the active action bar…</value>
+  </data>
+  <data name="正在读取游戏中选中的 NPC…" xml:space="preserve">
+    <value>Reading the selected NPC…</value>
+  </data>
+  <data name="正在读取角色位置…" xml:space="preserve">
+    <value>Reading character position…</value>
+  </data>
+  <data name="正在读取角色位置并执行路径…" xml:space="preserve">
+    <value>Reading the character position and starting the route…</value>
+  </data>
+  <data name="正在读取角色坐标…" xml:space="preserve">
+    <value>Reading character coordinates…</value>
+  </data>
+  <data name="正在读取附近怪物…" xml:space="preserve">
+    <value>Reading nearby mobs…</value>
+  </data>
+  <data name="正在退出程序…" xml:space="preserve">
+    <value>Exiting…</value>
+  </data>
+  <data name="正在验证..." xml:space="preserve">
+    <value>Verifying…</value>
+  </data>
+  <data name="正在验证门口两端的地面、落差和碰撞…" xml:space="preserve">
+    <value>Checking terrain, height difference, and collision at the doorway…</value>
+  </data>
+  <data name="此后台命令不接受参数。" xml:space="preserve">
+    <value>This worker command does not accept arguments.</value>
+  </data>
+  <data name="此方案已删除。" xml:space="preserve">
+    <value>This preset was deleted.</value>
+  </data>
+  <data name="此方案已删除，请重新选择。" xml:space="preserve">
+    <value>This preset was deleted. Select another one.</value>
+  </data>
+  <data name="死亡停止路径" xml:space="preserve">
+    <value>Stop Route on Death</value>
+  </data>
+  <data name="每日运行窗口  {0}" xml:space="preserve">
+    <value>Daily Run Window  {0}</value>
+  </data>
+  <data name="每日运行窗口的开始和结束时间不能相同。" xml:space="preserve">
+    <value>The daily run window must have different start and end times.</value>
+  </data>
+  <data name="每日重启  {0}" xml:space="preserve">
+    <value>Daily Restart  {0}</value>
+  </data>
+  <data name="每行一个名称，留空表示不限名称。" xml:space="preserve">
+    <value>One name per line. Leave blank to allow all names.</value>
+  </data>
+  <data name="没怪回中心" xml:space="preserve">
+    <value>Return When Idle</value>
+  </data>
+  <data name="没怪坐地板" xml:space="preserve">
+    <value>Sit When Idle</value>
+  </data>
+  <data name="测试中" xml:space="preserve">
+    <value>Testing</value>
+  </data>
+  <data name="添加" xml:space="preserve">
+    <value>Add</value>
+  </data>
+  <data name="添加到过滤" xml:space="preserve">
+    <value>Add to Filter</value>
+  </data>
+  <data name="添加当前位置到末尾" xml:space="preserve">
+    <value>Append Current Position</value>
+  </data>
+  <data name="添加线段" xml:space="preserve">
+    <value>Add Segment</value>
+  </data>
+  <data name="添加线段以预览" xml:space="preserve">
+    <value>Add a segment to preview it</value>
+  </data>
+  <data name="添加账号" xml:space="preserve">
+    <value>Add Account</value>
+  </data>
+  <data name="清包 NPC" xml:space="preserve">
+    <value>Vendor NPC</value>
+  </data>
+  <data name="清包 NPC 在读取期间变化。" xml:space="preserve">
+    <value>The vendor NPC changed during the read.</value>
+  </data>
+  <data name="清包 NPC 对象类型无效。" xml:space="preserve">
+    <value>The vendor NPC object type is invalid.</value>
+  </data>
+  <data name="清包 NPC 模板与目标身份不一致。" xml:space="preserve">
+    <value>The vendor NPC template does not match the target identity.</value>
+  </data>
+  <data name="清包 NPC 的编号或名称无效。" xml:space="preserve">
+    <value>The vendor NPC ID or name is invalid.</value>
+  </data>
+  <data name="清包路径" xml:space="preserve">
+    <value>Vendor Route</value>
+  </data>
+  <data name="清包路径 · 未选" xml:space="preserve">
+    <value>Vendor Route · None</value>
+  </data>
+  <data name="清包路径的 NPC 绑定已被修改，请重新加载路径后再保存。" xml:space="preserve">
+    <value>The vendor NPC binding changed. Reload the route before saving.</value>
+  </data>
+  <data name="清空" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="清空当前坐标" xml:space="preserve">
+    <value>Clear Current Coordinates</value>
+  </data>
+  <data name="清空当前路径的全部坐标？可以撤销恢复。" xml:space="preserve">
+    <value>Clear all coordinates for this route? You can undo this change.</value>
+  </data>
+  <data name="清空路径" xml:space="preserve">
+    <value>Clear Route</value>
+  </data>
+  <data name="清除已保存密码" xml:space="preserve">
+    <value>Clear Saved Password</value>
+  </data>
+  <data name="游戏后台无法连接账号绑定的 KMBox。" xml:space="preserve">
+    <value>The game worker could not connect to the KMBox bound to the account.</value>
+  </data>
+  <data name="游戏密码" xml:space="preserve">
+    <value>Game Password</value>
+  </data>
+  <data name="游戏角色会话发生变化。" xml:space="preserve">
+    <value>The game character session changed.</value>
+  </data>
+  <data name="游戏账号" xml:space="preserve">
+    <value>Game Login</value>
+  </data>
+  <data name="激活" xml:space="preserve">
+    <value>Activate</value>
+  </data>
+  <data name="灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线" xml:space="preserve">
+    <value>Gray lines: client collision · Orange: drawn walls · Cyan: marked doors · Green circles: verified doors · Gray circles: unverified doors · Yellow: route preview</value>
+  </data>
+  <data name="点击「添加账号」创建第一条配置。" xml:space="preserve">
+    <value>Click Add Account to create your first configuration.</value>
+  </data>
+  <data name="点击橙色墙，再点出缺口的两端。" xml:space="preserve">
+    <value>Click an orange wall and choose the two endpoints of the gap.</value>
+  </data>
+  <data name="点数 {0}　总距 {1:F2} 米　跳过 {2}" xml:space="preserve">
+    <value>Points: {0} · Distance: {1:F2} m · Skipped: {2}</value>
+  </data>
+  <data name="状态" xml:space="preserve">
+    <value>Status</value>
+  </data>
+  <data name="界面操作尚未结束，不能恢复操作。" xml:space="preserve">
+    <value>The current UI operation must finish before operations can resume.</value>
+  </data>
+  <data name="留空仅保存本账号" xml:space="preserve">
+    <value>Leave blank to save only this account</value>
+  </data>
+  <data name="留空保留已保存的密码" xml:space="preserve">
+    <value>Leave blank to keep the saved password</value>
+  </data>
+  <data name="监测期间锁定目标发生变化。" xml:space="preserve">
+    <value>The selected target changed during monitoring.</value>
+  </data>
+  <data name="目标" xml:space="preserve">
+    <value>Target</value>
+  </data>
+  <data name="目标 {0} · X {1:F2}  Y {2:F2}  Z {3:F2}" xml:space="preserve">
+    <value>Target {0} · X {1:F2}  Y {2:F2}  Z {3:F2}</value>
+  </data>
+  <data name="目标与当前位置的设备位移超出范围。" xml:space="preserve">
+    <value>The device displacement from the current position to the target is out of range.</value>
+  </data>
+  <data name="目标坐标附近没有可走的地面，请检查 XYZ。" xml:space="preserve">
+    <value>No walkable ground near the target. Check the XYZ coordinates.</value>
+  </data>
+  <data name="目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。" xml:space="preserve">
+    <value>No walkable route reaches the target on the same floor. Check its coordinates and height.</value>
+  </data>
+  <data name="相机身份或方向无效。" xml:space="preserve">
+    <value>The camera identity or direction is invalid.</value>
+  </data>
+  <data name="硬件配置" xml:space="preserve">
+    <value>Hardware Setup</value>
+  </data>
+  <data name="硬件配置已不存在，请重新选择。" xml:space="preserve">
+    <value>The hardware configuration no longer exists. Select another one.</value>
+  </data>
+  <data name="硬件配置已保存。" xml:space="preserve">
+    <value>Hardware configuration saved.</value>
+  </data>
+  <data name="硬件配置已删除。" xml:space="preserve">
+    <value>Hardware configuration deleted.</value>
+  </data>
+  <data name="硬件配置已有其他修改，请核对后重试。" xml:space="preserve">
+    <value>The hardware configuration changed. Check it and try again.</value>
+  </data>
+  <data name="确定" xml:space="preserve">
+    <value>OK</value>
+  </data>
+  <data name="秒" xml:space="preserve">
+    <value>sec</value>
+  </data>
+  <data name="移动鼠标" xml:space="preserve">
+    <value>Move mouse</value>
+  </data>
+  <data name="移除" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="程序文件位置被目录占用：" xml:space="preserve">
+    <value>A directory occupies the program file path: </value>
+  </data>
+  <data name="端口" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="等待{0}超时。" xml:space="preserve">
+    <value>Timed out waiting for {0}.</value>
+  </data>
+  <data name="等待刷新" xml:space="preserve">
+    <value>Waiting for refresh</value>
+  </data>
+  <data name="等待后台进程就绪超时。" xml:space="preserve">
+    <value>Timed out waiting for the worker to become ready.</value>
+  </data>
+  <data name="等待技能栏读取超时。" xml:space="preserve">
+    <value>Reading the action bar timed out.</value>
+  </data>
+  <data name="等待路径坐标超时。" xml:space="preserve">
+    <value>Timed out waiting for route coordinates.</value>
+  </data>
+  <data name="管理日志" xml:space="preserve">
+    <value>Manager Logs</value>
+  </data>
+  <data name="米" xml:space="preserve">
+    <value>m</value>
+  </data>
+  <data name="终点 X" xml:space="preserve">
+    <value>End X</value>
+  </data>
+  <data name="终点 Y" xml:space="preserve">
+    <value>End Y</value>
+  </data>
+  <data name="绑定原地打半径" xml:space="preserve">
+    <value>Bind Stationary Hunt Radius</value>
+  </data>
+  <data name="绑定复活路径 · {0}" xml:space="preserve">
+    <value>Revive Route · {0}</value>
+  </data>
+  <data name="绑定当前 NPC" xml:space="preserve">
+    <value>Bind Selected NPC</value>
+  </data>
+  <data name="结束 HH:mm" xml:space="preserve">
+    <value>End HH:mm</value>
+  </data>
+  <data name="绕障" xml:space="preserve">
+    <value>Avoidance</value>
+  </data>
+  <data name="绕障精度" xml:space="preserve">
+    <value>Avoidance Precision</value>
+  </data>
+  <data name="绕障线段预览" xml:space="preserve">
+    <value>Obstacle Segment Preview</value>
+  </data>
+  <data name="绕障设置" xml:space="preserve">
+    <value>Obstacle Settings</value>
+  </data>
+  <data name="绕障路线已生成 · {0} 个航点。" xml:space="preserve">
+    <value>Detour ready · {0} waypoints.</value>
+  </data>
+  <data name="给绕障墙留缺口" xml:space="preserve">
+    <value>Cut a Gap in Wall</value>
+  </data>
+  <data name="继续左键画下一段，右键结束这条墙。" xml:space="preserve">
+    <value>Left-click to add another segment, or right-click to end the wall.</value>
+  </data>
+  <data name="缺口过小，请在墙上选择更远的第二端。" xml:space="preserve">
+    <value>The gap is too small. Choose a second point farther along the wall.</value>
+  </data>
+  <data name="缺少 MemProcFS 运行库，请将 vmm.dll 和 LeechCore 依赖放到程序目录。" xml:space="preserve">
+    <value>The MemProcFS runtime is missing. Put vmm.dll and the LeechCore dependencies in the program folder.</value>
+  </data>
+  <data name="缺少可用的 x64 CascLib.dll，无法打开客户端地图。" xml:space="preserve">
+    <value>A working x64 CascLib.dll is required to open client maps.</value>
+  </data>
+  <data name="缺少后台启动配置。" xml:space="preserve">
+    <value>The worker launch configuration is missing.</value>
+  </data>
+  <data name="置底" xml:space="preserve">
+    <value>Move to Bottom</value>
+  </data>
+  <data name="置顶" xml:space="preserve">
+    <value>Move to Top</value>
+  </data>
+  <data name="联网验证超时，授权已暂停。" xml:space="preserve">
+    <value>Online verification timed out. Authorization is suspended.</value>
+  </data>
+  <data name="联通测试" xml:space="preserve">
+    <value>Test Connection</value>
+  </data>
+  <data name="联通测试完成。请根据实际接线核对 USB 设备与读取编号。" xml:space="preserve">
+    <value>Connection test complete. Verify the USB device and read index against your wiring.</value>
+  </data>
+  <data name="自动挂机需要启用技能释放并配置至少一个技能。" xml:space="preserve">
+    <value>Auto hunt requires skill casting and at least one configured skill.</value>
+  </data>
+  <data name="获取地图资源 {0} 长度" xml:space="preserve">
+    <value>Get length of map asset {0}</value>
+  </data>
+  <data name="要保存这张雷达地图的修改吗？" xml:space="preserve">
+    <value>Save changes to this radar map?</value>
+  </data>
+  <data name="规划期间角色位置已变化，请停下后重新开始。" xml:space="preserve">
+    <value>The character moved during planning. Stop moving and try again.</value>
+  </data>
+  <data name="规划期间角色状态或地图已变化。" xml:space="preserve">
+    <value>The character state or map changed during planning.</value>
+  </data>
+  <data name="规划起点 · 地图 {0} · {1}" xml:space="preserve">
+    <value>Route Start · Map {0} · {1}</value>
+  </data>
+  <data name="角色" xml:space="preserve">
+    <value>Character</value>
+  </data>
+  <data name="角色 GUID 无效。" xml:space="preserve">
+    <value>The character GUID is invalid.</value>
+  </data>
+  <data name="角色 X {0:F2}  Y {1:F2}  Z {2:F2}。{3}" xml:space="preserve">
+    <value>Character X {0:F2}  Y {1:F2}  Z {2:F2}. {3}</value>
+  </data>
+  <data name="角色与宝宝技能" xml:space="preserve">
+    <value>Character and Pet Skills</value>
+  </data>
+  <data name="角色与航点高度不符，寻路已停止。" xml:space="preserve">
+    <value>The character is at a different height from the waypoint. Navigation stopped.</value>
+  </data>
+  <data name="角色停止前进，寻路已停止。" xml:space="preserve">
+    <value>The character stopped making progress. Navigation stopped.</value>
+  </data>
+  <data name="角色名称" xml:space="preserve">
+    <value>Character Name</value>
+  </data>
+  <data name="角色坐标" xml:space="preserve">
+    <value>Character position</value>
+  </data>
+  <data name="角色声望状态在读取期间变化。" xml:space="preserve">
+    <value>Character reputation changed during the read.</value>
+  </data>
+  <data name="角色声望阵营编号重复。" xml:space="preserve">
+    <value>The character reputation table contains duplicate faction IDs.</value>
+  </data>
+  <data name="角色对象组件尚未初始化。" xml:space="preserve">
+    <value>The character object components have not initialized.</value>
+  </data>
+  <data name="角色对象表出现重复 GUID。" xml:space="preserve">
+    <value>The character object table contains a duplicate GUID.</value>
+  </data>
+  <data name="角色对象表容量超出范围。" xml:space="preserve">
+    <value>The character object table capacity is out of range.</value>
+  </data>
+  <data name="角色对象表尚未包含当前角色。" xml:space="preserve">
+    <value>The current character is missing from the character object table.</value>
+  </data>
+  <data name="角色对象身份已变化。" xml:space="preserve">
+    <value>The character object identity changed.</value>
+  </data>
+  <data name="角色已在目标附近。" xml:space="preserve">
+    <value>The character is already near the target.</value>
+  </data>
+  <data name="角色已换地图，请先保存当前的雷达地图。" xml:space="preserve">
+    <value>The character changed maps. Save the current radar map first.</value>
+  </data>
+  <data name="角色已死亡，路径执行停止。" xml:space="preserve">
+    <value>The character died. The route stopped.</value>
+  </data>
+  <data name="角色强制阵营反应无效。" xml:space="preserve">
+    <value>The character's forced faction reaction is invalid.</value>
+  </data>
+  <data name="角色无法继续向航点前进，寻路已停止。" xml:space="preserve">
+    <value>The character can no longer move toward the waypoint. Navigation stopped.</value>
+  </data>
+  <data name="角色死亡，地面寻路已停止。" xml:space="preserve">
+    <value>The character died. Ground navigation stopped.</value>
+  </data>
+  <data name="角色组件布局无效。" xml:space="preserve">
+    <value>The character component layout is invalid.</value>
+  </data>
+  <data name="角色表含重复的角色标识。" xml:space="preserve">
+    <value>The character table contains duplicate IDs.</value>
+  </data>
+  <data name="角色表容量无效。" xml:space="preserve">
+    <value>The character table capacity is invalid.</value>
+  </data>
+  <data name="角色表暂未包含当前角色。" xml:space="preserve">
+    <value>The current character is missing from the character table.</value>
+  </data>
+  <data name="角色阵营状态在读取期间变化。" xml:space="preserve">
+    <value>The character faction state changed during the read.</value>
+  </data>
+  <data name="解除绑定" xml:space="preserve">
+    <value>Unbind NPC</value>
+  </data>
+  <data name="计划" xml:space="preserve">
+    <value>Schedule</value>
+  </data>
+  <data name="记录脚下" xml:space="preserve">
+    <value>Mark Current Position</value>
+  </data>
+  <data name="设备/角色" xml:space="preserve">
+    <value>Device / Role</value>
+  </data>
+  <data name="设备与角色配置已保存。" xml:space="preserve">
+    <value>Device and character settings saved.</value>
+  </data>
+  <data name="设备占用记录内容为 null，无法确认设备已释放。" xml:space="preserve">
+    <value>The device lease is null. The device could not be confirmed as released.</value>
+  </data>
+  <data name="设备占用记录损坏，无法确认设备已释放：" xml:space="preserve">
+    <value>The device lease is corrupted. Release could not be confirmed: </value>
+  </data>
+  <data name="设备占用记录缺少进程身份或设备标识，无法确认设备已释放。" xml:space="preserve">
+    <value>The device lease is missing process or device identity. The device could not be confirmed as released.</value>
+  </data>
+  <data name="设备标识必须是 64 位十六进制摘要。" xml:space="preserve">
+    <value>The device ID must be a 64-digit hexadecimal hash.</value>
+  </data>
+  <data name="设置" xml:space="preserve">
+    <value>Settings</value>
+  </data>
+  <data name="该 ADT 包含旧版 M2 引用格式。" xml:space="preserve">
+    <value>This ADT uses the legacy M2 reference format.</value>
+  </data>
+  <data name="该 ADT 包含旧版 WMO 引用格式。" xml:space="preserve">
+    <value>This ADT uses the legacy WMO reference format.</value>
+  </data>
+  <data name="该 DMA 设备正在被其他进程使用。" xml:space="preserve">
+    <value>Another process is using this DMA device.</value>
+  </data>
+  <data name="该 DMA 读取编号正在被其他进程使用。" xml:space="preserve">
+    <value>Another process is using this DMA read index.</value>
+  </data>
+  <data name="该 DMA 读取编号正在被占用，请刷新后重新选择。" xml:space="preserve">
+    <value>This DMA read index is in use. Refresh and choose another index.</value>
+  </data>
+  <data name="该 NPC 与当前路径的地图不同。" xml:space="preserve">
+    <value>The NPC and the current route are on different maps.</value>
+  </data>
+  <data name="语言" xml:space="preserve">
+    <value>Language</value>
+  </data>
+  <data name="语言设置已保存。" xml:space="preserve">
+    <value>Language preference saved.</value>
+  </data>
+  <data name="请先为这个账号绑定 DMA 和 KMBox。" xml:space="preserve">
+    <value>Bind a DMA device and KMBox to this account first.</value>
+  </data>
+  <data name="请先为这个账号绑定 DMA 设备。" xml:space="preserve">
+    <value>Bind a DMA device to this account first.</value>
+  </data>
+  <data name="请先停止路径或等待执行完成。" xml:space="preserve">
+    <value>Stop the route or wait for it to finish.</value>
+  </data>
+  <data name="请先录制路径点并设置有效的到点距离。" xml:space="preserve">
+    <value>Record route points and set a valid waypoint tolerance first.</value>
+  </data>
+  <data name="请先点击要开缺口的橙色墙。" xml:space="preserve">
+    <value>Click the orange wall where you want a gap.</value>
+  </data>
+  <data name="请在 A* 寻路页选择客户端目录后标记门口。" xml:space="preserve">
+    <value>Select the client folder in A* Navigation before marking a doorway.</value>
+  </data>
+  <data name="请在全局设置中激活许可证后启动后台任务。" xml:space="preserve">
+    <value>Activate the license in Global Settings before starting workers.</value>
+  </data>
+  <data name="请在同一段墙上点击缺口的第二端。" xml:space="preserve">
+    <value>Click the second endpoint on the same wall segment.</value>
+  </data>
+  <data name="请在游戏中选中一位商人，再点绑定。" xml:space="preserve">
+    <value>Select a vendor in the game, then click Bind Selected NPC.</value>
+  </data>
+  <data name="请在选中的墙上取点。" xml:space="preserve">
+    <value>Choose a point on the selected wall.</value>
+  </data>
+  <data name="请填写 1 至 24 个每日重启时间。" xml:space="preserve">
+    <value>Enter 1 to 24 daily restart times.</value>
+  </data>
+  <data name="请提供已验证的完整进程文件路径。" xml:space="preserve">
+    <value>Provide the verified full path to the executable.</value>
+  </data>
+  <data name="请检查线段两端的坐标。" xml:space="preserve">
+    <value>Check the coordinates at both ends of the segment.</value>
+  </data>
+  <data name="请等待当前读取完成，或取消本次读取。" xml:space="preserve">
+    <value>Wait for the current read or cancel it.</value>
+  </data>
+  <data name="请等待当前路径操作完成。" xml:space="preserve">
+    <value>Wait for the current route operation to finish.</value>
+  </data>
+  <data name="请输入有效的 {0} 坐标，使用小数点。" xml:space="preserve">
+    <value>Enter a valid {0} coordinate using a decimal point.</value>
+  </data>
+  <data name="请输入有效的坐标数字。" xml:space="preserve">
+    <value>Enter a valid coordinate.</value>
+  </data>
+  <data name="请输入账号名称。" xml:space="preserve">
+    <value>Enter an account name.</value>
+  </data>
+  <data name="请输入配置名称。" xml:space="preserve">
+    <value>Enter a configuration name.</value>
+  </data>
+  <data name="请选择 USB 设备并填写对应的读取编号" xml:space="preserve">
+    <value>Select a USB device and enter its read index.</value>
+  </data>
+  <data name="请选择包含 .build.info 的魔兽世界客户端安装目录。" xml:space="preserve">
+    <value>Select a World of Warcraft client folder containing .build.info.</value>
+  </data>
+  <data name="请选择已保存的复活路径" xml:space="preserve">
+    <value>Select a saved revive route</value>
+  </data>
+  <data name="请选择要绑定的 DMA 设备。" xml:space="preserve">
+    <value>Select a DMA device to bind.</value>
+  </data>
+  <data name="读取后台状态超时。" xml:space="preserve">
+    <value>Timed out reading worker status.</value>
+  </data>
+  <data name="读取地图资源 {0}" xml:space="preserve">
+    <value>Read map asset {0}</value>
+  </data>
+  <data name="读取已取消或超时，请重试。" xml:space="preserve">
+    <value>Read canceled or timed out. Try again.</value>
+  </data>
+  <data name="读取当前位置" xml:space="preserve">
+    <value>Read Current Position</value>
+  </data>
+  <data name="读取期间怪物对象已变化。" xml:space="preserve">
+    <value>The mob object changed during the read.</value>
+  </data>
+  <data name="读取期间角色、地图或坐标状态已变化。" xml:space="preserve">
+    <value>The character, map, or coordinates changed during the read.</value>
+  </data>
+  <data name="读取期间选中的清包 NPC 发生变化。" xml:space="preserve">
+    <value>The selected vendor NPC changed during the read.</value>
+  </data>
+  <data name="读取编号" xml:space="preserve">
+    <value>Read Index</value>
+  </data>
+  <data name="读取编号须为数字或 fpga://devindex=N。" xml:space="preserve">
+    <value>The read index must be a number or fpga://devindex=N.</value>
+  </data>
+  <data name="读取角色位置超时。" xml:space="preserve">
+    <value>Reading character position timed out.</value>
+  </data>
+  <data name="读取进程没有返回{0}。" xml:space="preserve">
+    <value>The reader did not return {0}.</value>
+  </data>
+  <data name="读取附近怪物" xml:space="preserve">
+    <value>Read Nearby Mobs</value>
+  </data>
+  <data name="账号" xml:space="preserve">
+    <value>Account</value>
+  </data>
+  <data name="账号信息" xml:space="preserve">
+    <value>Account Info</value>
+  </data>
+  <data name="账号名称" xml:space="preserve">
+    <value>Account Name</value>
+  </data>
+  <data name="账号备注" xml:space="preserve">
+    <value>Account Label</value>
+  </data>
+  <data name="账号已不存在，请重新载入列表。" xml:space="preserve">
+    <value>The account no longer exists. Reload the list.</value>
+  </data>
+  <data name="账号已添加。" xml:space="preserve">
+    <value>Account added.</value>
+  </data>
+  <data name="账号怪物名称限制" xml:space="preserve">
+    <value>Account Mob Name Filter</value>
+  </data>
+  <data name="账号方案" xml:space="preserve">
+    <value>account presets</value>
+  </data>
+  <data name="账号日志" xml:space="preserve">
+    <value>Account Logs</value>
+  </data>
+  <data name="账号管理" xml:space="preserve">
+    <value>Account Manager</value>
+  </data>
+  <data name="账号设置 - {0}" xml:space="preserve">
+    <value>Account Settings - {0}</value>
+  </data>
+  <data name="账号设置和方案「{0}」已保存。" xml:space="preserve">
+    <value>Saved account settings and preset “{0}”.</value>
+  </data>
+  <data name="账号设置已保存。" xml:space="preserve">
+    <value>Account settings saved.</value>
+  </data>
+  <data name="账号配置" xml:space="preserve">
+    <value>account configuration</value>
+  </data>
+  <data name="账号配置已载入。" xml:space="preserve">
+    <value>Account settings loaded.</value>
+  </data>
+  <data name="起手技能" xml:space="preserve">
+    <value>Opening Skills</value>
+  </data>
+  <data name="起点 X" xml:space="preserve">
+    <value>Start X</value>
+  </data>
+  <data name="起点 Y" xml:space="preserve">
+    <value>Start Y</value>
+  </data>
+  <data name="超过" xml:space="preserve">
+    <value>Beyond</value>
+  </data>
+  <data name="越靠上越先打，名单内没有可打的怪物时再选其他怪物。" xml:space="preserve">
+    <value>Entries at the top have priority. Other mobs are targeted when none on this list are available.</value>
+  </data>
+  <data name="路径" xml:space="preserve">
+    <value>Routes</value>
+  </data>
+  <data name="路径「{0}」有未保存修改。选择「是」保存后继续，选择「否」放弃修改。" xml:space="preserve">
+    <value>Route “{0}” has unsaved changes. Select Yes to save and continue, or No to discard changes.</value>
+  </data>
+  <data name="路径名不能为空。" xml:space="preserve">
+    <value>Enter a route name.</value>
+  </data>
+  <data name="路径坐标读取进程没有返回角色数据。" xml:space="preserve">
+    <value>The route position reader returned no character data.</value>
+  </data>
+  <data name="路径已停止，键鼠已释放。" xml:space="preserve">
+    <value>Route stopped. Keyboard and mouse released.</value>
+  </data>
+  <data name="路径已删除。" xml:space="preserve">
+    <value>The route was deleted.</value>
+  </data>
+  <data name="路径已执行完成，键鼠已释放。" xml:space="preserve">
+    <value>Route complete. Keyboard and mouse released.</value>
+  </data>
+  <data name="路径快照部分字段未通过校验。" xml:space="preserve">
+    <value>Some route snapshot fields failed validation.</value>
+  </data>
+  <data name="路径打怪" xml:space="preserve">
+    <value>Patrol Route</value>
+  </data>
+  <data name="路径执行中断，且未能确认按键已释放。" xml:space="preserve">
+    <value>The route was interrupted and key release could not be confirmed.</value>
+  </data>
+  <data name="路径执行期间游戏进程、地图或角色已变化。" xml:space="preserve">
+    <value>The game process, map, or character changed while following the route.</value>
+  </data>
+  <data name="路径点已清空。" xml:space="preserve">
+    <value>Route points cleared.</value>
+  </data>
+  <data name="路线名称" xml:space="preserve">
+    <value>Route Name</value>
+  </data>
+  <data name="路线已生成 · {0} 个航点 · {1:F1} 码{2}" xml:space="preserve">
+    <value>Route ready · {0} waypoints · {1:F1} yd{2}</value>
+  </data>
+  <data name="路线预览已生成。" xml:space="preserve">
+    <value>Route preview ready.</value>
+  </data>
+  <data name="跳跃脱困两次后角色仍未前进，路径已停止。" xml:space="preserve">
+    <value>The character still could not move after two jumps. The route stopped.</value>
+  </data>
+  <data name="输入同一张地图上的世界坐标 XYZ。" xml:space="preserve">
+    <value>Enter XYZ world coordinates on the same map.</value>
+  </data>
+  <data name="还原窗口" xml:space="preserve">
+    <value>Restore Window</value>
+  </data>
+  <data name="这个 DMA 读取编号已由另一份配置使用。" xml:space="preserve">
+    <value>Another configuration already uses this DMA read index.</value>
+  </data>
+  <data name="这个 KMBox 地址或 MAC 已由另一份配置使用。" xml:space="preserve">
+    <value>Another configuration already uses this KMBox address or MAC.</value>
+  </data>
+  <data name="这个数据目录已有主界面或管理命令正在运行。" xml:space="preserve">
+    <value>This data folder is already in use by the main window or a manager command.</value>
+  </data>
+  <data name="这份硬件配置已绑定到其他账号。" xml:space="preserve">
+    <value>This hardware configuration is bound to another account.</value>
+  </data>
+  <data name="这块 DMA 已绑定到其他账号。" xml:space="preserve">
+    <value>This DMA device is already bound to another account.</value>
+  </data>
+  <data name="这块 DMA 已绑定到另一份配置。" xml:space="preserve">
+    <value>This DMA device is already bound to another configuration.</value>
+  </data>
+  <data name="这张雷达地图已在别处修改，请重新打开后再保存。" xml:space="preserve">
+    <value>The radar map was changed elsewhere. Reopen it before saving.</value>
+  </data>
+  <data name="这段通道未通过地面或碰撞检查。请重选第二端，或右键重选两端。" xml:space="preserve">
+    <value>The passage failed terrain or collision checks. Choose a different endpoint or right-click to choose both again.</value>
+  </data>
+  <data name="连接授权服务器超时。" xml:space="preserve">
+    <value>The license server connection timed out.</value>
+  </data>
+  <data name="连续画绕障墙" xml:space="preserve">
+    <value>Draw Walls</value>
+  </data>
+  <data name="退出程序" xml:space="preserve">
+    <value>Exit</value>
+  </data>
+  <data name="选中怪物身份未通过校验。" xml:space="preserve">
+    <value>The selected mob identity failed validation.</value>
+  </data>
+  <data name="选择列表中的所有项目" xml:space="preserve">
+    <value>Select all items in the list</value>
+  </data>
+  <data name="选择按键" xml:space="preserve">
+    <value>Choose Key</value>
+  </data>
+  <data name="选择目录" xml:space="preserve">
+    <value>Browse</value>
+  </data>
+  <data name="选择目标" xml:space="preserve">
+    <value>Select Target</value>
+  </data>
+  <data name="选择魔兽世界安装目录" xml:space="preserve">
+    <value>Select the World of Warcraft installation folder</value>
+  </data>
+  <data name="部分任务未完成。 " xml:space="preserve">
+    <value>Some worker commands failed. </value>
+  </data>
+  <data name="部分后台进程未能退出。" xml:space="preserve">
+    <value>Some workers could not be stopped.</value>
+  </data>
+  <data name="配置名称" xml:space="preserve">
+    <value>Config Name</value>
+  </data>
+  <data name="配置已删除" xml:space="preserve">
+    <value>Configuration deleted</value>
+  </data>
+  <data name="配置已更新，点击保存账号设置。" xml:space="preserve">
+    <value>Configuration updated. Click Save Account Settings.</value>
+  </data>
+  <data name="配置已被移除，请重新载入。" xml:space="preserve">
+    <value>The configuration was removed. Reload the list.</value>
+  </data>
+  <data name="配置文件路径指向目录：{0}" xml:space="preserve">
+    <value>The configuration path points to a directory: {0}</value>
+  </data>
+  <data name="配置目录" xml:space="preserve">
+    <value>Config Folder</value>
+  </data>
+  <data name="采用候选门" xml:space="preserve">
+    <value>Use Door Candidate</value>
+  </data>
+  <data name="释放 DMA 占用记录失败。 " xml:space="preserve">
+    <value>Could not release the DMA lease. </value>
+  </data>
+  <data name="释放键鼠状态" xml:space="preserve">
+    <value>Release keyboard and mouse</value>
+  </data>
+  <data name="重启时间" xml:space="preserve">
+    <value>Restart Times</value>
+  </data>
+  <data name="锁定单位对象身份已变化。" xml:space="preserve">
+    <value>The selected unit object identity changed.</value>
+  </data>
+  <data name="锁定单位尚未进入场景对象表。" xml:space="preserve">
+    <value>The selected unit is not yet in the scene object table.</value>
+  </data>
+  <data name="锁定目标在技能读取期间变化。" xml:space="preserve">
+    <value>The selected target changed during the skill read.</value>
+  </data>
+  <data name="锁怪距离" xml:space="preserve">
+    <value>Target Range</value>
+  </data>
+  <data name="门口候选 · WMO {0} / {1} · " xml:space="preserve">
+    <value>Door Candidate · WMO {0} / {1} · </value>
+  </data>
+  <data name="阵营关系列表索引无效。" xml:space="preserve">
+    <value>The faction relationship list index is invalid.</value>
+  </data>
+  <data name="阵营模板字段布局无效。" xml:space="preserve">
+    <value>The faction template field layout is invalid.</value>
+  </data>
+  <data name="阵营模板编号超出范围。" xml:space="preserve">
+    <value>A faction template ID is out of range.</value>
+  </data>
+  <data name="阵营模板编号重复。" xml:space="preserve">
+    <value>The faction template table contains duplicate IDs.</value>
+  </data>
+  <data name="阵营模板表在读取期间变化。" xml:space="preserve">
+    <value>The faction template table changed during the read.</value>
+  </data>
+  <data name="阵营模板表身份无效。" xml:space="preserve">
+    <value>The faction template table identity is invalid.</value>
+  </data>
+  <data name="阵营模板记录布局无效。" xml:space="preserve">
+    <value>The faction template record layout is invalid.</value>
+  </data>
+  <data name="雷达地图与当前客户端或地图编号不一致。" xml:space="preserve">
+    <value>The radar map does not match the current client or map ID.</value>
+  </data>
+  <data name="雷达地图包含无效的线段或门口。" xml:space="preserve">
+    <value>The radar map contains an invalid wall segment or doorway.</value>
+  </data>
+  <data name="雷达地图客户端构建不一致。" xml:space="preserve">
+    <value>The radar map does not match the client build.</value>
+  </data>
+  <data name="雷达地图文件格式无效。" xml:space="preserve">
+    <value>The radar map file has an invalid format.</value>
+  </data>
+  <data name="需要先停止「{0}」才能编辑设备和进行联通测试。现在停止后台任务？" xml:space="preserve">
+    <value>Stop the worker for “{0}” to edit its device and run a connection test?</value>
+  </data>
+  <data name="需要激活。" xml:space="preserve">
+    <value>Activation is required.</value>
+  </data>
+  <data name="静态几何未找到可通行段。" xml:space="preserve">
+    <value>No walkable passage found in the static geometry.</value>
+  </data>
+  <data name="预览到目标" xml:space="preserve">
+    <value>Preview to Target</value>
+  </data>
+  <data name="预览路线" xml:space="preserve">
+    <value>Preview Route</value>
+  </data>
+  <data name="鼠标未到达目标 {0}，最后位置 {1}，已发送 {2} 步。" xml:space="preserve">
+    <value>The mouse did not reach {0}. Last position: {1}. Steps sent: {2}.</value>
+  </data>
+  <data name="鼠标目标不在可用区域内。" xml:space="preserve">
+    <value>The mouse target is outside the available area.</value>
+  </data>
+  <data name="鼠标移动响应超时，起点 {0}，本步目标 {1}，最后位置 {2}。" xml:space="preserve">
+    <value>The mouse response timed out. Start: {0}. Step target: {1}. Last position: {2}.</value>
+  </data>
+  <data name="鼠标移动失败。" xml:space="preserve">
+    <value>Could not move the mouse.</value>
+  </data>
+  <data name="鼠标移动超时，目标 {0}，最后位置 {1}，已发送 {2} 步。" xml:space="preserve">
+    <value>Mouse movement timed out. Target: {0}. Last position: {1}. Steps sent: {2}.</value>
+  </data>
+  <data name="，后台任务已停止。" xml:space="preserve">
+    <value>. Workers stopped.</value>
+  </data>
+  <data name="；" xml:space="preserve">
+    <value>; </value>
+  </data>
+</root>

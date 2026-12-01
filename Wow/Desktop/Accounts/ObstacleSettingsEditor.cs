@@ -1,13 +1,14 @@
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
 
 internal sealed class ObstacleSettingsEditor : UserControl
 {
-    private readonly CheckBox _enabled = new() { Name = "obstacleEnabled", Text = "启用绕障", AutoSize = true };
+    private readonly CheckBox _enabled = new() { Name = "obstacleEnabled", Text = UiText.Get("启用绕障"), AutoSize = true };
     private readonly NumericUpDown _precision = new()
     {
         Name = "obstaclePrecision", Minimum = 0.10m, Maximum = 100m, Value = 1.70m,
@@ -21,8 +22,8 @@ internal sealed class ObstacleSettingsEditor : UserControl
         MultiSelect = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SettingsPalette.Surface
     };
-    private readonly Button _add = CreateButton("添加线段", "obstacleAddSegment");
-    private readonly Button _delete = CreateButton("删除选中", "obstacleDeleteSegment");
+    private readonly Button _add = CreateButton(UiText.Get("添加线段"), "obstacleAddSegment");
+    private readonly Button _delete = CreateButton(UiText.Get("删除选中"), "obstacleDeleteSegment");
     private readonly SegmentPreview _preview = new();
     private bool _loading;
 
@@ -48,19 +49,19 @@ internal sealed class ObstacleSettingsEditor : UserControl
         _enabled.Margin = new Padding(0, 5, 18, 5);
         options.Controls.AddRange([_enabled, new Label
         {
-            Text = "绕障精度", AutoSize = true, Margin = new Padding(0, 5, 4, 5)
+            Text = UiText.Get("绕障精度"), AutoSize = true, Margin = new Padding(0, 5, 4, 5)
         }, _precision]);
         if (openRadar is not null)
         {
-            var radar = CreateButton("打开雷达", "obstacleOpenRadar");
+            var radar = CreateButton(UiText.Get("打开雷达"), "obstacleOpenRadar");
             radar.Click += (_, _) => openRadar();
             options.Controls.Add(radar);
         }
         layout.Controls.Add(options, 0, 0);
 
         _segments.Columns.AddRange(
-            CoordinateColumn("obstacleStartX", "起点 X"), CoordinateColumn("obstacleStartY", "起点 Y"),
-            CoordinateColumn("obstacleEndX", "终点 X"), CoordinateColumn("obstacleEndY", "终点 Y"));
+            CoordinateColumn("obstacleStartX", UiText.Get("起点 X")), CoordinateColumn("obstacleStartY", UiText.Get("起点 Y")),
+            CoordinateColumn("obstacleEndX", UiText.Get("终点 X")), CoordinateColumn("obstacleEndY", UiText.Get("终点 Y")));
         layout.Controls.Add(DesktopTheme.Card(_segments, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 1);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
         actions.Controls.AddRange([_add, _delete]);
@@ -75,7 +76,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
         {
             if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
             var valid = TryCoordinate(e.FormattedValue, out _);
-            _segments[e.ColumnIndex, e.RowIndex].ErrorText = valid ? "" : "请输入有效的坐标数字。";
+            _segments[e.ColumnIndex, e.RowIndex].ErrorText = valid ? "" : UiText.Get("请输入有效的坐标数字。");
             e.Cancel = !valid;
         };
         _segments.CellParsing += (_, e) =>
@@ -122,7 +123,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
     public ObstacleSettings ReadSettings()
     {
         if (!_segments.EndEdit() || !TryReadSegments(out var segments))
-            throw new FormatException("请检查线段两端的坐标。");
+            throw new FormatException(UiText.Get("请检查线段两端的坐标。"));
         return new ObstacleSettings { Enabled = _enabled.Checked, Precision = _precision.Value, Segments = segments };
     }
 
@@ -191,7 +192,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
         public SegmentPreview()
         {
             Name = "obstaclePreview";
-            AccessibleName = "绕障线段预览";
+            AccessibleName = UiText.Get("绕障线段预览");
             Dock = DockStyle.Fill;
             Margin = new Padding(0, 8, 0, 0);
             BackColor = SettingsPalette.Surface;
@@ -213,7 +214,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
             if (bounds.Width <= 28 || bounds.Height <= 28) return;
             if (_items.Length == 0)
             {
-                TextRenderer.DrawText(e.Graphics, "添加线段以预览", Font, bounds, SettingsPalette.Text,
+                TextRenderer.DrawText(e.Graphics, UiText.Get("添加线段以预览"), Font, bounds, SettingsPalette.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }

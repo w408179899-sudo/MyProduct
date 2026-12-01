@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Desktop.Shared;
 
@@ -37,8 +38,10 @@ internal sealed partial class RouteSettingsEditor : UserControl
 
     public RouteSettingsEditor(string name, bool revive, Func<CancellationToken, Task<RoutePosition>>? readPosition,
         Func<decimal> spacing, ISharedRouteStore? routes, string? routesFolder, ExecuteRoute? runRoute = null,
-        Func<decimal>? reach = null)
+        Func<decimal>? reach = null, bool cleanup = false, Func<CancellationToken, Task<CleanupNpcBinding?>>? readCleanupNpc = null)
     {
+        _isCleanup = cleanup;
+        _readCleanupNpc = readCleanupNpc;
         Name = name;
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
@@ -48,16 +51,16 @@ internal sealed partial class RouteSettingsEditor : UserControl
         _x = CoordinateInput(name + "X");
         _y = CoordinateInput(name + "Y");
         _z = CoordinateInput(name + "Z");
-        _addPoint = ActionButton(name + "AddPoint", "手填点到末尾", (_, _) => InsertPoint(_buffer.Points.Count));
-        _replacePoint = ActionButton(name + "ReplacePoint", "替换选中点", (_, _) => ReplaceSelectedPoint());
-        _insertBefore = ActionButton(name + "InsertBeforePoint", "在选中点前插入", (_, _) => InsertPoint(SelectedIndex));
-        _insertPoint = ActionButton(name + "InsertPoint", "在选中点后插入", (_, _) => InsertPoint(SelectedIndex + 1));
-        _deletePoint = ActionButton(name + "DeletePoint", "删除选中点", (_, _) => DeleteSelectedPoint());
-        _undo = ActionButton(name + "Undo", "撤销上一步", (_, _) => CommitPointEdit(_buffer.Undo(), "已撤销上一步。"));
-        _loop = Option(name + "Loop", "循环路径", true);
-        _reverseAtEnd = Option(name + "ReverseAtEnd", "到终点反向", false);
-        _stopOnDeath = Option(name + "StopOnDeath", "死亡停止路径", true);
-        _bindStationaryRadius = Option(name + "BindStationaryRadius", "绑定原地打半径", false);
+        _addPoint = ActionButton(name + "AddPoint", UiText.Get("手填点到末尾"), (_, _) => InsertPoint(_buffer.Points.Count));
+        _replacePoint = ActionButton(name + "ReplacePoint", UiText.Get("替换选中点"), (_, _) => ReplaceSelectedPoint());
+        _insertBefore = ActionButton(name + "InsertBeforePoint", UiText.Get("在选中点前插入"), (_, _) => InsertPoint(SelectedIndex));
+        _insertPoint = ActionButton(name + "InsertPoint", UiText.Get("在选中点后插入"), (_, _) => InsertPoint(SelectedIndex + 1));
+        _deletePoint = ActionButton(name + "DeletePoint", UiText.Get("删除选中点"), (_, _) => DeleteSelectedPoint());
+        _undo = ActionButton(name + "Undo", UiText.Get("撤销上一步"), (_, _) => CommitPointEdit(_buffer.Undo(), UiText.Get("已撤销上一步。")));
+        _loop = Option(name + "Loop", UiText.Get("循环路径"), true);
+        _reverseAtEnd = Option(name + "ReverseAtEnd", UiText.Get("到终点反向"), false);
+        _stopOnDeath = Option(name + "StopOnDeath", UiText.Get("死亡停止路径"), true);
+        _bindStationaryRadius = Option(name + "BindStationaryRadius", UiText.Get("绑定原地打半径"), false);
         _stationaryRadius = RadiusInput(name + "StationaryRadius", 30m);
         _clearThreatRadius = RadiusInput(name + "ClearThreatRadius", 10m);
         _grid = CreateGrid(name + "Points");
@@ -73,14 +76,14 @@ internal sealed partial class RouteSettingsEditor : UserControl
         _routesFolder = routesFolder;
         _summary.Name = name + "Summary";
         _status.Name = name + "Status";
-        _readCurrent = ActionButton(name + "ReadPosition", "读取当前位置", async (_, _) => await CapturePositionAsync(append: false));
-        _appendCurrent = ActionButton(name + "AppendCurrent", "添加当前位置到末尾", async (_, _) => await CapturePositionAsync(append: true));
-        _cancelRead = ActionButton(name + "CancelPositionRead", "取消读取", (_, _) => _positionRead?.Cancel());
+        _readCurrent = ActionButton(name + "ReadPosition", UiText.Get("读取当前位置"), async (_, _) => await CapturePositionAsync(append: false));
+        _appendCurrent = ActionButton(name + "AppendCurrent", UiText.Get("添加当前位置到末尾"), async (_, _) => await CapturePositionAsync(append: true));
+        _cancelRead = ActionButton(name + "CancelPositionRead", UiText.Get("取消读取"), (_, _) => _positionRead?.Cancel());
         _runRoute = runRoute;
         _reach = reach;
         _execute = new RoundedButton
         {
-            Name = name + "Execute", Text = "执行路径", Visible = runRoute is not null,
+            Name = name + "Execute", Text = UiText.Get("执行路径"), Visible = runRoute is not null,
             AutoSize = true, MinimumSize = new Size(106, 30), Padding = new Padding(9, 0, 9, 0),
             Anchor = AnchorStyles.Right,
             BackColor = SettingsPalette.Primary, ForeColor = Color.White, BorderColor = SettingsPalette.Border
@@ -99,6 +102,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         if (_routes is not null) AddRow(CreateLibraryRow(name), 36);
         AddRow(NameRow(), 28);
+        if (cleanup) AddRow(CreateCleanupNpcRow(name), 36);
         AddRow(CreateExecutionRow(), 38);
         var table = DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5));
         table.Margin = new Padding(0, 3, 0, 0);
@@ -116,11 +120,12 @@ internal sealed partial class RouteSettingsEditor : UserControl
         AddRow(information, 24);
         AddRow(Toolbar(FieldLabel("X"), _x, FieldLabel("Y"), _y, FieldLabel("Z"), _z, _readCurrent), 36);
         AddRow(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 36);
+        _loop.Visible = _reverseAtEnd.Visible = !cleanup;
         AddRow(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 25);
-        var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel("米"));
+        var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel(UiText.Get("米")));
         if (revive)
         {
-            radiusOptions.Controls.AddRange([FieldLabel("主动怪清除半径"), _clearThreatRadius, FieldLabel("米")]);
+            radiusOptions.Controls.AddRange([FieldLabel(UiText.Get("主动怪清除半径")), _clearThreatRadius, FieldLabel(UiText.Get("米"))]);
         }
         else
         {
@@ -128,8 +133,8 @@ internal sealed partial class RouteSettingsEditor : UserControl
             _clearThreatRadius.Visible = false;
             radiusOptions.Controls.Add(_clearThreatRadius);
         }
-
-        AddRow(radiusOptions, 28);
+        radiusOptions.Visible = !cleanup;
+        AddRow(radiusOptions, cleanup ? 0 : 28);
         layout.ResumeLayout(false);
         Controls.Add(layout);
         RefreshPoints(-1);
@@ -150,6 +155,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         {
             _routeName.Text = settings.Name;
             _buffer.Load(settings.Points, settings.MapId);
+            SetCleanupNpc(settings.CleanupNpc);
             _loop.Checked = settings.Loop;
             _reverseAtEnd.Checked = settings.ReverseAtEnd;
             _stopOnDeath.Checked = settings.StopOnDeath;
@@ -169,14 +175,15 @@ internal sealed partial class RouteSettingsEditor : UserControl
     public HuntRouteSettings ReadSettings() => new()
     {
         Name = _routeName.Text.Trim(),
-        MapId = _buffer.MapId,
+        MapId = RouteMap,
         Points = _buffer.Points.ToArray(),
-        Loop = _loop.Checked,
-        ReverseAtEnd = _reverseAtEnd.Checked,
+        Loop = !_isCleanup && _loop.Checked,
+        ReverseAtEnd = !_isCleanup && _reverseAtEnd.Checked,
         StopOnDeath = _stopOnDeath.Checked,
         BindStationaryRadius = _bindStationaryRadius.Checked,
         StationaryRadius = _stationaryRadius.Value,
-        ClearThreatRadius = _clearThreatRadius.Value
+        ClearThreatRadius = _clearThreatRadius.Value,
+        CleanupNpc = _cleanupNpc
     };
 
     private int SelectedIndex => _grid.CurrentCell?.RowIndex ?? -1;
@@ -212,10 +219,10 @@ internal sealed partial class RouteSettingsEditor : UserControl
         CommitPointEdit(Math.Min(index, _buffer.Points.Count - 1));
     }
 
-    private void CommitPointEdit(int selection, string status = "已更新路径点，可撤销。")
+    private void CommitPointEdit(int selection, string? status = null)
     {
         RefreshPoints(selection);
-        _status.Text = status;
+        _status.Text = status ?? UiText.Get("已更新路径点，可撤销。");
         SettingsValueChanged(this, EventArgs.Empty);
     }
 
@@ -242,8 +249,8 @@ internal sealed partial class RouteSettingsEditor : UserControl
             }
 
             _grid.CurrentCell = selectedIndex < 0 ? null : _grid.Rows[selectedIndex].Cells[0];
-            _summary.Text = $"点数 {points.Count}　总距 {total:F2} 米　跳过 {_buffer.Skipped}";
-            if (_buffer.MapId.HasValue) _summary.Text += $"　地图 {_buffer.MapId.Value}";
+            _summary.Text = UiText.Format("点数 {0}　总距 {1:F2} 米　跳过 {2}", points.Count, total, _buffer.Skipped);
+            if (RouteMap is { } map) _summary.Text += UiText.Format("　地图 {0}", map);
         }
         finally
         {
@@ -288,9 +295,9 @@ internal sealed partial class RouteSettingsEditor : UserControl
     private TableLayoutPanel NameRow()
     {
         var row = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 75));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        row.Controls.Add(FieldLabel("路线名称"), 0, 0);
+        row.Controls.Add(FieldLabel(UiText.Get("路线名称")), 0, 0);
         row.Controls.Add(_routeName, 1, 0);
         return row;
     }
@@ -354,7 +361,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
             BackgroundColor = SystemColors.Window,
             BorderStyle = BorderStyle.FixedSingle
         };
-        var index = PointColumn("PointIndex", "序号", "0", 46);
+        var index = PointColumn("PointIndex", UiText.Get("序号"), "0", 46);
         index.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
         index.Width = 64;
         index.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
@@ -364,7 +371,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
             PointColumn("X", "X", "F4", 80),
             PointColumn("Y", "Y", "F4", 80),
             PointColumn("Z", "Z", "F4", 80),
-            PointColumn("SegmentDistance", "与上一点距离 (米)", "F2", 125));
+            PointColumn("SegmentDistance", UiText.Get("与上一点距离 (米)"), "F2", 125));
         return grid;
     }
 

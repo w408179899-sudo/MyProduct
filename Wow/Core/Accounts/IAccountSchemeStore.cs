@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 namespace Wow.Core.Accounts;
 
 internal sealed record AccountScheme(string Name, AccountAutomationSettings Settings)
@@ -11,7 +12,7 @@ internal sealed record AccountScheme(string Name, AccountAutomationSettings Sett
     {
         var trimmed = name.Trim();
         if (trimmed.Length > MaximumNameLength)
-            throw new ArgumentException($"方案名不能超过 {MaximumNameLength} 个字符。");
+            throw new ArgumentException(UiText.Format("方案名不能超过 {0} 个字符。", MaximumNameLength));
         return trimmed;
     }
 }

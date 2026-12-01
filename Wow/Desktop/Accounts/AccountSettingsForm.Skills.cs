@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 using Wow.Core.Skills;
 using Wow.Desktop.Shared;
 
@@ -6,15 +7,15 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountSettingsForm
 {
     private readonly Func<CancellationToken, Task<SkillCatalog>>? _readSkills;
-    private readonly CheckBox _skillEnabled = Check("启用技能释放", "skillRotationEnabled");
-    private readonly CheckBox _openingEnabled = Check("启用起手技能", "openingSkillsEnabled");
-    private readonly CheckBox _openingAll = Check("依次释放全部", "openingReleaseAll");
+    private readonly CheckBox _skillEnabled = Check(UiText.Get("启用技能释放"), "skillRotationEnabled");
+    private readonly CheckBox _openingEnabled = Check(UiText.Get("启用起手技能"), "openingSkillsEnabled");
+    private readonly CheckBox _openingAll = Check(UiText.Get("依次释放全部"), "openingReleaseAll");
     private readonly ListBox _skillPriority = new() { Name = "skillPriorityList", Dock = DockStyle.Fill, FormattingEnabled = true };
     private readonly ListBox _skillOpening = new() { Name = "skillOpeningList", Dock = DockStyle.Fill, FormattingEnabled = true };
     private readonly TreeView _skillCandidates = new() { Name = "skillCandidates", Dock = DockStyle.Fill, HideSelection = false };
-    private readonly Button _refreshSkills = Button("刷新技能栏", "refreshSkills", primary: true);
-    private readonly Button _refreshConfiguredSkills = Button("刷新全部已配置技能", "refreshConfiguredSkills");
-    private readonly Label _skillReadStatus = Caption("刷新后可查看技能和绑定。");
+    private readonly Button _refreshSkills = Button(UiText.Get("刷新技能栏"), "refreshSkills", primary: true);
+    private readonly Button _refreshConfiguredSkills = Button(UiText.Get("刷新全部已配置技能"), "refreshConfiguredSkills");
+    private readonly Label _skillReadStatus = Caption(UiText.Get("刷新后可查看技能和绑定。"));
     private CancellationTokenSource? _skillRefresh;
     private SkillCatalog? _skillCatalog;
 
@@ -33,7 +34,7 @@ internal sealed partial class AccountSettingsForm
         var tools = Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills);
         body.Controls.Add(tools, 0, 0);
         body.SetColumnSpan(tools, 2);
-        var candidates = new GroupBox { Text = "角色与宝宝技能", Dock = DockStyle.Fill, Padding = new Padding(8) };
+        var candidates = new GroupBox { Text = UiText.Get("角色与宝宝技能"), Dock = DockStyle.Fill, Padding = new Padding(8) };
         candidates.Controls.Add(_skillCandidates);
         body.Controls.Add(candidates, 0, 1);
 
@@ -41,9 +42,9 @@ internal sealed partial class AccountSettingsForm
         editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         editor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        editor.Controls.Add(SkillList("技能执行顺序", _skillPriority, "priority"), 0, 0);
+        editor.Controls.Add(SkillList(UiText.Get("技能执行顺序"), _skillPriority, "priority"), 0, 0);
         editor.Controls.Add(Row(_openingEnabled, _openingAll), 0, 1);
-        editor.Controls.Add(SkillList("起手技能", _skillOpening, "opening"), 0, 2);
+        editor.Controls.Add(SkillList(UiText.Get("起手技能"), _skillOpening, "opening"), 0, 2);
         body.Controls.Add(editor, 1, 1);
         _skillReadStatus.AutoSize = true;
         body.Controls.Add(_skillReadStatus, 0, 2);
@@ -75,13 +76,13 @@ internal sealed partial class AccountSettingsForm
             return button;
         }
         content.Controls.Add(Row(
-            Command("添加", "AddSkill", () => AddSkill(list)),
-            Command("置顶", "TopSkill", () => MoveSkill(list, 0)),
-            Command("上移", "UpSkill", () => MoveSkill(list, list.SelectedIndex - 1)),
-            Command("下移", "DownSkill", () => MoveSkill(list, list.SelectedIndex + 1)),
-            Command("置底", "BottomSkill", () => MoveSkill(list, list.Items.Count - 1)),
-            Command("移除", "RemoveSkill", () => RemoveSkill(list)),
-            Command("清空", "ClearSkills", () =>
+            Command(UiText.Get("添加"), "AddSkill", () => AddSkill(list)),
+            Command(UiText.Get("置顶"), "TopSkill", () => MoveSkill(list, 0)),
+            Command(UiText.Get("上移"), "UpSkill", () => MoveSkill(list, list.SelectedIndex - 1)),
+            Command(UiText.Get("下移"), "DownSkill", () => MoveSkill(list, list.SelectedIndex + 1)),
+            Command(UiText.Get("置底"), "BottomSkill", () => MoveSkill(list, list.Items.Count - 1)),
+            Command(UiText.Get("移除"), "RemoveSkill", () => RemoveSkill(list)),
+            Command(UiText.Get("清空"), "ClearSkills", () =>
             {
                 if (list.Items.Count == 0) return;
                 list.Items.Clear();
@@ -133,7 +134,7 @@ internal sealed partial class AccountSettingsForm
         _skillRefresh?.Cancel();
         _skillCatalog = null;
         _skillCandidates.Nodes.Clear();
-        _skillReadStatus.Text = "刷新后可查看技能和绑定。";
+        _skillReadStatus.Text = UiText.Get("刷新后可查看技能和绑定。");
         _skillEnabled.Checked = settings.Enabled;
         _openingEnabled.Checked = settings.OpeningEnabled;
         _openingAll.Checked = settings.ReleaseAllOpening;
@@ -148,7 +149,7 @@ internal sealed partial class AccountSettingsForm
         using var refresh = new CancellationTokenSource();
         _skillRefresh = refresh;
         _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = false;
-        _skillReadStatus.Text = "正在读取当前技能栏…";
+        _skillReadStatus.Text = UiText.Get("正在读取当前技能栏…");
         try
         {
             var result = await _readSkills(refresh.Token);
@@ -161,13 +162,13 @@ internal sealed partial class AccountSettingsForm
                 SetList(_skillOpening, RefreshConfigured(_skillOpening.Items.Cast<ConfiguredSkill>(), result));
                 MarkDirty();
             }
-            _skillReadStatus.Text = $"当前动作页 {result.MainPage} · 已读 {result.Learned.Length} 条技能 · " +
-                (updateConfigured ? "配置已更新，点击保存账号设置。" : "启动后台时重新匹配键位。");
+            _skillReadStatus.Text = UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
+                (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"));
         }
-        catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) _skillReadStatus.Text = "等待技能栏读取超时。"; }
+        catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) _skillReadStatus.Text = UiText.Get("等待技能栏读取超时。"); }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or TimeoutException)
         {
-            if (!IsDisposed && !refresh.IsCancellationRequested) _skillReadStatus.Text = error.Message;
+            if (!IsDisposed && !refresh.IsCancellationRequested) _skillReadStatus.Text = UiText.Get(error.Message);
         }
         finally
         {
@@ -182,14 +183,14 @@ internal sealed partial class AccountSettingsForm
         try
         {
             _skillCandidates.Nodes.Clear();
-            var onBar = _skillCandidates.Nodes.Add("已放入快捷栏");
-            var others = _skillCandidates.Nodes.Add("其他已学技能");
-            var pets = _skillCandidates.Nodes.Add("宝宝已学技能");
+            var onBar = _skillCandidates.Nodes.Add(UiText.Get("已放入快捷栏"));
+            var others = _skillCandidates.Nodes.Add(UiText.Get("其他已学技能"));
+            var pets = _skillCandidates.Nodes.Add(UiText.Get("宝宝已学技能"));
             foreach (var skill in catalog.Learned.OrderBy(skill => skill.Name, StringComparer.CurrentCulture))
             {
                 var slots = MatchingSlots(skill.SpellId, skill.Pet).ToArray();
                 var parent = skill.Pet ? pets : slots.Length != 0 ? onBar : others;
-                var node = parent.Nodes.Add($"{skill.Name}  #{skill.SpellId}{KeyText(slots)}");
+                var node = parent.Nodes.Add($"{SkillDisplay(skill.Name, skill.SpellId)}{KeyText(slots)}");
                 node.Tag = skill;
             }
             onBar.Expand();
@@ -213,8 +214,14 @@ internal sealed partial class AccountSettingsForm
     {
         if (args.ListItem is not ConfiguredSkill skill) return;
         var suffix = KeyText(MatchingSlots(skill.SpellId, false));
-        args.Value = skill.ToString() + (_skillCatalog is not null && suffix.Length == 0 ? "  [未匹配键位]" : suffix);
+        args.Value = SkillDisplay(skill.Name, skill.SpellId) +
+            (_skillCatalog is not null && suffix.Length == 0 ? UiText.Get("  [未匹配键位]") : suffix);
     }
+
+    private static string SkillDisplay(string name, uint id) =>
+        UiText.Language == UiText.English && name == $"技能 #{id}"
+            ? UiText.Format("技能 #{0}", id)
+            : $"{name}  #{id}";
 
     internal static ConfiguredSkill[] RefreshConfigured(IEnumerable<ConfiguredSkill> settings, SkillCatalog catalog)
     {

@@ -51,7 +51,7 @@ internal sealed class JsonNavigationRadarStore(string directory, int clientBuild
 
     private string MapPath(uint mapId) => Path.Combine(directory, FormattableString.Invariant($"{clientBuild}-{mapId}.json"));
 
-    private static void Validate(NavigationRadarMap map)
+    internal static void Validate(NavigationRadarMap map)
     {
         if (map.Walls is null || map.Doors is null ||
             map.Walls.Any(w => !Valid(w.Start) || !Valid(w.End) || (w.Start.X, w.Start.Y) == (w.End.X, w.End.Y)) ||

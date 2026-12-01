@@ -9,6 +9,7 @@ using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Hardware;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
@@ -77,6 +78,8 @@ internal static class Program
             ("路径录制共享路径保存、元数据保留和删除", RouteRecordingTests.SharedLibrary),
             ("路径录制子进程可报告无效读取编号", () => RouteRecordingTests.InvalidCaptureEndpointAsync().GetAwaiter().GetResult()),
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
+            ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
+            ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
             ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
             ("路径执行就近开始、跨图和死亡停止、取消及输入失败清理", () => RouteExecutionTests.StopsSafelyAsync().GetAwaiter().GetResult()),
@@ -114,6 +117,7 @@ internal static class Program
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
             ("挂机与技能业务层只消费类型化快照", HuntTests.TypedSnapshotBoundary),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
+            ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
@@ -130,7 +134,12 @@ internal static class Program
             ("本机依赖并发暂存和损坏恢复", () => RuntimeTests.NativeCacheAsync().GetAwaiter().GetResult()),
             ("WinForms 键位选择器和三态表头", InputCapabilityTests.WinFormsSelectors)
         ];
-        tests = [..tests, .. MigratedTests()];
+        tests = [..tests, .. MigratedTests(),
+            ("云配置 本地账号默认分支和切换还原", () => CloudPlanTests.LocalModesAsync().GetAwaiter().GetResult()),
+            ("云配置 方案格式兼容和未知字段写入保护", CloudPlanTests.SchemaCompatibility),
+            ("云配置 WinForms 上传、选择云端和切回本地", CloudPlanTests.WinFormsSource),
+            ("云配置 双客户端上传、更新、版本冲突、回滚和离线运行", () => Task.Run(CloudPlanTests.TwoClientsAsync).GetAwaiter().GetResult()),
+        ];
         if (args is ["--test-filter", var filter])
             tests = tests.Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (tests.Length == 0)
@@ -1001,6 +1010,70 @@ internal static class Program
             Task.FromResult(new RoutePosition(map, point, DateTimeOffset.UnixEpoch));
     }
 
+    private static void CleanupRouteFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var library = new JsonSharedRouteStore(paths.CleanupRoutes);
+        var routes = new JsonSharedRouteStore(paths.SharedRoutes);
+        routes.Save(new("普通路线", 1, [new(4, 5, 6)], null), null);
+        var schemes = new JsonAccountSchemeStore(paths.AccountSchemes);
+        var merchant = new CleanupNpcBinding(3488, "阿瑟罗克", 1);
+        var selections = new Queue<CleanupNpcBinding?>([merchant with { MapId = 0 }, merchant, null, merchant]);
+        RouteExecutionRequest? executed = null;
+        using (var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+                   _ => Task.FromResult(new RoutePosition(1, new(1, 2, 3), DateTimeOffset.UnixEpoch)), routes,
+                   runRoute: (request, _, _) => { executed = request; return Task.CompletedTask; }, cleanupRoutes: library,
+                   readCleanupNpc: _ => Task.FromResult(selections.Dequeue())))
+        {
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                Find<TextBox>(dialog, "accountSchemeName").Text = "带清包路线";
+                Find<Button>(dialog, "openCleanupRoute").PerformClick();
+                Require(Find<TabControl>(dialog, "pathSettingsTabs").SelectedTab?.Name == "cleanupRoutePage");
+                Require(Find<ComboBox>(dialog, "cleanupRouteSharedRoutes").Items.Count == 0);
+                Find<TextBox>(dialog, "cleanupRouteName").Text = "去十字路口";
+                Find<Button>(dialog, "cleanupRouteAppendCurrent").PerformClick();
+                var bind = Find<Button>(dialog, "cleanupRouteBindNpc");
+                var clear = Find<Button>(dialog, "cleanupRouteClearNpc");
+                var name = Find<TextBox>(dialog, "cleanupRouteNpc");
+                var status = Find<Label>(dialog, "cleanupRouteStatus");
+                bind.PerformClick();
+                Require(name.Text == "未绑定" && status.Text.Contains("地图不同"));
+                bind.PerformClick();
+                Require(name.Text == merchant.Name && clear.Enabled);
+                bind.PerformClick();
+                Require(name.Text == merchant.Name && status.Text.Contains("选中一位商人"));
+                clear.PerformClick();
+                Require(name.Text == "未绑定" && !clear.Enabled);
+                bind.PerformClick();
+                Find<Button>(dialog, "cleanupRouteSaveRoute").PerformClick();
+                PumpUntil(() => status.Text.Contains("已保存路径"));
+                Require(routes.Load().Single().Name == "普通路线");
+                var saved = library.Load().Single();
+                Require(saved.MapId == 1 && saved.CleanupNpc == merchant && saved.Points.Single().X == 1);
+                Find<Button>(dialog, "cleanupRouteExecute").PerformClick();
+                Require(executed is { Route.Loop: false, Route.ReverseAtEnd: false, Route.StopOnDeath: true } &&
+                    executed.Route.CleanupNpc == merchant);
+                Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                PumpUntil(() => form.HasSaved);
+            });
+        }
+
+        var profile = accounts.Load().Single();
+        Require(profile.Automation.CleanupRoute.CleanupNpc == merchant &&
+            schemes.Load().Single().Settings.CleanupRoute.CleanupNpc == merchant);
+        using var reopened = new AccountSettingsForm(profile, accounts, schemes, cleanupRoutes: library);
+        DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
+        {
+            Find<Button>(dialog, "openCleanupRoute").PerformClick();
+            Require(Find<TextBox>(dialog, "cleanupRouteNpc").Text == merchant.Name &&
+                Find<TextBox>(dialog, "cleanupRouteName").Text == "去十字路口");
+        });
+    }
+
     private static void AccountPathExecutionFlow()
     {
         using var fixture = new Fixture();
@@ -1315,6 +1388,79 @@ internal static class Program
         {
             var dispatch = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
             dispatch.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns[column].Index, 0)]);
+        }
+    }
+
+    private static void LanguageSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var store = new JsonManagerSettingsStore(paths.Settings);
+        Require(store.Load().UiLanguage == UiText.Chinese);
+        Directory.CreateDirectory(paths.Config);
+        File.WriteAllText(paths.Settings, """{"uiLanguage":"unknown"}""");
+        Require(store.Load().UiLanguage == UiText.Chinese);
+        File.WriteAllText(paths.Settings, """{"logRetentionHours":48}""");
+        Require(store.Load() is { UiLanguage: UiText.Chinese, LogRetentionHours: 48 });
+
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "测试角色", fixture.Online);
+        var runtime = new FakeAccountRuntime();
+        runtime.StartAsync(id, CancellationToken.None).GetAwaiter().GetResult();
+        var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), runtime);
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var grid = Find<DataGridView>(form, "accountList");
+        var global = Find<Button>(form, "globalSettings");
+        PumpUntil(() => grid.Rows.Count == 1);
+        grid.Rows[0].Cells["checked"].Value = true;
+        Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中");
+
+        try
+        {
+            ChangeLanguage(expected: 0, select: 1, save: false);
+            Require(global.Text == "全局设置" && store.Load().UiLanguage == UiText.Chinese);
+            ChangeLanguage(expected: 0, select: 1, save: true);
+            Require(global.Text == "Global Settings" && grid.Columns["role"].HeaderText == "Character");
+            Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
+                grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&
+                grid.Rows[0].Cells["role"].Value is "测试角色" && runtime.StopAllCalls == 0);
+            Require(new JsonManagerSettingsStore(paths.Settings).Load() is { UiLanguage: UiText.English, LogRetentionHours: 48 });
+
+            DriveDialog(Find<Button>(form, "addAccount").PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
+            {
+                Require(dialog.Text.EndsWith("Add Account", StringComparison.Ordinal));
+                Require(Find<Button>(dialog, "checkHardware").Text == "Test Connection");
+            });
+
+            using var accountSettings = new AccountSettingsForm(accounts.Load().Single(), accounts,
+                new JsonAccountSchemeStore(paths.AccountSchemes));
+            Require(accountSettings.Text.StartsWith("Account Settings", StringComparison.Ordinal));
+            Require(Find<TabPage>(accountSettings, "skillSettingsPage").Text == "Skills");
+            Require(UiText.Format("已删除 {0} 条账号配置。", 3) == "Deleted 3 account configurations.");
+
+            ChangeLanguage(expected: 1, select: 0, save: true);
+            Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中" &&
+                store.Load().UiLanguage == UiText.Chinese);
+        }
+        finally { UiText.Language = UiText.Chinese; }
+
+        void ChangeLanguage(int expected, int select, bool save)
+        {
+            DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
+            {
+                var picker = Find<ComboBox>(dialog, "uiLanguage");
+                Require(picker.DropDownStyle == ComboBoxStyle.DropDownList && picker.SelectedIndex == expected &&
+                    picker.GetItemText(picker.Items[0]) == "中文" && picker.GetItemText(picker.Items[1]) == "English");
+                picker.SelectedIndex = select;
+                if (save)
+                {
+                    Find<Button>(dialog, "saveGlobalSettings").PerformClick();
+                    PumpUntil(() => dialog.DialogResult == DialogResult.OK);
+                }
+                else Find<Button>(dialog, "cancelGlobalSettings").PerformClick();
+            });
         }
     }
 

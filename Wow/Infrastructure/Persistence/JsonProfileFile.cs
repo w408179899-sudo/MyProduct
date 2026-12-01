@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Config;
 
 
@@ -43,7 +44,7 @@ internal sealed class JsonProfileFile<TProfile>
             {
                 var result = apply(current).ToArray();
                 if (!_valid(result))
-                    throw new InvalidDataException($"{_label}包含无效数据。");
+                    throw new InvalidDataException(UiText.Format("{0}包含无效数据。", UiText.Get(_label)));
                 WriteCore(result);
                 return result;
             }
@@ -52,7 +53,7 @@ internal sealed class JsonProfileFile<TProfile>
                 try { rollback(); }
                 catch (Exception undoError)
                 {
-                    throw new IOException($"{error.Message} 配置回退失败：{undoError.Message}",
+                    throw new IOException(UiText.Format("{0} 配置回退失败：{1}", UiText.Get(error.Message), UiText.Get(undoError.Message)),
                         new AggregateException(error, undoError));
                 }
                 throw;
@@ -71,14 +72,14 @@ internal sealed class JsonProfileFile<TProfile>
                 return migrated;
             var document = json.RootElement.Deserialize<ProfileDocument>(JsonOptions);
             if (document is not { Version: 1, Profiles: not null } || !_valid(document.Profiles))
-                throw new InvalidDataException($"{_label}文件的格式无效或版本不受支持。");
+                throw new InvalidDataException(UiText.Format("{0}文件的格式无效或版本不受支持。", UiText.Get(_label)));
             return document.Profiles;
         }
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }
         catch (JsonException error)
         {
-            throw new InvalidDataException($"{_label}文件无法解析。", error);
+            throw new InvalidDataException(UiText.Format("{0}文件无法解析。", UiText.Get(_label)), error);
         }
     }
 
@@ -95,7 +96,7 @@ internal sealed class JsonProfileFile<TProfile>
                 stream.Flush(flushToDisk: true);
             }
             if (Directory.Exists(_path))
-                throw new UnauthorizedAccessException($"配置文件路径指向目录：{_path}");
+                throw new UnauthorizedAccessException(UiText.Format("配置文件路径指向目录：{0}", _path));
             AtomicJsonFile.Commit(temporaryPath, _path);
         }
         finally
@@ -113,7 +114,7 @@ internal sealed class JsonProfileFile<TProfile>
         try { held = mutex.WaitOne(TimeSpan.FromSeconds(3)); }
         catch (AbandonedMutexException) { held = true; }
         if (!held)
-            throw new TimeoutException($"{_label}正在被另一个进程修改。");
+            throw new TimeoutException(UiText.Format("{0}正在被另一个进程修改。", UiText.Get(_label)));
         try { return work(); }
         finally { mutex.ReleaseMutex(); }
     }
