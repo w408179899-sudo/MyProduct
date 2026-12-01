@@ -25,6 +25,8 @@ internal sealed partial class RouteFollower(
         var points = request.Route.Points.ToArray();
         if (points.Length == 0 || request.ReachDistance <= 0)
             throw new ArgumentException("请先录制路径点并设置有效的到点距离。", nameof(request));
+        var refreshRoute = request.RefreshRoute;
+        var cornerReach = request.CornerReachDistance ?? request.ReachDistance;
         Exception? failure = null;
         try
         {
@@ -39,7 +41,7 @@ internal sealed partial class RouteFollower(
             while (true)
             {
                 var target = points[index];
-                var reach = (double)(index < points.Length - 1 ? request.CornerReachDistance ?? request.ReachDistance : request.ReachDistance);
+                var reach = (double)(index < points.Length - 1 ? cornerReach : request.ReachDistance);
                 var bestDistance = Distance(pose.Position.Point, target);
                 var lastAdvance = _clock.GetTimestamp();
                 var progressPoint = pose.Position.Point;
@@ -48,19 +50,25 @@ internal sealed partial class RouteFollower(
                 var jumpsWithoutProgress = 0;
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
-                var finalPoint = precise && !loop && index == points.Length - 1;
+                var finalPoint = !loop && index == points.Length - 1;
+                CoordinateRoute? replacement;
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
                     ValidatePose(pose, map);
                     var current = pose.Position.Point;
                     var distance = Distance(current, target);
-                    if (Reached(current, target, distance, reach, precise) ||
+                    var reached = Reached(current, target, distance, reach, precise) ||
                         precise && (crossedDuringAdjustment ||
-                            previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach)))
+                            previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach));
+                    replacement = refreshRoute?.Invoke(pose.Position, finalPoint && reached, token);
+                    if (replacement is not null) break;
+                    if (reached)
                     {
-                        await StopForwardAsync(token).ConfigureAwait(false);
-                        if (finalPoint) pose = await ConfirmNavigationStopAsync(pose, map, token).ConfigureAwait(false);
+                        if (refreshRoute is null || finalPoint)
+                            await StopForwardAsync(token, refreshRoute is null ? null : "route_end").ConfigureAwait(false);
+                        if (precise && finalPoint && refreshRoute is null)
+                            pose = await ConfirmNavigationStopAsync(pose, map, token).ConfigureAwait(false);
                         progress?.Report(new(index + 1, points.Length, Distance(pose.Position.Point, target), pose.Position));
                         break;
                     }
@@ -77,7 +85,7 @@ internal sealed partial class RouteFollower(
                             throw new InvalidOperationException("角色无法继续向航点前进，寻路已停止。");
                         if (distance <= reach)
                         {
-                            await StopForwardAsync(token).ConfigureAwait(false);
+                            await StopForwardAsync(token, refreshRoute is null ? null : "waypoint_height").ConfigureAwait(false);
                             previousForwardPoint = null;
                             await Delay(PollInterval, token).ConfigureAwait(false);
                             pose = await read(token).ConfigureAwait(false);
@@ -89,7 +97,7 @@ internal sealed partial class RouteFollower(
                     var restart = _forward && Math.Abs(errors.Yaw) > _drag.RestartYawThreshold;
                     if (restart)
                     {
-                        await StopForwardAsync(token).ConfigureAwait(false);
+                        await StopForwardAsync(token, refreshRoute is null ? null : "turn").ConfigureAwait(false);
                         previousForwardPoint = null;
                     }
                     if (!_forward)
@@ -112,6 +120,7 @@ internal sealed partial class RouteFollower(
                             continue;
                         _forward = true;
                         Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
+                        if (refreshRoute is not null) logger?.Info("route.forward.down");
                         progressPoint = pose.Position.Point;
                         lastJump = lastProgress = _clock.GetTimestamp();
                         jumpsWithoutProgress = 0;
@@ -149,6 +158,15 @@ internal sealed partial class RouteFollower(
                     pose = await read(token).ConfigureAwait(false);
                 }
 
+                if (replacement is not null)
+                {
+                    if (replacement.Waypoints.Count == 0) return;
+                    points = replacement.Waypoints.ToArray();
+                    cornerReach = replacement.ToWalkRequest().CornerReachDistance ?? request.ReachDistance;
+                    index = 0;
+                    continue;
+                }
+
                 var next = index + direction;
                 if (next < 0 || next >= points.Length)
                 {
@@ -165,7 +183,7 @@ internal sealed partial class RouteFollower(
                 index = next;
                 token.ThrowIfCancellationRequested();
                 if (loop) await Delay(PollInterval, token).ConfigureAwait(false);
-                pose = await read(token).ConfigureAwait(false);
+                if (refreshRoute is null) pose = await read(token).ConfigureAwait(false);
             }
         }
         catch (Exception error)
@@ -175,7 +193,7 @@ internal sealed partial class RouteFollower(
         }
         finally
         {
-            try { await ReleaseAsync().ConfigureAwait(false); }
+            try { await ReleaseAsync(refreshRoute is null ? null : "route_exit").ConfigureAwait(false); }
             catch (Exception releaseError) when (failure is not null)
             {
                 throw new InvalidOperationException("路径执行中断，且未能确认按键已释放。", new AggregateException(failure, releaseError));
@@ -241,21 +259,22 @@ internal sealed partial class RouteFollower(
         }
     }
 
-    private async Task StopForwardAsync(CancellationToken token)
+    private async Task StopForwardAsync(CancellationToken token, string? reason = null)
     {
         if (!_forward) return;
         Check(await input.KeyUpAsync("W", token).ConfigureAwait(false), "松开 W");
         _forward = false;
+        if (reason is not null) logger?.Info("route.forward.up", new Dictionary<string, object?> { ["reason"] = reason });
     }
 
-    private async Task ReleaseAsync()
+    private async Task ReleaseAsync(string? forwardReason = null)
     {
         var ownsRight = cameraInput is null && _cameraInput.RightDown;
         if (!_forward && !ownsRight) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try
         {
-            try { await StopForwardAsync(timeout.Token).ConfigureAwait(false); }
+            try { await StopForwardAsync(timeout.Token, forwardReason).ConfigureAwait(false); }
             finally
             {
                 if (ownsRight)

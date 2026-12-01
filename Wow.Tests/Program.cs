@@ -79,7 +79,7 @@ internal static class Program
             ("设备与角色修改、离线绑定、冲突和双文件回滚", AccountDeviceRoleSave),
             ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
-            ("账号设置界面切换模式、录入路线绕障、加载方案和重新打开", AccountSettingsFlow),
+            ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
             ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
@@ -128,13 +128,23 @@ internal static class Program
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
             ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
+            ("路径打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Path).GetAwaiter().GetResult()),
+            ("原地打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
+            ("自由打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Free).GetAwaiter().GetResult()),
+            ("鬼魂跨图等待尸体，同坐标不同高度走 A* 跑尸", () => HuntTests.CorpseRouteRespectsMapAndHeightAsync().GetAwaiter().GetResult()),
+            ("跑尸起点或尸体位置变化后重新规划", () => HuntTests.CorpseRouteReplansAfterTargetChangesAsync().GetAwaiter().GetResult()),
+            ("复活弹窗快照短读、关闭及角色切换隔离", () => HuntTests.RecoveryUiSnapshotFaultsAsync().GetAwaiter().GetResult()),
+            ("复活点击前复查角色、尸体、光标与弹窗位置", () => HuntTests.RecoveryClickChecksCurrentWorldAndUiAsync().GetAwaiter().GetResult()),
+            ("复活点击取消及松键失败时释放输入", () => HuntTests.RecoveryClickReleasesInputAsync().GetAwaiter().GetResult()),
             ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
             ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),
             ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
             ("挂机快照部分合并、失败保持、会话切换和输入屏障", () => HuntTests.SnapshotFaultsAsync().GetAwaiter().GetResult()),
-            ("挂机输入层实际键位、复活条件及命令失败清理", () => HuntTests.ActionAdapterAsync().GetAwaiter().GetResult()),
+            ("挂机选敌键位、复活弹窗点击与失效保护", () => HuntTests.ActionAdapterAsync().GetAwaiter().GetResult()),
             ("挂机鬼魂和尸体特征码、坐标与错版本校验", HuntTests.CorpseSignatureAndCoordinates),
+            ("挂机复活弹窗读取活动列表与按钮文字", HuntTests.CorpsePopupMemory),
             ("挂机同尸体拾取与剥皮回合", () => HuntTests.LootAndSkinSameCorpseAsync().GetAwaiter().GetResult()),
+            ("拾取等待 10 秒后才舍弃未确认尸体", () => HuntTests.LootWaitsTenSecondsAsync().GetAwaiter().GetResult()),
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
             ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
@@ -148,6 +158,8 @@ internal static class Program
             ("自由打怪锁怪距离直达快选与分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
             ("自由打怪跟随移动目标与进入范围提前停走", () => HuntTests.FreeHuntMovingCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪按技能射程停步，在近战边缘施放猛禽一击", () => HuntTests.FreeHuntStopsAtReadySkillRangeAsync().GetAwaiter().GetResult()),
+            ("锁怪连续接近静止怪，投影终点不截断 W", () => HuntTests.FreeHuntContinuousApproachAsync(moving: false).GetAwaiter().GetResult()),
+            ("锁怪连续接近移动怪，更新路线不反复按 W", () => HuntTests.FreeHuntContinuousApproachAsync(moving: true).GetAwaiter().GetResult()),
             ("自由打怪锁错或无目标时限次重试并换怪", () => HuntTests.FreeHuntSelectionRetriesAsync().GetAwaiter().GetResult()),
             ("宝宝协战三种挂机模式优先本人宝宝并核对锁怪", () => HuntTests.AssistsLocalPetInEveryModeAsync().GetAwaiter().GetResult()),
             ("宝宝协战防守、切换目标、离战及筛选规则", () => HuntTests.PetDefenseRevalidatesCombatAndFiltersAsync().GetAwaiter().GetResult()),
@@ -156,6 +168,10 @@ internal static class Program
             ("宝宝协战快照短读、合法空目标及换角色隔离", () => HuntTests.PetCombatSnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("宝宝协战 71139 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
             ("宝宝协战发技能前短读及换目标复核", () => HuntTests.PetCombatDispatchRechecksOwnershipAsync().GetAwaiter().GetResult()),
+            ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
+            ("猎人召唤等待、限次发键与复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
+            ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
+            ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
             ("自由打怪远距离绕行与死亡恢复", () => HuntTests.FreeHuntDetoursAndDeathAsync().GetAwaiter().GetResult()),
@@ -612,6 +628,22 @@ internal static class Program
                 && stationaryRadius.Visible && !pathRadius.Visible);
             Require(!Find<CheckBox>(dialog, "autoHuntEnabled").Checked);
             Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
+            var hunter = Find<CheckBox>(dialog, "hunterEnabled");
+            var petKey = Find<Button>(dialog, "petSummonKey");
+            var petKeyLabel = Find<Label>(dialog, "petSummonKeyLabel");
+            Require(hunter.Text == "猎人" && !hunter.Checked && !petKey.Visible && !petKeyLabel.Visible);
+            hunter.Checked = true;
+            Require(petKey is { Visible: true, Text: "=" } && petKeyLabel is { Visible: true, Text: "召唤宠物" });
+            DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
+            Require(petKey.Text == "=");
+            DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
+            Require(petKey.Text == "C+6");
+            hunter.Checked = false;
+            Require(!petKey.Visible && !petKeyLabel.Visible);
+            hunter.Checked = true;
+            Require(petKey is { Visible: true, Text: "C+6" });
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
@@ -663,6 +695,7 @@ internal static class Program
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.TargetNames.SequenceEqual(["测试目标"]) && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
+        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6" });
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
             && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
@@ -696,6 +729,8 @@ internal static class Program
         {
             Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
                 && Find<TextBox>(dialog, "accountSchemeName").Text == "离线样例");
+            Require(Find<CheckBox>(dialog, "hunterEnabled").Checked &&
+                Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" });
             Find<Button>(dialog, "openHuntRoute").PerformClick();
             Require(Find<TextBox>(dialog, "huntRouteName").Text == "巡逻样例"
                 && Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);

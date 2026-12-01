@@ -4,6 +4,7 @@ namespace Wow.Desktop.Shared;
 public sealed class KeyboardPickerDialog : Form
 {
     private sealed record KeyChoice(string Label, string Value);
+    private static readonly KeyChoice[][] Rows = BuildRows();
 
     public KeyboardPickerDialog(string? currentKey = null, string? title = null)
     {
@@ -18,9 +19,7 @@ public sealed class KeyboardPickerDialog : Form
         ShowInTaskbar = false;
         ClientSize = new Size(760, 255);
 
-        var rows = BuildRows();
-        var label = currentKey is "Oem3" or "Backquote" ? ((char)96).ToString()
-            : rows.SelectMany(row => row).FirstOrDefault(choice => choice.Value == currentKey)?.Label ?? currentKey;
+        var label = DisplayKey(currentKey);
         Controls.Add(new Label
         {
             Text = string.IsNullOrWhiteSpace(label) ? UiText.Get("尚未选择按键") : UiText.Get("当前按键 ") + label,
@@ -28,10 +27,10 @@ public sealed class KeyboardPickerDialog : Form
         });
         Controls.Add(new Label { Text = "C = Ctrl，A = Alt", AutoSize = true, Location = new Point(485, 15) });
 
-        for (var rowIndex = 0; rowIndex < rows.Length; rowIndex++)
+        for (var rowIndex = 0; rowIndex < Rows.Length; rowIndex++)
         {
             var x = 14;
-            foreach (var choice in rows[rowIndex])
+            foreach (var choice in Rows[rowIndex])
             {
                 var width = rowIndex < 3 ? 54 : 43;
                 var button = new RoundedButton
@@ -61,6 +60,9 @@ public sealed class KeyboardPickerDialog : Form
     }
 
     public string? SelectedKey { get; private set; }
+
+    internal static string DisplayKey(string? key) => key is "Oem3" or "Backquote" ? ((char)96).ToString()
+        : Rows.SelectMany(row => row).FirstOrDefault(choice => choice.Value == key)?.Label ?? key ?? "";
 
     private static KeyChoice[][] BuildRows()
     {

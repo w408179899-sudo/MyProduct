@@ -11,7 +11,7 @@ internal sealed partial class WowSkillUnits
     private readonly Dictionary<Guid, UnitRef> _petUnits = [];
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
-        WowPetCombatLayout layout, CancellationToken token)
+        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet)
     {
         var header = memory.Relative(layout.ActivePetsRva, 16);
         var count = BoundedCount(ReadUInt64LittleEndian(header.AsSpan(8)), 64);
@@ -19,6 +19,7 @@ internal sealed partial class WowSkillUnits
         var rows = count == 0 ? [] : memory.Read(address, count * 16);
         var seen = new HashSet<Guid>();
         var combat = ImmutableArray.CreateBuilder<HuntPetCombat>();
+        hasActivePet = false;
         for (var index = 0; index < count; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -28,13 +29,19 @@ internal sealed partial class WowSkillUnits
             if (Find(ref cached, manager, 0x88, id, token) is not { } pet)
             {
                 _petUnits.Remove(id);
+                // The active roster can register the pet before its scene object is loaded.
+                hasActivePet = true;
                 continue;
             }
             _petUnits[id] = pet;
             var owner = new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16));
             var inCombat = IsInCombat(pet);
-            if (owner == session.Player && Health(pet.Object).Alive)
-                combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+            if (owner == session.Player)
+            {
+                hasActivePet = true;
+                if (Health(pet.Object).Alive)
+                    combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+            }
             Require(Valid(pet) && new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16)) == owner &&
                 IsInCombat(pet) == inCombat, "宠物身份或战斗状态在读取期间变化。");
         }

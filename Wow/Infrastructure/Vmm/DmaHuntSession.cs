@@ -1,6 +1,7 @@
+using System.Drawing;
+using Wow.Application.Input;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
-using Wow.Core.Common;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
@@ -11,7 +12,7 @@ using Wow.Core.Skills;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
-    IInputStateReset reset, Func<string, CancellationToken, Task<OperationResult>> typeText,
+    IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
     CameraTurnCalibration cameraCalibration = default) : IHuntSession
 {
@@ -21,9 +22,6 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
     private SkillGameSession? _cameraSession;
     private DateTimeOffset _nextRadarFailureLog;
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
-    // These are normal client actions through chat, guarded again by the client after typing.
-    private const string ReleaseSpirit = "/run if UnitIsDead(\"player\") and not UnitIsGhost(\"player\") then RepopMe() end";
-    private const string ReclaimCorpse = "/run if UnitIsGhost(\"player\") and GetCorpseRecoveryDelay()==0 and StaticPopup_Visible and StaticPopup_Visible(\"RECOVER_CORPSE\") then RetrieveCorpse() end";
 
     public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
     {
@@ -42,6 +40,7 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
         => snapshots.TryCastAsync(expected, spellId, token);
 
     public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token) =>
+        action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse ? ClickResurrectionPopupAsync(expected, action, token) :
         snapshots.TryHuntInputAsync(expected, async (now, cancellation) => action switch
         {
             HuntInput.SelectEnemy when now is { Life: HuntLife.Alive, SelectKey: { } key } &&
@@ -50,11 +49,6 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             HuntInput.ClearDeadTarget when now.Life == HuntLife.Alive && now.Target.Id != Guid.Empty &&
                 now.Target.Id == expected.Target.Id && now.Target.Health == 0 =>
                 (await input.PressKeyAsync("Escape", Tap, cancellation).ConfigureAwait(false)).Success,
-            HuntInput.ReleaseSpirit when now.Life == HuntLife.Dead =>
-                await SendChatCommandAsync(ReleaseSpirit, cancellation).ConfigureAwait(false),
-            HuntInput.ReclaimCorpse when now is { Life: HuntLife.Ghost, Corpse: { } corpse } &&
-                corpse.MapId == now.Position.MapId && RouteFollower.Distance(now.Position.Point, corpse.Point) <= 5 =>
-                await SendChatCommandAsync(ReclaimCorpse, cancellation).ConfigureAwait(false),
             _ => false
         }, token);
 
@@ -71,6 +65,15 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
             return true;
         }, token);
+
+    public async Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token)
+    {
+        if (!expected.CanSummonPet) return false;
+        await ReleaseCameraAsync().ConfigureAwait(false);
+        return await snapshots.TryHuntInputAsync(expected, async (now, cancellation) =>
+            now.CanSummonPet && (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
+            token).ConfigureAwait(false);
+    }
 
     public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
@@ -194,26 +197,49 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
         _cameraInput.Clear();
     }
 
-    private async Task<bool> SendChatCommandAsync(string command, CancellationToken token)
+    private async Task<bool> ClickResurrectionPopupAsync(HuntWorld expected, HuntInput action, CancellationToken token)
     {
-        // The client must start with normal movement focus. Cancel a partially entered command if the worker stops.
-        if (!(await input.PressKeyAsync("Enter", Tap, token).ConfigureAwait(false)).Success) return false;
-        var submitted = false;
+        if (!CanClick(expected)) return false;
+        var ui = await snapshots.ReadRecoveryUiAsync(token).ConfigureAwait(false);
+        if (ui.Session != expected.Session || ui.Button(action) is not { } target) return false;
+        await ReleaseCameraAsync().ConfigureAwait(false);
+        var center = new Point(target.Bounds.X + target.Bounds.Width / 2, target.Bounds.Y + target.Bounds.Height / 2);
+        var mover = new FeedbackMouseMover(input, async cancellation =>
+        {
+            var current = await snapshots.ReadRecoveryUiAsync(cancellation).ConfigureAwait(false);
+            if (current.Session != expected.Session || current.Button(action) != target)
+                throw new InvalidOperationException("复活弹窗位置已变化。");
+            return current.Cursor;
+        });
         try
         {
-            if (!(await input.PressKeyAsync("Ctrl+A", Tap, token).ConfigureAwait(false)).Success ||
-                !(await typeText(command, token).ConfigureAwait(false)).Success) return false;
-            submitted = (await input.PressKeyAsync("Enter", Tap, token).ConfigureAwait(false)).Success;
-            return submitted;
+            await mover.MoveAsync(center, token, arrivalTolerance: 3).ConfigureAwait(false);
         }
-        finally
+        catch (MouseMovementTimeoutException error)
         {
-            if (!submitted)
-            {
-                using var abort = new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                await input.PressKeyAsync("Escape", Tap, abort.Token).ConfigureAwait(false);
-            }
+            logger?.Warn("hunt.recovery.cursor_timeout", new Dictionary<string, object?> { ["reason"] = error.Message });
+            return false;
         }
+        return await snapshots.TryRecoveryClickAsync(expected, action, target, async (world, cancellation) =>
+        {
+            if (!CanClick(world)) return false;
+            try
+            {
+                if (!(await input.MouseDownAsync(InputMouseButton.Left, cancellation).ConfigureAwait(false)).Success) return false;
+                await Task.Delay(Tap, cancellation).ConfigureAwait(false);
+            }
+            finally
+            {
+                using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                if (!(await input.MouseUpAsync(InputMouseButton.Left, release.Token).ConfigureAwait(false)).Success)
+                    await ReleaseAsync(release.Token).ConfigureAwait(false);
+            }
+            return true;
+        }, token).ConfigureAwait(false);
+
+        bool CanClick(HuntWorld world) => action == HuntInput.ReleaseSpirit ? world.Life == HuntLife.Dead :
+            world is { Life: HuntLife.Ghost, Corpse: { } corpse } && expected.Corpse is { } original &&
+            original.MapId == corpse.MapId && original.Point == corpse.Point && world.IsNearCorpse(corpse);
     }
 
     private sealed class MoveStopped(HuntMove result) : Exception

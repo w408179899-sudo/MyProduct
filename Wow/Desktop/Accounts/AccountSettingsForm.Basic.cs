@@ -21,6 +21,9 @@ internal sealed partial class AccountSettingsForm
     };
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
     private readonly CheckBox _autoHunt = Check(UiText.Get("启用自动挂机"), "autoHuntEnabled");
+    private readonly CheckBox _hunter = Check(UiText.Get("猎人"), "hunterEnabled");
+    private readonly Button _pickPetSummonKey = Button("=", "petSummonKey");
+    private string _petSummonKey = AccountAutomationSettings.DefaultPetSummonKey;
     private readonly NumericUpDown _pathRadius = Number("pathRadius", 1, 500, 1);
     private readonly NumericUpDown _freeLevelsBelow = Number("freeLevelsBelow", 0, FreeHuntSettings.MaximumLevelDifference);
     private readonly NumericUpDown _freeLevelsAbove = Number("freeLevelsAbove", 0, FreeHuntSettings.MaximumLevelDifference);
@@ -62,7 +65,19 @@ internal sealed partial class AccountSettingsForm
         var radius = Row(Caption(UiText.Get("打怪半径")), _stationaryRadius, _pathRadius, Caption(UiText.Get("米")));
         var levelRange = Row(Caption(UiText.Get("比角色低几级")), _freeLevelsBelow, Caption(UiText.Get("比角色高几级")), _freeLevelsAbove);
         var start = Row(_pickFreeStart, _clearFreeStart, _freeStartCaption);
-        Section(body, UiText.Get("挂机方式"), Row(_autoHunt),
+        var petSummonLabel = Caption(UiText.Get("召唤宠物"));
+        petSummonLabel.Name = "petSummonKeyLabel";
+        _pickPetSummonKey.AccessibleName = petSummonLabel.Text;
+        _pickPetSummonKey.Width = 64;
+        petSummonLabel.Visible = _pickPetSummonKey.Visible = false;
+        _hunter.CheckedChanged += (_, _) => petSummonLabel.Visible = _pickPetSummonKey.Visible = _hunter.Checked;
+        _pickPetSummonKey.Click += (_, _) =>
+        {
+            using var picker = new KeyboardPickerDialog(_petSummonKey, UiText.Get("召唤宠物"));
+            if (picker.ShowDialog(this) == DialogResult.OK && picker.SelectedKey is { } key)
+                ApplyPetSummonKey(key);
+        };
+        Section(body, UiText.Get("挂机方式"), Row(_autoHunt, _hunter, petSummonLabel, _pickPetSummonKey),
             Row(_mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米"))),
             radius, levelRange, start);
 
@@ -102,7 +117,7 @@ internal sealed partial class AccountSettingsForm
             _localSections = body.Controls.Cast<Control>().Where(control => !schemeControls.Contains(control)).ToArray();
         }
 
-        TrackChanges(_autoHunt, _mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
+        TrackChanges(_autoHunt, _hunter, _pickPetSummonKey, _mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
             _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
             _freeLevelsBelow, _freeLevelsAbove);
         body.ResumeLayout(false);
@@ -146,6 +161,8 @@ internal sealed partial class AccountSettingsForm
     private void ApplyHuntSettings(AccountAutomationSettings settings)
     {
         _autoHunt.Checked = settings.AutoHuntEnabled;
+        _hunter.Checked = settings.HunterEnabled;
+        ApplyPetSummonKey(settings.PetSummonKey);
         _mode.SelectedIndex = (int)settings.Mode;
         _stationaryRadius.Value = settings.StationaryRadius;
         _pathRadius.Value = settings.PathRadius;
@@ -166,9 +183,17 @@ internal sealed partial class AccountSettingsForm
         _reachDistance.Value = settings.PathReachDistance;
     }
 
+    private void ApplyPetSummonKey(string key)
+    {
+        _petSummonKey = key;
+        _pickPetSummonKey.Text = KeyboardPickerDialog.DisplayKey(key);
+    }
+
     private AccountAutomationSettings ReadHuntSettings() => new()
     {
         AutoHuntEnabled = _autoHunt.Checked,
+        HunterEnabled = _hunter.Checked,
+        PetSummonKey = _petSummonKey,
         Mode = (HuntMode)_mode.SelectedIndex,
         StationaryRadius = _stationaryRadius.Value,
         PathRadius = _pathRadius.Value,

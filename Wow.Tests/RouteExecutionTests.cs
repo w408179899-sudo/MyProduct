@@ -588,7 +588,7 @@ internal static class RouteExecutionTests
         public override long GetTimestamp() => (TimeProvider.System.GetTimestamp() - _origin) * 20;
     }
 
-    private class SimulatedInput(double yaw, double pitch) : IKeyboardInput
+    internal class SimulatedInput(double yaw, double pitch) : IKeyboardInput
     {
         public double Yaw { get; private set; } = yaw;
         public double Pitch { get; private set; } = pitch;

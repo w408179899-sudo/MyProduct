@@ -42,6 +42,8 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntMonsters(session, token), MergeMonsters);
     private static readonly Channel<HuntPoseObservation> Pose = new("hunt.pose",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntPose(session, token), MergePose);
+    private static readonly Channel<HuntRecoveryUi> RecoveryUi = new("hunt.recovery_ui",
+        (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveRecoveryUi(session, token), (now, _) => now.Value);
     private static readonly Channel<RoutePosition> Position = new("position",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObservePosition(session, token), (now, _) => now.Value);
     private static readonly Channel<SelectedCleanupNpc> CleanupNpc = new("cleanup.selected_npc",
@@ -55,6 +57,7 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token) => ReadAsync(World, token);
+    internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token) => ReadAsync(RecoveryUi, token);
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
@@ -135,6 +138,22 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
             if (observed is null || observed.Session != expected.Session || observed.Life != HuntLife.Alive) return false;
             token.ThrowIfCancellationRequested();
             return await dispatch(observed, token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<bool> TryRecoveryClickAsync(HuntWorld expected, HuntInput action, RecoveryButton target,
+        Func<HuntWorld, CancellationToken, Task<bool>> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var world = Capture(World, token);
+            if (world is null || world.Session != expected.Session || world.Life != expected.Life) return false;
+            var ui = Capture(RecoveryUi, token);
+            if (ui is null || ui.Session != expected.Session || ui.Button(action) != target ||
+                !target.Bounds.Contains(ui.Cursor.Position)) return false;
+            return await dispatch(world, token).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
     }

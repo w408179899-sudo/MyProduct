@@ -92,6 +92,42 @@ internal static partial class HuntTests
 
     internal static Task FreeHuntLootAndSkinAsync() => VerifyLootAndSkinSameCorpseAsync(HuntMode.Free);
 
+    internal static async Task LootWaitsTenSecondsAsync()
+    {
+        foreach (var canDispatch in new[] { false, true })
+        {
+            var clock = new Clock();
+            var monster = FreeMonster("待拾取", 15, 2);
+            var next = FreeMonster("下一只", 15, 4);
+            var game = FreeGame(monster);
+            game.Combat = Frame(monster.Id);
+            var bot = FreeBot(game, clock, new FakeHuntNavigation());
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定待拾取的怪物。");
+            game.World = game.World with { Target = new(monster.Id, 80, true, false, monster.Position, 15) };
+            await bot.TickAsync(default);
+
+            game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false, Lootable = true } };
+            game.Monsters = new(Scope, [next]);
+            game.Loot = LootFrame(monster.Id, Start, new(monster.Position!.Value, true, true)) with
+            {
+                InteractKey = canDispatch ? "F" : null
+            };
+            await bot.TickAsync(default);
+            clock.Advance(6000);
+            await bot.TickAsync(default);
+            clock.Advance(3999);
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Loot && game.Inputs.Count == 1 && game.LootActions.Count == (canDispatch ? 1 : 0),
+                "拾取未确认满 10 秒前保留原尸体，无论是否已发拾取键。");
+
+            clock.Advance(1);
+            await bot.TickAsync(default);
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]), "满 10 秒未确认时继续选怪。");
+        }
+    }
+
     private static async Task VerifyLootAndSkinSameCorpseAsync(HuntMode mode)
     {
         var clock = new Clock();
@@ -208,7 +244,8 @@ internal static partial class HuntTests
         var corpse = Position(Point3);
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3], Loop = true };
         var game = new Fake();
-        var bot = NewBot(game, clock, Settings with { ReviveRoute = route });
+        var navigation = new FakeHuntNavigation { Start = (_, _) => null };
+        var bot = new HuntController(Settings with { ReviveRoute = route }, game, NoOpAppLogger.Instance, [], [], clock, navigation);
         await bot.TickAsync(default);
         game.World = game.World with { Life = HuntLife.Dead };
         await bot.TickAsync(default);
@@ -220,13 +257,21 @@ internal static partial class HuntTests
 
         game.World = game.World with { Life = HuntLife.Ghost, Corpse = corpse };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.ReachCorpse && game.Moves.Single().Route.Points.Single() == Point3 &&
-            game.Inputs.Count == 1, "鬼魂先跑到尸体");
+        Check(bot.State == HuntState.ReachCorpse && game.Moves.Count == 0 && game.Inputs.Count == 1,
+            "地面寻路失败时等待下一次规划");
+        navigation.Start = (position, destination) => new(position.MapId, position.Point, [Point2, destination], 50);
         clock.Advance(4100);
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.ReclaimCorpse && game.Inputs.Last() == HuntInput.ReclaimCorpse, "接近尸体后才请求复活");
+        Check(navigation.StartCalls == 2 && bot.State == HuntState.ReachCorpse &&
+            game.Moves.Single() is { PreciseNavigation: true } move && move.Route.Points.SequenceEqual([Point2, Point3]) &&
+            game.Inputs.Count == 1, "鬼魂按 A* 航点顺序跑向尸体");
         await bot.TickAsync(default);
-        Check(game.Moves.Count == 1 && game.Inputs.Count == 2, "鬼魂期间不走复活返回路线");
+        Check(bot.State == HuntState.ReclaimCorpse && game.Inputs.Last() == HuntInput.ReclaimCorpse, "接近尸体后才请求复活");
+        game.World = game.World with { Corpse = null };
+        clock.Advance(4100);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.ReclaimCorpse && game.Moves.Count == 1 && game.Inputs.Count == 2,
+            "尸体先消失时继续等存活确认，不重新移动或点击");
 
         game.World = game.World with { Life = HuntLife.Alive, Corpse = null };
         await bot.TickAsync(default);
@@ -235,6 +280,41 @@ internal static partial class HuntTests
         Check(game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3]) &&
             game.Moves.All(move => move.FromStart && !move.Route.Loop), "复活确认后从首点一次性走回");
         Check(bot.State == HuntState.Acquire, "终点恢复挂机");
+    }
+
+    internal static async Task RecoveryRunsInHuntLoopAsync(HuntMode mode)
+    {
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2] };
+        var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead, PlayerLevel = 15 } };
+        var target = new NearbyMonster(Guid.NewGuid(), 1, "回程后的目标", Point2, Level: 15);
+        game.Monsters = new(Scope, [target]);
+        var navigation = new FakeHuntNavigation { Start = (start, corpse) => new(start.MapId, start.Point, [Point2, corpse], 40) };
+        var bot = new HuntController(Settings with { Mode = mode, ReviveRoute = route, HuntRoute = route },
+            game, NoOpAppLogger.Instance, [], [], navigation: navigation);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        game.OnInput = action =>
+        {
+            switch (action)
+            {
+                case HuntInput.ReleaseSpirit:
+                    game.World = game.World with { Life = HuntLife.Ghost, Corpse = Position(Point3) };
+                    break;
+                case HuntInput.ReclaimCorpse:
+                    game.World = game.World with { Life = HuntLife.Alive, Corpse = null };
+                    break;
+                case HuntInput.SelectEnemy:
+                    stop.Cancel();
+                    break;
+            }
+        };
+
+        await Cancelled(() => bot.RunAsync(() => true, stop.Token));
+        Check(game.Releases == 1 && navigation.StartCalls == 1 &&
+            game.Inputs.SequenceEqual([HuntInput.ReleaseSpirit, HuntInput.ReclaimCorpse, HuntInput.SelectEnemy]) &&
+            game.Moves.Count == 3 && game.Moves[0].PreciseNavigation &&
+            game.Moves[0].Route.Points.SequenceEqual([Point2, Point3]) &&
+            game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2]),
+            "账号挂机循环完成释放、A* 跑尸和复活回程后继续选怪");
     }
 
     internal static async Task AutomaticRevivalRestartsFromFirstPointAsync()
@@ -301,16 +381,27 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.Releases == 2 && game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point1]),
             "相邻两次寻路之间发现死亡也清空旧索引");
+
+        var defending = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
+        var duringDefense = NewBot(defending, new Clock(), Settings with { ReviveRoute = route });
+        await duringDefense.TickAsync(default);
+        defending.World = defending.World with { Life = HuntLife.Alive, Target = new(Guid.NewGuid(), 100, true, false, Defending: true) };
+        await duringDefense.TickAsync(default);
+        Check(defending.Moves.Count == 0, "复活后先处理威胁，返回路径尚未开始");
+        defending.World = defending.World with { Life = HuntLife.Dead, Target = NoTarget };
+        await duringDefense.TickAsync(default);
+        Check(defending.Releases == 2 && duringDefense.State == HuntState.ReleaseSpirit,
+            "复活后防守期间再次死亡时开启新一轮恢复");
     }
 
     internal static async Task ActionAdapterAsync()
     {
-        Check(WowActionBindings.TryNormalize("TAB", out var tab) && tab == "Tab" &&
-            KmBoxNetKeyboardInput.SupportsKey("Enter") && KmBoxNetKeyboardInput.SupportsKey("Ctrl+A"), "客户端特殊键可由 KMBox 发送");
+        Check(WowActionBindings.TryNormalize("TAB", out var tab) && tab == "Tab" && KmBoxNetKeyboardInput.SupportsKey(tab),
+            "客户端选敌键可由 KMBox 发送");
         var reader = new FakeReader();
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        var game = new DmaHuntSession(provider, input, input);
         var alive = await game.ReadWorldAsync(default);
         Check(!await game.TryInputAsync(alive, HuntInput.ReleaseSpirit, default) && input.Keys.Count == 0,
             "角色活着时不可释放灵魂");
@@ -320,19 +411,29 @@ internal static partial class HuntTests
 
         reader.World = alive with { Life = HuntLife.Dead };
         var dead = await game.ReadWorldAsync(default);
+        Check(!await game.TryInputAsync(dead, HuntInput.ReleaseSpirit, default) && input.LeftButtons.Count == 0,
+            "未出现释放灵魂弹窗时不点击");
+        var button = new RecoveryButton(2, new(500, 220, 100, 40));
+        reader.RecoveryUi = new(Scope, new(new(550, 240), new(0, 0, 1280, 720)), ReleaseSpirit: button);
         Check(await game.TryInputAsync(dead, HuntInput.ReleaseSpirit, default) &&
-            input.Keys.SequenceEqual(["Enter", "Ctrl+A", "Enter"]) &&
-            input.Commands.Single().Contains("RepopMe()", StringComparison.Ordinal), "通过输入模块执行有死亡条件的命令");
+            input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0, "点击实际释放灵魂按钮");
         reader.World = dead with { Life = HuntLife.Ghost, Corpse = Position(Point3) };
         var ghost = await game.ReadWorldAsync(default);
-        Check(!await game.TryInputAsync(ghost, HuntInput.ReclaimCorpse, default) && input.Commands.Count == 1, "离尸体过远不可回收");
+        reader.RecoveryUi = reader.RecoveryUi with { ReleaseSpirit = null, ReclaimCorpse = button };
+        Check(!await game.TryInputAsync(ghost, HuntInput.ReclaimCorpse, default) && input.LeftButtons.Count == 2, "离尸体过远不可回收");
 
         reader.World = ghost with { Position = Position(Point3) };
-        input.TextSucceeds = false;
         var near = await game.ReadWorldAsync(default);
-        Check(!await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) &&
-            input.Keys[^1] == "Escape" && input.Commands[^1].Contains("RECOVER_CORPSE", StringComparison.Ordinal),
-            "文本发送失败取消本次输入并保留鬼魂状态");
+        reader.Pose = new(new(Scope, new(Position(Point3), new(0, 10, Now), true)), true);
+        Check(await game.FaceAsync(near, Point3 with { X = Point3.X + 20 }, (_, _) => Task.FromResult(true), default) == HuntMove.Arrived &&
+            input.CameraButtons.SequenceEqual(["down"]), "模拟跑尸后镜头右键仍被路线跟随器持有");
+        Check(await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) && input.Keys.Count == 0 &&
+            input.CameraButtons.SequenceEqual(["down", "up"]) && input.LeftButtons.SequenceEqual(["down", "up", "down", "up"]),
+            "先释放视角右键，再点击已经定位的复活按钮");
+        var captures = 0;
+        reader.RecoveryUiRead = () => ++captures < 3 ? reader.RecoveryUi : reader.RecoveryUi with { ReclaimCorpse = null };
+        Check(!await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) && input.LeftButtons.Count == 4,
+            "发左键前弹窗消失时取消点击");
         await game.ReleaseAsync(default);
         Check(input.Releases == 1, "恢复分支确实调用键鼠释放");
     }
@@ -345,7 +446,7 @@ internal static partial class HuntTests
         };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        var game = new DmaHuntSession(provider, input, input);
         var world = await game.ReadWorldAsync(default);
         var goal = new HuntRoutePoint(20, 0, 0);
         Check(await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
@@ -424,7 +525,7 @@ internal static partial class HuntTests
         var reader = new FakeReader { Loot = new(loot, true) };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
-        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        var game = new DmaHuntSession(provider, input, input);
         Check(ReferenceEquals(loot, await game.ReadLootAsync(id, default)), "首次发布同尸体数据");
         reader.Fail = true;
         Check(ReferenceEquals(loot, await game.ReadLootAsync(id, default)) &&
@@ -485,19 +586,20 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").Select(field => field.Name).Order().ToArray();
-        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Loot", "Nearby", "Pose", "Position", "World" }),
-            "挂机、技能、拾取、路径和清包 NPC 频道全注册在固定类型目录");
+        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Loot", "Nearby", "Pose", "Position", "RecoveryUi", "World" }),
+            "挂机、技能、拾取、路径、复活弹窗和清包 NPC 频道全注册在固定类型目录");
         var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
         while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
             sourceRoot = sourceRoot.Parent;
         if (sourceRoot is null) return;
         foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs",
-            "Wow/Application/Hunting/HuntController.Loot.cs", "Wow/Application/Hunting/HuntController.Free.cs", "Wow/Application/Skills/SkillRotation.cs",
-            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs" })
+            "Wow/Application/Hunting/HuntController.Loot.cs", "Wow/Application/Hunting/HuntController.Free.cs",
+            "Wow/Application/Hunting/HuntController.Recovery.cs", "Wow/Application/Skills/SkillRotation.cs",
+            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs", "Wow/Infrastructure/Vmm/DmaHuntSession.cs" })
         {
             var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
             Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "IWowCleanupNpcObservationSource",
-                    "RequireFresh", "SkillObservation<", "UnobservedMonsterTargets" }
+                    "WowRecoveryUi", "RequireFresh", "SkillObservation<", "UnobservedMonsterTargets" }
                 .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
         }
     }
@@ -530,6 +632,38 @@ internal static partial class HuntTests
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");
+    }
+
+    internal static void CorpsePopupMemory()
+    {
+        const ulong listAddress = 0x11000;
+        const ulong arrayAddress = 0x12000;
+        const ulong activeDialog = 0x13000;
+        const ulong fontAddress = 0x14000;
+        const ulong textAddress = 0x15000;
+        var list = new byte[0x48];
+        BinaryPrimitives.WriteUInt64LittleEndian(list.AsSpan(0x20), arrayAddress);
+        BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(0x40), 2);
+        var values = new byte[2 * 0x18];
+        BinaryPrimitives.WriteUInt64LittleEndian(values, activeDialog);
+        values[8] = 5;
+        var font = new byte[12];
+        BinaryPrimitives.WriteUInt16LittleEndian(font.AsSpan(2), 8);
+        BinaryPrimitives.WriteUInt64LittleEndian(font.AsSpan(4), textAddress);
+        var text = new byte[96];
+        "接受"u8.CopyTo(text);
+        text[7] = 0x81;
+        (ulong Address, byte[] Bytes)[] regions =
+            [(listAddress, list), (arrayAddress, values), (fontAddress + 0x1E4, font), (textAddress, text)];
+        var memory = new WowSkillMemory(0, null!, (address, length) =>
+        {
+            var region = regions.Single(region => address >= region.Address && address + (uint)length <= region.Address + (uint)region.Bytes.Length);
+            return region.Bytes.AsSpan((int)(address - region.Address), length).ToArray();
+        });
+
+        Check(WowRecoveryUi.ReadShownDialogArray(memory, listAddress).SequenceEqual([activeDialog]),
+            "活动弹窗从数组指针读取，允许空元表和未使用数组项");
+        Check(WowRecoveryUi.ReadLabel(memory, fontAddress) == "接受", "按钮文字在首个空字符处结束");
     }
 
     internal static async Task SkillRetryUsesOriginalAttemptAsync()
@@ -595,6 +729,7 @@ internal static partial class HuntTests
         internal HuntLoot? Loot;
         internal readonly Dictionary<Guid, HuntLootCorpse> Corpses = [];
         internal readonly List<HuntInput> Inputs = [];
+        internal readonly List<string> PetSummonKeys = [];
         internal readonly List<HuntLootAction> LootActions = [];
         internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
@@ -602,8 +737,10 @@ internal static partial class HuntTests
         internal readonly List<uint> Spells = [];
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
+        internal Func<RouteExecutionRequest, Func<HuntWorld, CancellationToken, Task<bool>>, CancellationToken, Task<HuntMove>>? FollowMovement;
         internal Action? OnMove;
         internal Action? OnFace;
+        internal Action<HuntInput>? OnInput;
         internal int Faces;
         internal int Releases;
 
@@ -634,12 +771,19 @@ internal static partial class HuntTests
         public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token)
         {
             Inputs.Add(action);
+            OnInput?.Invoke(action);
+            return Task.FromResult(true);
+        }
+        public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token)
+        {
+            PetSummonKeys.Add(key);
             return Task.FromResult(true);
         }
         public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
             Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         {
             Moves.Add(request);
+            if (FollowMovement is { } follow) return await follow(request, keepMoving, token);
             var outcome = MoveOutcome;
             MoveOutcome = HuntMove.Arrived;
             if (outcome != HuntMove.Arrived) return outcome;
@@ -672,6 +816,8 @@ internal static partial class HuntTests
         internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
+        internal HuntRecoveryUi RecoveryUi = new(HuntTests.Scope, new(new(0, 0), new(0, 0, 1280, 720)));
+        internal Func<HuntRecoveryUi>? RecoveryUiRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
         public SkillGameSession? GetSession() => Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
@@ -682,6 +828,8 @@ internal static partial class HuntTests
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) => Observe(Monsters);
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
+        public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
+            Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, true));
         public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<RoutePosition>(World.Position, true));
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
@@ -690,16 +838,13 @@ internal static partial class HuntTests
     private sealed class RecordingInput : IKeyboardInput, IInputStateReset
     {
         internal readonly List<string> Keys = [];
-        internal readonly List<string> Commands = [];
         internal readonly List<string> CameraButtons = [];
-        internal bool TextSucceeds = true;
+        internal readonly List<string> LeftButtons = [];
+        internal Action? OnLeftDown;
+        internal bool FailLeftUp;
+        internal Action? OnRightUp;
         internal int Releases;
 
-        internal Task<OperationResult> TypeAsync(string command, CancellationToken token)
-        {
-            Commands.Add(command);
-            return Task.FromResult(TextSucceeds ? OperationResult.Ok() : OperationResult.Fail("text failed"));
-        }
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
             Keys.Add(key);
@@ -715,14 +860,17 @@ internal static partial class HuntTests
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CameraButtons.Add("down");
+            (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("down");
+            if (button == InputMouseButton.Left) OnLeftDown?.Invoke();
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CameraButtons.Add("up");
-            return Task.FromResult(OperationResult.Ok());
+            (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("up");
+            if (button == InputMouseButton.Right) OnRightUp?.Invoke();
+            return Task.FromResult(button == InputMouseButton.Left && FailLeftUp
+                ? OperationResult.Fail("Simulated lost mouse-up acknowledgement.") : OperationResult.Ok());
         }
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();

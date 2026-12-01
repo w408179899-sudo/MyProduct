@@ -561,6 +561,12 @@
   <data name="启用自动挂机" xml:space="preserve">
     <value>Enable Auto Hunt</value>
   </data>
+  <data name="猎人" xml:space="preserve">
+    <value>Hunter</value>
+  </data>
+  <data name="召唤宠物" xml:space="preserve">
+    <value>Call Pet</value>
+  </data>
   <data name="启用起手技能" xml:space="preserve">
     <value>Enable Opening Skills</value>
   </data>

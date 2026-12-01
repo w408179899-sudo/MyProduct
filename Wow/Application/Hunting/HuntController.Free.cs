@@ -394,27 +394,98 @@ internal sealed partial class HuntController
         if (_recentExploration.Count > RecentExplorationLimit) _recentExploration.Dequeue();
     }
 
+    private async Task FollowLockedTargetAsync(HuntWorld frame, HuntRoutePoint position, float range, CancellationToken token)
+    {
+        var target = frame.Target.Id;
+        var latestPosition = position;
+        var plannedPosition = position;
+        var progress = frame.Position.Point;
+        var nextReplan = _clock.GetUtcNow() + MovingScanInterval;
+        var route = FreeNavigation.PlanLocal(frame.Position, [position], projectGround: false, token)[0];
+        string? reason = null;
+        var replans = 0;
+        SetState(HuntState.Approach);
+        var moved = route is { Waypoints.Count: > 0 }
+            ? await FollowFreeRouteAsync(frame, route, KeepApproachingAsync, token, refreshRoute: RefreshRoute).ConfigureAwait(false)
+            : HuntMove.Blocked;
+        logger.Info("hunt.combat.approach", new Dictionary<string, object?>
+        {
+            ["targetId"] = target, ["distance"] = Distance(frame, position), ["skillRange"] = range,
+            ["result"] = moved.ToString(), ["reason"] = reason ?? moved switch
+            {
+                HuntMove.Arrived => "route_end",
+                HuntMove.Blocked => "route_blocked",
+                HuntMove.Died => "died",
+                _ => "movement_interrupted"
+            },
+            ["replans"] = replans
+        });
+        if (moved is HuntMove.Blocked or HuntMove.Arrived || reason == "stalled") Exclude(target);
+
+        async Task<bool> KeepApproachingAsync(HuntWorld current, CancellationToken cancellation)
+        {
+            if (current.Target.Id != target || current.Target is not { Eligible: true, Health: > 0, Position: { } observed })
+            {
+                reason = "target_invalid";
+                return false;
+            }
+            latestPosition = observed;
+
+            var now = _clock.GetUtcNow();
+            if (current.Target.Health < _health) _lastProgress = now;
+            _health = current.Target.Health;
+            if (Distance(current, progress) >= .5)
+            {
+                progress = current.Position.Point;
+                _lastProgress = now;
+            }
+            if (now - _lastProgress >= TargetTimeout)
+            {
+                reason = "stalled";
+                return false;
+            }
+
+            var combat = await game.ReadAsync(cancellation).ConfigureAwait(false);
+            if (combat.Session == current.Session && combat.Target == target && combat.ShouldApproach) return true;
+            reason = combat.Session == current.Session && combat.Target == target && combat.HasReadySkill
+                ? "skill_ready" : "combat_changed";
+            return false;
+        }
+
+        CoordinateRoute? RefreshRoute(RoutePosition current, bool atEnd, CancellationToken cancellation)
+        {
+            var drift = RouteFollower.Distance(latestPosition, plannedPosition);
+            var now = _clock.GetUtcNow();
+            if (atEnd ? drift < .5 : drift < TargetDriftLimit || now < nextReplan) return null;
+
+            plannedPosition = latestPosition;
+            nextReplan = now + MovingScanInterval;
+            replans++;
+            var updated = FreeNavigation.PlanLocal(current, [plannedPosition], projectGround: false, cancellation)[0];
+            if (updated is { Waypoints.Count: > 0 }) return updated;
+            reason = "replan_blocked";
+            return updated ?? new(current.MapId, current.Point, [], 0);
+        }
+    }
+
     private Task<HuntMove> MoveToCombatPointAsync(HuntWorld frame, HuntRoutePoint destination, decimal reach,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, bool stopAtSkillRange = false)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
     {
         if (!IsFreeHunt) return MoveAsync(frame, SinglePoint(frame, destination, reach), keepMoving, token);
         var route = FreeNavigation.PlanLocal(frame.Position, [destination], projectGround: false, token)[0];
-        return route is null ? Task.FromResult(HuntMove.Blocked) : FollowFreeRouteAsync(frame, route, keepMoving, token,
-            finalReach: stopAtSkillRange ? reach : null);
+        return route is null ? Task.FromResult(HuntMove.Blocked) : FollowFreeRouteAsync(frame, route, keepMoving, token);
     }
 
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
-        decimal? finalReach = null)
+        Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null)
     {
         if (route.Waypoints.Count == 0) return HuntMove.Arrived;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
-        var request = route.ToWalkRequest();
-        if (finalReach is { } reach)
-            request = request with { ReachDistance = reach, CornerReachDistance = request.CornerReachDistance ?? request.ReachDistance };
+        var request = route.ToWalkRequest() with { RefreshRoute = refreshRoute };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();

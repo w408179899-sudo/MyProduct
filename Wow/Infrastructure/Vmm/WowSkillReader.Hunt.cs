@@ -13,6 +13,7 @@ internal interface IWowHuntObservationSource
     SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
     SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token);
     SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token);
     SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token);
 }
 
@@ -25,12 +26,13 @@ internal sealed partial class WowSkillReader
     private WowLootLayout? _loot;
     private WowUnitLevelLayout? _huntLevels;
     private WowPetCombatLayout? _petCombat;
+    private WowRecoveryUi? _recoveryUi;
     private readonly WowRoutePositionProbe.PositionCapture _huntPose = new(vmm);
     private readonly WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
-        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat);
+        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat, checkPetSummon);
         var complete = !freeHunt || world.Life != HuntLife.Alive ||
             world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null };
         return new(world, complete);
@@ -43,6 +45,9 @@ internal sealed partial class WowSkillReader
         Require(_loot.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
         return new(_units.ReadLoot(session, id, hunt, _loot, _bindings, token), true);
     }
+
+    public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
+        new((_recoveryUi ??= new(_memory)).Read(session, token), true);
 
     private WowHuntLayout HuntLayout(SkillGameSession session)
     {

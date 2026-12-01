@@ -32,7 +32,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                 var ids = settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
                 using var session = new WowSkillSnapshotProvider(new WowSkillReader(vmm, ids,
                     contest: !automation.AutoHuntEnabled || automation.ContestMonster,
-                    freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free), logger, keyboard);
+                    freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
+                    checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled), logger, keyboard);
                 return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
                 async Task<bool> RunAutomationAsync()
@@ -42,7 +43,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
                         if (automation.AutoHuntEnabled)
-                            await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync,
+                            await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard,
                                     radarMaps, automation.Obstacle, logger, automation.CameraCalibration),
                                     logger, excludedNames, priorities, navigation: huntNavigation)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);

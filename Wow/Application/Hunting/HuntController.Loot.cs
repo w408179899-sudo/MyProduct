@@ -7,7 +7,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController
 {
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
-    private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
     private readonly Queue<(Guid Target, bool ConfirmedDead)> _pendingLoot = new();
     private Guid _lootTarget;

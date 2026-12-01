@@ -262,7 +262,7 @@ internal static class Program
                         ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
                         ? new CloudNavigationRadarStore(build, maps) : localRadar;
-                    using var huntNavigation = automation.AutoHuntEnabled && automation.Mode == HuntMode.Free
+                    using var huntNavigation = automation.AutoHuntEnabled
                         ? CreateHuntNavigation() : null;
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
@@ -273,10 +273,13 @@ internal static class Program
                     {
                         var cache = new NavigationMeshCache(paths.NavigationCache, Path.Combine(AppContext.BaseDirectory, "navigation-mesh"));
                         var clientSettings = new NavigationClientSettings(paths);
-                        var directory = clientSettings.Resolve();
-                        if (directory.Length == 0)
-                            throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
-                        if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
+                        if (automation.Mode == HuntMode.Free)
+                        {
+                            var directory = clientSettings.Resolve();
+                            if (directory.Length == 0)
+                                throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
+                            if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
+                        }
                         return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger);
                     }
                 }

@@ -535,9 +535,9 @@ internal static partial class HuntTests
         };
         await bot.TickAsync(default);
         var request = game.Moves.Single();
-        Check(request.ReachDistance == 4.5m && request.CornerReachDistance == .85m && request.PreciseNavigation &&
+        Check(request.ReachDistance == .85m && request.PreciseNavigation &&
             request.Route.Points.SequenceEqual([corner, monster.Position!.Value]),
-            "A* 的最终到点半径跟随技能射程，中间拐点仍使用精确到点距离。");
+            "A* 保留精确航点，技能是否可用由战斗快照判定。");
         Check(game.World.Position.Point.X == 10, "键 3 已可施放时立即停步，即使另一个技能仍需要接近。");
         await bot.TickAsync(default);
         Check(game.Spells.SequenceEqual([2973u]) && game.Moves.Count == 1, "保持 5 米间距，直接施放猛禽一击。");
@@ -552,6 +552,64 @@ internal static partial class HuntTests
         noForward.Combat = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty };
         await noForwardBot.TickAsync(default);
         Check(noForward.Moves.Count == 0 && noForward.Spells.Count == 0, "技能都不能施放且没有可接近射程时原地等待。");
+    }
+
+    internal static async Task FreeHuntContinuousApproachAsync(bool moving)
+    {
+        var clock = new Clock();
+        var monster = FreeMonster("射程边缘", 15, 39);
+        var game = FreeGame(monster);
+        var nav = new FakeHuntNavigation();
+        var bot = FreeBot(game, clock, nav);
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定射程外的怪物。");
+        game.World = game.World with { Target = new(monster.Id, 80, true, false, monster.Position, 15) };
+        var outOfRange = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 35 };
+        game.Combat = outOfRange;
+        var input = new RouteExecutionTests.SimulatedInput(0, 10);
+        var player = Start;
+        var target = monster.Position!.Value;
+        nav.Local = (start, destination, _) => GroundRoute(start, destination) with
+        {
+            // Simulate an A* endpoint projected a few units nearer than the actual target.
+            Waypoints = moving && start.Point.X < 3 ? [new(3, 0, 0), destination with { X = destination.X - 4 }] :
+                [destination with { X = destination.X - 4 }]
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var interrupted = false;
+            using var motion = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var follower = new RouteFollower(async cancellation =>
+            {
+                if (input.Walking)
+                {
+                    player = player with { X = player.X + 1 };
+                    if (moving && player.X == 2) target = target with { X = target.X + 4 };
+                    clock.Advance(1800);
+                }
+                game.World = game.World with { Position = Position(player), Target = game.World.Target with { Position = target } };
+                game.Combat = target.X - player.X <= 35 ? Frame(monster.Id) : outOfRange;
+                if (!await keepMoving(game.World, cancellation))
+                {
+                    interrupted = true;
+                    motion.Cancel();
+                    motion.Token.ThrowIfCancellationRequested();
+                }
+                return new(game.World.Position, new(input.Yaw, input.Pitch, DateTimeOffset.UtcNow), false);
+            }, input);
+            try { await follower.ExecuteAsync(request, motion.Token); }
+            catch (OperationCanceledException) when (interrupted) { return HuntMove.Interrupted; }
+            return HuntMove.Arrived;
+        };
+
+        await bot.TickAsync(deadline.Token);
+        await bot.TickAsync(deadline.Token);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 1 &&
+            input.Events.Where(item => item is "w-down" or "w-up").SequenceEqual(["w-down", "w-up"]) &&
+            target.X - player.X == 35 && !input.Walking, "锁怪后一次按住 W，进入实际射程才松开并输出。");
+        if (moving)
+            Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }
 
     private static Fake FreeGame(params NearbyMonster[] units) =>
