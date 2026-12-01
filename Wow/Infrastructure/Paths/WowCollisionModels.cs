@@ -6,7 +6,7 @@ namespace Wow.Infrastructure.Paths;
 internal sealed record WowCollisionModel(Vector3[] Vertices, int[] Indices, float Radius, WowModelPortal[]? Portals = null);
 internal readonly record struct WowModelPortal(int Index, Vector3 Foot, Vector3 Normal);
 
-internal sealed class WowCollisionModels(CascArchive archive)
+internal sealed class WowCollisionModels(IWowNavigationArchive archive)
 {
     private readonly Dictionary<uint, WowCollisionModel> _buildings = [];
     private readonly Dictionary<uint, WowCollisionModel> _doodads = [];
@@ -23,14 +23,10 @@ internal sealed class WowCollisionModels(CascArchive archive)
     private WowCollisionModel ReadBuilding(byte[] data)
     {
         var root = ReadChunks(data);
-        var groups = root.Required("GFID").Span;
-        var groupCount = checked((int)U32(root.Required("MOHD").Span, 4));
         var vertices = new List<Vector3>();
         var indices = new List<int>();
-        for (var group = 0; group < groupCount; group++)
+        foreach (var id in BuildingGroupIds(root))
         {
-            var id = U32(groups, group * 4);
-            if (id == 0) continue;
             var contents = ReadChunks(archive.Read(id)).Required("MOGP");
             if ((U32(contents.Span, 8) & (0x80 | 0x4000000)) != 0) continue;
             var chunks = ReadChunks(contents, 68);
@@ -58,6 +54,18 @@ internal sealed class WowCollisionModels(CascArchive archive)
             }
         }
         return Make(vertices.ToArray(), indices.ToArray()) with { Portals = ReadPortals(root) };
+    }
+
+    internal static IEnumerable<uint> BuildingGroupIds(Dictionary<string, ReadOnlyMemory<byte>> root)
+    {
+        var groups = root.Required("GFID");
+        var groupCount = checked((int)U32(root.Required("MOHD").Span, 4));
+        if (groupCount > groups.Length / 4) throw new InvalidDataException("WMO 碰撞组索引不完整。");
+        for (var group = 0; group < groupCount; group++)
+        {
+            var id = U32(groups.Span, group * 4);
+            if (id != 0) yield return id;
+        }
     }
 
     private static WowModelPortal[] ReadPortals(Dictionary<string, ReadOnlyMemory<byte>> root)

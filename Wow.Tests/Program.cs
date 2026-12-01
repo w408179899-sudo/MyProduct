@@ -31,6 +31,11 @@ internal static class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
+        if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
+        {
+            NavigationBundleTests.CompareRealRoute(gameDirectory, scriptDirectory);
+            return 0;
+        }
         if (args is ["--execute-route-live", var accountName, var routeName])
             return RouteExecutionTests.LiveAsync(accountName, routeName, fromStart: false).GetAwaiter().GetResult();
         if (args is ["--execute-route-live", var startAccountName, var startRouteName, "--from-start"])
@@ -49,6 +54,7 @@ internal static class Program
             ("雷达绕障运行请求、开缺口和跨楼层隔离", NavigationRadarTests.DetourAndGap),
             ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
+            ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("账号两个导航入口打开同一张雷达地图", AccountRadarFlow),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),

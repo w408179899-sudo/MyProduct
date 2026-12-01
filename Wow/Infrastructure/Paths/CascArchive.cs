@@ -3,8 +3,14 @@ using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
 
-internal sealed class CascArchive : IDisposable
+internal sealed class CascResourceException(string message, int nativeErrorCode) : IOException(message)
 {
+    public int NativeErrorCode { get; } = nativeErrorCode;
+}
+
+internal sealed class CascArchive : IWowNavigationArchive
+{
+    internal const int MaximumResourceSize = 128 * 1024 * 1024;
     private const string Library = "CascLib.dll";
     private const uint AllLocales = uint.MaxValue;
     private const uint ReadByFileIdWithChecks = 0x13;
@@ -43,7 +49,7 @@ internal sealed class CascArchive : IDisposable
         try
         {
             if (!GetFileSize(file, out var size)) throw ReadError(UiText.Format("获取地图资源 {0} 长度", fileId));
-            if (size == 0 || size > 128 * 1024 * 1024) throw new InvalidDataException(UiText.Format("地图资源 {0} 长度无效。", fileId));
+            if (size == 0 || size > MaximumResourceSize) throw new InvalidDataException(UiText.Format("地图资源 {0} 长度无效。", fileId));
             var data = GC.AllocateUninitializedArray<byte>((int)size);
             if (!ReadFile(file, data, (uint)size, out var read)) throw ReadError(UiText.Format("读取地图资源 {0}", fileId));
             if (read != size) throw new InvalidDataException(UiText.Format("地图资源 {0} 数据不完整。", fileId));
@@ -58,7 +64,11 @@ internal sealed class CascArchive : IDisposable
         if (handle != IntPtr.Zero) CloseStorage(handle);
     }
 
-    private static IOException ReadError(string action) => new(UiText.Format("{0}失败（CASC {1}）。", action, Marshal.GetLastPInvokeError()));
+    private static CascResourceException ReadError(string action)
+    {
+        var error = Marshal.GetLastPInvokeError();
+        return new(UiText.Format("{0}失败（CASC {1}）。", action, error), error);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct OpenOptions

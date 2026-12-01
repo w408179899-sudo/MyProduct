@@ -10,6 +10,8 @@ internal static class WowClientDirectory
 
     public static string? Find()
     {
+        if (BundledNavigationArchive.Exists(AppContext.BaseDirectory))
+            return Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         const string blizzard = @"Software\Blizzard Entertainment\World of Warcraft";
         foreach (var (hive, view) in new[] { (RegistryHive.LocalMachine, RegistryView.Registry32), (RegistryHive.CurrentUser, RegistryView.Default) })
         {

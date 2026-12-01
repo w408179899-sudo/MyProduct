@@ -33,8 +33,7 @@ internal static partial class ClientGroundNavigation
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
         token.ThrowIfCancellationRequested();
-        var path = WowClientDirectory.RequireMatching(selectedDirectory);
-        using var archive = new CascArchive(path);
+        using var archive = BundledNavigationArchive.Open(selectedDirectory);
         var source = new WowMapGeometry(archive, position.MapId);
         var nav = NewMesh();
         var links = new DoorLinks(source, doors, token);

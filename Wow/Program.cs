@@ -52,6 +52,23 @@ internal static class Program
         ConsoleWorkspace? workspace = null;
         try
         {
+            if (args is ["--bundle-navigation-data", var clientDirectory, var destination])
+            {
+                Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                using var archive = new CascArchive(WowClientDirectory.RequireMatching(clientDirectory));
+                using var cancellation = new CancellationTokenSource();
+                Console.CancelKeyPress += (_, eventArgs) =>
+                {
+                    eventArgs.Cancel = true;
+                    cancellation.Cancel();
+                };
+                var result = NavigationDataExporter.Export(archive, destination, Console.WriteLine, cancellation.Token);
+                var report = Path.Combine(destination, "navigation-maps.json");
+                File.WriteAllText(report, JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine($"已导出 {result.Maps.Count(map => map.Included)}/{result.Maps.Count} 张地图，共 {result.Resources} 项寻路资源。");
+                return 0;
+            }
             if (args is ["--decode-log", var input, var output])
             {
                 FileLogCodec.DecodeFile(input, output);

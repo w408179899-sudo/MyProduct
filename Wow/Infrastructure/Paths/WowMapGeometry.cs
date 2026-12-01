@@ -1,32 +1,54 @@
 using System.Numerics;
 using static Wow.Infrastructure.Paths.WowMapBinary;
-using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
 
-internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
+internal sealed class WowMapGeometry
 {
     internal const float WorldOrigin = 1600f / 3 * 32;
-    private readonly ReadOnlyMemory<byte> _index = LoadIndex(archive, worldId);
-    private readonly WowCollisionModels _models = new(archive);
+    private readonly IWowNavigationArchive _archive;
+    private readonly ReadOnlyMemory<byte> _index;
+    private readonly WowCollisionModels _models;
+    private readonly WowMapGeometry? _parent;
+    private readonly Placement[] _globalPlacements;
     private readonly Dictionary<(int X, int Y), ClientTile?> _tiles = [];
+    private TriangleGeometry? _globalGeometry;
 
-    private static ReadOnlyMemory<byte> LoadIndex(CascArchive archive, uint worldId)
+    public WowMapGeometry(IWowNavigationArchive archive, uint worldId)
     {
-        var id = worldId switch
-        {
-            0 => 775971u, // Azeroth
-            1 => 782779u, // Kalimdor
-            _ => throw new InvalidOperationException(UiText.Format("地图 {0} 暂无地面寻路数据。", worldId))
-        };
-        var table = ReadChunks(archive.Read(id)).Required("MAID");
+        var map = WowNavigationMaps.Get(worldId);
+        if (archive is BundledNavigationArchive bundle) bundle.RequireMap(worldId);
+        if (map.WdtId == 0) throw new InvalidDataException($"地图 {worldId} 没有客户端地面资源。");
+        _archive = archive;
+        _models = new(archive);
+        var wdt = ReadChunks(archive.Read(map.WdtId));
+        _index = ReadIndex(wdt);
+        _globalPlacements = ReadPlacements(wdt, global: true);
+        if (_index.IsEmpty && _globalPlacements.Length == 0)
+            throw new InvalidDataException($"地图 {worldId} 没有可读取的地形或建筑。");
+        _parent = map.ParentMapId < 0 ? null : new WowMapGeometry(archive, (uint)map.ParentMapId);
+    }
+
+    internal static ReadOnlyMemory<byte> ReadIndex(Dictionary<string, ReadOnlyMemory<byte>> wdt)
+    {
+        if (!wdt.TryGetValue("MAID", out var table)) return ReadOnlyMemory<byte>.Empty;
         if (table.Length != 64 * 64 * 32) throw new InvalidDataException("WDT 地图分块索引格式不匹配。");
         return table;
+    }
+
+    internal static (uint Terrain, uint Placements) ReadTileIds(ReadOnlySpan<byte> index, int tileIndex)
+    {
+        if (index.IsEmpty) return default;
+        var offset = tileIndex * 32;
+        return (U32(index, offset), U32(index, offset + 4));
     }
 
     public TriangleGeometry Read(float minX, float minY, float maxX, float maxY, CancellationToken token, bool includePortals = false)
     {
         var geometry = new TriangleGeometry();
+        if (_globalPlacements.Length != 0)
+            AppendGlobalGeometry(minX, minY, maxX, maxY, geometry, token, includePortals);
+        if (_index.IsEmpty && _parent is null) return geometry;
         var usedPlacements = new HashSet<Placement>();
         const float modelMargin = 80;
         for (var y = TileIndex(maxX + modelMargin); y <= TileIndex(minX - modelMargin); y++)
@@ -49,16 +71,64 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
     private ClientTile? GetTile(int x, int y)
     {
         if (_tiles.TryGetValue((x, y), out var tile)) return tile;
-        var offset = (y * 64 + x) * 32;
-        var terrainId = U32(_index.Span, offset);
+        var (terrainId, modelId) = ReadTileIds(_index.Span, y * 64 + x);
         if (terrainId != 0)
         {
-            var terrain = new WowTerrainTile(archive.Read(terrainId));
-            var modelId = U32(_index.Span, offset + 4);
-            tile = new(terrain, modelId == 0 ? [] : ReadPlacements(archive.Read(modelId)));
+            var terrain = new WowTerrainTile(_archive.Read(terrainId));
+            tile = new(terrain, modelId == 0 ? [] : ReadPlacements(ReadChunks(_archive.Read(modelId))));
         }
+        else tile = _parent?.GetTile(x, y);
         _tiles.Add((x, y), tile);
         return tile;
+    }
+
+    private void AppendGlobalGeometry(float minX, float minY, float maxX, float maxY, TriangleGeometry target,
+        CancellationToken token, bool includePortals)
+    {
+        var source = _globalGeometry ??= BuildGlobalGeometry();
+        var vertices = source.Vertices;
+        var remap = new Dictionary<int, int>();
+        for (var i = 0; i < source.Triangles.Count; i += 3)
+        {
+            if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
+            var a = source.Triangles[i];
+            var b = source.Triangles[i + 1];
+            var c = source.Triangles[i + 2];
+            if (Outside(0, minX, maxX) || Outside(2, minY, maxY)) continue;
+            target.AddTriangle(CopyVertex(a), CopyVertex(b), CopyVertex(c));
+
+            bool Outside(int axis, float min, float max)
+            {
+                var av = vertices[3 * a + axis];
+                var bv = vertices[3 * b + axis];
+                var cv = vertices[3 * c + axis];
+                return (av < min && bv < min && cv < min) || (av > max && bv > max && cv > max);
+            }
+        }
+        if (includePortals)
+            target.Portals.AddRange(source.Portals.Where(portal => portal.Foot.X >= minX && portal.Foot.X <= maxX &&
+                portal.Foot.Z >= minY && portal.Foot.Z <= maxY));
+
+        int CopyVertex(int oldIndex)
+        {
+            if (remap.TryGetValue(oldIndex, out var existing)) return existing;
+            var index = target.VertexCount;
+            remap.Add(oldIndex, index);
+            var offset = 3 * oldIndex;
+            target.AddVertex(new(vertices[offset], vertices[offset + 1], vertices[offset + 2]));
+            return index;
+        }
+
+        TriangleGeometry BuildGlobalGeometry()
+        {
+            var result = new TriangleGeometry();
+            foreach (var placement in _globalPlacements)
+            {
+                token.ThrowIfCancellationRequested();
+                AppendPlacement(placement, -WorldOrigin, -WorldOrigin, WorldOrigin, WorldOrigin, result, includePortals: true);
+            }
+            return result;
+        }
     }
 
     private void AppendPlacement(Placement placement, float minX, float minY, float maxX, float maxY, TriangleGeometry geometry,
@@ -99,9 +169,11 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
         }
     }
 
-    private static Placement[] ReadPlacements(byte[] data)
+    internal static IEnumerable<(uint ModelId, bool Building)> ReferencedModels(Dictionary<string, ReadOnlyMemory<byte>> chunks,
+        bool global = false) => ReadPlacements(chunks, global).Select(placement => (placement.ModelId, placement.Building)).Distinct();
+
+    private static Placement[] ReadPlacements(Dictionary<string, ReadOnlyMemory<byte>> chunks, bool global = false)
     {
-        var chunks = ReadChunks(data);
         var placements = new List<Placement>();
         if (chunks.TryGetValue("MDDF", out var doodads))
         {
@@ -111,7 +183,7 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
                 var entry = Slice(doodads.Span, offset, size);
                 if ((U16(entry, 34) & 0x40) == 0)
                     throw new InvalidDataException("该 ADT 包含旧版 M2 引用格式。");
-                var position = PlacementPoint(Vector(entry, 8));
+                var position = PlacementPoint(Vector(entry, 8), global);
                 var scale = U16(entry, 32) / 1024f;
                 var estimatedRadius = 80 * Math.Max(1, scale);
                 placements.Add(new(U32(entry, 0), U32(entry, 4), false, position, Vector(entry, 20), scale,
@@ -129,9 +201,9 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
                 if ((flags & 8) == 0)
                     throw new InvalidDataException("该 ADT 包含旧版 WMO 引用格式。");
                 if ((flags & 1) != 0) continue;
-                var min = PlacementPoint(Vector(entry, 44));
-                var max = PlacementPoint(Vector(entry, 32));
-                placements.Add(new(U32(entry, 0), U32(entry, 4), true, PlacementPoint(Vector(entry, 8)), Vector(entry, 20),
+                var min = PlacementPoint(Vector(entry, 44), global);
+                var max = PlacementPoint(Vector(entry, 32), global);
+                placements.Add(new(U32(entry, 0), U32(entry, 4), true, PlacementPoint(Vector(entry, 8), global), Vector(entry, 20),
                     (flags & 4) == 0 ? 1f : U16(entry, 62) / 1024f, min.X, min.Z, max.X, max.Z));
             }
         }
@@ -141,7 +213,11 @@ internal sealed class WowMapGeometry(CascArchive archive, uint worldId)
     private static int TileIndex(float worldAxis) =>
         Math.Clamp((int)MathF.Floor((WorldOrigin - worldAxis) / (1600f / 3)), 0, 63);
 
-    private static Vector3 PlacementPoint(Vector3 raw) => new(WorldOrigin - raw.Z, raw.Y, WorldOrigin - raw.X);
+    private static Vector3 PlacementPoint(Vector3 raw, bool global)
+    {
+        var origin = global ? 0 : WorldOrigin;
+        return new(origin - raw.Z, raw.Y, origin - raw.X);
+    }
     private sealed record ClientTile(WowTerrainTile Terrain, Placement[] Placements);
     private readonly record struct Placement(uint ModelId, uint InstanceId, bool Building, Vector3 Position, Vector3 Rotation,
         float Scale, float MinX, float MinY, float MaxX, float MaxY);

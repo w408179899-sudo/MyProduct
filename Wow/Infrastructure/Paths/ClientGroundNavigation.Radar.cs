@@ -12,7 +12,7 @@ internal static partial class ClientGroundNavigation
     public static RadarScene Inspect(string directory, RoutePosition position, decimal floor, HuntRoutePoint? goal,
         IReadOnlyList<RadarDoor> doors, CancellationToken token)
     {
-        using var archive = new CascArchive(WowClientDirectory.RequireMatching(directory));
+        using var archive = BundledNavigationArchive.Open(directory);
         var source = new WowMapGeometry(archive, position.MapId);
         var start = ToMesh(position.Point);
         var nearbyTarget = goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
@@ -49,7 +49,7 @@ internal static partial class ClientGroundNavigation
         var outside = ToMesh(door.Outside);
         var inside = ToMesh(door.Inside);
         if (HorizontalDistance(outside, inside) is < .4f or > 12 || Math.Abs(outside.Y - inside.Y) > 2f) return null;
-        using var archive = new CascArchive(WowClientDirectory.RequireMatching(directory));
+        using var archive = BundledNavigationArchive.Open(directory);
         var source = new WowMapGeometry(archive, mapId);
         var nav = NewMesh();
         var links = new DoorLinks(source, null, token);
