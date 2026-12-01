@@ -13,10 +13,11 @@ internal sealed class NavigationRadarForm : Form
     private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly ComboBox _tools = new() { Name = "radarTool", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
-    private readonly NumericUpDown _floor = new() { Minimum = -19999, Maximum = 19999, DecimalPlaces = 2, Increment = 1m, Width = 86 };
+    private readonly NumericUpDown _floor = new() { Name = "radarFloor", Minimum = -19999, Maximum = 19999, DecimalPlaces = 2, Increment = 1m, Width = 86 };
     private readonly Button _reload = Button(UiText.Get("定位角色"), "radarReadPosition");
     private readonly Button _record = Button(UiText.Get("记录脚下"), "radarRecordPosition");
     private readonly Button _scan = Button(UiText.Get("扫描客户端"), "radarInspectScene");
+    private readonly Button _fullTerrain = Button(UiText.Get("全图"), "radarFullTerrain");
     private readonly Button _monsters = Button(UiText.Get("读取附近怪物"), "radarReadMonsters");
     private readonly Button _useCandidate = Button(UiText.Get("采用候选门"), "radarUseCandidate");
     private readonly Button _undo = Button(UiText.Get("撤销"), "radarUndo");
@@ -31,6 +32,8 @@ internal sealed class NavigationRadarForm : Form
     private readonly Func<CancellationToken, Task<NearbyMonster[]>>? _readMonsters;
     private readonly InspectNavigationRadar? _inspect;
     private readonly ValidateRadarDoor? _validate;
+    private readonly ReadRadarTerrain? _readTerrain;
+    private readonly System.Windows.Forms.Timer _terrainRefresh = new() { Interval = 140 };
     private readonly Action<HuntRoutePoint>? _setDestination;
     private readonly string _clientDirectory;
     private readonly Stack<NavigationRadarMap> _history = new();
@@ -39,6 +42,8 @@ internal sealed class NavigationRadarForm : Form
     private NavigationRadarMap? _saved;
     private RoutePosition? _position;
     private CancellationTokenSource? _operation;
+    private CancellationTokenSource? _terrainLoad;
+    private (uint MapId, RadarTerrainView View)? _loadingTerrain;
     private HuntRoutePoint? _target;
     private HuntRoutePoint? _anchor;
     private RadarWall? _selectedWall;
@@ -50,13 +55,15 @@ internal sealed class NavigationRadarForm : Form
     public NavigationRadarForm(INavigationRadarStore store, Func<CancellationToken, Task<RoutePosition>> readPosition,
         InspectNavigationRadar? inspect, ValidateRadarDoor? validate, string clientDirectory, ObstacleSettings obstacle,
         RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setDestination = null,
-        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null)
+        Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null, Action<FreeHuntStart>? setFreeStart = null,
+        ReadRadarTerrain? readTerrain = null)
     {
         _store = store;
         _readPosition = readPosition;
         _readMonsters = readMonsters;
         _inspect = inspect;
         _validate = validate;
+        _readTerrain = readTerrain;
         _clientDirectory = clientDirectory;
         _obstacle = obstacle;
         _target = target;
@@ -78,12 +85,14 @@ internal sealed class NavigationRadarForm : Form
         root.RowStyles.Add(new(SizeType.Absolute, 32));
         Controls.Add(root);
         _tools.Items.AddRange([UiText.Get("查看 / 选择"), UiText.Get("连续画绕障墙"), UiText.Get("给绕障墙留缺口"), UiText.Get("标记 A* 门口"), UiText.Get("选择目标")]);
-        _tools.SelectedIndex = 0;
+        _tools.SelectedIndex = setFreeStart is null ? (int)Tool.Select : (int)Tool.Goal;
         _previewMode.Items.AddRange([UiText.Get("手绘绕障预览"), UiText.Get("客户端 A* 预览")]);
         _previewMode.SelectedIndex = (int)kind;
-        _applyGoal.Visible = setDestination is not null;
+        _applyGoal.Visible = setDestination is not null || setFreeStart is not null;
+        if (setFreeStart is not null) _applyGoal.Text = UiText.Get("设为自由打怪起点");
         _monsters.Visible = readMonsters is not null;
-        root.Controls.Add(Row(_reload, Caption(UiText.Get("楼层 Z")), _floor, _scan, _monsters, _tools, _record, _useCandidate), 0, 0);
+        _fullTerrain.Visible = readTerrain is not null;
+        root.Controls.Add(Row(_reload, Caption(UiText.Get("楼层 Z")), _floor, _scan, _fullTerrain, _monsters, _tools, _record, _useCandidate), 0, 0);
         root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel), 0, 1);
         root.Controls.Add(_canvas, 0, 2);
         root.Controls.Add(Caption(UiText.Get("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线")), 0, 3);
@@ -101,7 +110,26 @@ internal sealed class NavigationRadarForm : Form
             await LocateAsync(false, token);
             if (_position is { } position) await PickAsync(position.Point, token);
         });
-        _scan.Click += async (_, _) => await RunAsync(ScanAsync);
+        _scan.Click += async (_, _) =>
+        {
+            QueueTerrain();
+            await RunAsync(ScanAsync);
+        };
+        _fullTerrain.Click += (_, _) =>
+        {
+            if (_canvas.Terrain is { } terrain) _canvas.FitTerrain(terrain.Extent);
+        };
+        _canvas.ViewportChanged += QueueTerrain;
+        _terrainRefresh.Tick += async (_, _) =>
+        {
+            _terrainRefresh.Stop();
+            await LoadTerrainAsync();
+        };
+        Disposed += (_, _) =>
+        {
+            _terrainRefresh.Dispose();
+            _terrainLoad?.Cancel();
+        };
         _monsters.Click += async (_, _) => await RunAsync(async token =>
         {
             _status.Text = UiText.Get("正在读取附近怪物…");
@@ -140,11 +168,25 @@ internal sealed class NavigationRadarForm : Form
         _applyGoal.Click += (_, _) =>
         {
             if (_target is not { } point) return;
+            if (setFreeStart is not null && _map is { } map)
+            {
+                setFreeStart(new(map.MapId, point));
+                _status.Text = UiText.Get("已设为自由打怪起点。");
+                return;
+            }
             _setDestination?.Invoke(point);
             _status.Text = UiText.Get("坐标已填入 A* 寻路页。");
         };
         _save.Click += async (_, _) => await RunAsync(SaveAsync);
-        _cancel.Click += (_, _) => _operation?.Cancel();
+        _cancel.Click += (_, _) =>
+        {
+            _operation?.Cancel();
+            if (!_terrainRefresh.Enabled && _terrainLoad is null) return;
+            _terrainRefresh.Stop();
+            _terrainLoad?.Cancel();
+            _canvas.TerrainStatus = UiText.Get("本次读取已取消。");
+            UpdateTerrainControls();
+        };
         FormClosing += ConfirmClose;
         UpdateControls();
     }
@@ -166,6 +208,7 @@ internal sealed class NavigationRadarForm : Form
             _map = _saved = _store.Load(next.MapId);
             _history.Clear();
             _canvas.Scene = null;
+            _canvas.Terrain = null;
             _canvas.Monsters = [];
             center = true;
         }
@@ -185,6 +228,64 @@ internal sealed class NavigationRadarForm : Form
         Text = UiText.Format("导航雷达 · 地图 {0}", next.MapId);
         _status.Text = UiText.Format("角色 X {0:F2}  Y {1:F2}  Z {2:F2}。{3}", next.Point.X, next.Point.Y, next.Point.Z, ToolHint());
     }
+
+    private void QueueTerrain()
+    {
+        if (Disposing || IsDisposed || _readTerrain is null || _map is not { } map || _canvas.Width < 1 || _canvas.Height < 1)
+            return;
+        var visible = _canvas.VisibleTerrain;
+        if (_canvas.Terrain is { } terrain && terrain.MapId == map.MapId && terrain.Covers(visible))
+        {
+            _terrainRefresh.Stop();
+            _terrainLoad?.Cancel();
+            _canvas.TerrainStatus = TerrainStatus(terrain);
+        }
+        else
+        {
+            if (_terrainLoad is { IsCancellationRequested: false } &&
+                _loadingTerrain is { } pending && pending.MapId == map.MapId && pending.View.Covers(visible)) return;
+            _terrainLoad?.Cancel();
+            _terrainRefresh.Stop();
+            _terrainRefresh.Start();
+            _canvas.TerrainStatus = UiText.Get("正在加载当前视野地形…");
+        }
+        UpdateTerrainControls();
+    }
+
+    private async Task LoadTerrainAsync()
+    {
+        if (_readTerrain is null || _map is not { } map || IsDisposed) return;
+        using var request = new CancellationTokenSource();
+        var view = _canvas.VisibleTerrain.WithMargin();
+        _loadingTerrain = (map.MapId, view);
+        _terrainLoad = request;
+        try
+        {
+            var terrain = await _readTerrain(map.MapId, view, request.Token);
+            if (request.IsCancellationRequested || IsDisposed || _map?.MapId != terrain.MapId ||
+                !terrain.Covers(_canvas.VisibleTerrain)) return;
+            _canvas.Terrain = terrain;
+            _canvas.TerrainStatus = TerrainStatus(terrain);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+        {
+            if (!IsDisposed && !request.IsCancellationRequested)
+                _canvas.TerrainStatus = UiText.Format("读取地形失败：{0}", UiText.Get(error.Message));
+        }
+        finally
+        {
+            if (ReferenceEquals(_terrainLoad, request))
+            {
+                _terrainLoad = null;
+                _loadingTerrain = null;
+                if (!IsDisposed) UpdateTerrainControls();
+            }
+        }
+    }
+
+    private static string TerrainStatus(RadarTerrainScene terrain) => terrain.View.IsOverview
+        ? UiText.Get("地形总览 · 滚轮放大查看细节") : "";
 
     private async Task ScanAsync(CancellationToken token)
     {
@@ -231,7 +332,7 @@ internal sealed class NavigationRadarForm : Form
                     _status.Text = UiText.Get("已记录门外端。请在门内空地选择另一端。");
                     break;
                 }
-                if (!CanScan || _validate is null) throw new InvalidOperationException(UiText.Get("请在 A* 寻路页选择客户端目录后标记门口。"));
+                if (!CanScan || _validate is null) throw new InvalidOperationException(UiText.Get("请在全局设置中选择客户端目录后标记门口。"));
                 _status.Text = UiText.Get("正在验证门口两端的地面、落差和碰撞…");
                 var passage = await _validate(_clientDirectory, _map.MapId, new(outside, point), token);
                 token.ThrowIfCancellationRequested();
@@ -451,7 +552,6 @@ internal sealed class NavigationRadarForm : Form
         _preview.Enabled = ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
         _applyGoal.Enabled = ready && _target.HasValue;
         _save.Enabled = ready && HasChanges;
-        _cancel.Enabled = !idle;
         _canvas.Floor = _floor.Value;
         _canvas.Player = _position?.Point;
         _canvas.Goal = _target;
@@ -463,6 +563,14 @@ internal sealed class NavigationRadarForm : Form
         _canvas.SelectedWall = _selectedWall;
         _canvas.SelectedDoor = _selectedDoor;
         _canvas.SelectedCandidate = _selectedCandidate;
+        UpdateTerrainControls();
+    }
+
+    private void UpdateTerrainControls()
+    {
+        _fullTerrain.Enabled = _canvas.Terrain is { Extent: { Width: > 0, Height: > 0 } };
+        _cancel.Enabled = _operation is not null || _terrainRefresh.Enabled ||
+            _terrainLoad is { IsCancellationRequested: false };
         _canvas.Invalidate();
     }
 

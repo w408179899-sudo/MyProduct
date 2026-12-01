@@ -70,9 +70,10 @@ internal static class WowRoutePositionProbe
             var identity = new RouteProcess(process.PID, module);
             try
             {
-                var position = Capture(process, module).Position;
+                var capture = Capture(process, module);
                 _reportedReadFailure = false;
-                return new(identity, position);
+                return new(identity, capture.Position,
+                    new RouteActor(identity, ReadUInt64(capture.Guid), ReadUInt64(capture.Guid.AsSpan(8))));
             }
             catch (Exception error) when (error is IOException or InvalidDataException or VmmException)
             {

@@ -1092,6 +1092,18 @@
   <data name="扫描客户端" xml:space="preserve">
     <value>Scan Client</value>
   </data>
+  <data name="全图" xml:space="preserve">
+    <value>Full Map</value>
+  </data>
+  <data name="正在加载当前视野地形…" xml:space="preserve">
+    <value>Loading visible terrain…</value>
+  </data>
+  <data name="读取地形失败：{0}" xml:space="preserve">
+    <value>Could not load terrain: {0}</value>
+  </data>
+  <data name="地形总览 · 滚轮放大查看细节" xml:space="preserve">
+    <value>Terrain overview · Scroll to zoom in</value>
+  </data>
   <data name="技能" xml:space="preserve">
     <value>Skills</value>
   </data>
@@ -1191,8 +1203,29 @@
   <data name="抢怪" xml:space="preserve">
     <value>Contest Targets</value>
   </data>
+  <data name="拾取动态数组在读取期间变化。" xml:space="preserve">
+    <value>The dynamic loot array changed during the read.</value>
+  </data>
+  <data name="拾取容器布局未通过校验。" xml:space="preserve">
+    <value>The loot container layout failed validation.</value>
+  </data>
+  <data name="拾取数据地址超出客户端模块。" xml:space="preserve">
+    <value>The loot data address is outside the client module.</value>
+  </data>
+  <data name="拾取数组在读取期间变化。" xml:space="preserve">
+    <value>The loot array changed during the read.</value>
+  </data>
   <data name="拾取物品" xml:space="preserve">
     <value>Loot Items</value>
+  </data>
+  <data name="拾取目标 GUID 不能为空。" xml:space="preserve">
+    <value>The loot target GUID cannot be empty.</value>
+  </data>
+  <data name="拾取目标在读取期间变化。" xml:space="preserve">
+    <value>The loot target changed during the read.</value>
+  </data>
+  <data name="拾取角色、目标或读条在读取期间变化。" xml:space="preserve">
+    <value>The looting character, target, or progress bar changed during the read.</value>
   </data>
   <data name="挂机" xml:space="preserve">
     <value>Hunting</value>
@@ -2121,8 +2154,8 @@
   <data name="请先点击要开缺口的橙色墙。" xml:space="preserve">
     <value>Click the orange wall where you want a gap.</value>
   </data>
-  <data name="请在 A* 寻路页选择客户端目录后标记门口。" xml:space="preserve">
-    <value>Select the client folder in A* Navigation before marking a doorway.</value>
+  <data name="请在全局设置中选择客户端目录后标记门口。" xml:space="preserve">
+    <value>Select the client folder in Global Settings before marking a doorway.</value>
   </data>
   <data name="请在全局设置中激活许可证后启动后台任务。" xml:space="preserve">
     <value>Activate the license in Global Settings before starting workers.</value>
@@ -2495,5 +2528,44 @@
   </data>
   <data name="；" xml:space="preserve">
     <value>; </value>
+  </data>
+  <data name="自由打怪" xml:space="preserve">
+    <value>Free Hunting</value>
+  </data>
+  <data name="比角色低几级" xml:space="preserve">
+    <value>Levels below player</value>
+  </data>
+  <data name="比角色高几级" xml:space="preserve">
+    <value>Levels above player</value>
+  </data>
+  <data name="雷达选起点" xml:space="preserve">
+    <value>Pick start on radar</value>
+  </data>
+  <data name="清除起点" xml:space="preserve">
+    <value>Clear start</value>
+  </data>
+  <data name="留空自动查找" xml:space="preserve">
+    <value>Leave blank to detect automatically</value>
+  </data>
+  <data name="使用启动时位置" xml:space="preserve">
+    <value>Use position at startup</value>
+  </data>
+  <data name="地图 {0} · X {1:F1} · Y {2:F1} · Z {3:F1}" xml:space="preserve">
+    <value>Map {0} · X {1:F1} · Y {2:F1} · Z {3:F1}</value>
+  </data>
+  <data name="设为自由打怪起点" xml:space="preserve">
+    <value>Set as Free Hunting start</value>
+  </data>
+  <data name="已设为自由打怪起点。" xml:space="preserve">
+    <value>Free Hunting start saved to the account draft.</value>
+  </data>
+  <data name="请在全局设置中选择魔兽世界客户端目录。" xml:space="preserve">
+    <value>Select the World of Warcraft client directory in Global Settings.</value>
+  </data>
+  <data name="客户端目录（全局）" xml:space="preserve">
+    <value>Client directory (global)</value>
+  </data>
+  <data name="在全局设置中填写客户端目录" xml:space="preserve">
+    <value>Set the client directory in Global Settings</value>
   </data>
 </root>

@@ -10,7 +10,7 @@ public static class WorkerProcessHost
 {
     public static async Task<int> RunAsync(string launchFile, Func<Guid, CancellationToken, Task> runWork,
         IAppLogger logger, TimeSpan interval, CancellationToken token = default, string? expectedProduct = null,
-        string? expectedPipe = null)
+        string? expectedPipe = null, Func<string, CancellationToken, Task<object?>>? readSnapshot = null)
     {
         var launch = WorkerProcessFiles.Read<WorkerLaunch>(launchFile) ?? throw new InvalidDataException("缺少后台启动配置。");
         if (launch.Id == Guid.Empty || string.IsNullOrWhiteSpace(launch.PipeName) || launch.Token is not { Length: 64 } ||
@@ -80,7 +80,10 @@ public static class WorkerProcessHost
                     progress.Report("后台任务已开始。");
                     await ExecuteOnceAsync(cancellation).ConfigureAwait(false);
                     return Interlocked.Read(ref completed);
-                default: throw new InvalidOperationException("未知后台命令。");
+                default:
+                    if (readSnapshot is not null && method.StartsWith("snapshot.", StringComparison.Ordinal))
+                        return await readSnapshot(method, cancellation).ConfigureAwait(false);
+                    throw new InvalidOperationException("未知后台命令。");
             }
         }
     }

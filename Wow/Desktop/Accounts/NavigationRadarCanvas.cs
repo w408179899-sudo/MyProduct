@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Numerics;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
 using Wow.Core.Radar;
@@ -7,6 +8,8 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed class NavigationRadarCanvas : Control
 {
+    private const double MinimumScale = .0125;
+    private const double MaximumScale = 75;
     private static readonly Color[] Components =
     [
         Color.FromArgb(44, 99, 111), Color.FromArgb(87, 66, 121), Color.FromArgb(111, 75, 52),
@@ -31,6 +34,8 @@ internal sealed class NavigationRadarCanvas : Control
     }
 
     public RadarScene? Scene { get; set; }
+    public RadarTerrainScene? Terrain { get; set; }
+    public string TerrainStatus { get; set; } = "";
     public HuntRoutePoint? Player { get; set; }
     public HuntRoutePoint? Goal { get; set; }
     public HuntRoutePoint? StrokeStart { get; set; }
@@ -46,7 +51,21 @@ internal sealed class NavigationRadarCanvas : Control
     public RadarDoorCandidate? SelectedCandidate { get; set; }
     public event Action<HuntRoutePoint>? PointPicked;
     public event Action? ToolFinished;
+    public event Action? ViewportChanged;
     public double PickRadius => 12 / _scale;
+
+    public RadarTerrainView VisibleTerrain
+    {
+        get
+        {
+            var min = World(new(0, Height));
+            var max = World(new(Width, 0));
+            var bounds = new RadarBounds((float)min.X, (float)min.Y, (float)max.X, (float)max.Y);
+            var step = _scale switch { < .28 => 0, < .45 => 8, < .9 => 4, < 1.8 => 2, _ => 1 };
+            if (Math.Max(bounds.Width, bounds.Height) > 4100) step = 0;
+            return new(bounds, step);
+        }
+    }
 
     public void Center(HuntRoutePoint start, HuntRoutePoint? goal)
     {
@@ -55,7 +74,7 @@ internal sealed class NavigationRadarCanvas : Control
         _scale = 7;
         if (goal is not { } end || Math.Abs(start.X - end.X) > 160 || Math.Abs(start.Y - end.Y) > 160)
         {
-            Invalidate();
+            ViewChanged();
             return;
         }
         _x = (double)((start.X + end.X) / 2);
@@ -63,7 +82,23 @@ internal sealed class NavigationRadarCanvas : Control
         var fitX = Math.Max(60, Width - 120) / Math.Max(10, (double)Math.Abs(start.X - end.X));
         var fitY = Math.Max(60, Height - 120) / Math.Max(10, (double)Math.Abs(start.Y - end.Y));
         _scale = Math.Clamp(Math.Min(fitX, fitY), 1.5, 12);
-        Invalidate();
+        ViewChanged();
+    }
+
+    public void FitTerrain(RadarBounds extent)
+    {
+        _x = (extent.MinX + extent.MaxX) / 2d;
+        _y = (extent.MinY + extent.MaxY) / 2d;
+        var fitX = Math.Max(1, Width - 56) / Math.Max(1d, extent.Width);
+        var fitY = Math.Max(1, Height - 56) / Math.Max(1d, extent.Height);
+        _scale = Math.Clamp(Math.Min(fitX, fitY), MinimumScale, MaximumScale);
+        ViewChanged();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        ViewChanged();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -85,6 +120,9 @@ internal sealed class NavigationRadarCanvas : Control
         var min = World(new(0, Height));
         var max = World(new(Width, 0));
         var step = _scale < 3 ? 20 : 10;
+        while (step * _scale < 32) step *= 2;
+        var visible = VisibleTerrain.Bounds;
+        if (Terrain is { } terrain) DrawTerrain(g, terrain, visible);
         for (var x = Math.Floor((double)min.X / step) * step; x < (double)max.X; x += step)
         {
             var px = Project(new((decimal)x, 0, 0)).X;
@@ -100,7 +138,7 @@ internal sealed class NavigationRadarCanvas : Control
             using var fill = new SolidBrush(BackColor);
             foreach (var polygon in scene.Polygons)
             {
-                fill.Color = Components[(polygon.Component - 1) % Components.Length];
+                fill.Color = Color.FromArgb(Terrain is null ? 255 : 125, Components[(polygon.Component - 1) % Components.Length]);
                 var points = polygon.Boundary.Select(Project).ToArray();
                 g.FillPolygon(fill, points);
                 g.DrawPolygon(grid, points);
@@ -155,6 +193,9 @@ internal sealed class NavigationRadarCanvas : Control
         if (_hover is { } position)
             TextRenderer.DrawText(g, $"X {position.X:F2}   Y {position.Y:F2}   Z {position.Z:F2}", Font,
                 new Rectangle(0, Height - 27, Width - 12, 22), ForeColor, BackColor, TextFormatFlags.Right);
+        if (TerrainStatus.Length != 0)
+            TextRenderer.DrawText(g, TerrainStatus, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
+                ForeColor, BackColor, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
         void Draw(Pen pen, HuntRoutePoint a, HuntRoutePoint b) => g.DrawLine(pen, Project(a), Project(b));
         void Dot(Color color, HuntRoutePoint point, float radius)
@@ -191,6 +232,7 @@ internal sealed class NavigationRadarCanvas : Control
             _x -= (e.X - drag.X) / _scale;
             _y += (e.Y - drag.Y) / _scale;
             _drag = e.Location;
+            ViewChanged();
         }
         _hover = World(e.Location);
         Invalidate();
@@ -221,15 +263,58 @@ internal sealed class NavigationRadarCanvas : Control
     {
         base.OnMouseWheel(e);
         var before = World(e.Location);
-        _scale = Math.Clamp(_scale * Math.Pow(1.2, e.Delta / 120d), 0.5, 75);
+        _scale = Math.Clamp(_scale * Math.Pow(1.2, e.Delta / 120d), MinimumScale, MaximumScale);
         var after = World(e.Location);
         _x += (double)(before.X - after.X);
         _y += (double)(before.Y - after.Y);
-        Invalidate();
+        ViewChanged();
     }
 
-    private PointF Project(HuntRoutePoint p) => new((float)(Width / 2d + ((double)p.X - _x) * _scale),
-        (float)(Height / 2d - ((double)p.Y - _y) * _scale));
+    private void DrawTerrain(Graphics graphics, RadarTerrainScene terrain, RadarBounds visible)
+    {
+        using var fill = new SolidBrush(Color.FromArgb(34, 66, 72));
+        if (terrain.View.IsOverview)
+        {
+            foreach (var region in terrain.Coverage)
+            {
+                if (!region.Intersects(visible)) continue;
+                var a = Project(region.MinX, region.MaxY);
+                var b = Project(region.MaxX, region.MinY);
+                graphics.FillRectangle(fill, a.X, a.Y, b.X - a.X + .5f, b.Y - a.Y + .5f);
+            }
+            return;
+        }
+
+        PointF[] polygon = new PointF[3];
+        var floor = (float)Floor;
+        foreach (var (a, b, c) in terrain.Triangles)
+        {
+            var bounds = new RadarBounds(Math.Min(a.X, Math.Min(b.X, c.X)), Math.Min(a.Y, Math.Min(b.Y, c.Y)),
+                Math.Max(a.X, Math.Max(b.X, c.X)), Math.Max(a.Y, Math.Max(b.Y, c.Y)));
+            if (!bounds.Intersects(visible)) continue;
+            var normal = Vector3.Cross(b - a, c - a);
+            if (normal.Z < 0) normal = -normal;
+            var slope = normal.LengthSquared() > .0001f ? (normal.X - normal.Y) / normal.Length() : 0;
+            var height = (a.Z + b.Z + c.Z) / 3;
+            var shade = (int)(Math.Clamp((height - floor) * .14f, -13, 14) + Math.Clamp(slope * 19, -18, 18));
+            fill.Color = Color.FromArgb(37 + shade, 70 + shade, 76 + shade);
+            polygon[0] = Project(a.X, a.Y);
+            polygon[1] = Project(b.X, b.Y);
+            polygon[2] = Project(c.X, c.Y);
+            graphics.FillPolygon(fill, polygon);
+        }
+    }
+
+    private void ViewChanged()
+    {
+        Invalidate();
+        ViewportChanged?.Invoke();
+    }
+
+    private PointF Project(HuntRoutePoint p) => Project((double)p.X, (double)p.Y);
+
+    private PointF Project(double x, double y) => new((float)(Width / 2d + (x - _x) * _scale),
+        (float)(Height / 2d - (y - _y) * _scale));
 
     private HuntRoutePoint World(Point p) => new(decimal.Round((decimal)(_x + (p.X - Width / 2d) / _scale), 3),
         decimal.Round((decimal)(_y - (p.Y - Height / 2d) / _scale), 3), Floor);

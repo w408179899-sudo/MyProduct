@@ -7,11 +7,14 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
 {
     public IReadOnlyList<HardwareProfile> Load() => profiles.Load();
 
-    public async Task<DmaDeviceList> DiscoverAsync(CancellationToken token)
+    public Task<DmaDeviceList> DiscoverAsync(CancellationToken token) => DiscoverAsync(token, includeLocalOccupancy: true);
+
+    internal async Task<DmaDeviceList> DiscoverAsync(CancellationToken token, bool includeLocalOccupancy)
     {
         var discovery = await devices.DiscoverAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        return localOccupancy is null ? discovery : discovery with { Occupied = [.. discovery.Occupied, .. localOccupancy()] };
+        return !includeLocalOccupancy || localOccupancy is null ? discovery :
+            discovery with { Occupied = [.. discovery.Occupied, .. localOccupancy()] };
     }
 
     public IReadOnlyList<HardwareProfile> Save(HardwareProfile draft, DmaDeviceList discovery) =>

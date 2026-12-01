@@ -10,10 +10,11 @@ namespace Wow.Infrastructure.Paths;
 internal static partial class ClientGroundNavigation
 {
     public static RadarScene Inspect(string directory, RoutePosition position, decimal floor, HuntRoutePoint? goal,
-        IReadOnlyList<RadarDoor> doors, CancellationToken token)
+        IReadOnlyList<RadarDoor> doors, CancellationToken token, NavigationMeshCache? cache = null)
     {
         using var archive = BundledNavigationArchive.Open(directory);
         var source = new WowMapGeometry(archive, position.MapId);
+        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
         var start = ToMesh(position.Point);
         var nearbyTarget = goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
         var end = nearbyTarget ? ToMesh(goal!.Value) : start;
@@ -27,7 +28,7 @@ internal static partial class ClientGroundNavigation
         foreach (var tile in Corridor(start, end, margin))
         {
             token.ThrowIfCancellationRequested();
-            if (BuildTile(source, tile.X, tile.Z, token, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
+            if (tileSource.Make(tile.X, tile.Z, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
                 throw new InvalidOperationException("无法拼接雷达导航网格。");
         }
         links.EnableConnected(nav);
@@ -37,26 +38,28 @@ internal static partial class ClientGroundNavigation
         var candidates = DiscoverDoors(source, nav, geometry.Portals, token);
         RcVec3f[] route = [];
         var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true) : SearchOutcome.NoCorridor;
-        if (outcome == SearchOutcome.PartialCorridor && AddDiscoveredDoors(source, nav, links, candidates, token) > 0)
+        if (outcome == SearchOutcome.PartialCorridor && AddDiscoveredDoors(tileSource, nav, links, candidates, token) > 0)
             outcome = FindPath(nav, start, end, out route, [], allowPartial: true);
         var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
         return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
             route.Select(ToWorld).ToArray(), outcome == SearchOutcome.Reached);
     }
 
-    public static RadarDoor? ValidateDoor(string directory, uint mapId, RadarDoor door, CancellationToken token)
+    public static RadarDoor? ValidateDoor(string directory, uint mapId, RadarDoor door, CancellationToken token,
+        NavigationMeshCache? cache = null)
     {
         var outside = ToMesh(door.Outside);
         var inside = ToMesh(door.Inside);
         if (HorizontalDistance(outside, inside) is < .4f or > 12 || Math.Abs(outside.Y - inside.Y) > 2f) return null;
         using var archive = BundledNavigationArchive.Open(directory);
         var source = new WowMapGeometry(archive, mapId);
+        var tileSource = new NavigationTiles(archive, source, mapId, cache, token);
         var nav = NewMesh();
         var links = new DoorLinks(source, null, token);
         foreach (var tile in Corridor(outside, inside, 3))
         {
             token.ThrowIfCancellationRequested();
-            if (BuildTile(source, tile.X, tile.Z, token, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
+            if (tileSource.Make(tile.X, tile.Z, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
                 throw new InvalidOperationException("无法拼接门口两侧的导航网格。");
         }
         var query = new DtNavMeshQuery(nav);
@@ -176,7 +179,7 @@ internal static partial class ClientGroundNavigation
         }
     }
 
-    private static int AddDiscoveredDoors(WowMapGeometry source, DtNavMesh nav, DoorLinks links,
+    private static int AddDiscoveredDoors(NavigationTiles tileSource, DtNavMesh nav, DoorLinks links,
         RadarDoorCandidate[] discovered, CancellationToken token)
     {
         var tiles = new HashSet<(int X, int Z)>();
@@ -190,7 +193,7 @@ internal static partial class ClientGroundNavigation
         foreach (var tile in tiles)
         {
             token.ThrowIfCancellationRequested();
-            if (BuildTile(source, tile.X, tile.Z, token, links) is not { } mesh || !nav.UpdateTile(mesh, 0).Succeeded())
+            if (tileSource.Make(tile.X, tile.Z, links) is not { } mesh || !nav.UpdateTile(mesh, 0).Succeeded())
                 throw new InvalidOperationException("无法将建筑门口接入导航网格。");
         }
         return tiles.Count == 0 ? 0 : links.EnableConnected(nav);

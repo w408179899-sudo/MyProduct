@@ -28,13 +28,23 @@ internal static partial class ClientGroundNavigation
         1.0f, 4.0f, 12, 1.0f, PolygonVertices, 6, 1, true, true, true, new RcAreaModification(1), true);
 
     public static CoordinateRoute Plan(string selectedDirectory, RoutePosition position, HuntRoutePoint goal, CancellationToken token,
-        Action<IReadOnlyDictionary<string, object?>>? reportSearch = null, IReadOnlyList<RadarDoor>? doors = null)
+        Action<IReadOnlyDictionary<string, object?>>? reportSearch = null, IReadOnlyList<RadarDoor>? doors = null,
+        NavigationMeshCache? cache = null)
+    {
+        token.ThrowIfCancellationRequested();
+        using var archive = BundledNavigationArchive.Open(selectedDirectory);
+        return Plan(archive, position, goal, token, reportSearch, doors, cache);
+    }
+
+    internal static CoordinateRoute Plan(IWowNavigationArchive archive, RoutePosition position, HuntRoutePoint goal,
+        CancellationToken token, Action<IReadOnlyDictionary<string, object?>>? reportSearch = null,
+        IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
         token.ThrowIfCancellationRequested();
-        using var archive = BundledNavigationArchive.Open(selectedDirectory);
         var source = new WowMapGeometry(archive, position.MapId);
+        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
         var nav = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var built = new HashSet<(int X, int Z)>();
@@ -49,7 +59,7 @@ internal static partial class ClientGroundNavigation
             foreach (var tile in tiles)
             {
                 token.ThrowIfCancellationRequested();
-                var mesh = BuildTile(source, tile.X, tile.Z, token, links);
+                var mesh = tileSource.Make(tile.X, tile.Z, links);
                 if (mesh is not null)
                 {
                     if (!nav.AddTile(mesh, 0, 0, out _).Succeeded())
@@ -66,7 +76,7 @@ internal static partial class ClientGroundNavigation
             {
                 triedDoors = true;
                 var candidates = DiscoverDoors(source, nav, NearbyPortals(source, start, end, token), token);
-                var active = AddDiscoveredDoors(source, nav, links, candidates, token);
+                var active = AddDiscoveredDoors(tileSource, nav, links, candidates, token);
                 if (active > 0)
                 {
                     details["validatedDoorCount"] = active;
@@ -80,6 +90,7 @@ internal static partial class ClientGroundNavigation
             details["addedTileCount"] = tiles.Length;
             details["testedTileCount"] = built.Count;
             details["meshTileCount"] = meshTiles;
+            tileSource.Report(details);
             details["attemptMs"] = started.ElapsedMilliseconds;
             reportSearch?.Invoke(details);
             if (outcome == SearchOutcome.Reached)
@@ -91,6 +102,76 @@ internal static partial class ClientGroundNavigation
                 throw new InvalidOperationException("目标坐标附近没有可走的地面，请检查 XYZ。");
         }
         throw new InvalidOperationException("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。");
+    }
+
+    internal static IReadOnlyList<CoordinateRoute?> PlanLocal(IWowNavigationArchive archive, RoutePosition position,
+        IReadOnlyList<HuntRoutePoint> destinations, bool projectGround, IReadOnlyList<RadarDoor>? doors,
+        NavigationMeshCache? cache, CancellationToken token)
+    {
+        var results = new CoordinateRoute?[destinations.Count];
+        if (destinations.Count == 0) return results;
+        var start = ToMesh(position.Point);
+        var targets = destinations.Select(point => InMapBounds(point) ? ToMesh(point) : (RcVec3f?)null).ToArray();
+        var mesh = LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token);
+        for (var index = 0; index < targets.Length; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (targets[index] is not { } end) continue;
+            var details = new Dictionary<string, object?>();
+            if (FindPath(mesh, start, end, out var route, details, targetHeightTolerance: projectGround ? 12f : 2.5f) != SearchOutcome.Reached)
+                continue;
+            results[index] = new(position.MapId, position.Point, route.Select(ToWorld).ToArray(), Measure(start, route),
+                details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
+        }
+        return results;
+    }
+
+    internal static int FindDirect(IWowNavigationArchive archive, RoutePosition position, IReadOnlyList<HuntRoutePoint> destinations,
+        NavigationMeshCache? cache, CancellationToken token)
+    {
+        if (destinations.Count == 0) return -1;
+        var start = ToMesh(position.Point);
+        var targets = destinations.Select(point => InMapBounds(point) ? ToMesh(point) : (RcVec3f?)null).ToArray();
+        var mesh = LoadLocalMesh(archive, position.MapId, start, targets, 2f, null, cache, token);
+        var query = new DtNavMeshQuery(mesh);
+        var filter = new DtQueryDefaultFilter();
+        if (!Project(query, filter, start, out var startRef, out var a)) return -1;
+
+        // A ray can pass over the target on the wrong floor. Require its final polygon to match.
+        Span<long> crossed = stackalloc long[512];
+        for (var index = 0; index < targets.Length; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (targets[index] is not { } end || !Project(query, filter, end, out var endRef, out var b)) continue;
+            var status = query.Raycast(startRef, a, b, filter, out var hit, out _, crossed, out var count, crossed.Length);
+            if (status.Succeeded() && hit >= 1f && count > 0 && crossed[count - 1] == endRef)
+                return index;
+        }
+        return -1;
+    }
+
+    private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
+        float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token)
+    {
+        var source = new WowMapGeometry(archive, map);
+        var tiles = new NavigationTiles(archive, source, map, cache, token);
+        var mesh = NewMesh();
+        var links = new DoorLinks(source, doors, token);
+        var covered = new HashSet<(int X, int Z)>();
+        foreach (var end in targets.OfType<RcVec3f>().OrderBy(point => HorizontalDistance(start, point)))
+        {
+            foreach (var tile in Corridor(start, end, margin))
+            {
+                token.ThrowIfCancellationRequested();
+                if (covered.Count >= TileBudget) break;
+                if (!covered.Add(tile)) continue;
+                var data = tiles.Make(tile.X, tile.Z, links);
+                if (data is not null && !mesh.AddTile(data, 0, 0, out _).Succeeded())
+                    throw new InvalidOperationException("无法拼接地面导航网格。");
+            }
+        }
+        links.EnableConnected(mesh);
+        return mesh;
     }
 
     private static DtNavMesh NewMesh()
@@ -105,7 +186,7 @@ internal static partial class ClientGroundNavigation
         return nav;
     }
 
-    private static DtMeshData? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token, DoorLinks links)
+    private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token)
     {
         const float pad = CellSize * Border;
         var minX = Origin + x * TileSize;
@@ -120,7 +201,7 @@ internal static partial class ClientGroundNavigation
         if (mesh.npolys == 0) return null;
         Array.Fill(mesh.flags, 1);
         var detail = result.MeshDetail;
-        var parameters = new DtNavMeshCreateParams
+        return new DtNavMeshCreateParams
         {
             verts = mesh.verts, vertCount = mesh.nverts, polys = mesh.polys, nvp = mesh.nvp,
             polyFlags = mesh.flags, polyAreas = mesh.areas, polyCount = mesh.npolys,
@@ -129,19 +210,16 @@ internal static partial class ClientGroundNavigation
             bmin = mesh.bmin, bmax = mesh.bmax, cs = mesh.cs, ch = mesh.ch,
             walkableHeight = AgentHeight, walkableRadius = AgentRadius, walkableClimb = AgentClimb, buildBvTree = true
         };
-        links.Attach(parameters);
-        return DtNavMeshBuilder.CreateNavMeshData(parameters)
-            ?? throw new InvalidOperationException("地图块无法生成可用的寻路网格。");
     }
 
     private static SearchOutcome FindPath(DtNavMesh nav, RcVec3f start, RcVec3f end, out RcVec3f[] waypoints,
-        Dictionary<string, object?> details, bool allowPartial = false)
+        Dictionary<string, object?> details, bool allowPartial = false, float targetHeightTolerance = 2.5f)
     {
         waypoints = [];
         var query = new DtNavMeshQuery(nav);
         var filter = new DtQueryDefaultFilter();
         var startAccepted = Project(query, filter, start, out var startRef, out var a);
-        var endAccepted = Project(query, filter, end, out var endRef, out var b);
+        var endAccepted = Project(query, filter, end, out var endRef, out var b, targetHeightTolerance);
         RecordProjection("start", start, startRef, a, startAccepted);
         RecordProjection("target", end, endRef, b, endAccepted);
         if (!startAccepted) return SearchOutcome.StartOutside;
@@ -234,11 +312,14 @@ internal static partial class ClientGroundNavigation
     private static int TileIndex(float axis) => Math.Clamp((int)Math.Floor((axis - Origin) / TileSize), 0, WorldTileCount - 1);
     private static RcVec3f ToMesh(HuntRoutePoint p)
     {
-        if (Math.Abs(p.X) >= (decimal)WowMapGeometry.WorldOrigin || Math.Abs(p.Y) >= (decimal)WowMapGeometry.WorldOrigin ||
-            Math.Abs(p.Z) >= 20_000)
+        if (!InMapBounds(p))
             throw new ArgumentOutOfRangeException(nameof(p), "坐标超出地图范围。");
         return new((float)p.X, (float)p.Z, (float)p.Y);
     }
+    private static bool InMapBounds(HuntRoutePoint p) =>
+        p.X > -(decimal)WowMapGeometry.WorldOrigin && p.X < (decimal)WowMapGeometry.WorldOrigin &&
+        p.Y > -(decimal)WowMapGeometry.WorldOrigin && p.Y < (decimal)WowMapGeometry.WorldOrigin &&
+        p.Z is > -20_000 and < 20_000;
     private static HuntRoutePoint ToWorld(RcVec3f p) => new((decimal)p.X, (decimal)p.Z, (decimal)p.Y);
     private static float HorizontalDistance(RcVec3f a, RcVec3f b) => MathF.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Z - b.Z) * (a.Z - b.Z));
 

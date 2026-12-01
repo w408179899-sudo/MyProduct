@@ -22,6 +22,12 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
     private readonly CheckBox _autoHunt = Check(UiText.Get("启用自动挂机"), "autoHuntEnabled");
     private readonly NumericUpDown _pathRadius = Number("pathRadius", 1, 500, 1);
+    private readonly NumericUpDown _freeLevelsBelow = Number("freeLevelsBelow", 0, FreeHuntSettings.MaximumLevelDifference);
+    private readonly NumericUpDown _freeLevelsAbove = Number("freeLevelsAbove", 0, FreeHuntSettings.MaximumLevelDifference);
+    private readonly Label _freeStartCaption = Caption("");
+    private readonly Button _pickFreeStart = Button(UiText.Get("雷达选起点"), "pickFreeHuntStart");
+    private readonly Button _clearFreeStart = Button(UiText.Get("清除起点"), "clearFreeHuntStart");
+    private FreeHuntStart? _freeStart;
     private readonly NumericUpDown _lockDistance = Number("targetAcquireDistance", 1, 500, 1);
     private readonly CheckBox _loot = Check(UiText.Get("拾取物品"), "enableLoot");
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
@@ -52,9 +58,13 @@ internal sealed partial class AccountSettingsForm
         BuildSchemeSection(body);
         var schemeControls = body.Controls.Cast<Control>().ToHashSet();
 
-        _mode.Items.AddRange([UiText.Get("原地打怪"), UiText.Get("路径打怪")]);
-        Section(body, UiText.Get("挂机方式"), Row(_autoHunt), Row(_mode, Caption(UiText.Get("打怪半径")), _stationaryRadius, _pathRadius, Caption(UiText.Get("米")),
-            Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米"))));
+        _mode.Items.AddRange([UiText.Get("原地打怪"), UiText.Get("路径打怪"), UiText.Get("自由打怪")]);
+        var radius = Row(Caption(UiText.Get("打怪半径")), _stationaryRadius, _pathRadius, Caption(UiText.Get("米")));
+        var levelRange = Row(Caption(UiText.Get("比角色低几级")), _freeLevelsBelow, Caption(UiText.Get("比角色高几级")), _freeLevelsAbove);
+        var start = Row(_pickFreeStart, _clearFreeStart, _freeStartCaption);
+        Section(body, UiText.Get("挂机方式"), Row(_autoHunt),
+            Row(_mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米"))),
+            radius, levelRange, start);
 
         var stationary = Row(_idleReturn, _idleSit, _combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
@@ -68,10 +78,15 @@ internal sealed partial class AccountSettingsForm
         _mode.SelectedIndexChanged += (_, _) =>
         {
             var path = _mode.SelectedIndex == (int)HuntMode.Path;
-            _stationaryRadius.Visible = stationary.Visible = stalled.Visible = !path;
+            var free = _mode.SelectedIndex == (int)HuntMode.Free;
+            radius.Visible = !free;
+            _stationaryRadius.Visible = stationary.Visible = !path && !free;
+            stalled.Visible = !path;
             _pathRadius.Visible = reach.Visible = path;
+            levelRange.Visible = start.Visible = free;
         };
         _mode.SelectedIndex = (int)HuntMode.Stationary;
+        _clearFreeStart.Click += (_, _) => { ApplyFreeHuntStart(null); MarkDirty(); };
 
         _reviveLink.Click += (_, _) => OpenRoute("reviveRoutePage");
         _huntLink.Click += (_, _) => OpenRoute("huntRoutePage");
@@ -88,10 +103,19 @@ internal sealed partial class AccountSettingsForm
         }
 
         TrackChanges(_autoHunt, _mode, _stationaryRadius, _pathRadius, _lockDistance, _loot, _contest, _counter, _preferAggressive,
-            _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName);
+            _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
+            _freeLevelsBelow, _freeLevelsAbove);
         body.ResumeLayout(false);
         page.Controls.Add(body);
         return page;
+    }
+
+    private void ApplyFreeHuntStart(FreeHuntStart? start)
+    {
+        _freeStart = start;
+        _clearFreeStart.Enabled = start is not null;
+        _freeStartCaption.Text = start is null ? UiText.Get("使用启动时位置") :
+            UiText.Format("地图 {0} · X {1:F1} · Y {2:F1} · Z {3:F1}", start.MapId, start.Point.X, start.Point.Y, start.Point.Z);
     }
 
     private void OpenRoute(string tabName)
@@ -130,6 +154,9 @@ internal sealed partial class AccountSettingsForm
         _contest.Checked = settings.ContestMonster;
         _counter.Checked = settings.CounterEnemyRace;
         _preferAggressive.Checked = settings.PreferAggressiveMonster;
+        _freeLevelsBelow.Value = settings.FreeHunt.LevelsBelow;
+        _freeLevelsAbove.Value = settings.FreeHunt.LevelsAbove;
+        ApplyFreeHuntStart(settings.FreeHunt.Start);
         _jump.Checked = settings.JumpAssist;
         _idleReturn.Checked = settings.ReturnHomeWhenIdle;
         _idleSit.Checked = settings.SitWhenIdle;
@@ -150,6 +177,12 @@ internal sealed partial class AccountSettingsForm
         ContestMonster = _contest.Checked,
         CounterEnemyRace = _counter.Checked,
         PreferAggressiveMonster = _preferAggressive.Checked,
+        FreeHunt = new()
+        {
+            LevelsBelow = (int)_freeLevelsBelow.Value,
+            LevelsAbove = (int)_freeLevelsAbove.Value,
+            Start = _freeStart
+        },
         JumpAssist = _jump.Checked,
         ReturnHomeWhenIdle = _idleReturn.Checked,
         SitWhenIdle = _idleSit.Checked,

@@ -33,6 +33,10 @@ internal sealed class DeviceProbeGuard
         string endpoint, Func<CancellationToken, Task<T>> read, CancellationToken token) =>
         GuardDmaAsync(endpoint, read, error => throw new InvalidOperationException(error), token);
 
+    public Task<T> ReadDmaExclusiveAsync<T>(
+        HardwareProfile binding, Func<CancellationToken, Task<T>> read, CancellationToken token) =>
+        GuardDmaAsync(binding.DmaReadEndpoint, read, error => throw new InvalidOperationException(error), token, binding);
+
     public async Task<T> UseDmaLeaseAsync<T>(HardwareProfile binding, string clientRoot,
         Func<CancellationToken, Task<T>> action, CancellationToken token)
     {
@@ -73,11 +77,12 @@ internal sealed class DeviceProbeGuard
     }
 
     private Task<T> GuardDmaAsync<T>(string endpoint, Func<CancellationToken, Task<T>> probe, Func<string, T> reject,
-        CancellationToken token) =>
+        CancellationToken token, HardwareProfile? binding = null) =>
         Task.Run(() => WithMutex(_dmaMutexName, token, () =>
         {
-            if (ReadDmaOccupancy(token).Any(use =>
-                string.Equals(use.Endpoint, DmaDeviceList.CanonicalEndpoint(endpoint), StringComparison.OrdinalIgnoreCase)))
+            var occupied = new DmaDeviceList([], []) { Occupied = ReadDmaOccupancy(token) };
+            if (occupied.IsReadEndpointOccupied(endpoint) ||
+                binding is not null && occupied.IsBindingOccupied(binding.DmaBindingKey, binding.DmaInstanceId))
                 return reject("该 DMA 读取编号正在被其他进程使用。");
             return probe(token).GetAwaiter().GetResult();
         }, () => reject("DMA 占用记录正在更新，请稍后重试。")), token);

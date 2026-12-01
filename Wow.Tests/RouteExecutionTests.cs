@@ -215,7 +215,7 @@ internal static class RouteExecutionTests
         var follower = new RouteFollower(_ =>
         {
             var pose = Pose(input.Walking ? Points[1] : Points[0], input);
-            if (input.Moves.Count == 26 && !input.Walking)
+            if (input.Moves.Count == 13 && !input.Walking)
             {
                 if (!sawPartialTurn)
                 {
@@ -233,12 +233,12 @@ internal static class RouteExecutionTests
         };
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        var turn = input.Moves.Skip(13).ToArray();
-        Check(sawPartialTurn && stableBeforeWalking >= TimeSpan.FromMilliseconds(160) && input.Moves.Count == 26,
+        var turn = input.Moves.ToArray();
+        Check(sawPartialTurn && stableBeforeWalking >= TimeSpan.FromMilliseconds(160) && turn.Length == 13,
             "A partial angle movement must settle before the next command or W-down");
         Check(turn[0] == (1, -1) && turn.Skip(1).All(move => move.X == 0) &&
-            turn.Select(move => move.Y).SequenceEqual(new[] { -1, -1, -1, -8, -8, -8, -8, -8, -8, -8, -7, -7, -7 }),
-            "Ordinary turns batch both axes, including the one-count fallback on an aligned axis");
+            turn.Select(move => move.Y).SequenceEqual(new[] { -1, -1, -1, -26, -26, -26, -26, -26, -26, -26, -25, -25, -25 }),
+            "Ordinary turns use configured counts and the one-count fallback, with no calibration drag");
     }
 
     public static async Task RecoversUnchangedCameraAsync()
@@ -254,25 +254,106 @@ internal static class RouteExecutionTests
             "Right-button recovery reuses Roadhog's ordered cursor reset commands");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
-            input.UnchangedCameraMoves == 52,
+            input.UnchangedCameraMoves == 26,
             "Two unconfirmed turns recover the held button before any attempt to walk");
+    }
+
+    public static async Task MatchesRoadhogPreLockStepsAsync()
+    {
+        var goal = new HuntRoutePoint(30, 0, 0);
+        var settings = new RouteDragOptions(StepDelayMs: 0, AngleStableMs: 0);
+        var input = new SimulatedInput(330, 15);
+        Check(await Face(input) && input.Moves.Count == 0, "Pre-lock includes the 30-degree yaw and 5-degree pitch boundaries");
+
+        input = new(0, 16);
+        Check(await Face(input) && input.Moves.SequenceEqual(
+            [(1, -1), (0, -1), (0, -1), (0, -8), (0, -8), (0, -8), (0, -8), (0, -8),
+                (0, -7), (0, -7), (0, -7), (0, -7), (0, -7)]),
+            "Pitch outside tolerance initiates the exact Roadhog sequence with an aligned yaw");
+
+        input = new(225, 34);
+        Check(await Face(input) && input.Moves.SequenceEqual(
+            [(-1, -1), (-1, -1), (-1, -1), (-149, -31), (-149, -31), (-148, -31), (-148, -31),
+                (-148, -31), (-148, -31), (-148, -31), (-148, -31), (-148, -31), (-148, -30)]),
+            "A-to-B wrap uses the shortest yaw and exact combined X/Y steps with separate remainders");
+
+        input = new(300, 30) { YawDegreesPerCount = 4, PitchDegreesPerCount = -4.0 / 3 };
+        settings = settings with { Prime = 2, Tail = 1, Gradient = true, MaxStep = 3,
+            YawPixelsPerDegree = .25, PitchPixelsPerDegree = .75, InvertPitch = true };
+        Check(await Face(input) && input.Moves.SequenceEqual([(-1, 1), (-1, 1), (-1, 1), (-2, 2), (-3, 3),
+            (-3, 3), (-2, 2), (-1, 1), (-1, 1)]),
+            "Gradient mode preserves each prime, ramp, tail and inverted Y step");
+
+        Task<bool> Face(SimulatedInput device) =>
+            new RouteFollower(_ => Task.FromResult(Pose(Points[0], device)), device, dragOptions: settings).FaceAsync(goal, default);
+    }
+
+    public static async Task MatchesRoadhogPreciseTurnAsync()
+    {
+        var input = new SimulatedInput(98, 10);
+        var injected = false;
+        var follower = new RouteFollower(_ =>
+        {
+            if (input.Walking && input.Starts == 1 && !injected)
+            {
+                input.DriftYaw(20);
+                input.DriftPitch(4);
+                injected = true;
+            }
+            return Task.FromResult(Pose(input.Starts >= 2 ? Points[1] : new(0, 6, 0), input));
+        }, input, dragOptions: new(StepDelayMs: 0, AngleStableMs: 0));
+        await follower.ExecuteAsync(Request() with
+        {
+            Route = new() { MapId = 1, Points = [Points[1]] }, PreciseNavigation = true
+        }, default);
+        Check(input.Events.Take(4).SequenceEqual(["right-down", "w-down", "w-up", "move"]) && input.Starts == 2,
+            "Precise A* uses Roadhog's 10-degree start gate and releases W before a large running yaw correction");
+        Check(input.Moves.SequenceEqual(
+            [(1, -1), (1, -1), (1, -1), (31, -5), (31, -5), (31, -5), (31, -5), (31, -5),
+                (30, -5), (30, -5), (30, -5), (30, -5), (30, -4)]),
+            "Fixed restart applies the Roadhog axis gate and the exact combined steps");
+    }
+
+    public static async Task MatchesRoadhogMovingStepsAsync()
+    {
+        var goal = new HuntRoutePoint(0, 100, 0);
+        var input = new SimulatedInput(90, 10);
+        var staleReturned = false;
+        RouteFollowPose? initialMoving = null;
+        var follower = new RouteFollower(_ =>
+        {
+            if (!input.Walking) return Task.FromResult(Pose(Points[0], input));
+            if (input.Moves.Count == 0)
+            {
+                var initial = Pose(new(0, 6, 0), input);
+                return Task.FromResult(initialMoving = initial with { Camera = initial.Camera with { Yaw = 92, PitchDown = 16 } });
+            }
+            if (!staleReturned)
+            {
+                staleReturned = true;
+                return Task.FromResult(initialMoving!);
+            }
+            var pose = Pose(input.Moves.Count == 4 ? goal : new(0, 6, 0), input);
+            return Task.FromResult(pose with { Camera = pose.Camera with { Yaw = 92, PitchDown = 4 } });
+        }, input, dragOptions: new(YawPixelsPerDegree: 3, PitchPixelsPerDegree: 1));
+        await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, default);
+        Check(staleReturned && input.Moves.SequenceEqual([(2, 0), (0, 2), (1, 0), (0, 1)]),
+            "Moving correction reads the updated pitch direction after X and spends exact two-count steps and one-count remainders");
     }
 
     public static async Task RetriesOvershotTurnAsync()
     {
         var movesBeforeWalking = 0;
-        var input = new SimulatedInput(0, 10);
+        var input = new SimulatedInput(0, 10) { YawDegreesPerCount = .14 };
         input.Walked += () => movesBeforeWalking = input.Moves.Count;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var follower = new RouteFollower(_ =>
-        {
-            var pose = Pose(input.Walking ? Points[1] : Points[0], input);
-            return Task.FromResult(input.Moves.Count == 13 ? pose with { Camera = pose.Camera with { Yaw = 2 } } : pose);
-        }, input, clock: new FastClock(), dragOptions: new(StepDelayMs: 0));
+        var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? Points[1] : Points[0], input)),
+            input, clock: new FastClock(), dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(movesBeforeWalking > 39 && input.Events.Count(e => e == "w-down") == 1,
-            "An overestimated sensitivity requires a new stopped turn after the first two batches");
+        Check(movesBeforeWalking > 26 && input.Events.Count(e => e == "w-down") == 1 &&
+            input.Moves.Take(13).Sum(move => move.X) == -990 && input.Moves.Skip(13).Take(13).Sum(move => move.X) == 535,
+            "After measurable overshoot the second batch corrects the remaining error before walking");
     }
 
     public static async Task PublishesTrustedPoseAsync()
@@ -454,6 +535,8 @@ internal static class RouteExecutionTests
         public bool Right { get; private set; }
         public int Starts { get; private set; }
         public Action? OnWalk { get; init; }
+        public double YawDegreesPerCount { get; init; } = 1.0 / 11;
+        public double PitchDegreesPerCount { get; init; } = 1.0 / 13;
         public event Action? Walked;
         public bool RejectWalk { get; init; }
         public bool CameraNeedsRecovery { get; init; }
@@ -461,6 +544,7 @@ internal static class RouteExecutionTests
         public int UnchangedCameraMoves { get; private set; }
 
         public void DriftYaw(double degrees) => Yaw = (Yaw + degrees) % 360;
+        public void DriftPitch(double degrees) => Pitch += degrees;
 
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken token)
         {
@@ -506,8 +590,8 @@ internal static class RouteExecutionTests
                 UnchangedCameraMoves++;
                 return Add("move");
             }
-            Yaw = (Yaw - x * 0.15 + 360) % 360;
-            Pitch = Math.Clamp(Pitch + y * 0.2, -40, 88);
+            Yaw = (Yaw - x * YawDegreesPerCount + 360) % 360;
+            Pitch = Math.Clamp(Pitch + y * PitchDegreesPerCount, -40, 88);
             return Add("move");
         }
 

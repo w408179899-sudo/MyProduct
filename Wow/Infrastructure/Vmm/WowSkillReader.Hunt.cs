@@ -1,7 +1,8 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
+using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
@@ -9,8 +10,10 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowHuntObservationSource
 {
     SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
     SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token);
     SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token);
+    SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token);
 }
 
 internal sealed record HuntPoseObservation(SkillGameSession Session, RouteFollowFields Fields);
@@ -19,17 +22,35 @@ internal sealed partial class WowSkillReader
 {
     private WowHuntLayout? _hunt;
     private SkillGameSession? _huntSession;
+    private WowLootLayout? _loot;
+    private WowUnitLevelLayout? _huntLevels;
     private readonly WowRoutePositionProbe.PositionCapture _huntPose = new(vmm);
-    private readonly WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true);
+    private readonly WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
-        if (_huntSession != session)
-        {
-            _hunt = WowHuntLayout.Resolve(_memory.Relative);
-            _huntSession = session;
-        }
-        return new(_units.ReadHunt(session, _hunt!, _bindings, contest, token), true);
+        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels);
+        var complete = !freeHunt || world.Life != HuntLife.Alive ||
+            world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null };
+        return new(world, complete);
+    }
+
+    public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token)
+    {
+        var hunt = HuntLayout(session);
+        _loot ??= WowLootLayout.Resolve(_memory.Relative);
+        Require(_loot.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
+        return new(_units.ReadLoot(session, id, hunt, _loot, _bindings, token), true);
+    }
+
+    private WowHuntLayout HuntLayout(SkillGameSession session)
+    {
+        if (_huntSession == session) return _hunt!;
+        _hunt = WowHuntLayout.Resolve(_memory.Relative);
+        _huntLevels = freeHunt ? WowUnitLevelLayout.Resolve(_memory.Relative) : null;
+        _huntSession = session;
+        _loot = null;
+        return _hunt;
     }
 
     public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token)
@@ -48,12 +69,25 @@ internal sealed partial class WowSkillReader
     {
         token.ThrowIfCancellationRequested();
         var capture = _huntPose.ObservePose();
-        Require(!capture.SessionChanged && capture.Actor is { } actor &&
-            actor.Process == new RouteProcess(session.ProcessId, session.Module) &&
-            actor.GuidLow == BitConverter.ToUInt64(session.Player.ToByteArray()) &&
-            actor.GuidHigh == BitConverter.ToUInt64(session.Player.ToByteArray(), 8) &&
+        Require(!capture.SessionChanged && MatchesActor(capture.Actor, session) &&
             capture.Fields?.Position.MapId == session.Map, "挂机路径快照与当前角色会话不一致。");
         var fields = capture.Fields!;
         return new(new(session, fields), fields.Camera is not null && fields.IsDead is not null);
+    }
+
+    public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var capture = _huntPose.Observe();
+        Require(MatchesActor(capture.Actor, session) && capture.Position?.MapId == session.Map, "角色坐标与当前会话不一致。");
+        return new(capture.Position!, true);
+    }
+
+    private static bool MatchesActor(RouteActor? observed, SkillGameSession session)
+    {
+        Span<byte> guid = stackalloc byte[16];
+        session.Player.TryWriteBytes(guid);
+        return observed is { } actor && actor.Process == new RouteProcess(session.ProcessId, session.Module) &&
+            actor.GuidLow == ReadUInt64LittleEndian(guid) && actor.GuidHigh == ReadUInt64LittleEndian(guid[8..]);
     }
 }

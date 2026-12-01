@@ -8,28 +8,34 @@ using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Processes;
+using Wow.Infrastructure.WorkerProcesses;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeGuard guard, string executable)
+internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeGuard guard, string executable,
+    WorkerProcessManager? workers = null)
 {
     public Task<RoutePosition> ReadPositionAsync(AccountProfile account, CancellationToken token) =>
-        ReadAsync<RoutePosition>(account, WowRoutePositionProbe.Command, "角色坐标", token);
+        ReadAsync<RoutePosition>(account, WorkerSnapshotAccess.Position, WowRoutePositionProbe.Command, "角色坐标", token);
 
     public Task<NearbyMonster[]> ReadMonstersAsync(AccountProfile account, CancellationToken token) =>
-        ReadAsync<NearbyMonster[]>(account, WowMonsterProbe.Command, "当前怪物", token);
+        ReadAsync<NearbyMonster[]>(account, WorkerSnapshotAccess.Monsters, WowMonsterProbe.Command, "当前怪物", token);
 
     public Task<SkillCatalog> ReadSkillsAsync(AccountProfile account, CancellationToken token) =>
-        ReadAsync<SkillCatalog>(account, WowSkillProbe.Command, "技能栏", token);
+        ReadAsync<SkillCatalog>(account, WorkerSnapshotAccess.Skills, WowSkillProbe.Command, "技能栏", token);
 
     public async Task<CleanupNpcBinding?> ReadCleanupNpcAsync(AccountProfile account, CancellationToken token) =>
-        (await ReadAsync<SelectedCleanupNpc>(account, WowSkillProbe.CleanupNpcCommand, "清包 NPC", token).ConfigureAwait(false)).Npc;
+        (await ReadAsync<SelectedCleanupNpc>(account, WorkerSnapshotAccess.CleanupNpc, WowSkillProbe.CleanupNpcCommand,
+            "清包 NPC", token).ConfigureAwait(false)).Npc;
 
-    private async Task<T> ReadAsync<T>(AccountProfile account, string command, string label, CancellationToken token)
+    private async Task<T> ReadAsync<T>(AccountProfile account, string method, string command, string label, CancellationToken token)
         where T : class
     {
-        var binding = await GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
-        return await guard.ReadDmaExclusiveAsync(binding.DmaReadEndpoint, async cancellation =>
+        var reply = workers is null ? null : await workers.ReadSnapshotAsync<T>(account.Id, method, token).ConfigureAwait(false);
+        if (reply?.Snapshot is { } snapshot) return snapshot;
+        // A worker without a DMA session can be marked running in the UI. The physical lease still protects the probe.
+        var binding = await GetAvailableHardwareAsync(account, token, includeLocalOccupancy: reply is null).ConfigureAwait(false);
+        return await guard.ReadDmaExclusiveAsync(binding, async cancellation =>
         {
             var launch = ChildProcess.StartInfo(executable, command, binding.DmaReadEndpoint);
             launch.StandardOutputEncoding = launch.StandardErrorEncoding = Encoding.UTF8;
@@ -47,11 +53,12 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
         }, token).ConfigureAwait(false);
     }
 
-    internal async Task<HardwareProfile> GetAvailableHardwareAsync(AccountProfile account, CancellationToken token)
+    internal async Task<HardwareProfile> GetAvailableHardwareAsync(AccountProfile account, CancellationToken token,
+        bool includeLocalOccupancy = true)
     {
         var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
             ?? throw new InvalidOperationException("请先为这个账号绑定 DMA 设备。");
-        var discovery = await hardware.DiscoverAsync(token).ConfigureAwait(false);
+        var discovery = await hardware.DiscoverAsync(token, includeLocalOccupancy).ConfigureAwait(false);
         if (discovery.IsBindingOccupied(binding.DmaBindingKey, binding.DmaInstanceId) ||
             discovery.IsReadEndpointOccupied(binding.DmaReadEndpoint))
             throw new InvalidOperationException("DMA 正在使用，请先释放设备。");

@@ -187,7 +187,7 @@ internal sealed partial class AccountManagerForm
                     using var action = new LicenseActivationForm(_workspace.License, state, _workspace.Product.ProductName);
                     OwnedDialogs.Show(action, owner);
                 }
-            }, _workspace.SaveSettings);
+            }, _workspace.SaveSettings, _workspace.NavigationClient.ReadConfiguredDirectory(), _workspace.NavigationClient.Save);
         if (OwnedDialogs.Show(settings, this) == DialogResult.OK &&
             UiText.Language != _workspace.CurrentSettings.UiLanguage)
         {

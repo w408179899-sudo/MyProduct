@@ -1,8 +1,12 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Text;
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Paths;
+using Wow.Core.Radar;
 using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
 
@@ -60,7 +64,18 @@ internal static class NavigationBundleTests
                 var far = stockade.Read(-50, -50, -6, -6, default);
                 Check(near.Triangles.Count == 3 && near.Vertices.Contains(-2f) && far.Triangles.Count == 0,
                     "The global WMO was not placed and clipped in world space.");
+                var terrain = stockade.ReadRadarTerrain(34, new(new(-5, -5, 0, 0), 1), default);
+                Check(terrain.Triangles is [{ A.Z: 7, B.Z: 7, C.Z: 7 }] && terrain.Coverage.Length == 1,
+                    "室内没有 ADT 地形时绘制全局建筑的地面。");
             }
+            var prebuilt = Path.Combine(folder.FullName, "navigation-mesh");
+            var reported = new List<(uint Map, int Done, int Total)>();
+            ClientGroundNavigation.Prebuild(export, new(prebuilt, memoryTileLimit: 0, requireStorage: true), 34,
+                (map, done, total) => reported.Add((map, done, total)), default);
+            Check(reported is [{ Map: 34, Done: 0 }, .., { Map: 34 }] && reported[^1].Total > 0 &&
+                reported[^1].Done == reported[^1].Total &&
+                Directory.GetFiles(prebuilt, "*.bin", SearchOption.AllDirectories).Length == reported[^1].Total,
+                "Prebuilding did not publish every covered indoor tile.");
             var broken = Path.Combine(folder.FullName, "broken");
             files.Remove(106);
             Throws(() => NavigationDataExporter.Export(source, broken, null, default, maps));
@@ -68,18 +83,145 @@ internal static class NavigationBundleTests
             Throws(() => NavigationDataExporter.Export(source, export, null, default, maps));
         }
         finally { folder.Delete(recursive: true); }
+    }
 
-        static void Put(byte[] bytes, int offset, uint value) =>
-            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset, 4), value);
-        static byte[] Chunk(string name, byte[] content)
+    public static void RadarTerrainFromClientTiles()
+    {
+        var index = new byte[64 * 64 * 32];
+        Put(index, (32 * 64 + 32) * 32, 101);
+        Put(index, (33 * 64 + 32) * 32, 102);
+        using var archive = new FixtureArchive(new()
         {
-            var bytes = new byte[8 + content.Length];
-            Encoding.ASCII.GetBytes(name).CopyTo(bytes, 0);
-            bytes.AsSpan(0, 4).Reverse();
-            Put(bytes, 4, (uint)content.Length);
-            content.CopyTo(bytes, 8);
-            return bytes;
+            [782779] = Chunk("MAID", index),
+            [101] = TerrainTile(32, 32, 22, hole: true),
+            [102] = TerrainTile(33, 32, 96)
+        });
+        var geometry = new WowMapGeometry(archive, 1);
+        var viewport = new RadarTerrainView(new(-630, -75, -3, -1), 1);
+        var scene = geometry.ReadRadarTerrain(1, viewport, default);
+        Check(scene.Triangles.Any(triangle => triangle.A.Z == 22 && triangle.A.X > -12) &&
+            scene.Triangles.Any(triangle => triangle.A.Z == 96 && triangle.A.X < -600),
+            "同一视野完整读取相邻地块，地面高度相差几十码也都显示。");
+        var hole = new RadarTerrainView(new(-7, -7, -1, -1), 1);
+        Check(geometry.ReadRadarTerrain(1, hole, default).Triangles.Length == 0, "细节图保留客户端地洞。");
+        var coarse = geometry.ReadRadarTerrain(1, viewport with { Step = 4 }, default);
+        Check(coarse.Triangles.Length > 0 && coarse.Triangles.Length < scene.Triangles.Length / 4,
+            "缩小时降低三角形密度，仍绘制可见地块。");
+        var overview = geometry.ReadRadarTerrain(1, viewport with { Step = 0 }, default);
+        Check(overview.Coverage.Length == 2 && overview.Extent.MinX < -1000 && overview.Triangles.Length == 0,
+            "全图范围来自整张地图地块索引，包含视野外的地形。");
+        var outside = new RadarTerrainView(new(-800, 100, -20, 200), 1);
+        Check(geometry.ReadRadarTerrain(1, outside, default).Triangles.Length == 0, "没有客户端地形的地方保持空白。");
+
+        static byte[] TerrainTile(int x, int y, float height, bool hole = false)
+        {
+            const float width = 1600f / 3;
+            var heights = Chunk("MCVT", new byte[145 * 4]);
+            using var bytes = new MemoryStream();
+            for (var row = 0; row < 16; row++)
+            for (var column = 0; column < 16; column++)
+            {
+                var header = new byte[128];
+                Put(header, 4, (uint)column);
+                Put(header, 8, (uint)row);
+                Put(header, 0x68, BitConverter.SingleToUInt32Bits(WowMapGeometry.WorldOrigin - (x + row / 16f) * width));
+                Put(header, 0x6c, BitConverter.SingleToUInt32Bits(WowMapGeometry.WorldOrigin - (y + column / 16f) * width));
+                Put(header, 0x70, BitConverter.SingleToUInt32Bits(height));
+                if (hole && row == 0 && column == 0) header[0x3c] = 1;
+                bytes.Write(Chunk("MCNK", [.. header, .. heights]));
+            }
+            return bytes.ToArray();
         }
+    }
+
+    public static void FreeHuntLocalNavigation()
+    {
+        var building = new byte[64];
+        Put(building, 0, 104);
+        building[56] = 8;
+        (float Left, float Right, float Bottom, float Top, float Height)[] platforms =
+        [
+            (0, 40, 0, 40, 7), (60, 100, 0, 40, 7), (40, 60, 30, 40, 7),
+            (120, 160, 0, 40, 7), (9, 20, 15, 26, 14)
+        ];
+        var vertices = platforms.SelectMany(p => new[] { p.Left, p.Bottom, p.Height, p.Right, p.Bottom, p.Height,
+            p.Left, p.Top, p.Height, p.Right, p.Top, p.Height }).ToArray();
+        var points = new byte[vertices.Length * 4];
+        for (var index = 0; index < vertices.Length; index++)
+            Put(points, index * 4, BitConverter.SingleToUInt32Bits(vertices[index]));
+        var indices = Enumerable.Range(0, platforms.Length).SelectMany(index =>
+            new[] { 0, 1, 2, 2, 1, 3 }.SelectMany(vertex => new byte[] { (byte)(index * 4 + vertex), 0 })).ToArray();
+        var materials = Enumerable.Range(0, platforms.Length * 2).SelectMany(_ => new byte[] { 8, 0 }).ToArray();
+        var files = new Dictionary<uint, byte[]>
+        {
+            [791060] = Chunk("MODF", building),
+            [104] = [.. Chunk("MOHD", [0, 0, 0, 0, 1, 0, 0, 0]), .. Chunk("GFID", [105, 0, 0, 0])],
+            [105] = Chunk("MOGP", [.. new byte[68], .. Chunk("MOVT", points),
+                .. Chunk("MOVI", indices), .. Chunk("MOPY", materials)])
+        };
+        var folder = Directory.CreateTempSubdirectory("wow-free-hunt-nav-");
+        try
+        {
+            using var source = new FixtureArchive(files);
+            NavigationDataExporter.Export(source, folder.FullName, null, default, [WowNavigationMaps.Get(34)]);
+            var start = new RoutePosition(34, new(-10, -20, 7), DateTimeOffset.UnixEpoch);
+            HuntRoutePoint[] goals = [new(-25, -20, 7), new(-135, -20, 7), new(-25, -24, 14), new(100_000, 0, 0)];
+            var cache = new NavigationMeshCache(Path.Combine(folder.FullName, "mesh-cache"));
+            using (var archive = BundledNavigationArchive.Open(folder.FullName))
+            {
+                var routes = ClientGroundNavigation.PlanLocal(archive, start, goals, false, [], cache, default);
+                Check(routes.Count == 4 && routes[0] is { Waypoints.Count: > 0, Length: > 10 } &&
+                    routes[1] is null && routes[2] is null && routes[3] is null, "目标路线只接受可达且同高程的坐标，按输入索引返回。");
+                var exploration = ClientGroundNavigation.PlanLocal(archive, start, goals, true, [], cache, default);
+                Check(exploration[1] is null && exploration[2] is { } projected && Math.Abs(projected.Waypoints[^1].Z - 7) < 1m,
+                    "探索投影到可达地面，不跨断开的导航网格。");
+                var aroundGap = new HuntRoutePoint(-75, -20, 7);
+                var upperFloor = new HuntRoutePoint(-14, -20, 14);
+                var detour = ClientGroundNavigation.PlanLocal(archive, start, [aroundGap], false, [], cache, default)[0];
+                Check(detour is { Waypoints.Count: > 1 }, "两块地面经侧面连接，可以绕过缺口。");
+                Check(ClientGroundNavigation.FindDirect(archive, start,
+                    [upperFloor, aroundGap, goals[1], goals[0]], cache, default) == 3,
+                    "直达检测跳过重叠楼层、需要绕行的缺口和断开地面，保留输入顺序。");
+                Check(ClientGroundNavigation.FindDirect(archive, start with { Point = new(-13, -21, 14) },
+                    [upperFloor], cache, default) == 0 &&
+                    ClientGroundNavigation.FindDirect(archive, start with { Point = new(-10, -35, 7) },
+                        [new(-75, -35, 7)], cache, default) == 0,
+                    "同楼层走直线有效，直线可穿过多个相连的导航多边形。");
+            }
+
+            var wall = new RadarWall(new(-20, -23, 7), new(-20, -17, 7));
+            var radar = new CloudNavigationRadarStore(71139, [new(34, 71139, [wall], [])]);
+            var directory = folder.FullName;
+            var sameSide = new HuntRoutePoint(-14, -15, 7);
+            var package = Path.Combine(folder.FullName, BundledNavigationArchive.FileName);
+            using (var navigation = new DmaHuntNavigation(() => directory, radar, new() { Enabled = true }, cache, NoOpAppLogger.Instance))
+            {
+                Check(navigation.FindDirect(start, [goals[0], sameSide], default) == 1 &&
+                    navigation.PlanStart(start, sameSide, default) is not null &&
+                    navigation.PlanLocal(start, [sameSide], false, default)[0] is not null,
+                    "直达检测、起点和接近寻路共享地图档案，直达检测同时保留手绘墙和原始索引。");
+                directory = "";
+                Check(navigation.FindDirect(start, [sameSide], default) < 0, "清空目录后停止使用先前的地图档案。");
+                using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                directory = folder.FullName;
+                Check(navigation.FindDirect(start, [sameSide], default) == 0, "目录恢复后重新打开地图档案。");
+            }
+            using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    private static void Put(byte[] bytes, int offset, uint value) =>
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset, 4), value);
+
+    private static byte[] Chunk(string name, byte[] content)
+    {
+        var bytes = new byte[8 + content.Length];
+        Encoding.ASCII.GetBytes(name).CopyTo(bytes, 0);
+        bytes.AsSpan(0, 4).Reverse();
+        Put(bytes, 4, (uint)content.Length);
+        content.CopyTo(bytes, 8);
+        return bytes;
     }
 
     public static void CompareRealRoute(string clientDirectory, string bundleDirectory)
@@ -125,6 +267,7 @@ internal static class NavigationBundleTests
         Check(portable.Waypoints.Count > 0 && direct.Waypoints.SequenceEqual(portable.Waypoints) &&
             direct.Length == portable.Length, "Standalone A* produced a different route.");
         Console.WriteLine($"A*: {portable.Waypoints.Count} matching waypoints, {portable.Length:F2} yd.");
+        CompareCachedRoute(bundleDirectory, start, goal, portable);
 
         if (!coverage.Any(map => map.Id == 34 && map.Included)) return;
         var expectedWmo = new WowMapGeometry(original, 34).Read(-512, -512, 512, 512, default, includePortals: true);
@@ -140,6 +283,52 @@ internal static class NavigationBundleTests
                 "The phase did not inherit its base terrain.");
             Console.WriteLine("Map 2868: base map terrain inheritance verified.");
         }
+    }
+
+    private static void CompareCachedRoute(string directory, RoutePosition start, HuntRoutePoint goal, CoordinateRoute baseline)
+    {
+        var folder = Directory.CreateTempSubdirectory("wow-navigation-verify-");
+        try
+        {
+            var cache = new NavigationMeshCache(folder.FullName);
+            var cold = Measure("first build", cache, "builtNavTiles");
+            var diskCache = new NavigationMeshCache(folder.FullName);
+            var disk = Measure("after restart", diskCache, "cachedNavTilesDisk");
+            var memory = Measure("in memory", diskCache, "cachedNavTilesMemory");
+            var startup = new NavigationMeshCache(folder.FullName);
+            ClientGroundNavigation.WarmAround(directory, start, startup, default);
+            _ = Measure("after startup prewarm", startup, "cachedNavTilesMemory");
+            Console.WriteLine($"A* timings (no live position read): {cold:F1} ms build, {disk:F1} ms disk, {memory:F1} ms memory.");
+
+            var door = new RadarDoor(start.Point, goal, true);
+            Check(ClientGroundNavigation.ValidateDoor(directory, start.MapId, door, default) ==
+                ClientGroundNavigation.ValidateDoor(directory, start.MapId, door, default, diskCache),
+                "Door validation changed with cached geometry.");
+            var wrongFloor = goal with { Z = goal.Z + 500 };
+            Check(ClientGroundNavigation.ValidateDoor(directory, start.MapId,
+                new(wrongFloor, wrongFloor with { X = wrongFloor.X + 4 }, true), default, diskCache) is null,
+                "A door without ground on its floor was accepted.");
+            var expected = ClientGroundNavigation.Inspect(directory, start, start.Point.Z, goal, [], default);
+            var radar = ClientGroundNavigation.Inspect(directory, start, start.Point.Z, goal, [], default, diskCache);
+            Check(expected.Reached == radar.Reached && expected.Route.SequenceEqual(radar.Route) &&
+                expected.Collision.SequenceEqual(radar.Collision) && expected.Candidates.SequenceEqual(radar.Candidates) &&
+                expected.Polygons.SelectMany(p => p.Boundary).SequenceEqual(radar.Polygons.SelectMany(p => p.Boundary)),
+                "The cached radar route or floor geometry changed.");
+
+            double Measure(string stage, NavigationMeshCache tiles, string counter)
+            {
+                IReadOnlyDictionary<string, object?> details = new Dictionary<string, object?>();
+                var elapsed = Stopwatch.StartNew();
+                var result = ClientGroundNavigation.Plan(directory, start, goal, default, value => details = value, cache: tiles);
+                var milliseconds = elapsed.Elapsed.TotalMilliseconds;
+                Check(result.Waypoints.SequenceEqual(baseline.Waypoints) && result.Length == baseline.Length &&
+                    result.ThroughDoor == baseline.ThroughDoor, $"The route changed during {stage}.");
+                Check(details[counter] is int count && count > 0 &&
+                    (counter == "builtNavTiles" || details["builtNavTiles"] is 0), $"Incorrect tile source during {stage}.");
+                return milliseconds;
+            }
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     private static void Check(bool condition, string message)

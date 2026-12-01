@@ -18,7 +18,8 @@ internal sealed class GlobalSettingsDialog : Form
     private readonly Label _message = new() { AutoSize = true, ForeColor = SettingsPalette.Danger, Margin = new Padding(0, 6, 0, 0) };
 
     public GlobalSettingsDialog(string product, ManagerSettings settings, Action<IWin32Window> hardware, Action configDirectory,
-        Action logsDirectory, Action<IWin32Window> authorization, Action<ManagerSettings> save)
+        Action logsDirectory, Action<IWin32Window> authorization, Action<ManagerSettings> save,
+        string navigationDirectory, Action<string> saveNavigationDirectory)
     {
         Name = "globalSettingsDialog";
         Text = product + UiText.Get(" · 全局设置");
@@ -27,7 +28,7 @@ internal sealed class GlobalSettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
-        ClientSize = new Size(600, 302);
+        ClientSize = new Size(600, 344);
         _closeToTray.Checked = settings.CloseToTray;
 
         var root = new FlowLayoutPanel
@@ -60,6 +61,22 @@ internal sealed class GlobalSettingsDialog : Form
         limits.Controls.AddRange([new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
             new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize]);
         root.Controls.Add(limits);
+        var clientDirectory = new TextBox
+        {
+            Name = "globalNavigationClientDirectory", Text = navigationDirectory, Width = 355,
+            PlaceholderText = UiText.Get("留空自动查找"), BackColor = SettingsPalette.Input
+        };
+        var directoryRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 8, 0, 0), WrapContents = false };
+        directoryRow.Controls.AddRange([new Label { Text = UiText.Get("客户端目录"), AutoSize = true, Anchor = AnchorStyles.Left },
+            clientDirectory, Button(UiText.Get("选择目录"), "browseGlobalNavigationClient", () =>
+            {
+                using var folder = new FolderBrowserDialog
+                {
+                    Description = UiText.Get("选择魔兽世界安装目录"), SelectedPath = clientDirectory.Text.Trim()
+                };
+                if (folder.ShowDialog(this) == DialogResult.OK) clientDirectory.Text = folder.SelectedPath;
+            })]);
+        root.Controls.Add(directoryRow);
         var links = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         links.Controls.AddRange([
             Button(UiText.Get("硬件配置"), "openHardware", () => hardware(this)),
@@ -84,7 +101,13 @@ internal sealed class GlobalSettingsDialog : Form
             var draft = settings with { UiLanguage = ((LanguageOption)language.SelectedItem!).Code,
                 CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
                 LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value };
-            return () => save(draft);
+            var directory = clientDirectory.Text.Trim();
+            return () =>
+            {
+                if (!string.Equals(directory, navigationDirectory, StringComparison.OrdinalIgnoreCase))
+                    saveNavigationDirectory(directory);
+                if (draft != settings) save(draft);
+            };
         });
     }
 

@@ -1,0 +1,79 @@
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint SourceSelector, uint Slots, uint SlotSelector,
+    uint UnitFlags, uint UnitFlags3, uint DynamicFlags, uint SkinFlag, uint SkinBlockedFlag, byte SkinReadyFlag)
+{
+    internal static WowLootLayout Resolve(Func<uint, int, byte[]> read)
+    {
+        const uint softCode = 0x2FB8320;
+        const uint sourceCode = 0x2B47522;
+        const uint slotCode = 0x2B482C4;
+        var soft = Match(softCode, "48 8B 0D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 49 3B CC");
+        var source = Match(sourceCode, "48 8B 05 ?? ?? ?? ?? 0F B6 FA 4C 8B C9 83 F8 FF 75 ?? 4C 8B 05 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? EB ?? 4C 8D 05 ?? ?? ?? ?? 8B C0 48 6B C8 78");
+        var slot = Match(slotCode, "48 8B 05 ?? ?? ?? ?? 83 F8 FF 0F 44 05 ?? ?? ?? ?? 66 0F 6E C8");
+        var skin = Match(0x279A7B0, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
+        var softId = Rip(softCode, soft, 3);
+        var sources = Rip(sourceCode, source, 27);
+        var slots = Rip(slotCode, slot, 13);
+        var sourceSelector = Rip(sourceCode, source, 3);
+        var slotSelector = Rip(slotCode, slot, 3);
+        Require(Rip(softCode, soft, 10) == softId + 8 &&
+            Rip(sourceCode, source, 21) == sources + 8 && Rip(sourceCode, source, 36) == sources &&
+            sourceSelector == sources + 16 * 0x78 && slotSelector == slots + 16 * 0xC0,
+            "拾取容器布局未通过校验。");
+        return new(softId, sources, sourceSelector, slots, slotSelector,
+            ReadUInt32LittleEndian(skin.AsSpan(2)), ReadUInt32LittleEndian(skin.AsSpan(14)),
+            ReadUInt32LittleEndian(skin.AsSpan(26)), ReadUInt32LittleEndian(skin.AsSpan(6)),
+            ReadUInt32LittleEndian(skin.AsSpan(18)), skin[30]);
+
+        byte[] Match(uint address, string signature)
+        {
+            var bytes = read(address, signature.Split(' ').Length);
+            Require(WowSkillSignatures.Matches(bytes, signature), $"拾取特征码未匹配 71139 · RVA 0x{address:X}。");
+            return bytes;
+        }
+    }
+
+    internal (bool Open, bool OwnSource) ReadWindow(WowSkillMemory memory, Guid id)
+    {
+        var sources = ReadArray(Sources, SourceSelector, 0x78);
+        var slots = ReadArray(Slots, SlotSelector, 0xC0);
+        var ownSource = false;
+        for (var i = 0; i < sources.Length; i += 0x78)
+        {
+            var source = new Guid(sources.AsSpan(i + 0x10, 16));
+            ownSource |= source == id;
+        }
+        return (sources.Length != 0 || slots.Length != 0, ownSource);
+
+        byte[] ReadArray(uint inline, uint selector, int stride)
+        {
+            var state = memory.Relative(selector, 4);
+            var count = ReadUInt32LittleEndian(state);
+            byte[] rows;
+            if (count == uint.MaxValue)
+            {
+                var heap = memory.Relative(inline, 16);
+                var size = BoundedCount(ReadUInt32LittleEndian(heap), 256) * stride;
+                rows = size == 0 ? [] : memory.Read(Pointer(heap.AsSpan(8)), size);
+                Require(memory.Relative(inline, 16).AsSpan().SequenceEqual(heap), "拾取动态数组在读取期间变化。");
+            }
+            else
+            {
+                rows = memory.Relative(inline, BoundedCount(count, 16) * stride);
+            }
+            Require(memory.Relative(selector, 4).AsSpan().SequenceEqual(state), "拾取数组在读取期间变化。");
+            return rows;
+        }
+    }
+
+    private static uint Rip(uint code, byte[] bytes, int displacement)
+    {
+        var address = (long)code + displacement + 4 + ReadInt32LittleEndian(bytes.AsSpan(displacement));
+        Require(address is > 0x1000 and < 0x889B000, "拾取数据地址超出客户端模块。");
+        return (uint)address;
+    }
+}

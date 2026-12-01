@@ -15,14 +15,27 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null) : IHuntSession
 {
     private readonly HandDrawnRadar _radar = new();
+    private readonly RouteDragOptions _dragOptions = RouteDragOptions.FromEnvironment();
+    private readonly RouteCameraInputState _cameraInput = new();
+    private SkillGameSession? _cameraSession;
     private DateTimeOffset _nextRadarFailureLog;
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
     // These are normal client actions through chat, guarded again by the client after typing.
     private const string ReleaseSpirit = "/run if UnitIsDead(\"player\") and not UnitIsGhost(\"player\") then RepopMe() end";
     private const string ReclaimCorpse = "/run if UnitIsGhost(\"player\") and GetCorpseRecoveryDelay()==0 and StaticPopup_Visible and StaticPopup_Visible(\"RECOVER_CORPSE\") then RetrieveCorpse() end";
 
-    public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => snapshots.ReadWorldAsync(token);
+    public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
+    {
+        var world = await snapshots.ReadWorldAsync(token).ConfigureAwait(false);
+        if (_cameraSession != world.Session)
+        {
+            await ReleaseCameraAsync().ConfigureAwait(false);
+            _cameraSession = world.Session;
+        }
+        return world;
+    }
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadMonstersAsync(token);
+    public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadAsync(token);
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
         => snapshots.TryCastAsync(expected, spellId, token);
@@ -33,9 +46,6 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             HuntInput.SelectEnemy when now is { Life: HuntLife.Alive, SelectKey: { } key } &&
                 key == expected.SelectKey && now.Target.Id == expected.Target.Id =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
-            HuntInput.Loot when now is { Life: HuntLife.Alive, InteractKey: { } key, Target: { Health: 0, Lootable: true } } &&
-                now.Target.Id == expected.Target.Id && key == expected.InteractKey =>
-                (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
             HuntInput.ReleaseSpirit when now.Life == HuntLife.Dead =>
                 await SendChatCommandAsync(ReleaseSpirit, cancellation).ConfigureAwait(false),
             HuntInput.ReclaimCorpse when now is { Life: HuntLife.Ghost, Corpse: { } corpse } &&
@@ -44,11 +54,25 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             _ => false
         }, token);
 
+    public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
+        snapshots.TryLootInputAsync(expected, async (now, cancellation) =>
+        {
+            if (now is not { InteractKey: { } key, Corpse: { } corpse, Busy: false, WindowOpen: false } ||
+                key != expected.InteractKey || !now.CanDirectInteraction(action) ||
+                RouteFollower.Distance(now.Position.Point, corpse.Position) > (double)HuntLoot.Reach ||
+                (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable))
+                return false;
+
+            // The interaction can reach the game even if the device acknowledgement is lost.
+            await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            return true;
+        }, token);
+
     public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         => await RunMovementAsync(expected, keepMoving, async (follower, cancellation) =>
         {
-            if (expected.Life == HuntLife.Alive && obstacles is { Enabled: true } settings && radarMaps is not null)
+            if (!request.PreciseNavigation && expected.Life == HuntLife.Alive && obstacles is { Enabled: true } settings && radarMaps is not null)
             {
                 try
                 {
@@ -105,10 +129,25 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
     {
         try
         {
-            var follower = new RouteFollower(ReadMovementPoseAsync, input, dragOptions: RouteDragOptions.FromEnvironment());
+            var follower = new RouteFollower(ReadMovementPoseAsync, input, dragOptions: _dragOptions,
+                cameraInput: _cameraInput, logger: logger);
             return await move(follower, token).ConfigureAwait(false);
         }
-        catch (MoveStopped stop) { return stop.Result; }
+        catch (MoveStopped stop)
+        {
+            if (stop.Result == HuntMove.Died) await ReleaseCameraAsync().ConfigureAwait(false);
+            return stop.Result;
+        }
+        catch (Exception error)
+        {
+            try { await ReleaseCameraAsync().ConfigureAwait(false); }
+            catch (Exception releaseError)
+            {
+                throw new InvalidOperationException("转向中断，且未能确认鼠标右键已释放。",
+                    new AggregateException(error, releaseError));
+            }
+            throw;
+        }
 
         async Task<RouteFollowPose> ReadMovementPoseAsync(CancellationToken cancellation)
         {
@@ -122,7 +161,11 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
                 throw new MoveStopped(HuntMove.Interrupted);
 
             var (scope, pose) = await snapshots.ReadPoseAsync(cancellation).ConfigureAwait(false);
-            if (scope != expected.Session) throw new MoveStopped(HuntMove.Interrupted);
+            if (scope != expected.Session)
+            {
+                await ReleaseCameraAsync().ConfigureAwait(false);
+                throw new MoveStopped(HuntMove.Interrupted);
+            }
             if (pose.IsDead && expected.Life == HuntLife.Alive) throw new MoveStopped(HuntMove.Died);
             // Ghost movement is allowed only while the official world state matches the original ghost.
             return expected.Life == HuntLife.Ghost ? pose with { IsDead = false } : pose;
@@ -133,6 +176,18 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
     {
         if (!(await reset.ReleaseAllAsync(token).ConfigureAwait(false)).Success)
             throw new InvalidOperationException("挂机无法释放键鼠输入。");
+        _cameraInput.Clear();
+    }
+
+    private async Task ReleaseCameraAsync()
+    {
+        if (_cameraInput.RightDown)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            if (!(await input.MouseUpAsync(InputMouseButton.Right, timeout.Token).ConfigureAwait(false)).Success)
+                await ReleaseAsync(timeout.Token).ConfigureAwait(false);
+        }
+        _cameraInput.Clear();
     }
 
     private async Task<bool> SendChatCommandAsync(string command, CancellationToken token)

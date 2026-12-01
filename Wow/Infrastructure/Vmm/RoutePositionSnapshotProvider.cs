@@ -3,7 +3,7 @@ using Wow.Core.Paths;
 namespace Wow.Infrastructure.Vmm;
 
 internal readonly record struct RouteProcess(uint Pid, ulong ModuleBase);
-internal readonly record struct RoutePositionObservation(RouteProcess? Process, RoutePosition? Position);
+internal readonly record struct RoutePositionObservation(RouteProcess? Process, RoutePosition? Position, RouteActor? Actor = null);
 
 // One typed Stable channel per DMA connection and account request. A world position is one tuple.
 internal sealed class RoutePositionSnapshotProvider(Func<RoutePositionObservation> capture)

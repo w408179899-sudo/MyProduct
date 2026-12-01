@@ -7,7 +7,8 @@ using Wow.Core.Skills;
 internal enum HuntMode
 {
     Stationary,
-    Path
+    Path,
+    Free
 }
 
 internal sealed record AccountAutomationSettings
@@ -21,6 +22,7 @@ internal sealed record AccountAutomationSettings
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
     public bool PreferAggressiveMonster { get; init; }
+    public FreeHuntSettings FreeHunt { get; init; } = new();
     public bool JumpAssist { get; init; }
     public bool ReturnHomeWhenIdle { get; init; } = true;
     public bool SitWhenIdle { get; init; }
@@ -44,6 +46,7 @@ internal sealed record AccountAutomationSettings
     internal AccountAutomationSettings Normalize() => this with
     {
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
+        FreeHunt = (FreeHunt ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         PathRadius = Math.Clamp(PathRadius, 1, 500),
         TargetAcquireDistance = Math.Clamp(TargetAcquireDistance, 1, 500),
@@ -58,6 +61,30 @@ internal sealed record AccountAutomationSettings
         Obstacle = (Obstacle ?? new()).Normalize(),
         Skills = (Skills ?? new()).Normalize()
     };
+}
+
+internal sealed record FreeHuntStart(uint MapId, HuntRoutePoint Point);
+
+internal sealed record FreeHuntSettings
+{
+    internal const int MaximumLevelDifference = 255;
+
+    public int LevelsBelow { get; init; } = 2;
+    public int LevelsAbove { get; init; } = 2;
+    [JsonPropertyName("clientDirectory"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyClientDirectory { get; init; }
+    public FreeHuntStart? Start { get; init; }
+
+    internal FreeHuntSettings Normalize() => this with
+    {
+        LevelsBelow = Math.Clamp(LevelsBelow, 0, MaximumLevelDifference),
+        LevelsAbove = Math.Clamp(LevelsAbove, 0, MaximumLevelDifference),
+        LegacyClientDirectory = null
+    };
+
+    internal bool Allows(int? playerLevel, int? monsterLevel) =>
+        playerLevel is > 0 && monsterLevel is > 0 &&
+        monsterLevel - playerLevel >= -LevelsBelow && monsterLevel - playerLevel <= LevelsAbove;
 }
 
 internal sealed record HuntRouteSettings

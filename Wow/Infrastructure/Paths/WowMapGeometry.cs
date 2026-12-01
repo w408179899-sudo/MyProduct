@@ -3,7 +3,7 @@ using static Wow.Infrastructure.Paths.WowMapBinary;
 
 namespace Wow.Infrastructure.Paths;
 
-internal sealed class WowMapGeometry
+internal sealed partial class WowMapGeometry
 {
     internal const float WorldOrigin = 1600f / 3 * 32;
     private readonly IWowNavigationArchive _archive;
@@ -82,10 +82,51 @@ internal sealed class WowMapGeometry
         return tile;
     }
 
+    internal void ClearTransientGeometry()
+    {
+        _tiles.Clear();
+        _models.Clear();
+        _parent?.ClearTransientGeometry();
+    }
+
+    internal IEnumerable<(float MinX, float MinZ, float MaxX, float MaxZ)> NavigationRegions(CancellationToken token, float padding = 85)
+    {
+        const float width = 1600f / 3;
+        if (_globalPlacements.Length != 0)
+        {
+            var geometry = _globalGeometry ??= BuildGlobalGeometry(token);
+            if (geometry.VertexCount != 0)
+            {
+                var minX = float.PositiveInfinity;
+                var minZ = float.PositiveInfinity;
+                var maxX = float.NegativeInfinity;
+                var maxZ = float.NegativeInfinity;
+                for (var i = 0; i < geometry.Vertices.Count; i += 3)
+                {
+                    minX = Math.Min(minX, geometry.Vertices[i]);
+                    maxX = Math.Max(maxX, geometry.Vertices[i]);
+                    minZ = Math.Min(minZ, geometry.Vertices[i + 2]);
+                    maxZ = Math.Max(maxZ, geometry.Vertices[i + 2]);
+                }
+                yield return (minX - padding, minZ - padding, maxX + padding, maxZ + padding);
+            }
+        }
+        for (var tile = 0; tile < 64 * 64 && !_index.IsEmpty; tile++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReadTileIds(_index.Span, tile).Terrain == 0) continue;
+            var x = WorldOrigin - tile / 64 * width;
+            var z = WorldOrigin - tile % 64 * width;
+            yield return (x - width - padding, z - width - padding, x + padding, z + padding);
+        }
+        if (_parent is not null)
+            foreach (var area in _parent.NavigationRegions(token, padding)) yield return area;
+    }
+
     private void AppendGlobalGeometry(float minX, float minY, float maxX, float maxY, TriangleGeometry target,
         CancellationToken token, bool includePortals)
     {
-        var source = _globalGeometry ??= BuildGlobalGeometry();
+        var source = _globalGeometry ??= BuildGlobalGeometry(token);
         var vertices = source.Vertices;
         var remap = new Dictionary<int, int>();
         for (var i = 0; i < source.Triangles.Count; i += 3)
@@ -118,17 +159,17 @@ internal sealed class WowMapGeometry
             target.AddVertex(new(vertices[offset], vertices[offset + 1], vertices[offset + 2]));
             return index;
         }
+    }
 
-        TriangleGeometry BuildGlobalGeometry()
+    private TriangleGeometry BuildGlobalGeometry(CancellationToken token)
+    {
+        var result = new TriangleGeometry();
+        foreach (var placement in _globalPlacements)
         {
-            var result = new TriangleGeometry();
-            foreach (var placement in _globalPlacements)
-            {
-                token.ThrowIfCancellationRequested();
-                AppendPlacement(placement, -WorldOrigin, -WorldOrigin, WorldOrigin, WorldOrigin, result, includePortals: true);
-            }
-            return result;
+            token.ThrowIfCancellationRequested();
+            AppendPlacement(placement, -WorldOrigin, -WorldOrigin, WorldOrigin, WorldOrigin, result, includePortals: true);
         }
+        return result;
     }
 
     private void AppendPlacement(Placement placement, float minX, float minY, float maxX, float maxY, TriangleGeometry geometry,

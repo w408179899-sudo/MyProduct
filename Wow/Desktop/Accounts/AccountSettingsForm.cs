@@ -61,7 +61,7 @@ internal sealed partial class AccountSettingsForm : Form
         NavigateToCoordinate? navigate = null, Func<CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
         INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
         ValidateRadarDoor? validateRadarDoor = null, CloudPlanClient? cloud = null,
-        ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null)
+        ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null)
     {
         _account = account;
         _accounts = accounts;
@@ -87,7 +87,7 @@ internal sealed partial class AccountSettingsForm : Form
             _makeCloudEditor = document => new AccountSettingsForm(account, accounts, schemes, readRoutePosition,
                 runRoute: runRoute, readSkills: readSkills, readCleanupNpc: readCleanupNpc, navigate: navigate,
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
-                validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document);
+                validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -159,13 +159,23 @@ internal sealed partial class AccountSettingsForm : Form
             (_cloudDraft is null && _cloudSource.Checked && (args.TabPage == _pathPage || args.TabPage == _skillPage || args.TabPage == _navigationPage));
         var radarPosition = readNavigationPosition ?? readRoutePosition;
         var canOpenRadar = radarPosition is not null && radarMaps is not null;
+        _pickFreeStart.Enabled = canOpenRadar;
+        _pickFreeStart.Click += (_, _) =>
+        {
+            OpenRadar(RadarPreviewKind.ClientMesh, setFreeStart: start =>
+            {
+                ApplyFreeHuntStart(start);
+                MarkDirty();
+            });
+        };
         BuildOnSelection(_tabs, _pathPage, () => PopulatePathPage(readRoutePosition, sharedRoutes, routesFolder, runRoute,
             cleanupRoutes, readCleanupNpc, canOpenRadar ? () =>
-                OpenRadar(_navigation?.ClientDirectory ?? WowClientDirectory.Find() ?? "", RadarPreviewKind.HandDrawn) : null));
+                OpenRadar(RadarPreviewKind.HandDrawn) : null));
         BuildOnSelection(_tabs, _navigationPage, () =>
         {
-            _navigation = new(navigate, radarPosition, canOpenRadar ? (directory, target, setTarget) =>
-                OpenRadar(directory, RadarPreviewKind.ClientMesh, target, setTarget) : null);
+            _navigation = new(navigate, radarPosition, canOpenRadar ? (target, setTarget) =>
+                OpenRadar(RadarPreviewKind.ClientMesh, target, setTarget) : null,
+                workspace is null ? null : position => workspace.WarmNavigation(position), ReadNavigationDirectory);
             _navigation.ExecutionFinished += CloseAfterRouteExecution;
             _navigationPage.Controls.Add(_navigation);
         });
@@ -218,13 +228,20 @@ internal sealed partial class AccountSettingsForm : Form
         };
         TrackChanges(_pointSpacing, _targetNames, _name, _login, _password, _clearPassword, _logging);
 
-        void OpenRadar(string directory, RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setTarget = null)
+        string ReadNavigationDirectory() =>
+            readNavigationDirectory?.Invoke() ?? workspace?.ReadNavigationDirectory() ?? WowClientDirectory.Find() ?? "";
+
+        async void OpenRadar(RadarPreviewKind kind, HuntRoutePoint? target = null,
+            Action<HuntRoutePoint>? setTarget = null, Action<FreeHuntStart>? setFreeStart = null)
         {
             if (RouteRunning || RouteEditing || RouteReading) return;
             try
             {
+                var directory = ReadNavigationDirectory();
+                await using var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory);
                 using var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
-                    directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters);
+                    directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
+                    terrain is null ? null : terrain.ReadAsync);
                 OwnedDialogs.Show(radar, this);
             }
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
@@ -393,8 +410,12 @@ internal sealed partial class AccountSettingsForm : Form
         var login = _login.Text;
         var logging = _logging.Checked;
         _status.Text = UiText.Get("正在保存账号设置…");
-        await Task.Run(() => _accounts.SaveConfiguration(_account.Id, accountName, login, password, logging,
-            name, settings, _schemes));
+        await Task.Run(() =>
+        {
+            if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
+                _workspace?.NavigationClient.ReadConfiguredDirectory();
+            _accounts.SaveConfiguration(_account.Id, accountName, login, password, logging, name, settings, _schemes);
+        });
 
         HasSaved = true;
         foreach (var editor in _routeEditors) editor.MarkDraftSaved();

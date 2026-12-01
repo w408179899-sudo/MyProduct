@@ -6,6 +6,8 @@ using Wow.Core.Localization;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Licensing;
+using Wow.Core.Paths;
+using Wow.Infrastructure.Paths;
 using Wow.Infrastructure.WorkerProcesses;
 using Wow.Updater;
 
@@ -15,6 +17,10 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
 {
     private readonly WorkerAuthorization? _workerAuthorization;
     private ManagerSettings _currentSettings;
+    private readonly CancellationTokenSource _navigationShutdown = new();
+    private readonly object _navigationGate = new();
+    private Task? _navigationWarmup;
+    private bool _closing;
 
     public ConsoleWorkspace(string installRoot, WowDataPaths paths, ProductConfiguration product,
         IAccountRuntime? runtime = null, WowServiceEnvironment? serviceEnvironment = null)
@@ -24,6 +30,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         Paths = paths;
         Product = product;
         Settings = new(paths.Settings);
+        NavigationClient = new(paths);
         _currentSettings = Settings.Load();
         var loggingOverride = serviceEnvironment.FileLoggingOverride;
         Logger = new FileAppLogger(paths.Logs, globalSettings: () =>
@@ -35,10 +42,11 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         try { License = CreateLicense(product, paths, AssemblyVersion, Logger, serviceEnvironment); }
         catch { Logger.Dispose(); throw; }
         CloudPlans = new(paths, serviceEnvironment);
+        NavigationCache = new(paths.NavigationCache, Path.Combine(InstallRoot, "navigation-mesh"));
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);
-        Runtime = runtime ?? new AccountWorkerRuntime(new WorkerProcessManager(paths.Workers,
-            Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger), License,
+        Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger);
+        Runtime = runtime ?? new AccountWorkerRuntime(Workers, License,
             product.RequireAuthorization, Logger);
         Schedules = new AccountWorkerSchedules(paths.Workers, Runtime, Logger);
     }
@@ -47,12 +55,15 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
     public WowDataPaths Paths { get; }
     public ProductConfiguration Product { get; }
     public IAccountRuntime Runtime { get; }
+    internal WorkerProcessManager Workers { get; }
     public AccountWorkerSchedules Schedules { get; }
     public JsonManagerSettingsStore Settings { get; }
     public ManagerSettings CurrentSettings => Volatile.Read(ref _currentSettings);
     public FileAppLogger Logger { get; }
     public LicenseCoordinator License { get; }
     public Wow.Infrastructure.Accounts.CloudPlanClient CloudPlans { get; }
+    public NavigationMeshCache NavigationCache { get; }
+    public NavigationClientSettings NavigationClient { get; }
     public string AssemblyVersion { get; }
 
     public void SaveSettings(ManagerSettings settings)
@@ -63,14 +74,66 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        try { await License.DisposeAsync().ConfigureAwait(false); }
+        try
+        {
+            Task? warmup;
+            lock (_navigationGate)
+            {
+                _closing = true;
+                warmup = _navigationWarmup;
+            }
+            _navigationShutdown.Cancel();
+            try
+            {
+                if (warmup is not null) await warmup.ConfigureAwait(false);
+            }
+            finally { await License.DisposeAsync().ConfigureAwait(false); }
+        }
         finally
         {
+            _navigationShutdown.Dispose();
             _workerAuthorization?.Dispose();
             CloudPlans.Dispose();
             Logger.Dispose();
         }
     }
+
+    public void WarmNavigation(RoutePosition? position = null)
+    {
+        lock (_navigationGate)
+        {
+            if (_closing || _navigationWarmup is { IsCompleted: false }) return;
+            var token = _navigationShutdown.Token;
+            _navigationWarmup = Task.Run(() => Warm(token));
+        }
+
+        void Warm(CancellationToken token)
+        {
+            try
+            {
+                var hint = position is null ? NavigationCache.ReadHint() : null;
+                var directory = ReadNavigationDirectory();
+                if (string.IsNullOrWhiteSpace(directory)) return;
+                if ((position ?? hint?.Position) is { } anchor)
+                {
+                    ClientGroundNavigation.WarmAround(directory, anchor, NavigationCache, token);
+                    if (position is not null) NavigationCache.SaveHint(directory, anchor);
+                }
+                else if (BundledNavigationArchive.Exists(directory))
+                {
+                    using var archive = BundledNavigationArchive.Open(directory);
+                    _ = NavigationMeshCache.Identity(archive);
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+            {
+                Logger.Warn("coordinate_navigation.warmup_failed", new Dictionary<string, object?> { ["reason"] = error.Message });
+            }
+        }
+    }
+
+    public string ReadNavigationDirectory() => NavigationClient.Resolve();
 
     private static LicenseCoordinator CreateLicense(ProductConfiguration product, WowDataPaths paths,
         string version, IAppLogger logger, WowServiceEnvironment serviceEnvironment)

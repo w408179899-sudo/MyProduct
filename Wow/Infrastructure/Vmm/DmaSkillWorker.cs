@@ -4,16 +4,19 @@ using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hardware;
+using Wow.Core.Hunting;
 using Wow.Core.Radar;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null)
+internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
+    IHuntNavigation? huntNavigation = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
-        IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token) =>
+        IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
+        WorkerSnapshotAccess snapshotAccess) =>
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
@@ -28,27 +31,33 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                 var settings = automation.Skills;
                 var ids = settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
                 using var session = new WowSkillSnapshotProvider(new WowSkillReader(vmm, ids,
-                    contest: !automation.AutoHuntEnabled || automation.ContestMonster), logger, keyboard);
-                try
+                    contest: !automation.AutoHuntEnabled || automation.ContestMonster,
+                    freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free), logger, keyboard);
+                return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
+
+                async Task<bool> RunAutomationAsync()
                 {
-                    var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
-                    if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
-                    if (automation.AutoHuntEnabled)
-                        await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync,
-                                radarMaps, automation.Obstacle, logger),
-                                logger, excludedNames, priorities)
-                            .RunAsync(authorized, exclusive).ConfigureAwait(false);
-                    else
-                        await new SkillRotation(settings, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
-                    return true;
-                }
-                finally
-                {
-                    using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    try { await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) when (release.IsCancellationRequested)
+                    try
                     {
-                        logger.Warn("skill.input.release_timeout");
+                        var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
+                        if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
+                        if (automation.AutoHuntEnabled)
+                            await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard, keyboard.TypeTextAsync,
+                                    radarMaps, automation.Obstacle, logger),
+                                    logger, excludedNames, priorities, navigation: huntNavigation)
+                                .RunAsync(authorized, exclusive).ConfigureAwait(false);
+                        else
+                            await new SkillRotation(settings, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
+                        return true;
+                    }
+                    finally
+                    {
+                        using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        try { await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (release.IsCancellationRequested)
+                        {
+                            logger.Warn("skill.input.release_timeout");
+                        }
                     }
                 }
             }, cancellation), token);

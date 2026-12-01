@@ -11,6 +11,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 {
     private UnitRef? _player;
     private UnitRef? _target;
+    private UnitRef? _lootCorpse;
 
     internal (Guid Target, bool CanFight, uint Casting, uint CastStart, uint CastEnd, uint Channel, uint ChannelStart,
         uint ChannelEnd, float Distance, float Reach) Read(
@@ -56,12 +57,11 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
     }
 
     internal HuntWorld ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
-        bool contest, CancellationToken token)
+        bool contest, CancellationToken token, WowUnitLevelLayout? levels = null)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
-        var life = IsGhost(player.Object, layout)
-            ? HuntLife.Ghost : Health(player.Object).Alive ? HuntLife.Alive : HuntLife.Dead;
+        var life = Life(player, layout);
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new HuntTarget(Guid.Empty, 0, false, false);
         var id = new Guid(selector.AsSpan(0, 16));
@@ -77,20 +77,69 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
             var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
             var eligible = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout, contest, flags);
-            var lootable = hp.Current == 0 && (flags & (layout.TapDeniedMask | layout.LootableMask)) == layout.LootableMask;
+            var lootable = hp.Current == 0 && HasLoot(flags, layout);
             target = new(id, hp.Alive ? hp.Current : 0, eligible, lootable,
-                eligible || lootable ? ToPoint(Position(unit)) : null);
+                eligible || lootable ? ToPoint(Position(unit)) : null,
+                eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null);
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
         var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
             life == HuntLife.Alive ? bindings.GetCommandKey("TARGETNEARESTENEMY", "TAB", token) : null,
-            life == HuntLife.Alive && target.Lootable ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null);
+            life == HuntLife.Alive && target.Lootable ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null,
+            life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null);
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
         return result;
     }
+
+    internal HuntLoot ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,
+        WowActionBindings bindings, CancellationToken token)
+    {
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var life = Life(player, hunt);
+        var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
+        var selected = new Guid(selector.AsSpan(0, 16));
+        var soft = memory.Relative(loot.SoftInteract, 16);
+        var softId = new Guid(soft);
+        var cast = SpellAt(memory.Layout.CastSpellOffset);
+        var channel = SpellAt(memory.Layout.ChannelSpellOffset);
+        var (windowOpen, ownSource) = loot.ReadWindow(memory, id);
+        var unit = Find(ref _lootCorpse, manager, 0x88, id, token);
+        HuntLootCorpse? corpse = null;
+        if (unit is not null && Health(unit.Object).Current == 0)
+        {
+            var flags = memory.Read(unit.Object + loot.DynamicFlags, 1)[0];
+            var skin = (flags & (hunt.TapDeniedMask | loot.SkinReadyFlag)) == loot.SkinReadyFlag &&
+                (ReadUInt32LittleEndian(memory.Read(unit.Object + loot.UnitFlags, 4)) & loot.SkinFlag) != 0 &&
+                (ReadUInt32LittleEndian(memory.Read(unit.Object + loot.UnitFlags3, 4)) & loot.SkinBlockedFlag) == 0;
+            corpse = new(ToPoint(Position(unit)), HasLoot(flags, hunt), skin);
+            Require(Valid(unit) && memory.Read(unit.Object + loot.DynamicFlags, 1)[0] == flags,
+                "拾取目标在读取期间变化。");
+        }
+        var position = new RoutePosition(session.Map, ToPoint(Position(player)), DateTimeOffset.UtcNow);
+        var key = life == HuntLife.Alive && corpse is { } candidate && (candidate.Lootable || candidate.Skinnable)
+            ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null;
+        Require(Valid(player) && Life(player, hunt) == life &&
+            memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
+            memory.Relative(loot.SoftInteract, soft.Length).AsSpan().SequenceEqual(soft) &&
+            Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager &&
+            SpellAt(memory.Layout.CastSpellOffset) == cast && SpellAt(memory.Layout.ChannelSpellOffset) == channel,
+            "拾取角色、目标或读条在读取期间变化。");
+        return new(session, position, life, id, selected, softId, corpse, key, windowOpen, ownSource,
+            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel));
+
+        uint SpellAt(uint offset) => ReadUInt32LittleEndian(memory.Read(player.Object + offset, 4));
+        static bool IsSkinning(uint spell) => spell is 8613 or 1240952;
+    }
+
+    private static bool HasLoot(byte flags, WowHuntLayout hunt) =>
+        (flags & (hunt.TapDeniedMask | hunt.LootableMask)) == hunt.LootableMask;
+
+    private HuntLife Life(UnitRef player, WowHuntLayout hunt) => IsGhost(player.Object, hunt)
+        ? HuntLife.Ghost : Health(player.Object).Alive ? HuntLife.Alive : HuntLife.Dead;
 
     private static Wow.Core.Accounts.HuntRoutePoint ToPoint(Vector3 point) =>
         new((decimal)point.X, (decimal)point.Y, (decimal)point.Z);

@@ -69,6 +69,22 @@ internal static class Program
                 Console.WriteLine($"已导出 {result.Maps.Count(map => map.Included)}/{result.Maps.Count} 张地图，共 {result.Resources} 项寻路资源。");
                 return 0;
             }
+            if (args is ["--prebuild-navigation-mesh", _, _] or ["--prebuild-navigation-mesh", _, _, _])
+            {
+                Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                using var cancellation = new CancellationTokenSource();
+                Console.CancelKeyPress += (_, eventArgs) =>
+                {
+                    eventArgs.Cancel = true;
+                    cancellation.Cancel();
+                };
+                var mapId = args.Length == 4 ? uint.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : (uint?)null;
+                var cache = new NavigationMeshCache(args[2], memoryTileLimit: 0, requireStorage: true);
+                ClientGroundNavigation.Prebuild(args[1], cache, mapId,
+                    (map, completed, total) => Console.WriteLine($"{map}: {completed}/{total}"), cancellation.Token);
+                return 0;
+            }
             if (args is ["--decode-log", var input, var output])
             {
                 FileLogCodec.DecodeFile(input, output);
@@ -187,12 +203,12 @@ internal static class Program
             new WindowsHardwareDevices(Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable), guard),
             () => AccountSetup.ReadDmaOccupancy(accounts, hardware, workspace.Runtime));
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
-        var snapshots = new DmaGameSnapshotReader(setup, guard, executable);
-        var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable);
+        var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
+        var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision);
-        var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps);
-        return hardwareOnly ? new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") }
-            : new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
+        var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
+        if (hardwareOnly) return new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
+        var manager = new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
                 (account, token) => Task.Run(() => snapshots.ReadPositionAsync(account, token), token),
                 (account, request, progress, token) => Task.Run(() => routeExecutor.ExecuteAsync(account, request, progress, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
@@ -203,9 +219,11 @@ internal static class Program
                 readNavigationPosition: (account, token) => Task.Run(() => coordinateNavigator.ReadCurrentAsync(account, token), token),
                 radarMaps: radarMaps,
                 inspectRadar: (directory, center, floor, destination, doors, token) =>
-                    Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token), token),
+                    Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token, workspace.NavigationCache), token),
                 validateRadarDoor: (directory, mapId, door, token) =>
-                    Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token), token));
+                    Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token));
+        manager.Shown += (_, _) => workspace.WarmNavigation();
+        return manager;
     }
 
     private static int RunWorker(string launch, WowDataPaths paths, ProductConfiguration product, string expectedPipe,
@@ -227,6 +245,7 @@ internal static class Program
             var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
             var build = WowClientOffsets.Current.SourceBuild.Revision;
             var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, build);
+            var snapshotAccess = new WorkerSnapshotAccess();
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
                 if (!Authorized())
@@ -243,14 +262,29 @@ internal static class Program
                         ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
                         ? new CloudNavigationRadarStore(build, maps) : localRadar;
-                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar);
+                    using var huntNavigation = automation.AutoHuntEnabled && automation.Mode == HuntMode.Free
+                        ? CreateHuntNavigation() : null;
+                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
-                        configuration.RevivePriorities, token);
+                        configuration.RevivePriorities, token, snapshotAccess);
                     return;
+
+                    DmaHuntNavigation CreateHuntNavigation()
+                    {
+                        var cache = new NavigationMeshCache(paths.NavigationCache, Path.Combine(AppContext.BaseDirectory, "navigation-mesh"));
+                        var clientSettings = new NavigationClientSettings(paths);
+                        var directory = clientSettings.Resolve();
+                        if (directory.Length == 0)
+                            throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
+                        if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
+                        return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger);
+                    }
                 }
                 await Task.Delay(100, token);
             }, logger,
-                TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe).GetAwaiter().GetResult();
+                TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe,
+                readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
+                    throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"))).GetAwaiter().GetResult();
 
             bool Authorized() => !product.RequireAuthorization || WorkerAuthorization.CanRun(paths.Root);
         }

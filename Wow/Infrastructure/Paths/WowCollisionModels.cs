@@ -11,6 +11,12 @@ internal sealed class WowCollisionModels(IWowNavigationArchive archive)
     private readonly Dictionary<uint, WowCollisionModel> _buildings = [];
     private readonly Dictionary<uint, WowCollisionModel> _doodads = [];
 
+    public void Clear()
+    {
+        _buildings.Clear();
+        _doodads.Clear();
+    }
+
     public WowCollisionModel Get(uint id, bool building)
     {
         var models = building ? _buildings : _doodads;

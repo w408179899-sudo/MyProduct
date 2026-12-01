@@ -1,3 +1,4 @@
+using System.Numerics;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 
@@ -21,6 +22,38 @@ internal sealed record RadarDoorCandidate(uint ModelId, uint PlacementId, int Po
 internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoint[] Boundary);
 internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall[] Collision,
     RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached);
+
+internal readonly record struct RadarBounds(float MinX, float MinY, float MaxX, float MaxY)
+{
+    public float Width => MaxX - MinX;
+    public float Height => MaxY - MinY;
+    public bool Contains(RadarBounds other) =>
+        MinX <= other.MinX && MinY <= other.MinY && MaxX >= other.MaxX && MaxY >= other.MaxY;
+    public bool Intersects(RadarBounds other) =>
+        MinX <= other.MaxX && MinY <= other.MaxY && MaxX >= other.MinX && MaxY >= other.MinY;
+}
+
+internal readonly record struct RadarTerrainView(RadarBounds Bounds, int Step)
+{
+    public bool IsOverview => Step == 0;
+    public bool Covers(RadarTerrainView other) => Step == other.Step && Bounds.Contains(other.Bounds);
+
+    public RadarTerrainView WithMargin()
+    {
+        var x = Bounds.Width * .2f;
+        var y = Bounds.Height * .2f;
+        return this with { Bounds = new(Bounds.MinX - x, Bounds.MinY - y, Bounds.MaxX + x, Bounds.MaxY + y) };
+    }
+}
+
+internal readonly record struct RadarTerrainTriangle(Vector3 A, Vector3 B, Vector3 C);
+internal sealed record RadarTerrainScene(uint MapId, RadarTerrainView View, RadarBounds Extent,
+    RadarBounds[] Coverage, RadarTerrainTriangle[] Triangles)
+{
+    public bool Covers(RadarTerrainView view) => View.Covers(view) || View.IsOverview && view.IsOverview;
+}
+
+internal delegate Task<RadarTerrainScene> ReadRadarTerrain(uint mapId, RadarTerrainView view, CancellationToken token);
 
 internal sealed record NavigationRadarMap(uint MapId, int ClientBuild, RadarWall[] Walls, RadarDoor[] Doors, Guid Revision = default);
 

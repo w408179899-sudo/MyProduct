@@ -76,6 +76,34 @@ public sealed class WorkerProcessManager
         finally { _lifecycle.Release(); }
     }
 
+    internal async Task<WorkerSnapshotReply<T>?> ReadSnapshotAsync<T>(Guid id, string method, CancellationToken token) where T : class
+    {
+        if (!method.StartsWith("snapshot.", StringComparison.Ordinal)) throw new ArgumentException(nameof(method));
+        var descriptor = await FindAsync(id, token).ConfigureAwait(false);
+        if (descriptor is null) return null;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            var snapshot = await new WorkerRpcClient(descriptor.PipeName, descriptor.Token)
+                .CallAsync<T>(method, [], deadline.Token).ConfigureAwait(false);
+            return new(snapshot);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException("等待后台快照超时。");
+        }
+        catch (WorkerRpcException error)
+        {
+            throw new InvalidOperationException(error.Message, error);
+        }
+        catch (IOException) when (!token.IsCancellationRequested)
+        {
+            if (await FindAsync(id, token).ConfigureAwait(false) is null) return null;
+            throw;
+        }
+    }
+
     public async Task StopAsync(Guid id, CancellationToken token)
     {
         await _lifecycle.WaitAsync(token).ConfigureAwait(false);
@@ -215,4 +243,6 @@ public sealed class WorkerProcessManager
 
     private string StateFile(Guid id) => Path.Combine(_root, id.ToString("N"), "worker.json");
     private string LaunchFile(Guid id) => Path.Combine(_root, id.ToString("N"), "launch.json");
+
+    internal sealed record WorkerSnapshotReply<T>(T? Snapshot) where T : class;
 }

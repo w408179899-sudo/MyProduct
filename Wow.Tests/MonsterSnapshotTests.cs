@@ -77,6 +77,142 @@ internal static class MonsterSnapshotTests
         }
     }
 
+    internal static void FactionAndAttackFlags()
+    {
+        const ulong module = 0x140000000;
+        const ulong table = module + 0x7F54A40;
+        const ulong reputation = module + 0x820D9C0;
+        const ulong metadata = 0x100100;
+        const ulong name = 0x100200;
+        const ulong fields = 0x100300;
+        const ulong scalarPallets = 0x100400;
+        const ulong memberPallets = 0x100500;
+        const ulong storage = 0x100600;
+        const ulong records = 0x100800;
+        const ulong ids = 0x100900;
+        const ulong friendMasks = 0x100A00;
+        const ulong enemyMembers = 0x100B00;
+        const ulong friendMembers = 0x100C00;
+        var memory = new Dictionary<ulong, byte[]>();
+        var header = Add(table, 0x168);
+        WriteUInt64LittleEndian(header[8..], metadata);
+        WriteUInt64LittleEndian(header[0x10..], fields);
+        WriteUInt64LittleEndian(header[0x18..], 7);
+        WriteUInt64LittleEndian(header[0x28..], scalarPallets);
+        WriteUInt64LittleEndian(header[0x40..], memberPallets);
+        WriteUInt64LittleEndian(header[0x160..], storage);
+        WriteUInt64LittleEndian(Add(metadata, 8), name);
+        "FactionTemplate\0"u8.CopyTo(Add(name, 16));
+        WriteUInt64LittleEndian(Add(scalarPallets, 96)[72..], friendMasks);
+        var masks = Add(friendMasks, 16);
+        masks[4] = 4;
+        masks[8] = 2;
+        masks[12] = 1;
+        var pallets = Add(memberPallets, 56);
+        WriteUInt64LittleEndian(pallets[40..], enemyMembers);
+        WriteUInt64LittleEndian(pallets[48..], friendMembers);
+        WriteUInt32LittleEndian(Add(enemyMembers, 64)[32..], 2);
+        WriteUInt32LittleEndian(Add(friendMembers, 64)[32..], 2);
+
+        var schema = Add(fields, 7 * 24);
+        int[] offsets = [0, 12, 27, 31, 35, 39, 46];
+        int[] widths = [12, 15, 4, 4, 4, 7, 8];
+        int[] compression = [1, 5, 1, 3, 1, 4, 4];
+        for (var column = 0; column < offsets.Length; column++)
+        {
+            var field = schema[(column * 24)..];
+            WriteInt32LittleEndian(field[4..], column < 5 ? 16 : 64);
+            WriteInt32LittleEndian(field[8..], compression[column]);
+            WriteInt32LittleEndian(field[12..], offsets[column]);
+            WriteInt32LittleEndian(field[16..], widths[column]);
+            WriteInt32LittleEndian(field[20..], column < 5 ? 0 : 8);
+        }
+
+        (ushort Id, int[] Values)[] templates =
+        [
+            (2, [2, 0, 5, 1, 10, 0, 0]),       // The player.
+            (35, [31, 0, 0, 3, 0, 0, 0]),     // Friendly through the target's group relation.
+            (14, [14, 0, 8, 2, 1, 0, 0]),     // Hostile creature.
+            (189, [7, 0, 0, 2, 0, 0, 0]),     // Attackable neutral creature.
+            (120, [21, 0, 0, 2, 0, 0, 0]),    // Reputation faction.
+            (303, [303, 0, 0, 0, 0, 0, 1]),   // Explicit friendship.
+            (304, [304, 0, 0, 3, 0, 1, 0]),   // Explicit hostility takes precedence.
+        ];
+        var store = Add(storage, 0xC0);
+        WriteUInt64LittleEndian(store[8..], records);
+        WriteInt32LittleEndian(store[0x38..], 7);
+        WriteUInt32LittleEndian(store[0x40..], 2);
+        WriteUInt32LittleEndian(store[0x44..], 304);
+        WriteInt32LittleEndian(store[0x48..], templates.Length);
+        WriteUInt64LittleEndian(store[0xB0..], ids);
+        WriteUInt64LittleEndian(store[0xB8..], (ulong)templates.Length);
+        var payload = Add(records, templates.Length * 7);
+        var index = Add(ids, templates.Length * 4);
+        for (var row = 0; row < templates.Length; row++)
+        {
+            var (id, values) = templates[row];
+            WriteUInt16LittleEndian(index[(row * 4)..], (ushort)(id - 2));
+            WriteUInt16LittleEndian(index[(row * 4 + 2)..], (ushort)row);
+            ulong packed = 0;
+            for (var column = 0; column < values.Length; column++)
+                packed |= (ulong)values[column] << offsets[column];
+            for (var b = 0; b < 7; b++) payload[row * 7 + b] = (byte)(packed >> (b * 8));
+        }
+
+        var standing = Add(reputation, 16000);
+        WriteUInt32LittleEndian(standing[16..], 21);
+        standing[28] = 1;
+        var player = new WowMonsterPlayerFaction(2, 0, 0, new byte[32 * 8]);
+        var first = new WowMonsterFactionTable(module, Read);
+        Check(!first.AllowsTarget(player, 35));
+        Check(first.AllowsTarget(player, 14));
+        Check(first.AllowsTarget(player, 189));
+        Check(!first.AllowsTarget(player, 120));
+        Check(!first.AllowsTarget(player, 303));
+        Check(first.AllowsTarget(player, 304));
+        Check(first.IsHostileToPlayer(player, 14) && first.IsHostileToPlayer(player, 304));
+        Check(!first.IsHostileToPlayer(player, 189) && !first.IsHostileToPlayer(player, 35));
+        first.Confirm();
+
+        standing[28] |= 2;
+        try
+        {
+            first.Confirm();
+            throw new InvalidOperationException("变化中的阵营数据被错误接受。");
+        }
+        catch (InvalidDataException) { }
+
+        var second = new WowMonsterFactionTable(module, Read);
+        Check(second.AllowsTarget(player, 120));
+        WriteUInt32LittleEndian(player.Overrides, 21);
+        WriteInt32LittleEndian(player.Overrides.AsSpan(4), 4);
+        Check(!new WowMonsterFactionTable(module, Read).AllowsTarget(player, 120));
+
+        Check(WowMonsterProbe.Capture.HasAttackBlock(0x100, 0, 0));
+        Check(WowMonsterProbe.Capture.HasAttackBlock(0x2000000, 0, 0));
+        Check(WowMonsterProbe.Capture.HasAttackBlock(0x8, 0, 0));
+        Check(WowMonsterProbe.Capture.HasAttackBlock(0, 0x100, 0));
+        Check(WowMonsterProbe.Capture.HasAttackBlock(0, 0, 1));
+        Check(!WowMonsterProbe.Capture.HasAttackBlock(0, 0, 0x10));
+
+        Span<byte> Add(ulong address, int count)
+        {
+            var bytes = new byte[count];
+            memory.Add(address, bytes);
+            return bytes;
+        }
+
+        byte[] Read(ulong address, int count)
+        {
+            foreach (var (start, bytes) in memory)
+            {
+                if (address >= start && address - start + (uint)count <= (ulong)bytes.Length)
+                    return bytes.AsSpan((int)(address - start), count).ToArray();
+            }
+            throw new IOException($"模拟阵营读取未命中 · 0x{address:X}。");
+        }
+    }
+
     private static void Check(bool condition)
     {
         if (!condition) throw new InvalidOperationException("怪物快照没有符合读取契约。");

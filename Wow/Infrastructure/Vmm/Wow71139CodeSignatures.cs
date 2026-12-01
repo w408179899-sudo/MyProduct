@@ -147,6 +147,9 @@ internal static class Wow71139CodeSignatures
             "功能目录/阵营关系和攻击判定/阵营关系和攻击判定.txt", 23),
 
         // Recovered and checked directly in the 71139 runtime on the DMA-connected machine.
+        new("单位等级覆盖及原始等级", 0x27986B0,
+            "8B 8B 3C 1E 00 00 85 C9 75 06 8B 8B 38 1E 00 00",
+            "Wow.exe (.text)", null),
         new("怪物血量和存活", 0x1E3F145,
             "48 85 C0 74 ?? 4C 39 B0 28 1E 00 00 7E ?? F7 80 60 1E 00 00 00 20 00 00 0F 84",
             "Wow.exe (.text)", null),

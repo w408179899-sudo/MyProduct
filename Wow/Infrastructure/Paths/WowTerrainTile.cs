@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Numerics;
+using Wow.Core.Radar;
 using static Wow.Infrastructure.Paths.WowMapBinary;
 
 namespace Wow.Infrastructure.Paths;
@@ -38,6 +40,37 @@ internal sealed class WowTerrainTile
         }
     }
 
+    internal void AppendRadar(RadarTerrainView view, List<RadarTerrainTriangle> result, CancellationToken token)
+    {
+        var step = view.Step;
+        foreach (var chunk in _chunks)
+        {
+            token.ThrowIfCancellationRequested();
+            var world = chunk.WorldTop;
+            if (!view.Bounds.Intersects(new(world.X - 8 * Cell, world.Y - 8 * Cell, world.X, world.Y))) continue;
+            var header = chunk.Header.Span;
+            var fineHoles = (U32(header, 0) & 0x10000) != 0;
+            var coarseHoles = U16(header, 0x3c);
+            if (fineHoles ? BinaryPrimitives.ReadUInt64LittleEndian(header[0x14..]) == ulong.MaxValue : coarseHoles == ushort.MaxValue)
+                continue;
+            for (var row = 0; row < 8; row += step)
+            for (var column = 0; column < 8; column += step)
+            {
+                if (step == 1 && IsHole(header, fineHoles, coarseHoles, row, column)) continue;
+                var a = Point(row, column);
+                var b = Point(row, column + step);
+                var c = Point(row + step, column + step);
+                var d = Point(row + step, column);
+                if (!view.Bounds.Intersects(new(d.X, b.Y, a.X, a.Y))) continue;
+                result.Add(new(a, b, c));
+                result.Add(new(a, c, d));
+            }
+
+            Vector3 Point(int row, int column) => new(world.X - row * Cell, world.Y - column * Cell,
+                world.Z + Float(chunk.Heights.Span, (row * 17 + column) * 4));
+        }
+    }
+
     private void AppendChunk(Chunk chunk, TriangleGeometry geometry)
     {
         var world = chunk.WorldTop;
@@ -57,10 +90,9 @@ internal sealed class WowTerrainTile
         for (var row = 0; row < 8; row++)
         for (var column = 0; column < 8; column++)
         {
-            var hole = fineHoles ? (chunk.Header.Span[0x14 + row] >> column) & 1 :
-                (coarseHoles >> (row / 2 * 4 + column / 2)) & 1;
             var center = row * 17 + 9 + column;
-            if (hole != 0 || UnderLiquid(chunk.LiquidIndex, row, column, world.Z + Float(chunk.Heights.Span, center * 4)))
+            if (IsHole(chunk.Header.Span, fineHoles, coarseHoles, row, column) ||
+                UnderLiquid(chunk.LiquidIndex, row, column, world.Z + Float(chunk.Heights.Span, center * 4)))
                 continue;
             var a = first + row * 17 + column;
             var midpoint = first + center;
@@ -73,6 +105,9 @@ internal sealed class WowTerrainTile
         void AddPoint(float row, float column, int index) =>
             geometry.AddVertex(new(world.X - row * Cell, world.Z + Float(chunk.Heights.Span, index * 4), world.Y - column * Cell));
     }
+
+    private static bool IsHole(ReadOnlySpan<byte> header, bool fineHoles, ushort coarseHoles, int row, int column) =>
+        ((fineHoles ? header[0x14 + row] >> column : coarseHoles >> (row / 2 * 4 + column / 2)) & 1) != 0;
 
     private bool UnderLiquid(int index, int row, int column, float groundZ)
     {

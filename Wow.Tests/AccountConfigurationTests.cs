@@ -7,6 +7,9 @@ using Wow.Core.Hardware;
 using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Hardware;
+using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
+using Wow.Updater;
 
 namespace Wow.Tests;
 
@@ -123,6 +126,88 @@ internal static class AccountConfigurationTests
                 savedSchemes == Serialize(fixture.Schemes.Load()),
                 $"A locked account file should roll back the write of '{name}' and preserve all other schemes.");
         }
+    }
+
+    public static void FreeHuntSettingsPersistence()
+    {
+        using var fixture = new Fixture();
+        var account = new AccountProfile(Guid.NewGuid(), "自由打怪账号", "", null);
+        fixture.Accounts.Update(_ => [account]);
+        var start = new FreeHuntStart(1, new(123.4m, -289.5m, 4.2m));
+        var settings = new AccountAutomationSettings
+        {
+            AutoHuntEnabled = true, Mode = HuntMode.Free, PreferAggressiveMonster = true,
+            FreeHunt = new() { LevelsBelow = -1, LevelsAbove = 3, Start = start, LegacyClientDirectory = @" C:\Game " }
+        };
+        fixture.Setup.SaveConfiguration(account.Id, account.Name, "", null, true, "自由", settings, fixture.Schemes);
+        var current = fixture.Accounts.Load().Single().Automation;
+        Require(current is { Mode: HuntMode.Free, PreferAggressiveMonster: true, FreeHunt.LevelsBelow: 0, FreeHunt.LevelsAbove: 3 } &&
+            current.FreeHunt.Start == start && current.FreeHunt.LegacyClientDirectory is null &&
+            SameJson(current, fixture.Schemes.Load().Single().Settings), "本地账号与方案保留起点、等级区间和主动开关。");
+
+        var portable = new CloudPlanSettings { Automation = current }.ToJson().Deserialize<CloudPlanSettings>(Json)!.Automation;
+        Require(portable.FreeHunt.Start == start && portable.FreeHunt.LegacyClientDirectory is null &&
+            portable.FreeHunt.LevelsBelow == 0 && portable.FreeHunt.LevelsAbove == 3, "云端方案保留账号自己的起点和等级范围。");
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"mode":1}""", Json)!.Normalize();
+        Require(legacy.Mode == HuntMode.Path && legacy.FreeHunt is { LevelsBelow: 2, LevelsAbove: 2, Start: null },
+            "旧路径模式和新增字段默认值可正常载入。");
+    }
+
+    public static void SharedNavigationClientDirectory()
+    {
+        using var fixture = new Fixture();
+        var root = fixture.Paths.Root;
+        var other = new WowDataPaths(Path.Combine(root, "other-instance"))
+        {
+            ConfigDirectory = Path.Combine(root, "other-config"),
+            SharedNavigationSettingsFile = fixture.Paths.NavigationSettings
+        };
+        var initial = WriteClientDirectory(Path.Combine(root, "existing-game"));
+        var replacement = WriteClientDirectory(Path.Combine(root, "replacement-game"));
+        var invalid = Path.Combine(root, "removed-game");
+        var firstAccount = LegacyAccount("旧路径已删除", invalid);
+        var secondAccount = LegacyAccount("旧路径还有效", initial + Path.DirectorySeparatorChar);
+        fixture.Accounts.Update(_ => [firstAccount, secondAccount]);
+        new JsonAccountProfileStore(other.Accounts).Update(_ => [LegacyAccount("另一个实例", replacement)]);
+        var legacyBytes = File.ReadAllBytes(fixture.Paths.Accounts);
+        var primary = new NavigationClientSettings(fixture.Paths);
+        var secondary = new NavigationClientSettings(other);
+
+        Require(primary.ReadConfiguredDirectory() == initial && secondary.Resolve() == initial,
+            "首次迁移复用可用的旧账号目录，其他实例直接读取迁移后的值。");
+        Require(legacyBytes.SequenceEqual(File.ReadAllBytes(fixture.Paths.Accounts)), "迁移期间保留旧账号文件。");
+        secondary.Save(replacement);
+        Require(primary.Resolve() == replacement && new NavigationClientSettings(fixture.Paths).Resolve() == replacement,
+            "不同数据目录和已有实例在下次读取时都使用最新全局目录。");
+        Expect<ArgumentException>(() => primary.Save(invalid));
+        var brokenBundle = Path.Combine(root, "invalid-navigation-bundle");
+        Directory.CreateDirectory(brokenBundle);
+        File.WriteAllText(Path.Combine(brokenBundle, BundledNavigationArchive.FileName), "invalid zip");
+        Expect<InvalidDataException>(() => primary.Save(brokenBundle));
+        Require(secondary.Resolve() == replacement, "无效目录不能覆盖已保存的有效目录。");
+        primary.Save("  ");
+        Require(secondary.ReadConfiguredDirectory() == "" && new NavigationClientSettings(fixture.Paths).ReadConfiguredDirectory() == "",
+            "用户清空后使用自动查找，旧账号路径不会再次迁移。");
+
+        var instanceOne = new WowServiceEnvironment(name => name == "WOWWOW_DATA_ROOT" ? root : null)
+            .ResolvePaths(root, new ProductConfiguration());
+        var instanceTwo = new WowServiceEnvironment(name => name == "WOWWOW_CONFIG_ROOT" ? other.Config : null)
+            .ResolvePaths(root, new ProductConfiguration { DataRoot = other.Root });
+        Require(instanceOne.Settings != instanceTwo.Settings && instanceOne.NavigationSettings == instanceTwo.NavigationSettings,
+            "生产路径解析将客户端目录设为跨安装、跨配置根目录共享，其他设置沿用各自的数据目录。");
+
+        static AccountProfile LegacyAccount(string name, string directory) =>
+            new(Guid.NewGuid(), name, "", null)
+            {
+                Automation = new() { Mode = HuntMode.Free, FreeHunt = new() { LegacyClientDirectory = directory } }
+            };
+    }
+
+    internal static string WriteClientDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path, ".build.info"), $"Product|Active|Version\nwowf|1|{WowClientOffsets.Current.SourceBuild}\n");
+        return path;
     }
 
     private static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);

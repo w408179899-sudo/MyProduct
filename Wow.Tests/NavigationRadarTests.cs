@@ -114,6 +114,72 @@ internal static class NavigationRadarTests
         }
     }
 
+    public static void TerrainFollowsViewport()
+    {
+        var position = new RoutePosition(1, new(-750, -2700, 94), DateTimeOffset.UnixEpoch);
+        var extent = new RadarBounds(-12000, -9000, 10000, 11000);
+        var store = new CloudNavigationRadarStore(71139, []);
+        var reads = new List<(uint Map, RadarTerrainView View, CancellationToken Token)>();
+        TaskCompletionSource<RadarTerrainScene>? delayed = null;
+        using var radar = new NavigationRadarForm(store, _ => Task.FromResult(position), null, null, "",
+            new(), RadarPreviewKind.ClientMesh, readTerrain: (map, view, token) =>
+            {
+                reads.Add((map, view, token));
+                if (reads.Count == 2)
+                {
+                    delayed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    return delayed.Task;
+                }
+                return Task.FromResult(new RadarTerrainScene(map, view, extent, [extent], []));
+            });
+        radar.Show();
+        var canvas = Find<NavigationRadarCanvas>("navigationRadarCanvas");
+        Wait(() => canvas.Terrain is not null);
+        var initial = canvas.Terrain!;
+        Check(reads.Count == 1 && initial.Covers(canvas.VisibleTerrain) && initial.View.Bounds.Width > 144,
+            "打开雷达直接加载整个画布和周边余量。");
+        Find<NumericUpDown>("radarFloor").Value += 50;
+        Check(ReferenceEquals(canvas.Terrain, initial), "切换楼层后保留所有高度的地形底图。");
+
+        Pan(420);
+        Wait(() => delayed is not null);
+        Check(canvas.Enabled && ReferenceEquals(canvas.Terrain, initial), "拖动期间保留已加载地形和交互。");
+        Pan(460);
+        Wait(() => reads.Count >= 3 && canvas.Terrain != initial);
+        Check(reads[1].Token.IsCancellationRequested && canvas.Terrain!.Covers(canvas.VisibleTerrain),
+            "补读最新视野，取消上一个请求。");
+        var latest = canvas.Terrain;
+        delayed!.SetResult(new(1, reads[1].View, extent, [extent], []));
+        System.Windows.Forms.Application.DoEvents();
+        Check(ReferenceEquals(canvas.Terrain, latest), "迟到的旧视野不得覆盖新视野。");
+
+        Find<Button>("radarFullTerrain").PerformClick();
+        Wait(() => canvas.Terrain is { View.IsOverview: true });
+        Check(canvas.VisibleTerrain.Bounds.Contains(extent), "全图缩放包含当前地图的所有地形范围。");
+        Mouse("OnMouseWheel", MouseButtons.None, canvas.Width / 2, canvas.Height / 2, 2400);
+        Wait(() => canvas.Terrain is { View.IsOverview: false } detail && detail.Covers(canvas.VisibleTerrain));
+
+        position = position with { MapId = 0, Point = new(100, 100, 15) };
+        Find<Button>("radarReadPosition").PerformClick();
+        Wait(() => canvas.Terrain?.MapId == 0);
+        Check(reads[^1].Map == 0 && canvas.Player == position.Point, "跨地图重新定位后只使用新地图的地形。");
+        radar.Close();
+
+        T Find<T>(string name) where T : Control => (T)radar.Controls.Find(name, true).Single();
+        void Pan(int delta)
+        {
+            var x = canvas.Width / 2;
+            var y = canvas.Height / 2;
+            Mouse("OnMouseDown", MouseButtons.Middle, x, y);
+            Mouse("OnMouseMove", MouseButtons.Middle, x + delta, y);
+            Mouse("OnMouseUp", MouseButtons.Middle, x + delta, y);
+        }
+
+        void Mouse(string method, MouseButtons button, int x, int y, int delta = 0) =>
+            typeof(NavigationRadarCanvas).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(canvas, [new MouseEventArgs(button, 1, x, y, delta)]);
+    }
+
     private static void Wait(Func<bool> ready)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();

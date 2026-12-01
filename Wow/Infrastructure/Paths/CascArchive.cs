@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Wow.Core.Localization;
 
 namespace Wow.Infrastructure.Paths;
@@ -15,9 +16,12 @@ internal sealed class CascArchive : IWowNavigationArchive
     private const uint AllLocales = uint.MaxValue;
     private const uint ReadByFileIdWithChecks = 0x13;
     private IntPtr _handle;
+    private readonly string _directory;
+    private string? _cacheIdentity;
 
     public CascArchive(string directory)
     {
+        _directory = directory;
         var localPath = Marshal.StringToHGlobalUni(directory);
         var product = IntPtr.Zero;
         var options = new OpenOptions
@@ -41,6 +45,9 @@ internal sealed class CascArchive : IWowNavigationArchive
             Marshal.FreeHGlobal(localPath);
         }
     }
+
+    internal string CacheIdentity => _cacheIdentity ??= "casc-" +
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(_directory, ".build.info"))));
 
     public byte[] Read(uint fileId)
     {

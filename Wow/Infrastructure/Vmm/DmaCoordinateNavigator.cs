@@ -10,7 +10,7 @@ using Wow.Infrastructure.Paths;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, DmaRouteExecutor executor, IAppLogger? logger = null,
-    INavigationRadarStore? radarMaps = null)
+    INavigationRadarStore? radarMaps = null, NavigationMeshCache? cache = null)
 {
     public async Task<RoutePosition> ReadCurrentAsync(AccountProfile account, CancellationToken token)
     {
@@ -92,19 +92,22 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["savedDoors"] = doors?.Length ?? 0;
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", position.MapId), PlanningStart: position));
             logger?.Info("coordinate_navigation.plan_started", LogFields());
+            var planning = Stopwatch.StartNew();
             var route = ClientGroundNavigation.Plan(request.ClientDirectory, position, request.Destination, cancellation,
                 logger is null ? null : details =>
                 {
                     var attempt = LogFields();
                     foreach (var pair in details) attempt.Add(pair.Key, pair.Value);
                     logger.Info("coordinate_navigation.search_attempt", attempt);
-                }, doors);
+                }, doors, cache);
+            fields["planElapsedMs"] = planning.ElapsedMilliseconds;
             fields["waypointCount"] = route.Waypoints.Count;
             fields["length"] = route.Length;
             fields["throughDoor"] = route.ThroughDoor;
             logger?.Info("coordinate_navigation.planned", LogFields());
             progress.Report(new(route.Waypoints.Count == 0 ? UiText.Get("角色已在目标附近。") :
                 UiText.Format("路线已生成 · {0} 个航点 · {1:F1} 码{2}", route.Waypoints.Count, route.Length, (route.ThroughDoor ? UiText.Get(" · 经过门口") : "")), route));
+            cache?.SaveHint(request.ClientDirectory, position);
             return route;
         }
 

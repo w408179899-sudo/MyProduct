@@ -21,7 +21,8 @@ internal sealed class WowServiceEnvironment
             LogDirectory = PathValue(Text("LOG_DIRECTORY")),
             LicenseFile = PathValue(Text("LICENSE_CREDENTIAL_PATH")),
             OwnerGrantFile = PathValue(Text("OWNER_LICENSE_GRANT_PATH")),
-            LicensePublicKeyFile = PathValue(Text("LICENSE_PUBLIC_KEY_PATH"))
+            LicensePublicKeyFile = PathValue(Text("LICENSE_PUBLIC_KEY_PATH")),
+            SharedNavigationSettingsFile = WowDataPaths.Current.NavigationSettings
         };
 
         string? PathValue(string? value) => string.IsNullOrWhiteSpace(value) ? null :

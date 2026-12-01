@@ -10,7 +10,7 @@ using NativeVmm = Vmmsharp.Vmm;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? configuredSpells = null,
-    bool contest = true) : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource
+    bool contest = true, bool freeHunt = false) : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -86,13 +86,14 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             Add(i + 1, petBar: true, kind, id);
         }
 
-        var learned = _book.Read(token);
+        var (learned, playerBookComplete) = _book.Read(token);
         Require(ReadPage() == page &&
             _memory.Relative(layout.ActionSlots, raw.Length).AsSpan().SequenceEqual(raw) &&
             _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet) &&
             (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
             "技能快捷栏在读取期间变化。");
-        return new(new(page.Page, learned, slots.ToImmutable()), complete);
+        return new(new(page.Page, learned, slots.ToImmutable()), complete && playerBookComplete)
+            { PlayerBookComplete = playerBookComplete };
 
         void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
         {

@@ -8,6 +8,7 @@ using Wow.Core.Input;
 using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Infrastructure.Vmm;
+using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Tests;
 
@@ -202,6 +203,50 @@ internal static class SkillTests
         reader.Catalog = new(first with { MainPage = 2, Slots = [first.Slots[0] with { Keys = default }] }, false);
         Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
         reader.Catalog = new(first with { Learned = [], Slots = [] }, true);
+        Check((await provider.ReadCatalogAsync(default)).Learned.IsEmpty);
+    }
+
+    internal static async Task ShortSpellBookChainAsync()
+    {
+        const uint firstSpell = 3044;
+        var secondSpell = Enumerable.Range(3045, 20).Select(value => (uint)value)
+            .First(id => ((WowSkillMemory.Mix(id) ^ WowSkillMemory.Mix(firstSpell)) & 1) != 0);
+        const ulong bucketsAddress = 0x20000;
+        const ulong firstAddress = 0x21000;
+        const ulong secondAddress = 0x22000;
+        var header = new byte[0x70];
+        WriteUInt64LittleEndian(header.AsSpan(0x58), 2);
+        WriteUInt64LittleEndian(header.AsSpan(0x60), bucketsAddress);
+        WriteUInt64LittleEndian(header.AsSpan(0x68), 2);
+        var buckets = new byte[16];
+        WriteUInt64LittleEndian(buckets.AsSpan((int)(WowSkillMemory.Mix(firstSpell) & 1) * 8), firstAddress);
+        WriteUInt64LittleEndian(buckets.AsSpan((int)(WowSkillMemory.Mix(secondSpell) & 1) * 8), secondAddress);
+        var failed = true;
+        var book = new WowSkillBook(new WowSkillMemory(0, null!, (address, size) =>
+        {
+            if (address == bucketsAddress) return buckets;
+            if (address == secondAddress && failed) throw new IOException("short spell book row");
+            var row = new byte[size];
+            WriteUInt32LittleEndian(row.AsSpan(8), address == firstAddress ? firstSpell : secondSpell);
+            return row;
+        }));
+        var incomplete = book.ReadPlayerBook(header, default);
+        Check(!incomplete.Complete && incomplete.Skills.SetEquals([firstSpell]));
+        failed = false;
+        var complete = book.ReadPlayerBook(header, default);
+        Check(complete.Complete && complete.Skills.SetEquals([firstSpell, secondSpell]));
+
+        LearnedSkill first = new(firstSpell, "普通技能一", false);
+        LearnedSkill second = new(secondSpell, "普通技能二", false);
+        LearnedSkill pet = new(17253, "宠物技能", true);
+        var reader = new FakeReader { Catalog = new(new(1, [first, second, pet], []), true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        await provider.ReadCatalogAsync(default);
+        reader.Catalog = new(new(1, [first], []), false) { PlayerBookComplete = false };
+        Check((await provider.ReadCatalogAsync(default)).Learned.SequenceEqual([first, second]));
+        reader.Scope = Game with { Player = Guid.NewGuid() };
+        Check((await provider.ReadCatalogAsync(default)).Learned.SequenceEqual([first]));
+        reader.Catalog = new(new(1, [], []), true);
         Check((await provider.ReadCatalogAsync(default)).Learned.IsEmpty);
     }
 

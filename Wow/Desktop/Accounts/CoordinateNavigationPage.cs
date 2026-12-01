@@ -13,7 +13,6 @@ internal sealed class CoordinateNavigationPage : UserControl
     private readonly TextBox _x = Field("navigationX");
     private readonly TextBox _y = Field("navigationY");
     private readonly TextBox _z = Field("navigationZ");
-    private readonly Button _browse = DesktopTheme.Button(UiText.Get("选择目录"));
     private readonly Button _read = DesktopTheme.Button(UiText.Get("读取当前位置"));
     private readonly Button _preview = DesktopTheme.Button(UiText.Get("预览路线"));
     private readonly Button _walk = DesktopTheme.Button(UiText.Get("开始寻路"), primary: true);
@@ -34,15 +33,20 @@ internal sealed class CoordinateNavigationPage : UserControl
     };
     private readonly NavigateToCoordinate? _navigate;
     private readonly Func<CancellationToken, Task<RoutePosition>>? _readPosition;
+    private readonly Func<string> _readClientDirectory;
     private CancellationTokenSource? _operation;
 
     public CoordinateNavigationPage(NavigateToCoordinate? navigate, Func<CancellationToken, Task<RoutePosition>>? readPosition,
-        Action<string, HuntRoutePoint?, Action<HuntRoutePoint>>? openRadar = null)
+        Action<HuntRoutePoint?, Action<HuntRoutePoint>>? openRadar = null,
+        Action<RoutePosition>? warmNavigation = null, Func<string>? readClientDirectory = null)
     {
         _navigate = navigate;
         _readPosition = readPosition;
         Dock = DockStyle.Fill;
-        _client.Text = WowClientDirectory.Find() ?? "";
+        _readClientDirectory = readClientDirectory ?? (() => WowClientDirectory.Find() ?? "");
+        _client.ReadOnly = true;
+        _client.Text = _readClientDirectory();
+        _client.PlaceholderText = UiText.Get("在全局设置中填写客户端目录");
         _status.Text = UiText.Get("输入同一张地图上的世界坐标 XYZ。");
         _position.Text = UiText.Get("当前位置");
         _read.Name = "navigationReadPosition";
@@ -53,13 +57,11 @@ internal sealed class CoordinateNavigationPage : UserControl
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new(14) };
         for (var row = 0; row < 5; row++) layout.RowStyles.Add(new(SizeType.Absolute, 40));
         layout.RowStyles.Add(new(SizeType.Percent, 100));
-        var client = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty };
+        var client = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
         client.ColumnStyles.Add(new(SizeType.AutoSize));
         client.ColumnStyles.Add(new(SizeType.Percent, 100));
-        client.ColumnStyles.Add(new(SizeType.AutoSize));
-        client.Controls.Add(new Label { Text = UiText.Get("客户端目录"), AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        client.Controls.Add(new Label { Text = UiText.Get("客户端目录（全局）"), AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         client.Controls.Add(_client, 1, 0);
-        client.Controls.Add(_browse, 2, 0);
         layout.Controls.Add(client, 0, 0);
         layout.Controls.Add(_position, 0, 1);
         layout.Controls.Add(Row(Axis("X"), _x, Axis("Y"), _y, Axis("Z"), _z), 0, 2);
@@ -68,15 +70,11 @@ internal sealed class CoordinateNavigationPage : UserControl
         layout.Controls.Add(_route, 0, 5);
         Controls.Add(layout);
 
-        _browse.Click += (_, _) =>
-        {
-            using var folder = new FolderBrowserDialog { Description = UiText.Get("选择魔兽世界安装目录"), SelectedPath = _client.Text };
-            if (folder.ShowDialog(this) == DialogResult.OK) _client.Text = folder.SelectedPath;
-        };
         _read.Click += async (_, _) => await RunAsync(async token =>
         {
             var pos = await _readPosition!(token);
             if (IsDisposed) return;
+            warmNavigation?.Invoke(pos);
             ShowPosition(pos);
             _x.Text = FormatAxis(pos.Point.X);
             _y.Text = FormatAxis(pos.Point.Y);
@@ -92,7 +90,7 @@ internal sealed class CoordinateNavigationPage : UserControl
         {
             HuntRoutePoint? destination = TryParseAxis(_x, out var x) && TryParseAxis(_y, out var y) && TryParseAxis(_z, out var z)
                 ? new(x, y, z) : null;
-            openRadar?.Invoke(ClientDirectory, destination, point =>
+            openRadar?.Invoke(destination, point =>
             {
                 _x.Text = FormatAxis(point.X);
                 _y.Text = FormatAxis(point.Y);
@@ -105,7 +103,6 @@ internal sealed class CoordinateNavigationPage : UserControl
     }
 
     internal bool IsRunning => _operation is not null;
-    internal string ClientDirectory => _client.Text.Trim();
     internal event EventHandler? ExecutionFinished;
 
     internal void Cancel()
@@ -140,7 +137,8 @@ internal sealed class CoordinateNavigationPage : UserControl
                 if (movement.PointNumber == movement.PointCount) stoppedAt = movement;
             }
         });
-        await _navigate!(new(_client.Text.Trim(), destination, walk), updates, token);
+        _client.Text = _readClientDirectory();
+        await _navigate!(new(_client.Text, destination, walk), updates, token);
         if (IsDisposed) return;
         _status.Text = stoppedAt is { } stop ? UiText.Format("已停稳 · 距规划终点 {0:F2} 码", stop.Distance) :
             planned is { Waypoints.Count: 0 } || walk ? UiText.Get("角色已在目标附近。") : UiText.Get("路线预览已生成。");
@@ -178,7 +176,7 @@ internal sealed class CoordinateNavigationPage : UserControl
 
     private void UpdateControls()
     {
-        _client.Enabled = _browse.Enabled = _x.Enabled = _y.Enabled = _z.Enabled = !IsRunning;
+        _x.Enabled = _y.Enabled = _z.Enabled = !IsRunning;
         _read.Enabled = !IsRunning && _readPosition is not null;
         _preview.Enabled = _walk.Enabled = !IsRunning && _navigate is not null;
         _stop.Enabled = IsRunning;

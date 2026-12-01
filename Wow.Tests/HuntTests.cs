@@ -15,7 +15,7 @@ using Wow.Infrastructure.Input;
 
 namespace Wow.Tests;
 
-internal static class HuntTests
+internal static partial class HuntTests
 {
     private static readonly SkillGameSession Scope = new(123, 0x10000, 0x20000, Guid.Parse("0e8f21ed-c79f-4e00-861e-7406100c0334"), 1);
     private static readonly ConfiguredSkill Opening = new(11, "起手");
@@ -77,12 +77,73 @@ internal static class HuntTests
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.Inputs.Count(action => action == HuntInput.Loot) == 1, "只提交一次拾取，等待尸体状态");
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "只提交一次拾取，等待尸体状态");
         game.World = game.World with { Target = game.World.Target with { Lootable = false } };
         game.Monsters = new(Scope, [tapped, excluded, other]);
         await bot.TickAsync(default);
+        clock.Advance(650);
+        await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.Inputs[^1] == HuntInput.SelectEnemy, "拾取结束继续选下一只");
+    }
+
+    internal static Task LootAndSkinSameCorpseAsync() => VerifyLootAndSkinSameCorpseAsync(HuntMode.Stationary);
+
+    internal static Task FreeHuntLootAndSkinAsync() => VerifyLootAndSkinSameCorpseAsync(HuntMode.Free);
+
+    private static async Task VerifyLootAndSkinSameCorpseAsync(HuntMode mode)
+    {
+        var clock = new Clock();
+        var unit = new NearbyMonster(Guid.NewGuid(), 111, "可剥皮怪", Point2, Level: 15);
+        var game = FreeGame(unit);
+        game.Combat = Frame(unit.Id);
+        var bot = new HuntController(Settings with { Mode = mode }, game, NoOpAppLogger.Instance, [], [], clock,
+            mode == HuntMode.Free ? new FakeHuntNavigation() : null);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
+        await bot.TickAsync(default);
+
+        game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position), InteractKey = "F" };
+        await bot.TickAsync(default);
+        Check(game.Moves.Single().Route.Points.Single() == Point2 && game.LootActions.Count == 0 &&
+            game.Moves.Single().PreciseNavigation == (mode == HuntMode.Free), "先走到尸体旁，自由打怪沿 A* 航点前往");
+        await bot.TickAsync(default);
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "进入交互距离，先按一次 F 拾取");
+
+        game.World = game.World with { Target = NoTarget };
+        var skinnable = LootFrame(unit.Id, Point2, new(Point2, false, true)) with { Selected = Guid.Empty, SoftInteract = unit.Id };
+        game.Loot = skinnable with { WindowOpen = true, OwnWindow = true };
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        Check(game.LootActions.Count == 1 && game.Inputs.Count == 1, "掉落窗口仍打开时不剥皮、不切目标");
+        game.Loot = skinnable with { SoftInteract = Guid.NewGuid() };
+        await bot.TickAsync(default);
+        clock.Advance(650);
+        await bot.TickAsync(default);
+        Check(game.LootActions.Count == 1, "清空硬目标后不向其他软目标按 F");
+        game.Loot = skinnable;
+        await bot.TickAsync(default);
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot, HuntLootAction.Skin]), "以同一具尸体的软交互目标按第二次 F");
+        game.Loot = skinnable with { Skinning = true, Busy = true };
+        clock.Advance(2600);
+        await bot.TickAsync(default);
+        Check(game.LootActions.Count == 2 && game.Inputs.Count == 1, "剥皮读条期间保留当前工作");
+
+        game.Loot = skinnable with { Corpse = new(Point2, false, false) };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1 && bot.State == HuntState.Loot, "读条已停但产物窗口尚未出现，继续等服务器结果");
+        clock.Advance(90);
+        game.Loot = skinnable with { WindowOpen = true, OwnWindow = true, Corpse = new(Point2, true, false) };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1, "剥皮已结束时等待产物窗口关闭");
+        clock.Advance(11000);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1, "本尸体的产物窗口打开时继续等待");
+        game.Loot = game.Loot with { WindowOpen = false, OwnWindow = false };
+        game.Monsters = new(Scope, [new(Guid.NewGuid(), 112, "下一只", Point1, Level: 15)]);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 2 && game.LootActions.Count == 2, "产物窗口关闭后即可选怪，即使尸体拾取位仍在");
     }
 
     internal static async Task ApproachWithinBoundPathRadiusAsync()
@@ -275,6 +336,37 @@ internal static class HuntTests
         Check(input.Releases == 1, "恢复分支确实调用键鼠释放");
     }
 
+    internal static async Task RetainsRightButtonAcrossTurnsAsync()
+    {
+        var reader = new FakeReader
+        {
+            Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true)
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        var world = await game.ReadWorldAsync(default);
+        var goal = new HuntRoutePoint(20, 0, 0);
+        Check(await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
+            await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
+            input.CameraButtons.SequenceEqual(["down"]), "同一挂机会话多次朝向复用右键，无多余松按动作");
+        Check(await game.FaceAsync(world, goal, (_, _) => Task.FromResult(false), default) == HuntMove.Interrupted &&
+            input.CameraButtons.SequenceEqual(["down"]), "同一会话因目标改变中止时保留右键");
+
+        var next = Scope with { Player = Guid.NewGuid() };
+        reader.Scope = next;
+        reader.World = world with { Session = next };
+        reader.Pose = new(new(next, new(Position(Start), new(0, 10, Now), false)), true);
+        var newWorld = await game.ReadWorldAsync(default);
+        Check(input.CameraButtons.SequenceEqual(["down", "up"]), "切换会话时释放原角色的右键");
+        Check(await game.FaceAsync(newWorld, goal, KeepFacing, default) == HuntMove.Arrived &&
+            input.CameraButtons.SequenceEqual(["down", "up", "down"]), "新会话重新接管右键");
+        await game.ReleaseAsync(default);
+        Check(input.Releases == 1, "挂机释放输入时清理相机控制");
+
+        static Task<bool> KeepFacing(HuntWorld _, CancellationToken __) => Task.FromResult(true);
+    }
+
     internal static async Task SnapshotFaultsAsync()
     {
         var one = new NearbyMonster(Guid.NewGuid(), 1, "甲", Point1);
@@ -287,9 +379,11 @@ internal static class HuntTests
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         var initial = await provider.ReadWorldAsync(default);
         var original = await provider.ReadMonstersAsync(default);
+        var originalPosition = await provider.ReadPositionAsync(default);
         reader.Fail = true;
         Check(ReferenceEquals(initial, await provider.ReadWorldAsync(default)) &&
-            ReferenceEquals(original, await provider.ReadMonstersAsync(default)), "同会话失败保留发布值");
+            ReferenceEquals(original, await provider.ReadMonstersAsync(default)) &&
+            ReferenceEquals(originalPosition, await provider.ReadPositionAsync(default)), "同会话失败保留发布值");
         var sent = false;
         Check(!await provider.TryHuntInputAsync(initial, (_, _) => Task.FromResult(sent = true), default) && !sent,
             "动作前的快照屏障禁止沿用旧状态发键");
@@ -310,28 +404,99 @@ internal static class HuntTests
 
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.Fail = true;
-        using var reset = new CancellationTokenSource(TimeSpan.FromMilliseconds(130));
-        await Cancelled(() => provider.ReadWorldAsync(reset.Token));
+        using (var reset = new CancellationTokenSource(TimeSpan.FromMilliseconds(130)))
+            await Cancelled(() => provider.ReadWorldAsync(reset.Token));
+        using (var reset = new CancellationTokenSource(TimeSpan.FromMilliseconds(130)))
+            await Cancelled(() => provider.ReadPositionAsync(reset.Token));
         reader.Fail = false;
-        reader.World = FrameWorld() with { Session = reader.Scope, Life = HuntLife.Ghost };
+        reader.World = FrameWorld() with { Session = reader.Scope, Life = HuntLife.Ghost, Position = Position(Point2) };
         Check(!await provider.TryHuntInputAsync(initial, (_, _) => Task.FromResult(sent = true), default) && !sent,
             "切换角色后禁止上个角色的输入");
         Check((await provider.ReadWorldAsync(default)).Life == HuntLife.Ghost, "发布新角色状态");
+        Check((await provider.ReadPositionAsync(default)).Point == Point2, "独立坐标通道发布新角色，不要求相机和技能读数");
+    }
+
+    internal static async Task LootSnapshotAndDispatchAsync()
+    {
+        var id = Guid.NewGuid();
+        var loot = LootFrame(id, Point1, new(Point1, true, false));
+        var reader = new FakeReader { Loot = new(loot, true) };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input, input.TypeAsync);
+        Check(ReferenceEquals(loot, await game.ReadLootAsync(id, default)), "首次发布同尸体数据");
+        reader.Fail = true;
+        Check(ReferenceEquals(loot, await game.ReadLootAsync(id, default)) &&
+            !await game.TryLootAsync(loot, HuntLootAction.Loot, default), "掉读保留发布值并拦截发键");
+
+        var otherId = Guid.NewGuid();
+        using (var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(120)))
+            await Cancelled(() => game.ReadLootAsync(otherId, stop.Token));
+        reader.Fail = false;
+        Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, default), "切换尸体分区后拦截旧的请求");
+        reader.Loot = new(loot with { Id = otherId, Corpse = null }, true);
+        Check((await game.ReadLootAsync(otherId, default)).Corpse is null, "新分区允许正式发布尸体不存在");
+        reader.Loot = new(loot, true);
+        await game.ReadLootAsync(id, default);
+
+        foreach (var blocked in new[]
+        {
+            loot with { Position = Position(Point3) }, loot with { SoftInteract = otherId },
+            loot with { Selected = otherId }, loot with { WindowOpen = true, OwnWindow = true },
+            loot with { Busy = true }, loot with { InteractKey = "G" }
+        })
+        {
+            reader.Loot = new(blocked, true);
+            Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, default), "交互前复核键位、窗口、距离及目标");
+        }
+        reader.Loot = new(loot, true);
+        Check(!await game.TryLootAsync(loot, HuntLootAction.Skin, default), "普通尸体还有掉落时拦截剥皮");
+        var hardTargetOnly = loot with { Corpse = new(Point1, false, true) };
+        reader.Loot = new(hardTargetOnly, true);
+        Check(!await game.TryLootAsync(hardTargetOnly, HuntLootAction.Skin, default), "仅硬目标选中不足以触发剥皮");
+        var skin = loot with { Selected = Guid.Empty, SoftInteract = id, Corpse = new(Point1, false, true) };
+        reader.Loot = new(skin, true);
+        Check(await game.TryLootAsync(skin, HuntLootAction.Skin, default) && input.Keys.SequenceEqual(["F"]),
+            "正式软交互对象为原尸体时允许剥皮");
+    }
+
+    internal static void LootSignatures()
+    {
+        var code = new Dictionary<uint, string>
+        {
+            [0x2FB8320] = "488b0d01160503488b0502160503493bcc",
+            [0x2B47522] = "488b0517917c030fb6fa4c8bc983f8ff750f4c8b058d897c038b057f897c03eb074c8d0576897c038bc0486bc878",
+            [0x2B482C4] = "488b057d8f7c0383f8ff0f440573837c03660f6ec8",
+            [0x279A7B0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+        };
+        var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
+        Check(layout is { SoftInteract: 0x6009928, Sources: 0x630FEC0, SourceSelector: 0x6310640,
+            Slots: 0x6310648, SlotSelector: 0x6311248, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+            SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
+            "解析 71139 的拾取来源、软交互和剥皮标志");
+        code[0x279A7B0] = code[0x279A7B0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+        try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
     }
 
     internal static void TypedSnapshotBoundary()
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").Select(field => field.Name).Order().ToArray();
-        Check(channels.SequenceEqual(new[] { "Catalog", "Combat", "Nearby", "Pose", "World" }), "挂机、技能和路径频道全注册在固定类型目录");
+        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Loot", "Nearby", "Pose", "Position", "World" }),
+            "挂机、技能、拾取、路径和清包 NPC 频道全注册在固定类型目录");
         var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
         while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
             sourceRoot = sourceRoot.Parent;
         if (sourceRoot is null) return;
-        foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs", "Wow/Application/Skills/SkillRotation.cs" })
+        foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs",
+            "Wow/Application/Hunting/HuntController.Loot.cs", "Wow/Application/Hunting/HuntController.Free.cs", "Wow/Application/Skills/SkillRotation.cs",
+            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs" })
         {
             var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
-            Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "RequireFresh", "SkillObservation<" }
+            Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "IWowCleanupNpcObservationSource",
+                    "RequireFresh", "SkillObservation<" }
                 .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
         }
     }
@@ -393,6 +558,8 @@ internal static class HuntTests
         new(settings, game, NoOpAppLogger.Instance, [], [], clock);
     private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null);
     private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
+    private static HuntLoot LootFrame(Guid id, HuntRoutePoint player, HuntLootCorpse? corpse) =>
+        new(Scope, Position(player), HuntLife.Alive, id, id, Guid.Empty, corpse, "F", false, false, false, false);
     private static SkillCombatFrame Frame(Guid target, uint time = 100, uint spell = 0) =>
         new(Scope, target, true, time, 0, 0, 0, 0, 0, 0, false,
             spell == 0 ? [] : [new(spell, 0, 0, 0, 0, 0, 133, time, 1500)],
@@ -424,17 +591,35 @@ internal static class HuntTests
         internal HuntWorld World = FrameWorld();
         internal HuntMonsters Monsters = new(Scope, []);
         internal SkillCombatFrame Combat = Frame(Guid.Empty);
+        internal HuntLoot? Loot;
         internal readonly List<HuntInput> Inputs = [];
+        internal readonly List<HuntLootAction> LootActions = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
+        internal readonly List<HuntRoutePoint> FacedPoints = [];
         internal readonly List<uint> Spells = [];
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
         internal Action? OnMove;
+        internal Action? OnFace;
         internal int Faces;
         internal int Releases;
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => Task.FromResult(Monsters);
+        public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
+        {
+            var corpse = World.Target is { Health: 0, Position: { } point } target && target.Id == id
+                ? new HuntLootCorpse(point, World.Target.Lootable, false) : null;
+            return Task.FromResult(Loot ?? LootFrame(id, World.Position.Point, corpse) with
+            {
+                Session = World.Session, Life = World.Life, Selected = World.Target.Id, InteractKey = World.InteractKey
+            });
+        }
+        public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token)
+        {
+            LootActions.Add(action);
+            return Task.FromResult(true);
+        }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
         public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
         {
@@ -455,13 +640,15 @@ internal static class HuntTests
             if (outcome != HuntMove.Arrived) return outcome;
             OnMove?.Invoke();
             if (!await keepMoving(World, token)) return HuntMove.Interrupted;
-            World = World with { Position = Position(request.Route.Points[^1]) };
+            World = World with { Position = World.Position with { Point = request.Route.Points[^1] } };
             return HuntMove.Arrived;
         }
         public async Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
             Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token)
         {
             Faces++;
+            FacedPoints.Add(target);
+            OnFace?.Invoke();
             return await keepFacing(World, token) ? FaceOutcome : HuntMove.Interrupted;
         }
         public Task ReleaseAsync(CancellationToken token)
@@ -474,16 +661,22 @@ internal static class HuntTests
     private sealed class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource
     {
         internal bool Fail;
+        internal bool WorldComplete = true;
         internal SkillGameSession Scope = HuntTests.Scope;
         internal HuntWorld World = FrameWorld();
+        internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
         public SkillGameSession? GetSession() => Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
-        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) => Observe(new SkillObservation<HuntWorld>(World, true));
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
+            Observe(new SkillObservation<HuntWorld>(World, WorldComplete));
+        public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) => Observe(Monsters);
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
+        public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
+            Observe(new SkillObservation<RoutePosition>(World.Position, true));
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
     }
 
@@ -491,6 +684,7 @@ internal static class HuntTests
     {
         internal readonly List<string> Keys = [];
         internal readonly List<string> Commands = [];
+        internal readonly List<string> CameraButtons = [];
         internal bool TextSucceeds = true;
         internal int Releases;
 
@@ -511,8 +705,18 @@ internal static class HuntTests
         }
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CameraButtons.Add("down");
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CameraButtons.Add("up");
+            return Task.FromResult(OperationResult.Ok());
+        }
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();
     }

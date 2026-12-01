@@ -5,19 +5,33 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
-internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, Loot }
+internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse }
+internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
-internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn }
+internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn, TravelToStart, Explore }
 
-internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null);
+internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null, int? Level = null);
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
-    HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey);
+    HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null);
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units);
+internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
+internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
+    Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse, string? InteractKey,
+    bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
+{
+    internal const decimal Reach = 3;
+
+    internal bool CanDirectInteraction(HuntLootAction action) =>
+        (Selected == Guid.Empty || Selected == Id) &&
+        (SoftInteract == Id || action == HuntLootAction.Loot && SoftInteract == Guid.Empty && Selected == Id);
+}
 
 internal interface IHuntSession : ISkillCombatSession
 {
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
+    Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
+    Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
@@ -25,4 +39,13 @@ internal interface IHuntSession : ISkillCombatSession
         CancellationToken token);
     bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => true;
     Task ReleaseAsync(CancellationToken token);
+}
+
+internal interface IHuntNavigation
+{
+    CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token);
+    // Returns the first directly reachable destination in input order, or -1.
+    int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token);
+    IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
+        bool projectGround, CancellationToken token);
 }

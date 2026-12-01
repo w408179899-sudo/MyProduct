@@ -10,34 +10,36 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
 {
     private readonly Dictionary<uint, string> _verifiedNames = [];
 
-    internal ImmutableArray<LearnedSkill> Read(CancellationToken token)
+    internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete) Read(CancellationToken token)
     {
         var book = memory.Relative(memory.Layout.Book, 0xA8);
-        var learned = ReadPlayerBook(book, token);
+        var (learned, playerComplete) = ReadPlayerBook(book, token);
         var pets = ReadPetBook(book);
         Require(memory.Relative(memory.Layout.Book + 0x58, 0x50).AsSpan().SequenceEqual(book.AsSpan(0x58)),
             "技能簿在读取期间发生变化。");
         ReadNames(learned.Concat(pets).ToHashSet(), token);
-        return learned.Order().Select(id => new LearnedSkill(id, Name(id), false))
+        var entries = learned.Order().Select(id => new LearnedSkill(id, Name(id), false))
             .Concat(pets.Order().Select(id => new LearnedSkill(id, Name(id), true))).ToImmutableArray();
+        return (entries, playerComplete);
     }
 
     private string Name(uint id) => _verifiedNames.TryGetValue(id, out var name) ? name : $"技能 #{id}";
 
-    private HashSet<uint> ReadPlayerBook(byte[] book, CancellationToken token)
+    internal (HashSet<uint> Skills, bool Complete) ReadPlayerBook(byte[] book, CancellationToken token)
     {
         var count = BoundedCount(ReadUInt64LittleEndian(book.AsSpan(0x58)), 65536);
         var publishedCount = BoundedCount(ReadUInt64LittleEndian(book.AsSpan(0x68)), 65536);
         if (count == 0)
         {
             Require(publishedCount == 0, "已学技能簿数量不一致。");
-            return [];
+            return ([], true);
         }
         Require(BitOperations.IsPow2(count), "技能簿哈希表桶数量无效。");
         var buckets = Pointer(book.AsSpan(0x60));
         var raw = memory.Read(buckets, count * 8);
         HashSet<uint> result = [];
         HashSet<ulong> seen = [];
+        var complete = true;
         for (var index = 0; index < count; index++)
         {
             var node = ReadUInt64LittleEndian(raw.AsSpan(index * 8));
@@ -45,16 +47,22 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
             {
                 token.ThrowIfCancellationRequested();
                 Require(seen.Add(node) && seen.Count <= publishedCount, "已学技能簿链表无效。");
-                var row = memory.Read(node, 12);
+                byte[] row;
+                try { row = memory.Read(node, 12); }
+                catch (Exception error) when (IsReadIssue(error))
+                {
+                    complete = false;
+                    break;
+                }
                 var id = ReadUInt32LittleEndian(row.AsSpan(8));
                 Require(id is > 0 and <= int.MaxValue && (Mix(id) & ((uint)count - 1)) == (uint)index && result.Add(id),
                     "已学技能记录不一致。");
                 node = ReadUInt64LittleEndian(row);
             }
         }
-        Require(result.Count == publishedCount && memory.Read(buckets, raw.Length).AsSpan().SequenceEqual(raw),
+        Require((!complete || result.Count == publishedCount) && memory.Read(buckets, raw.Length).AsSpan().SequenceEqual(raw),
             "技能簿记录数量或桶指针发生变化。");
-        return result;
+        return (result, complete);
     }
 
     private HashSet<uint> ReadPetBook(byte[] book)

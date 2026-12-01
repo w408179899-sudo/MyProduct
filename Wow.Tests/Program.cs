@@ -54,8 +54,13 @@ internal static class Program
             ("雷达绕障运行请求、开缺口和跨楼层隔离", NavigationRadarTests.DetourAndGap),
             ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
+            ("雷达地形随视野补读、全图查看、切楼层和切地图", NavigationRadarTests.TerrainFollowsViewport),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
-            ("账号两个导航入口打开同一张雷达地图", AccountRadarFlow),
+            ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
+            ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
+            ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
+            ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
+            ("账号导航入口共享雷达，自由打怪可选起点并保存", AccountRadarFlow),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
             ("设备离线与变更身份", VerifyBindingIdentity),
@@ -79,6 +84,7 @@ internal static class Program
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
             ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
             ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
+            ("怪物按阵营、声望、强制反应和攻击标志筛选", MonsterSnapshotTests.FactionAndAttackFlags),
             ("路径录制三维间距、地图和撤销", RouteRecordingTests.RecordingAndUndo),
             ("路径录制坐标发布、失败保留和会话清理", () => RouteRecordingTests.StablePositionAsync().GetAwaiter().GetResult()),
             ("路径录制共享路径保存、元数据保留和删除", RouteRecordingTests.SharedLibrary),
@@ -96,6 +102,10 @@ internal static class Program
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 分段、双轴拖动和相机稳定回读", () => RouteExecutionTests.MatchesRoadhogTurnAsync().GetAwaiter().GetResult()),
+            ("路径转向 Roadhog 锁怪边界与 A 到 B 逐步像素", () => RouteExecutionTests.MatchesRoadhogPreLockStepsAsync().GetAwaiter().GetResult()),
+            ("路径转向 Roadhog 精确 A* 起步与大角度停步逐步像素", () => RouteExecutionTests.MatchesRoadhogPreciseTurnAsync().GetAwaiter().GetResult()),
+            ("路径转向 Roadhog 行走双轴微调与新回读逐步像素", () => RouteExecutionTests.MatchesRoadhogMovingStepsAsync().GetAwaiter().GetResult()),
+            ("路径转向 Roadhog 挂机会话保留右键及换角色释放", () => HuntTests.RetainsRightButtonAcrossTurnsAsync().GetAwaiter().GetResult()),
             ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("路径转向两轮仍偏时继续停步校正", () => RouteExecutionTests.RetriesOvershotTurnAsync().GetAwaiter().GetResult()),
             ("路径循环回到首点、往返折返和取消松键", () => RouteExecutionTests.LoopsAndReversesAsync().GetAwaiter().GetResult()),
@@ -111,6 +121,7 @@ internal static class Program
             ("技能读条中断、超时和让位", () => SkillTests.InterruptedCastAsync().GetAwaiter().GetResult()),
             ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
+            ("技能簿单节点短读保留已校验技能并隔离角色", () => SkillTests.ShortSpellBookChainAsync().GetAwaiter().GetResult()),
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
             ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
@@ -120,8 +131,28 @@ internal static class Program
             ("挂机快照部分合并、失败保持、会话切换和输入屏障", () => HuntTests.SnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("挂机输入层实际键位、复活条件及命令失败清理", () => HuntTests.ActionAdapterAsync().GetAwaiter().GetResult()),
             ("挂机鬼魂和尸体特征码、坐标与错版本校验", HuntTests.CorpseSignatureAndCoordinates),
+            ("挂机同尸体拾取与剥皮回合", () => HuntTests.LootAndSkinSameCorpseAsync().GetAwaiter().GetResult()),
+            ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
+            ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
             ("挂机与技能业务层只消费类型化快照", HuntTests.TypedSnapshotBoundary),
+            ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
+            ("自由打怪主动优先、路径距离、不可达回退与名称限制", () => HuntTests.FreeHuntPrioritiesAndReachabilityAsync().GetAwaiter().GetResult()),
+            ("自由打怪起点跨图、中断、到达确认与角色隔离", () => HuntTests.FreeHuntStartGateAsync().GetAwaiter().GetResult()),
+            ("自由打怪走出去探索、遇怪中止与战后续扫", () => HuntTests.FreeHuntExplorationAsync().GetAwaiter().GetResult()),
+            ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
+            ("自由打怪锁怪距离直达快选与分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
+            ("自由打怪跟随移动目标与进入范围提前停走", () => HuntTests.FreeHuntMovingCandidateAsync().GetAwaiter().GetResult()),
+            ("自由打怪锁错或无目标时限次重试并换怪", () => HuntTests.FreeHuntSelectionRetriesAsync().GetAwaiter().GetResult()),
+            ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
+            ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
+            ("自由打怪远距离绕行与死亡恢复", () => HuntTests.FreeHuntDetoursAndDeathAsync().GetAwaiter().GetResult()),
+            ("自由打怪单位等级特征码及原始与覆盖等级", HuntTests.FreeUnitLevelSignatures),
+            ("自由打怪等级短读合并与换角隔离", () => HuntTests.FreeHuntPartialLevelsAsync().GetAwaiter().GetResult()),
+            ("自由打怪账号、方案与旧配置兼容", AccountConfigurationTests.FreeHuntSettingsPersistence),
+            ("全局客户端目录跨实例共享、旧配置迁移和清空", AccountConfigurationTests.SharedNavigationClientDirectory),
+            ("自由打怪实际地面寻路、不可达隔离和探索投影", NavigationBundleTests.FreeHuntLocalNavigation),
+            ("自由打怪 A* 走到尸体后拾取、剥皮和继续选怪", () => HuntTests.FreeHuntLootAndSkinAsync().GetAwaiter().GetResult()),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
@@ -133,6 +164,9 @@ internal static class Program
             ("WinForms 激活与后台授权状态", RuntimeTests.LicenseForm),
             ("未授权后台启动在创建文件前被拒绝", () => RuntimeTests.UnauthorizedWorkerStartAsync().GetAwaiter().GetResult()),
             ("IPC 认证、进度、结果和断开取消", () => RuntimeTests.WorkerRpcAsync().GetAwaiter().GetResult()),
+            ("运行中账号通过后台遍历怪物、技能、坐标和清包 NPC", () => WorkerSnapshotTests.AccountReadsThroughRunningWorkerAsync().GetAwaiter().GetResult()),
+            ("后台快照并发读取、退出取消和会话回收", () => WorkerSnapshotTests.SnapshotRequestsCancelAndDrainAsync().GetAwaiter().GetResult()),
+            ("空闲后台读取保留实际 DMA 租约与路径输入互斥", () => WorkerSnapshotTests.IdleWorkerReadRetainsPhysicalLeaseGuardAsync().GetAwaiter().GetResult()),
             ("后台重试和退出清理", () => RuntimeTests.PeriodicWorkAsync().GetAwaiter().GetResult()),
             ("后台进程启动、重复启动、接管和退出", () => RuntimeTests.WorkerProcessesAsync().GetAwaiter().GetResult()),
             ("运行中后台即时应用全局和单账号日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),
@@ -562,7 +596,7 @@ internal static class Program
             var mode = Find<ComboBox>(dialog, "hangupMode");
             var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
             var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
-            Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪"])
+            Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪", "自由打怪"])
                 && stationaryRadius.Visible && !pathRadius.Visible);
             Require(!Find<CheckBox>(dialog, "autoHuntEnabled").Checked);
             Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
@@ -570,6 +604,10 @@ internal static class Program
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
             pathRadius.Value = 61;
+            mode.SelectedIndex = (int)HuntMode.Free;
+            Require(!stationaryRadius.Visible && !pathRadius.Visible &&
+                Find<NumericUpDown>(dialog, "freeLevelsBelow") is { Visible: true, Value: 2 } &&
+                Find<NumericUpDown>(dialog, "freeLevelsAbove") is { Visible: true, Value: 2 });
             mode.SelectedIndex = 0;
             Require(stationaryRadius.Value == 46);
             mode.SelectedIndex = 1;
@@ -707,6 +745,7 @@ internal static class Program
         var destination = new HuntRoutePoint(-351.4m, -2553.4m, 95.8m);
         var current = start;
         var rejectPlan = false;
+        var globalDirectory = Path.Combine(fixture.Root, "shared-game");
         CoordinateNavigationRequest? submitted = null;
         using var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
             readRoutePosition: _ => Task.FromResult(new RoutePosition(1, current, DateTimeOffset.UtcNow)),
@@ -721,7 +760,7 @@ internal static class Program
                 var alreadyThere = request.Destination == start;
                 progress.Report(new("已规划", new(1, start, alreadyThere ? [] : [destination], alreadyThere ? 0 : 7.1)));
                 return request.Walk ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask;
-            }) { ShowInTaskbar = false, Opacity = 0 };
+            }, readNavigationDirectory: () => globalDirectory) { ShowInTaskbar = false, Opacity = 0 };
         dialog.Show();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
         tabs.SelectTab("coordinateNavigationPage");
@@ -730,6 +769,8 @@ internal static class Program
         var z = Find<TextBox>(dialog, "navigationZ");
         var status = Find<Label>(dialog, "navigationStatus");
         var preview = Find<Button>(dialog, "navigationPreview");
+        var directory = Find<TextBox>(dialog, "navigationClientDirectory");
+        Require(directory.ReadOnly && directory.Text == globalDirectory);
         Find<Button>(dialog, "navigationReadPosition").PerformClick();
         Require(x.Text == "-358.464" && y.Text == "-2553.405" && z.Text == "95.786");
         preview.PerformClick();
@@ -738,9 +779,11 @@ internal static class Program
         x.Text = "-351.4";
         y.Text = "-2553.4";
         z.Text = "95.8";
+        globalDirectory = Path.Combine(fixture.Root, "updated-shared-game");
         preview.PerformClick();
         PumpUntil(() => status.Text == "路线预览已生成。" && preview.Enabled);
         Require(submitted is { Walk: false } && submitted.Destination == destination &&
+            submitted.ClientDirectory == globalDirectory && directory.Text == globalDirectory &&
             Find<TextBox>(dialog, "navigationWaypoints").Text.Contains("-351.4"));
 
         Find<Button>(dialog, "navigationWalk").PerformClick();
@@ -769,10 +812,17 @@ internal static class Program
         var paths = new WowDataPaths(fixture.Root);
         var store = new JsonNavigationRadarStore(paths.RadarMaps, 71139);
         var location = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
+        var globalDirectory = Path.Combine(fixture.Root, "shared-game");
+        string? scannedDirectory = null;
         var wall = new Wow.Core.Radar.RadarWall(new(-44, -50, 20), new(-44, -48, 20));
         store.SaveAsync(store.Load(1) with { Walls = [wall] }, default).GetAwaiter().GetResult();
         using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
-            new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store)
+            new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
+            inspectRadar: (directory, center, _, _, _, _) =>
+            {
+                scannedDirectory = directory;
+                return Task.FromResult(new Wow.Core.Radar.RadarScene(center.MapId, [], [], [], [], false));
+            }, readNavigationDirectory: () => globalDirectory)
             { ShowInTaskbar = false, Opacity = 0 };
         settings.Show();
         var tabs = Find<TabControl>(settings, "accountSettingsTabs");
@@ -781,13 +831,42 @@ internal static class Program
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(settings, "pathSettingsTabs").SelectTab("obstaclePage");
         CheckRadar(Find<Button>(settings, "obstacleOpenRadar"));
+        tabs.SelectTab("huntSettingsPage");
+        Find<ComboBox>(settings, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+        Require(settings.Controls.Find("freeHuntClientDirectory", true).Length == 0);
+        scannedDirectory = null;
+        globalDirectory = Path.Combine(fixture.Root, "updated-shared-game");
+        Find<NumericUpDown>(settings, "freeLevelsBelow").Value = 1;
+        var pick = Find<Button>(settings, "pickFreeHuntStart");
+        HuntRoutePoint? selectedPoint = null;
+        DriveDialog(pick.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
+        {
+            var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
+            PumpUntil(() => canvas.Enabled);
+            Require(scannedDirectory == globalDirectory);
+            var apply = Find<Button>(dialog, "radarApplyGoal");
+            Require(!apply.Enabled);
+            typeof(NavigationRadarCanvas).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, canvas.Width / 2 + 35, canvas.Height / 2, 0)]);
+            PumpUntil(() => apply.Enabled);
+            selectedPoint = canvas.Goal;
+            Require(selectedPoint is { } selected && selected.X > location.Point.X);
+            apply.PerformClick();
+        });
+        Require(Find<Button>(settings, "clearFreeHuntStart").Enabled);
+        Find<Button>(settings, "saveAccountSettings").PerformClick();
+        PumpUntil(() => settings.HasSaved);
+        Require(accounts.Load().Single(account => account.Id == accountId).Automation is
+            { Mode: HuntMode.Free, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start } &&
+            start.MapId == location.MapId && start.Point == selectedPoint);
         settings.Close();
 
         void CheckRadar(Button open) => DriveDialog(open.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
             PumpUntil(() => canvas.Enabled);
-            Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point);
+            Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point &&
+                scannedDirectory == globalDirectory);
         });
     }
 
@@ -1379,13 +1458,15 @@ internal static class Program
         PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("启动") && grid.Rows[0].Cells["state"].Value is "后台运行中");
         RowClick("stop");
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已停止。");
+        var gameDirectory = AccountConfigurationTests.WriteClientDirectory(Path.Combine(fixture.Root, "shared-game"));
         DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
         {
             Find<NumericUpDown>(dialog, "logRetentionHours").Value = 48;
+            Find<TextBox>(dialog, "globalNavigationClientDirectory").Text = gameDirectory;
             Find<Button>(dialog, "saveGlobalSettings").PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
-        Require(workspace.Settings.Load().LogRetentionHours == 48);
+        Require(workspace.Settings.Load().LogRetentionHours == 48 && workspace.NavigationClient.ReadConfiguredDirectory() == gameDirectory);
         Require(grid.Rows[0].Cells["checked"].Value is true);
         exit.PerformClick();
         PumpUntil(() => !form.Visible);

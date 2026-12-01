@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Wow.Infrastructure.Vmm;
@@ -18,10 +20,15 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
     private const string MapsName = "maps.json";
     private static string Manifest => $"WOWwow-navigation/1\n{WowClientOffsets.Current.SourceBuild}\n";
     private readonly ZipArchive _zip;
+    private readonly FileInfo _file;
+    private static readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Identity)> Identities =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly IReadOnlyDictionary<uint, NavigationMapCoverage> _maps;
 
     private BundledNavigationArchive(string path)
     {
+        _file = new FileInfo(path);
+        _ = _file.Length;
         _zip = ZipFile.OpenRead(path);
         try
         {
@@ -35,6 +42,29 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
         {
             _zip.Dispose();
             throw;
+        }
+    }
+
+    internal string CacheIdentity
+    {
+        get
+        {
+            var size = _file.Length;
+            var modified = _file.LastWriteTimeUtc;
+            if (Identities.TryGetValue(_file.FullName, out var prior) && prior.Size == size && prior.Modified == modified)
+                return prior.Identity;
+            using var manifest = new MemoryStream();
+            using var writer = new BinaryWriter(manifest);
+            foreach (var entry in _zip.Entries)
+            {
+                writer.Write(entry.FullName);
+                writer.Write(entry.Length);
+                writer.Write(entry.Crc32);
+            }
+            writer.Flush();
+            var identity = "zip-" + Convert.ToHexString(SHA256.HashData(manifest.GetBuffer().AsSpan(0, (int)manifest.Length)));
+            Identities[_file.FullName] = (size, modified, identity);
+            return identity;
         }
     }
 
