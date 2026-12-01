@@ -1,7 +1,7 @@
 namespace Wow.Core.Accounts;
 
 internal sealed record NearbyMonster(Guid Id, uint EntryId, string Name, HuntRoutePoint? Position = null, bool Tapped = false,
-    int? Level = null, bool Aggressive = false);
+    int? Level = null, bool Aggressive = false, Guid Target = default);
 
 internal interface ISharedMonsterFilters
 {

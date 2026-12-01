@@ -19,18 +19,37 @@ internal sealed partial class HuntController
     private const double RouteEndpointAllowance = 5;
     private readonly Queue<(decimal X, decimal Y)> _recentExploration = new();
     private DateTimeOffset _nextExploration;
-    private bool _freeStarted;
+    private FreeStartState _freeStartState;
     private int _freeSelectAttempts;
+    private (Guid Target, string Result)? _reportedPetCandidate;
     private bool IsFreeHunt => settings.Mode == HuntMode.Free;
     private IHuntNavigation FreeNavigation => navigation ?? throw new InvalidOperationException("自由打怪缺少地面寻路服务。");
 
-    private async Task<bool> ReachFreeStartAsync(HuntWorld frame, CancellationToken token)
+    private async Task<bool> ReachFreeStartAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
     {
-        if (_freeStarted) return true;
+        if (_freeStartState == FreeStartState.Started) return true;
         if (settings.FreeHunt.Start is not { } start)
         {
-            _freeStarted = true;
+            _freeStartState = FreeStartState.Started;
             return true;
+        }
+
+        if (_freeStartState == FreeStartState.Pending)
+        {
+            var started = _clock.GetTimestamp();
+            var local = nearby.Where(unit => IsSelectable(frame, unit) && InAcquireRange(frame, unit.Position!.Value)).ToArray();
+            if (FindFreeTarget(frame, local, token, excludeUnreachable: false) is { } target)
+            {
+                _freeStartState = FreeStartState.Started;
+                logger.Info("hunt.free.start_local", new Dictionary<string, object?>
+                {
+                    ["mapId"] = frame.Position.MapId, ["targetId"] = target.Monster.Id,
+                    ["distance"] = Math.Round(Distance(frame, target.Monster.Position!.Value), 1)
+                });
+                await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
+                return false;
+            }
+            _freeStartState = FreeStartState.Returning;
         }
 
         SetState(HuntState.TravelToStart);
@@ -49,7 +68,7 @@ internal sealed partial class HuntController
             logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = start.MapId });
             return false;
         }
-        if (await FollowFreeRouteAsync(frame, route, KeepMoving, token).ConfigureAwait(false) != HuntMove.Arrived)
+        if (await FollowFreeRouteAsync(frame, route, DefenseMovementGuard(), token).ConfigureAwait(false) != HuntMove.Arrived)
             return false;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -58,14 +77,14 @@ internal sealed partial class HuntController
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             horizontal > 2.25 || Math.Abs(delta.Z - start.Point.Z) > 2.5m)
             return false;
-        _freeStarted = true;
+        _freeStartState = FreeStartState.Started;
         _nextExploration = default;
         logger.Info("hunt.free.start_reached", new Dictionary<string, object?> { ["mapId"] = start.MapId });
         // Re-read the actor position at the top of the next tick before selecting a target.
         return false;
     }
 
-    private async Task TickFreeTargetAsync(HuntWorld frame, CancellationToken token)
+    private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token)
     {
         if (_nominated != Guid.Empty && _clock.GetUtcNow() - _lastProgress >= TargetTimeout)
         {
@@ -74,40 +93,62 @@ internal sealed partial class HuntController
         }
 
         var started = _clock.GetTimestamp();
-        var units = await ReadCandidatesAsync(frame, token).ConfigureAwait(false);
-        var groups = units.OrderBy(unit => Distance(frame, unit.Position!.Value)).ThenBy(unit => unit.Id)
-            .GroupBy(unit => settings.PreferAggressiveMonster && unit.Aggressive).OrderByDescending(group => group.Key);
-        foreach (var group in groups)
+        if (FindFreeTarget(frame, units, token) is { } target)
         {
-            var retained = group.FirstOrDefault(unit => unit.Id == _nominated);
-            var choice = (retained is null ? null : FindFreeCandidate(frame, [retained], token)) ??
-                FindFreeCandidate(frame, group.Where(unit => unit.Id != _nominated).ToArray(), token);
-            if (choice is null) continue;
-
-            if (_nominated != choice.Monster.Id)
-            {
-                _nominated = choice.Monster.Id;
-                _lastProgress = _clock.GetUtcNow();
-                _freeSelectAttempts = 0;
-                logger.Info("hunt.free.target", new Dictionary<string, object?>
-                {
-                    ["targetId"] = _nominated, ["name"] = choice.Monster.Name,
-                    ["action"] = choice.Route is null ? "select" : "approach",
-                    ["distance"] = Math.Round(Distance(frame, choice.Monster.Position!.Value), 1),
-                    ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
-                });
-            }
-
-            await ApproachOrSelectFreeAsync(frame, choice, token).ConfigureAwait(false);
+            await StartFreeTargetAsync(frame, target, defense, started, token).ConfigureAwait(false);
             return;
         }
 
         _nominated = Guid.Empty;
         _freeSelectAttempts = 0;
+        if (defense)
+        {
+            SetState(HuntState.Acquire);
+            return;
+        }
         await ExploreAsync(frame, token).ConfigureAwait(false);
     }
 
-    private FreeCandidate? FindFreeCandidate(HuntWorld frame, NearbyMonster[] units, CancellationToken token)
+    private FreeCandidate? FindFreeTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> units, CancellationToken token,
+        bool excludeUnreachable = true)
+    {
+        var groups = units.Where(unit => !_skipped.ContainsKey(unit.Id))
+            .OrderBy(unit => Distance(frame, unit.Position!.Value)).ThenBy(unit => unit.Id)
+            .GroupBy(unit => (Priority: frame.CombatPriority(unit), Aggressive: settings.PreferAggressiveMonster && unit.Aggressive))
+            .OrderByDescending(group => group.Key.Priority).ThenByDescending(group => group.Key.Aggressive);
+        foreach (var group in groups)
+        {
+            var retained = group.FirstOrDefault(unit => unit.Id == _nominated);
+            var choice = (retained is null ? null : FindFreeCandidate(frame, [retained], token, excludeUnreachable)) ??
+                FindFreeCandidate(frame, group.Where(unit => unit.Id != _nominated).ToArray(), token, excludeUnreachable);
+            if (choice is not null) return choice;
+        }
+        return null;
+    }
+
+    private async Task StartFreeTargetAsync(HuntWorld frame, FreeCandidate choice, bool defense, long started, CancellationToken token)
+    {
+        if (_nominated != choice.Monster.Id)
+        {
+            _nominated = choice.Monster.Id;
+            _lastProgress = _clock.GetUtcNow();
+            _freeSelectAttempts = 0;
+            logger.Info("hunt.free.target", new Dictionary<string, object?>
+            {
+                ["targetId"] = _nominated, ["name"] = choice.Monster.Name,
+                ["action"] = choice.Route is null ? "select" : "approach",
+                ["petSupport"] = frame.PetCombatPriority(choice.Monster) > 0,
+                ["defense"] = defense,
+                ["distance"] = Math.Round(Distance(frame, choice.Monster.Position!.Value), 1),
+                ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
+            });
+        }
+
+        _nominatedDefense = defense;
+        await ApproachOrSelectFreeAsync(frame, choice, token).ConfigureAwait(false);
+    }
+
+    private FreeCandidate? FindFreeCandidate(HuntWorld frame, NearbyMonster[] units, CancellationToken token, bool excludeUnreachable)
     {
         if (units.Length == 0) return null;
         var nearby = units.TakeWhile(unit => InAcquireRange(frame, unit.Position!.Value)).ToArray();
@@ -129,7 +170,10 @@ internal sealed partial class HuntController
             for (var index = 0; index < batch.Length; index++)
             {
                 var unit = batch[index];
-                if (routes[index] is not { } route) Skip(unit.Id);
+                if (routes[index] is not { } route)
+                {
+                    if (excludeUnreachable) Skip(unit.Id);
+                }
                 else if (best?.Route is not { } prior || route.Length < prior.Length ||
                     route.Length == prior.Length && unit.Id.CompareTo(best.Monster.Id) < 0)
                     best = new(unit, route);
@@ -221,8 +265,13 @@ internal sealed partial class HuntController
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var snapshot = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
             var target = snapshot.Session == current.Session ? snapshot.Units.FirstOrDefault(unit => unit.Id == id) : null;
-            if (target is not null && IsSelectable(current, target))
+            if (target is not null && IsSelectable(current, target) && (!_nominatedDefense || current.IsDefenseTarget(target)))
             {
+                if (HasHigherCombatPriority(current, target, snapshot.Units))
+                {
+                    stopReason = "defense_priority";
+                    return false;
+                }
                 latest = target.Position!.Value;
                 if (RouteFollower.Distance(latest, position) < TargetDriftLimit) return true;
                 stopReason = "target_moved";
@@ -253,13 +302,49 @@ internal sealed partial class HuntController
 
     private static double Distance(HuntWorld frame, HuntRoutePoint point) => RouteFollower.Distance(frame.Position.Point, point);
 
-    private async Task<NearbyMonster[]> ReadCandidatesAsync(HuntWorld frame, CancellationToken token)
+    private async Task<IReadOnlyList<NearbyMonster>> ReadNearbyAsync(HuntWorld frame, CancellationToken token)
     {
         var now = _clock.GetUtcNow();
         foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
             _skipped.Remove(id);
         var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        return snapshot.Session == frame.Session ? snapshot.Units.Where(unit => IsSelectable(frame, unit)).ToArray() : [];
+        if (snapshot.Session != frame.Session) return [];
+        ReportPetCandidate(frame, snapshot.Units);
+        return snapshot.Units;
+    }
+
+    private void ReportPetCandidate(HuntWorld frame, IReadOnlyList<NearbyMonster> units)
+    {
+        if (frame.LocalPets.Count == 0)
+        {
+            _reportedPetCandidate = null;
+            return;
+        }
+
+        var target = units.Where(unit => frame.PetCombatPriority(unit) > 0).MaxBy(frame.PetCombatPriority);
+        var id = target?.Id ?? frame.LocalPets.FirstOrDefault(pet => pet.InCombat)?.Target ?? Guid.Empty;
+        if (target is null && !frame.LocalPets.Any(pet => pet.InCombat))
+        {
+            _reportedPetCandidate = null;
+            return;
+        }
+        var result = target switch
+        {
+            null => id == Guid.Empty ? "no_target" : "not_in_nearby_units",
+            _ when target.Position is null => "position_unavailable",
+            _ when frame.IsDefenseTarget(target) => _skipped.ContainsKey(target.Id) ? "temporarily_excluded" : "defense",
+            _ when IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, target.Level) => "level_out_of_range",
+            _ when !MatchesTargetNames(target) => "name_filtered",
+            _ when _skipped.ContainsKey(target.Id) => "temporarily_excluded",
+            _ => IsSelectable(frame, target) ? "eligible" : "outside_hunt_area"
+        };
+        if (_reportedPetCandidate == (id, result)) return;
+        _reportedPetCandidate = (id, result);
+        logger.Info("hunt.pet.candidate", new Dictionary<string, object?>
+        {
+            ["targetId"] = id, ["name"] = target?.Name, ["playerLevel"] = frame.PlayerLevel,
+            ["targetLevel"] = target?.Level, ["state"] = State.ToString(), ["result"] = result
+        });
     }
 
     private void Skip(Guid target) => _skipped[target] = _clock.GetUtcNow().AddSeconds(settings.StalledTargetExclusionSeconds);
@@ -292,7 +377,8 @@ internal sealed partial class HuntController
         {
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            return (await ReadCandidatesAsync(next, cancellation).ConfigureAwait(false)).Length == 0;
+            return !(await ReadNearbyAsync(next, cancellation).ConfigureAwait(false))
+                .Any(unit => next.IsDefenseTarget(unit) || IsSelectable(next, unit));
         }, token).ConfigureAwait(false);
         if (result is HuntMove.Arrived or HuntMove.Blocked)
             RememberExploration(ExplorationCell(route.Waypoints[^1]));
@@ -309,15 +395,17 @@ internal sealed partial class HuntController
     }
 
     private Task<HuntMove> MoveToCombatPointAsync(HuntWorld frame, HuntRoutePoint destination, decimal reach,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, bool stopAtSkillRange = false)
     {
         if (!IsFreeHunt) return MoveAsync(frame, SinglePoint(frame, destination, reach), keepMoving, token);
         var route = FreeNavigation.PlanLocal(frame.Position, [destination], projectGround: false, token)[0];
-        return route is null ? Task.FromResult(HuntMove.Blocked) : FollowFreeRouteAsync(frame, route, keepMoving, token);
+        return route is null ? Task.FromResult(HuntMove.Blocked) : FollowFreeRouteAsync(frame, route, keepMoving, token,
+            finalReach: stopAtSkillRange ? reach : null);
     }
 
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
+        decimal? finalReach = null)
     {
         if (route.Waypoints.Count == 0) return HuntMove.Arrived;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -325,6 +413,8 @@ internal sealed partial class HuntController
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
         var request = route.ToWalkRequest();
+        if (finalReach is { } reach)
+            request = request with { ReachDistance = reach, CornerReachDistance = request.CornerReachDistance ?? request.ReachDistance };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();
@@ -351,5 +441,6 @@ internal sealed partial class HuntController
         }
     }
 
+    private enum FreeStartState { Pending, Returning, Started }
     private sealed record FreeCandidate(NearbyMonster Monster, CoordinateRoute? Route);
 }

@@ -55,9 +55,10 @@ internal static partial class HuntTests
         clock.Advance(380);
         await bot.TickAsync(default);
         game.World = game.World with { Target = new(preferred.Id, 60, true, false, preferred.Position) };
-        game.Combat = Frame(preferred.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ShouldApproach = true };
+        game.Combat = Frame(preferred.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == preferred.Position && game.Spells.Count == 0,
+        Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == preferred.Position &&
+            game.Moves.Single().ReachDistance == 4.5m && game.Spells.Count == 0,
             "射程外先接近");
 
         var facesBeforeCombat = game.Faces;
@@ -496,7 +497,7 @@ internal static partial class HuntTests
         {
             var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
             Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "IWowCleanupNpcObservationSource",
-                    "RequireFresh", "SkillObservation<" }
+                    "RequireFresh", "SkillObservation<", "UnobservedMonsterTargets" }
                 .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
         }
     }
@@ -592,8 +593,10 @@ internal static partial class HuntTests
         internal HuntMonsters Monsters = new(Scope, []);
         internal SkillCombatFrame Combat = Frame(Guid.Empty);
         internal HuntLoot? Loot;
+        internal readonly Dictionary<Guid, HuntLootCorpse> Corpses = [];
         internal readonly List<HuntInput> Inputs = [];
         internal readonly List<HuntLootAction> LootActions = [];
+        internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
         internal readonly List<uint> Spells = [];
@@ -608,16 +611,18 @@ internal static partial class HuntTests
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => Task.FromResult(Monsters);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {
-            var corpse = World.Target is { Health: 0, Position: { } point } target && target.Id == id
-                ? new HuntLootCorpse(point, World.Target.Lootable, false) : null;
+            var corpse = Corpses.GetValueOrDefault(id) ?? (World.Target is { Health: 0, Position: { } point } target && target.Id == id
+                ? new HuntLootCorpse(point, World.Target.Lootable, false) : null);
             return Task.FromResult(Loot ?? LootFrame(id, World.Position.Point, corpse) with
             {
-                Session = World.Session, Life = World.Life, Selected = World.Target.Id, InteractKey = World.InteractKey
+                Session = World.Session, Life = World.Life, Selected = World.Target.Id, InteractKey = World.InteractKey,
+                SoftInteract = Corpses.ContainsKey(id) && World.Target.Id == Guid.Empty ? id : Guid.Empty
             });
         }
         public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token)
         {
             LootActions.Add(action);
+            LootTargets.Add(expected.Id);
             return Task.FromResult(true);
         }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
@@ -667,9 +672,11 @@ internal static partial class HuntTests
         internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
+        internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
         public SkillGameSession? GetSession() => Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
-        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
+            CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
         public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<HuntWorld>(World, WorldComplete));
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);

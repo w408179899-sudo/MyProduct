@@ -47,6 +47,9 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
             HuntInput.SelectEnemy when now is { Life: HuntLife.Alive, SelectKey: { } key } &&
                 key == expected.SelectKey && now.Target.Id == expected.Target.Id =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
+            HuntInput.ClearDeadTarget when now.Life == HuntLife.Alive && now.Target.Id != Guid.Empty &&
+                now.Target.Id == expected.Target.Id && now.Target.Health == 0 =>
+                (await input.PressKeyAsync("Escape", Tap, cancellation).ConfigureAwait(false)).Success,
             HuntInput.ReleaseSpirit when now.Life == HuntLife.Dead =>
                 await SendChatCommandAsync(ReleaseSpirit, cancellation).ConfigureAwait(false),
             HuntInput.ReclaimCorpse when now is { Life: HuntLife.Ghost, Corpse: { } corpse } &&

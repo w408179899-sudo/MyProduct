@@ -5,14 +5,43 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
-internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse }
+internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ClearDeadTarget }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn, TravelToStart, Explore }
 
-internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null, int? Level = null);
+internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
+    int? Level = null, bool Defending = false);
+internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true)
+{
+    internal static int Priority(IReadOnlyList<HuntPetCombat> pets, Guid enemy, Guid enemyTarget)
+    {
+        if (enemy == Guid.Empty) return 0;
+        var defending = false;
+        foreach (var pet in pets)
+        {
+            if (pet.InCombat && pet.Target == enemy) return 2;
+            defending |= enemyTarget != Guid.Empty && pet.Pet == enemyTarget;
+        }
+        return defending ? 1 : 0;
+    }
+
+    internal static bool TargetsLocalSide(Guid target, Guid player, IReadOnlyList<HuntPetCombat> pets) =>
+        target != Guid.Empty && (target == player || pets.Any(pet => pet.Pet == target));
+}
+
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
-    HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null);
+    HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null)
+{
+    public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
+    internal int PetCombatPriority(NearbyMonster unit) => HuntPetCombat.Priority(LocalPets, unit.Id, unit.Target);
+    internal bool IsDefenseTarget(NearbyMonster unit) => HuntPetCombat.TargetsLocalSide(unit.Target, Session.Player, LocalPets);
+    internal int CombatPriority(NearbyMonster unit)
+    {
+        var petPriority = PetCombatPriority(unit);
+        return IsDefenseTarget(unit) ? (petPriority == 2 ? 4 : 3) : petPriority;
+    }
+}
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units);
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,

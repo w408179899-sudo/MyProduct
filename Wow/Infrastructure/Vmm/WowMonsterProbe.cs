@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Hardware.Dma;
@@ -51,6 +52,7 @@ internal static class WowMonsterProbe
         private RouteProcess? _layoutProcess;
         private WowMonsterLayout? _layout;
         private WowUnitLevelLayout? _levels;
+        private WowPetCombatLayout? _petCombat;
         private string? _lastIssue;
 
         public MonsterCapture Observe(CancellationToken token)
@@ -69,6 +71,8 @@ internal static class WowMonsterProbe
                     _layout = WowMonsterLayout.Resolve(module, (address, length) => Read(process, address, length));
                     if (freeHunt)
                         _levels = WowUnitLevelLayout.Resolve((rva, length) => Read(process, module + rva, length));
+                    if (hunting)
+                        _petCombat = WowPetCombatLayout.Resolve((rva, length) => Read(process, module + rva, length));
                     _layoutProcess = identity;
                     Console.Error.WriteLine($"怪物特征码校验通过 · 对象管理器 RVA 0x{_layout.ObjectManagerRva:X} · 类型表 RVA 0x{_layout.TypeTableRva:X}。");
                 }
@@ -107,10 +111,11 @@ internal static class WowMonsterProbe
                     {
                         var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
                         var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
-                            actor.Faction, factions, hunting, _levels);
+                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved);
                         if (_levels is not null && monster is { Level: null })
                             issue ??= "怪物等级数据未通过校验。";
-                        results.Add(id, (index, new(id, monster)));
+                        if (!targetObserved) issue ??= "怪物当前目标未通过校验。";
+                        results.Add(id, (index, new(id, monster, targetObserved)));
                     }
                     catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
                 }
@@ -132,12 +137,12 @@ internal static class WowMonsterProbe
                     slots.AsSpan(result.Index, bytesPerSlot).SequenceEqual(confirmedSlots.AsSpan(result.Index, bytesPerSlot)))
                     .Select(result => result.Observation).ToArray();
                 Report(issue);
-                return new(identity, initial, observed, Complete: issue is null);
+                return new(identity, initial, observed, Complete: issue is null, Issue: issue);
             }
             catch (Exception error) when (IsReadIssue(error))
             {
                 Report(error.Message);
-                return new(identity, session);
+                return new(identity, session, Issue: error.Message);
             }
         }
 
@@ -155,8 +160,10 @@ internal static class WowMonsterProbe
 
         private static NearbyMonster? ReadMonster(VmmProcess process, ulong module, ulong entity, ReadOnlySpan<byte> guid,
             Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
-            WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels)
+            WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
+            out bool targetObserved)
         {
+            targetObserved = true;
             if (Read(process, entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
             var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
             var descriptor = ReadInt32LittleEndian(Read(process, archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
@@ -216,7 +223,13 @@ internal static class WowMonsterProbe
             var tapped = (objData[0x94] & 0x10) != 0;
             var level = levels?.Observe(obj, (address, length) => Read(process, address, length));
             var aggressive = levels is not null && factions.IsHostileToPlayer(actor, ReadUInt32LittleEndian(state));
-            return Confirm(new(id, entry, name, point, tapped, level, aggressive));
+            var target = Guid.Empty;
+            try
+            {
+                if (petCombat is not null) target = petCombat.ReadTarget(obj, (address, length) => Read(process, address, length));
+            }
+            catch (Exception error) when (IsReadIssue(error)) { targetObserved = false; }
+            return Confirm(new(id, entry, name, point, tapped, level, aggressive, target));
 
             NearbyMonster? Confirm(NearbyMonster? value)
             {
@@ -319,9 +332,12 @@ internal static class WowMonsterProbe
 
         private static ulong Offset(WowOffsetSection section, string name) => section.RequireObserved(name).Value;
 
-        private static byte[] Read(VmmProcess process, ulong address, int size) =>
-            process.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE) is { } data && data.Length == size
-                ? data : throw new IOException("DMA 未返回完整的怪物读取数据。");
+        private static byte[] Read(VmmProcess process, ulong address, int size, [CallerMemberName] string operation = "")
+        {
+            var data = process.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
+            return data?.Length == size
+                ? data : throw new IOException($"DMA 怪物读取不完整（{operation}，{data?.Length ?? 0}/{size} 字节）。");
+        }
 
         private static ulong ReadPointer(VmmProcess process, ulong address, bool aligned = true) =>
             Pointer(ReadUInt64LittleEndian(Read(process, address, sizeof(ulong))), aligned);

@@ -1,4 +1,5 @@
 using Wow.Application.Paths;
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 
 namespace Wow.Application.Hunting;
@@ -8,6 +9,11 @@ internal sealed partial class HuntController
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
     private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
+    private readonly Queue<(Guid Target, bool ConfirmedDead)> _pendingLoot = new();
+    private Guid _lootTarget;
+    private bool _lootKillConfirmed;
+    private DateTimeOffset? _lootPausedAt;
+    private DateTimeOffset _nextLootClear;
     private DateTimeOffset? _lootSince;
     private LootPhase _lootPhase;
     private DateTimeOffset? _skinResultAt;
@@ -15,9 +21,63 @@ internal sealed partial class HuntController
     private bool _skinCastSeen;
     private bool _lootFaced;
 
+    private async Task<bool> TryPendingLootAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (_lootTarget == Guid.Empty)
+        {
+            if (!_pendingLoot.TryDequeue(out var pending)) return false;
+            (_lootTarget, _lootKillConfirmed) = pending;
+        }
+        if (_lootPausedAt is { } started)
+        {
+            var pause = _clock.GetUtcNow() - started;
+            _lootSince += pause;
+            _skinResultAt += pause;
+            _lootPausedAt = null;
+        }
+        var loot = await game.ReadLootAsync(_lootTarget, token).ConfigureAwait(false);
+        if (!_lootKillConfirmed && (loot.Session != frame.Session || loot.Id != _lootTarget || loot.Corpse is null))
+        {
+            ResetLootTarget();
+            return _pendingLoot.Count != 0;
+        }
+        if (!_lootKillConfirmed && settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary)
+            _returnAfterFight = true;
+        _lootKillConfirmed = true;
+        if (!await LootAsync(frame, loot, token).ConfigureAwait(false)) ResetLootTarget();
+        return true;
+    }
+
+    private void QueueLoot(Guid target, bool confirmedDead)
+    {
+        if (target != _lootTarget && !_pendingLoot.Any(pending => pending.Target == target))
+            _pendingLoot.Enqueue((target, confirmedDead));
+    }
+
+    private void PauseLoot()
+    {
+        if (_lootTarget != Guid.Empty) _lootPausedAt ??= _clock.GetUtcNow();
+    }
+
+    private void ClearLoot()
+    {
+        _pendingLoot.Clear();
+        ResetLootTarget();
+    }
+
+    private void ResetLootTarget()
+    {
+        _lootTarget = Guid.Empty;
+        _lootKillConfirmed = false;
+        _lootSince = _skinResultAt = _lootPausedAt = null;
+        _nextLootClear = default;
+        _lootPhase = LootPhase.Find;
+        _lootWindowSeen = _skinCastSeen = _lootFaced = false;
+    }
+
     private async Task<bool> LootAsync(HuntWorld frame, HuntLoot loot, CancellationToken token)
     {
-        if (loot.Session != frame.Session || loot.Life != HuntLife.Alive) return false;
+        if (loot.Session != frame.Session || loot.Id != _lootTarget || loot.Life != HuntLife.Alive) return false;
         SetState(HuntState.Loot);
         var now = _clock.GetUtcNow();
         var elapsed = now - (_lootSince ??= now);
@@ -79,8 +139,18 @@ internal sealed partial class HuntController
             elapsed = TimeSpan.Zero;
         }
 
-        if (loot.Selected != Guid.Empty && loot.Selected != _engaged)
+        if (loot.Selected != Guid.Empty && loot.Selected != _lootTarget)
         {
+            if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < LootTimeout)
+            {
+                if (!loot.WindowOpen && !loot.Busy && now >= _nextLootClear &&
+                    !await HasDefenseTargetsAsync(frame, token).ConfigureAwait(false))
+                {
+                    _nextLootClear = now + InputWait;
+                    await game.TryInputAsync(frame, HuntInput.ClearDeadTarget, token).ConfigureAwait(false);
+                }
+                return true;
+            }
             LogLoot("hunt.loot.target_changed");
             return false;
         }
@@ -100,23 +170,26 @@ internal sealed partial class HuntController
         if (loot.WindowOpen || loot.Busy || loot.InteractKey is null) return true;
 
         var position = loot.Corpse.Position;
-        var target = _engaged;
+        var target = _lootTarget;
+        var noDefense = DefenseMovementGuard();
+        var interruptedForDefense = false;
         if (RouteFollower.Distance(loot.Position.Point, position) > (double)HuntLoot.Reach ||
             !game.IsDirectMovementClear(loot.Position, position))
         {
             var moved = await MoveToCombatPointAsync(frame, position, HuntLoot.Reach, KeepCorpseAsync, token)
                 .ConfigureAwait(false);
-            return moved == HuntMove.Died || moved == HuntMove.Arrived;
+            return interruptedForDefense || moved == HuntMove.Died || moved == HuntMove.Arrived;
         }
         if (!loot.CanDirectInteraction(action))
         {
             if (_lootFaced) return true;
-            _lootFaced = true;
             var faced = await game.FaceAsync(frame, position, KeepCorpseAsync, token).ConfigureAwait(false);
+            _lootFaced = !interruptedForDefense;
             if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
             return true;
         }
 
+        if (await HasDefenseTargetsAsync(frame, token).ConfigureAwait(false)) return true;
         var priorPhase = _lootPhase;
         var priorSince = _lootSince;
         SetLootPhase(action == HuntLootAction.Loot ? LootPhase.WaitLoot : LootPhase.WaitSkin, now);
@@ -131,6 +204,11 @@ internal sealed partial class HuntController
 
         async Task<bool> KeepCorpseAsync(HuntWorld current, CancellationToken cancellation)
         {
+            if (!await noDefense(current, cancellation).ConfigureAwait(false))
+            {
+                interruptedForDefense = true;
+                return false;
+            }
             var value = await game.ReadLootAsync(target, cancellation).ConfigureAwait(false);
             return value.Session == current.Session && value.Life == HuntLife.Alive &&
                 (value.Selected == Guid.Empty || value.Selected == target) && value.Corpse is { } corpse &&
@@ -153,7 +231,7 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private void LogLoot(string eventName) => logger.Info(eventName, new Dictionary<string, object?> { ["target"] = _engaged });
+    private void LogLoot(string eventName) => logger.Info(eventName, new Dictionary<string, object?> { ["target"] = _lootTarget });
 
     private enum LootPhase { Find, WaitLoot, CheckSkin, WaitSkin }
 }

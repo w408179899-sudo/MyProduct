@@ -11,6 +11,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record SkillObservation<T>(T Value, bool Complete) where T : class
 {
     public ImmutableArray<Guid> Removed { get; init; } = [];
+    internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
+    internal string? Issue { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
 
@@ -157,7 +159,17 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
             if (!observed.Complete)
             {
                 if (_published.TryGetValue(key, out var prior)) value = channel.Merge(observed, (T)prior);
-                else if (value is HuntMonsters { Units.Count: 0 } or HuntWorld { Life: HuntLife.Alive, PlayerLevel: null } ||
+                else if (value is HuntMonsters monsters)
+                {
+                    var units = monsters.Units.Where(unit => !observed.UnobservedMonsterTargets.Contains(unit.Id)).ToImmutableArray();
+                    if (units.Length == 0)
+                    {
+                        if (observed.Issue is { } issue) LogReadIssue(channel.Name, issue);
+                        return null;
+                    }
+                    value = (T)(object)(monsters with { Units = units });
+                }
+                else if (value is HuntWorld { Life: HuntLife.Alive, PlayerLevel: null } ||
                     value is SkillCatalog { Learned.IsEmpty: true, Slots.IsEmpty: true } &&
                     !observed.PlayerBookComplete)
                     return null;
@@ -172,22 +184,37 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
                 {
                     Slots = catalog.Slots.Select(slot => slot.Keys.IsDefault ? slot with { Keys = [] } : slot).ToImmutableArray()
                 });
+            if (value is HuntWorld world)
+            {
+                var previous = _published.TryGetValue(key, out var last) ? ((HuntWorld)last).LocalPets.Where(pet => pet.InCombat) : [];
+                var combat = world.LocalPets.Where(pet => pet.InCombat).ToArray();
+                if (!combat.SequenceEqual(previous))
+                    logger.Info("hunt.pet.combat", new Dictionary<string, object?>
+                    {
+                        ["petCount"] = combat.Length,
+                        ["petTargets"] = string.Join(",", combat.Select(pet => pet.Target)),
+                        ["playerLevel"] = world.PlayerLevel
+                    });
+            }
             _published[key] = value;
             return mayDispatch?.Invoke(observed) == false ? null : value;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or VmmException or System.Text.DecoderFallbackException)
         {
-            var now = Environment.TickCount64;
-            if (_lastIssue is null || now - _lastIssue >= 5000)
-            {
-                _lastIssue = now;
-                logger.Warn("skill.snapshot.read", new Dictionary<string, object?>
-                {
-                    ["channel"] = channel.Name, ["processId"] = _session?.ProcessId, ["reason"] = error.Message
-                });
-            }
+            LogReadIssue(channel.Name, error.Message);
             return null;
         }
+    }
+
+    private void LogReadIssue(string channel, string reason)
+    {
+        var now = Environment.TickCount64;
+        if (_lastIssue is { } last && now - last < 5000) return;
+        _lastIssue = now;
+        logger.Warn("skill.snapshot.read", new Dictionary<string, object?>
+        {
+            ["channel"] = channel, ["processId"] = _session?.ProcessId, ["reason"] = reason
+        });
     }
 
     private void ChangeSession(SkillGameSession? current)
@@ -227,9 +254,14 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
         foreach (var id in observation.Removed) units.Remove(id);
         foreach (var unit in observation.Value.Units)
         {
-            units[unit.Id] = unit.Level is null && units.TryGetValue(unit.Id, out var previous) && previous.EntryId == unit.EntryId
-                ? unit with { Level = previous.Level }
-                : unit;
+            var previous = units.TryGetValue(unit.Id, out var old) && old.EntryId == unit.EntryId ? old : null;
+            var targetObserved = !observation.UnobservedMonsterTargets.Contains(unit.Id);
+            if (!targetObserved && previous is null)
+            {
+                units.Remove(unit.Id);
+                continue;
+            }
+            units[unit.Id] = unit with { Level = unit.Level ?? previous?.Level, Target = targetObserved ? unit.Target : previous!.Target };
         }
         return observation.Value with { Units = units.Values.ToImmutableArray() };
     }

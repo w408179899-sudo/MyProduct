@@ -37,9 +37,11 @@ internal sealed record SkillCombatFrame(
     bool GlobalCooldown,
     ImmutableArray<SkillCooldown> Cooldowns,
     ImmutableDictionary<uint, string?> Keys,
-    bool ShouldApproach = false)
+    float? ApproachRange = null)
 {
     public bool Busy => CastingSpell != 0 || ChannelSpell != 0 || GlobalCooldown;
+    public bool HasReadySkill => Keys.Values.Any(key => key is not null);
+    public bool ShouldApproach => CanFight && !Busy && !HasReadySkill && ApproachRange is > 0;
     public string? ReadyKey(uint spellId) => CanFight && !Busy ? Keys.GetValueOrDefault(spellId) : null;
 }
 

@@ -8,10 +8,19 @@ internal readonly record struct WowSpellRange(float Minimum, float Maximum, uint
 {
     internal bool Contains(float distance, float reach)
     {
-        if ((Flags & 1) != 0) return distance <= Math.Max(5, reach + 1.3333334f);
-        var minimum = (Flags & 2) != 0 ? Minimum + Math.Max(5, reach + 1.3333334f) : Minimum;
-        return Maximum == 0 || distance >= minimum && distance <= Maximum;
+        var maximum = EffectiveMaximum(reach);
+        var minimum = (Flags & 1) != 0 ? 0 : (Flags & 2) != 0 ? Minimum + MeleeReach(reach) : Minimum;
+        return maximum == 0 || distance >= minimum && distance <= maximum;
     }
+
+    internal float? ApproachRange(float distance, float reach)
+    {
+        var maximum = EffectiveMaximum(reach);
+        return maximum > 0 && distance > maximum ? maximum : null;
+    }
+
+    private float EffectiveMaximum(float reach) => (Flags & 1) != 0 ? MeleeReach(reach) : Maximum;
+    private static float MeleeReach(float reach) => Math.Max(5, reach + 1.3333334f);
 }
 
 internal sealed class WowSkillRanges(WowSkillMemory memory)
@@ -20,7 +29,7 @@ internal sealed class WowSkillRanges(WowSkillMemory memory)
     private readonly Dictionary<uint, ushort> _spells = [];
     private ushort? _difficulty;
 
-    internal bool Allows(uint id, float distance, float reach)
+    internal WowSpellRange? Read(uint id)
     {
         var difficulty = ReadUInt16LittleEndian(memory.Relative(memory.Layout.WorldDifficulty, 2));
         if (_difficulty != difficulty)
@@ -31,18 +40,18 @@ internal sealed class WowSkillRanges(WowSkillMemory memory)
         if (!_spells.TryGetValue(id, out var index))
         {
             var row = FindMisc(id, difficulty);
-            if (row == 0) return false;
+            if (row == 0) return null;
             var table = memory.Relative(memory.Layout.SpellMisc, 0x168);
             index = checked((ushort)ReadField(table, row, field: 5, unpackedOffset: 0x4C, bitBase: 0x44, unpackedSize: 2));
             _spells.Add(id, index);
         }
-        if (index == 0) return true;
+        if (index == 0) return default(WowSpellRange);
         if (!_rows.TryGetValue(index, out var range))
         {
             range = ReadRange(index);
             _rows.Add(index, range);
         }
-        return range.Contains(distance, reach);
+        return range;
     }
 
     private ulong FindMisc(uint id, ushort difficulty)

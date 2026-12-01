@@ -81,6 +81,7 @@ internal static class MonsterSnapshotTests
     {
         const ulong module = 0x140000000;
         const ulong table = module + 0x7F54A40;
+        const ulong faction = module + 0x7F54810;
         const ulong reputation = module + 0x820D9C0;
         const ulong metadata = 0x100100;
         const ulong name = 0x100200;
@@ -93,6 +94,12 @@ internal static class MonsterSnapshotTests
         const ulong friendMasks = 0x100A00;
         const ulong enemyMembers = 0x100B00;
         const ulong friendMembers = 0x100C00;
+        const ulong factionMetadata = 0x101000;
+        const ulong factionName = 0x101100;
+        const ulong factionFields = 0x101200;
+        const ulong factionStorage = 0x101500;
+        const ulong factionRecords = 0x101600;
+        const ulong factionIds = 0x101700;
         var memory = new Dictionary<ulong, byte[]>();
         var header = Add(table, 0x168);
         WriteUInt64LittleEndian(header[8..], metadata);
@@ -159,7 +166,39 @@ internal static class MonsterSnapshotTests
             for (var b = 0; b < 7; b++) payload[row * 7 + b] = (byte)(packed >> (b * 8));
         }
 
-        var standing = Add(reputation, 16000);
+        Convert.FromHexString("488D0D11E53D05E85C35A6FD4885C07443488D4808BA02000000")
+            .CopyTo(Add(module + 0x2B762F8, 26));
+        var factionHeader = Add(faction, 0x168);
+        WriteUInt64LittleEndian(factionHeader[8..], factionMetadata);
+        WriteUInt64LittleEndian(factionHeader[0x10..], factionFields);
+        WriteUInt64LittleEndian(factionHeader[0x18..], 21);
+        WriteUInt64LittleEndian(factionHeader[0x160..], factionStorage);
+        WriteUInt64LittleEndian(Add(factionMetadata, 8), factionName);
+        "Faction\0"u8.CopyTo(Add(factionName, 8));
+        var reputationField = Add(factionFields + 48, 24);
+        WriteInt32LittleEndian(reputationField[8..], 5);
+        WriteInt32LittleEndian(reputationField[16..], 8);
+        var factionStore = Add(factionStorage, 0xC0);
+        uint[] factionKeys = [2, 7, 14, 21, 31, 303, 304];
+        WriteUInt64LittleEndian(factionStore[8..], factionRecords);
+        WriteInt32LittleEndian(factionStore[0x38..], 20);
+        WriteUInt32LittleEndian(factionStore[0x40..], 2);
+        WriteUInt32LittleEndian(factionStore[0x44..], 304);
+        WriteInt32LittleEndian(factionStore[0x48..], factionKeys.Length);
+        WriteUInt64LittleEndian(factionStore[0xB0..], factionIds);
+        WriteUInt64LittleEndian(factionStore[0xB8..], (ulong)factionKeys.Length);
+        var factionRows = Add(factionRecords, factionKeys.Length * 20);
+        var factionIndex = Add(factionIds, factionKeys.Length * 4);
+        for (var row = 0; row < factionKeys.Length; row++)
+        {
+            WriteUInt16LittleEndian(factionIndex[(row * 4)..], (ushort)(factionKeys[row] - 2));
+            factionIndex[row * 4 + 2] = (byte)row;
+            factionIndex[row * 4 + 3] = 0x19;
+            factionRows[row * 20 + 8] = factionKeys[row] == 21 ? (byte)1 : byte.MaxValue;
+        }
+
+        // Only the indexed row is readable. Loading the entire standing array would fail.
+        var standing = Add(reputation, 32);
         WriteUInt32LittleEndian(standing[16..], 21);
         standing[28] = 1;
         var player = new WowMonsterPlayerFaction(2, 0, 0, new byte[32 * 8]);
@@ -184,6 +223,13 @@ internal static class MonsterSnapshotTests
 
         var second = new WowMonsterFactionTable(module, Read);
         Check(second.AllowsTarget(player, 120));
+        WriteUInt32LittleEndian(standing[16..], 999);
+        try
+        {
+            _ = new WowMonsterFactionTable(module, Read).AllowsTarget(player, 120);
+            throw new InvalidOperationException("声望槽位指向其他阵营时被错误接受。");
+        }
+        catch (InvalidDataException) { }
         WriteUInt32LittleEndian(player.Overrides, 21);
         WriteInt32LittleEndian(player.Overrides.AsSpan(4), 4);
         Check(!new WowMonsterFactionTable(module, Read).AllowsTarget(player, 120));

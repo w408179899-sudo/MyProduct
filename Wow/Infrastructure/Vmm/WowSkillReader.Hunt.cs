@@ -24,12 +24,13 @@ internal sealed partial class WowSkillReader
     private SkillGameSession? _huntSession;
     private WowLootLayout? _loot;
     private WowUnitLevelLayout? _huntLevels;
+    private WowPetCombatLayout? _petCombat;
     private readonly WowRoutePositionProbe.PositionCapture _huntPose = new(vmm);
     private readonly WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
-        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels);
+        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat);
         var complete = !freeHunt || world.Life != HuntLife.Alive ||
             world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null };
         return new(world, complete);
@@ -48,6 +49,9 @@ internal sealed partial class WowSkillReader
         if (_huntSession == session) return _hunt!;
         _hunt = WowHuntLayout.Resolve(_memory.Relative);
         _huntLevels = freeHunt ? WowUnitLevelLayout.Resolve(_memory.Relative) : null;
+        _petCombat = WowPetCombatLayout.Resolve(_memory.Relative);
+        Require(_petCombat.ActivePetsRva == _memory.Layout.ActivePets && _petCombat.CombatFlagsOffset == _hunt.CombatFlagsOffset,
+            "宠物与挂机战斗字段布局不一致。");
         _huntSession = session;
         _loot = null;
         return _hunt;
@@ -56,13 +60,19 @@ internal sealed partial class WowSkillReader
     public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token)
     {
         var capture = _huntMonsters.Observe(token);
+        if (capture.Observations is null && capture.Issue is { } issue) throw new InvalidDataException(issue);
         Require(!capture.Invalidated && capture.Session is { } scope && scope.World == session.World &&
             scope.Process == new RouteProcess(session.ProcessId, session.Module) && scope.Actor == session.Player &&
             scope.Map == session.Map && capture.Observations is not null, "挂机怪物快照与当前角色会话不一致。");
         // Carry removal observations internally alongside the rows for the provider's partial merge.
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
                 .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
-            { Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray() };
+        {
+            Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
+            UnobservedMonsterTargets = capture.Observations!.Where(row => !row.TargetObserved)
+                .Select(row => row.Id).ToImmutableHashSet(),
+            Issue = capture.Issue
+        };
     }
 
     public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token)

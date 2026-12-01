@@ -5,23 +5,18 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte[]> read)
 {
-    // 71139: UnitReaction's template lookup, and the active character's reputation state.
+    // 71139: UnitReaction's faction template lookup.
     private const uint TemplatesRva = 0x7F54A40;
-    private const uint ReputationRva = 0x820D9C0;
-    private const int ReputationStride = 16;
-    private const int ReputationSlots = 1000;
-    private const int AtWar = 2;
     private const int RowStride = 7;
     private const int FieldStride = 24;
     private const int MemberListSize = 8 * sizeof(uint);
 
     private readonly ulong _table = module + TemplatesRva;
+    private readonly WowMonsterReputation _reputation = new(module, read);
     private byte[]? _header;
-    private byte[]? _reputation;
     private byte[] _records = [];
     private Field[] _fields = [];
     private Dictionary<uint, int> _index = [];
-    private Dictionary<uint, bool> _atWar = [];
     private readonly Dictionary<uint, bool> _eligible = [];
     private readonly Dictionary<uint, FactionTemplate> _templates = [];
     private readonly Dictionary<(int Column, uint Index), byte[]> _memberLists = [];
@@ -51,15 +46,13 @@ internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte
     {
         Require(_header is null || read(_table, _header.Length).AsSpan().SequenceEqual(_header),
             "阵营模板表在读取期间变化。");
-        Require(_reputation is null || read(module + ReputationRva, _reputation.Length).AsSpan().SequenceEqual(_reputation),
-            "角色声望状态在读取期间变化。");
+        _reputation.Confirm();
     }
 
     private bool CanAttack(WowMonsterPlayerFaction player, FactionTemplate target)
     {
         if ((target.Flags & 0x1000) != 0 && (player.PlayerFlags & 0x100) != 0) return true;
-        if (_reputation is null) LoadReputation();
-        if (_atWar.TryGetValue(target.Faction, out var atWar))
+        if (_reputation.IsAtWar(target.Faction) is { } atWar)
         {
             if ((player.UnitFlags2 & 4) == 0) return atWar;
             return (target.EnemyMask & Template(player.TemplateId).GroupMask) != 0;
@@ -156,21 +149,6 @@ internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte
         }
         _index = recordIndex;
         _header = header;
-    }
-
-    private void LoadReputation()
-    {
-        var rows = read(module + ReputationRva, ReputationSlots * ReputationStride);
-        var atWar = new Dictionary<uint, bool>();
-        for (var offset = 0; offset < rows.Length; offset += ReputationStride)
-        {
-            var id = ReadUInt32LittleEndian(rows.AsSpan(offset));
-            if (id == 0) continue;
-            var flags = ReadUInt16LittleEndian(rows.AsSpan(offset + 12));
-            Require(atWar.TryAdd(id, (flags & AtWar) != 0), "角色声望阵营编号重复。");
-        }
-        _atWar = atWar;
-        _reputation = rows;
     }
 
     private readonly record struct Field(int Offset, int Width, uint DataBytes);

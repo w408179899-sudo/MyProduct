@@ -15,7 +15,8 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     internal (Guid Target, bool CanFight, uint Casting, uint CastStart, uint CastEnd, uint Channel, uint ChannelStart,
         uint ChannelEnd, float Distance, float Reach) Read(
-        SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null)
+        SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null,
+        WowPetCombatLayout? petCombat = null)
     {
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new Guid(selector.AsSpan(0, 16));
@@ -24,6 +25,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         if (group == 4 || target == Guid.Empty || type is not (8 or 10))
         {
             _target = null;
+            _defenseLock = null;
             return (Guid.Empty, false, 0, 0, 0, 0, 0, 0, 0, 0);
         }
 
@@ -40,8 +42,12 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var typeMask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
         var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
         var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
-        var canFight = (typeMask & 0x60) == 0x20 && !owned && npc == 0 && hit && life &&
-            (hunt is null || CanAttack(unit.Object, hunt, contest, tag[(int)hunt.DynamicFlagsOffset]));
+        var attackable = (typeMask & 0x60) == 0x20 && !owned && npc == 0 && hit && life &&
+            (hunt is null || CanAttack(unit.Object, hunt));
+        var needsOwnership = attackable && hunt is not null && !contest && (tag[(int)hunt.DynamicFlagsOffset] & hunt.TapDeniedMask) != 0;
+        var pets = needsOwnership && petCombat is not null ? ReadLocalPets(session, manager, petCombat, token) : [];
+        var defending = needsOwnership && IsDefending(session, unit, petCombat, pets);
+        var canFight = attackable && (!needsOwnership || defending || HuntPetCombat.Priority(pets, target, Guid.Empty) > 0);
         var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4));
         var castTimes = casting == 0 ? new byte[8] : memory.Read(player.Object + 0x418, 8);
         var channel = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4));
@@ -52,16 +58,18 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
             Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "监测期间锁定目标发生变化。");
+        ConfirmDefenseLock(session, attackable ? target : Guid.Empty, defending);
         return (target, canFight, casting, ReadUInt32LittleEndian(castTimes), ReadUInt32LittleEndian(castTimes.AsSpan(4)),
             channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach);
     }
 
     internal HuntWorld ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
-        bool contest, CancellationToken token, WowUnitLevelLayout? levels = null)
+        bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
         var life = Life(player, layout);
+        var pets = life == HuntLife.Alive && petCombat is not null ? ReadLocalPets(session, manager, petCombat, token) : [];
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new HuntTarget(Guid.Empty, 0, false, false);
         var id = new Guid(selector.AsSpan(0, 16));
@@ -76,11 +84,14 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var mask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
             var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
             var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
-            var eligible = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout, contest, flags);
+            var attackable = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout);
+            var defending = hp.Alive && attackable && IsDefending(session, unit, petCombat, pets);
+            var eligible = attackable && (contest || (flags & layout.TapDeniedMask) == 0 ||
+                defending || hp.Alive && HuntPetCombat.Priority(pets, id, Guid.Empty) > 0);
             var lootable = hp.Current == 0 && HasLoot(flags, layout);
             target = new(id, hp.Alive ? hp.Current : 0, eligible, lootable,
                 eligible || lootable ? ToPoint(Position(unit)) : null,
-                eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null);
+                eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null, defending);
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
@@ -88,9 +99,10 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
             life == HuntLife.Alive ? bindings.GetCommandKey("TARGETNEARESTENEMY", "TAB", token) : null,
             life == HuntLife.Alive && target.Lootable ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null,
-            life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null);
+            life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null) { LocalPets = pets };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
+        ConfirmDefenseLock(session, target is { Eligible: true, Health: > 0 } ? target.Id : Guid.Empty, target.Defending);
         return result;
     }
 
@@ -147,11 +159,11 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
     private bool IsGhost(ulong obj, WowHuntLayout layout) =>
         (memory.Read(obj + layout.GhostOffset, 1)[0] & layout.GhostMask) != 0;
 
-    private bool CanAttack(ulong obj, WowHuntLayout layout, bool contest, byte flags)
+    private bool CanAttack(ulong obj, WowHuntLayout layout)
     {
         const uint blocked = 0x02000102; // NotSelectable, ImmuneToPc, NonAttackable.
         var unitFlags = ReadUInt32LittleEndian(memory.Read(obj + layout.CombatFlagsOffset, 4));
-        return (unitFlags & blocked) == 0 && (contest || (flags & layout.TapDeniedMask) == 0);
+        return (unitFlags & blocked) == 0;
     }
 
     private UnitRef Resolve(ref UnitRef? cached, ulong manager, uint tableOffset, Guid guid, CancellationToken token)

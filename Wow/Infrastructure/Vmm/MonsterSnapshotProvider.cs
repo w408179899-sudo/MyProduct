@@ -3,9 +3,9 @@ using Wow.Core.Accounts;
 namespace Wow.Infrastructure.Vmm;
 
 internal readonly record struct MonsterSession(RouteProcess Process, ulong World, ulong Manager, Guid Actor, uint Map);
-internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value);
+internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value, bool TargetObserved = true);
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
-    IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false);
+    IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null);
 
 // A fixed, typed Stable channel. Its provider is owned by a single DMA connection.
 internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCapture> capture)

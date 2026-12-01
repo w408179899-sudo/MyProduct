@@ -111,13 +111,14 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
         var selector = _memory.Relative(layout.SelectedTarget, 20);
-        var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null);
+        var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
+            _huntSession == session ? _petCombat : null);
         var cooldowns = ReadCooldowns(token);
         var global = cooldowns.Any(row => row.GlobalCategory != 0 &&
             SkillCooldown.IsActive(now, row.GlobalStart, row.GlobalDuration));
         var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
         var complete = true;
-        var approach = false;
+        var approachRange = 0f;
 
         if (units.CanFight)
         {
@@ -135,8 +136,9 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
                         var canUse = !cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id)));
                         if (!canUse) { keys[id] = null; continue; }
                         var key = FindKey(id, page.Page, actions, requirements, resources, token);
-                        var inRange = key is not null && _ranges.Allows(id, units.Distance, units.Reach);
-                        approach |= key is not null && !inRange;
+                        var range = key is not null ? _ranges.Read(id) : null;
+                        var inRange = range?.Contains(units.Distance, units.Reach) == true;
+                        approachRange = Math.Max(approachRange, range?.ApproachRange(units.Distance, units.Reach) ?? 0);
                         keys[id] = inRange ? key : null;
                     }
                     catch (Exception error) when (IsReadIssue(error)) { complete = false; }
@@ -147,7 +149,8 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
         }
         Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector), "锁定目标在技能读取期间变化。");
         return new(new(session, units.Target, units.CanFight, now, units.Casting, units.CastStart, units.Channel,
-            units.CastEnd, units.ChannelStart, units.ChannelEnd, global, cooldowns, keys.ToImmutable(), approach), complete);
+            units.CastEnd, units.ChannelStart, units.ChannelEnd, global, cooldowns, keys.ToImmutable(),
+            approachRange > 0 ? approachRange : null), complete);
     }
 
     private string? FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token)

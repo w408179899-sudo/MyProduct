@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -130,6 +131,56 @@ internal static partial class HuntTests
         clock.Advance(3100);
         await controller.TickAsync(default);
         Check(game.World.Position.Point == start.Point && game.Inputs.Count == 1, "同一后台换角色后重新执行配置起点");
+    }
+
+    internal static async Task FreeHuntStartsWhereEligibleMonstersAreAsync()
+    {
+        var local = FreeMonster("边界内可打", 13, 30);
+        var distant = FreeMonster("边界外主动怪", 15, 31, aggressive: true);
+        var settings = Settings with
+        {
+            Mode = HuntMode.Free, TargetAcquireDistance = 30, PreferAggressiveMonster = true,
+            FreeHunt = new() { Start = new(Scope.Map, new(90, 0, 0)) }
+        };
+
+        foreach (var needsDetour in new[] { false, true })
+        {
+            var game = FreeGame(distant, local);
+            var nav = new FakeHuntNavigation { Direct = (_, _) => !needsDetour };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            await bot.TickAsync(default);
+            Check(nav.StartCalls == 0 && (needsDetour
+                ? nav.LocalCalls.Single().Destinations.SequenceEqual([local.Position!.Value]) && game.Moves.Single().PreciseNavigation
+                : game.FacedPoints.SequenceEqual([local.Position!.Value]) && game.Moves.Count == 0),
+                "启动时锁怪距离边界的合格怪优先从当前位置开打，可直达或局部绕行。");
+
+            game.Monsters = new(Scope, []);
+            await bot.TickAsync(default);
+            Check(nav.StartCalls == 0, "启动分支只执行一次，继续自由打怪时不折回雷达起点。");
+        }
+
+        var low = FreeMonster("低三级", 12, 2);
+        var claimed = FreeMonster("已归属", 15, 3) with { Tapped = true };
+        var excluded = FreeMonster("被过滤", 15, 4);
+        var unreachable = FreeMonster("附近但不可达", 15, 5);
+        var noLocal = FreeGame(low, claimed, excluded, unreachable, distant);
+        var blocked = new FakeHuntNavigation
+        {
+            Direct = (_, _) => false,
+            Local = (_, _, _) => null
+        };
+        var fallback = FreeBot(noLocal, new Clock(), blocked, settings, [excluded.Name]);
+        await fallback.TickAsync(default);
+        Check(blocked.LocalCalls.Single().Destinations.SequenceEqual([unreachable.Position!.Value]) && blocked.StartCalls == 1 &&
+            noLocal.World.Position.Point == settings.FreeHunt.Start!.Point && noLocal.Inputs.Count == 0,
+            "附近全被等级、归属、名单或可达性筛掉时，先 A* 回雷达起点。");
+
+        var currentMap = FreeGame(local);
+        var otherMap = new FakeHuntNavigation();
+        var elsewhere = settings with { FreeHunt = new() { Start = new(530, new(90, 0, 0)) } };
+        await FreeBot(currentMap, new Clock(), otherMap, elsewhere).TickAsync(default);
+        Check(otherMap.StartCalls == 0 && currentMap.FacedPoints.SequenceEqual([local.Position!.Value]),
+            "保存的起点在另一张地图时，当前地图的合格近怪仍可直接开打。");
     }
 
     internal static async Task FreeHuntExplorationAsync()
@@ -460,6 +511,48 @@ internal static partial class HuntTests
 
     private static NearbyMonster FreeMonster(string name, int? level, decimal x, bool aggressive = false) =>
         new(Guid.NewGuid(), 1, name, new(x, 0, 0), Level: level, Aggressive: aggressive);
+
+    internal static async Task FreeHuntStopsAtReadySkillRangeAsync()
+    {
+        var monster = FreeMonster("近战射程验证", 15, 15);
+        var game = FreeGame(monster);
+        var nav = new FakeHuntNavigation();
+        var corner = new HuntRoutePoint(2, 2, 0);
+        nav.Local = (start, destination, _) => GroundRoute(start, destination) with { Waypoints = [corner, destination] };
+        var settings = Settings with
+        {
+            Mode = HuntMode.Free,
+            Skills = new() { Enabled = true, Priority = [new(2973, "猛禽一击")] }
+        };
+        var bot = FreeBot(game, new Clock(), nav, settings);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = new(monster.Id, 100, true, false, monster.Position, monster.Level) };
+        game.Combat = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
+        game.OnMove = () =>
+        {
+            game.World = game.World with { Position = Position(new(10, 0, 0)) };
+            game.Combat = game.Combat with { Keys = game.Combat.Keys.Add(2973, "D3"), ApproachRange = 3 };
+        };
+        await bot.TickAsync(default);
+        var request = game.Moves.Single();
+        Check(request.ReachDistance == 4.5m && request.CornerReachDistance == .85m && request.PreciseNavigation &&
+            request.Route.Points.SequenceEqual([corner, monster.Position!.Value]),
+            "A* 的最终到点半径跟随技能射程，中间拐点仍使用精确到点距离。");
+        Check(game.World.Position.Point.X == 10, "键 3 已可施放时立即停步，即使另一个技能仍需要接近。");
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([2973u]) && game.Moves.Count == 1, "保持 5 米间距，直接施放猛禽一击。");
+
+        var noForward = FreeGame(monster);
+        var noForwardBot = FreeBot(noForward, new Clock(), new FakeHuntNavigation(), settings);
+        await noForwardBot.TickAsync(default);
+        noForward.World = noForward.World with
+        {
+            Position = Position(new(13, 0, 0)), Target = new(monster.Id, 100, true, false, monster.Position, monster.Level)
+        };
+        noForward.Combat = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty };
+        await noForwardBot.TickAsync(default);
+        Check(noForward.Moves.Count == 0 && noForward.Spells.Count == 0, "技能都不能施放且没有可接近射程时原地等待。");
+    }
 
     private static Fake FreeGame(params NearbyMonster[] units) =>
         new() { World = FrameWorld() with { PlayerLevel = 15 }, Monsters = new(Scope, units) };

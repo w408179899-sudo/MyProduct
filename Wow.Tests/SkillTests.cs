@@ -63,8 +63,11 @@ internal static class SkillTests
         Check(!WowSkillSignatures.Matches([0x48, 0x8B, 0x05, 0x00], "48 8D 05 ??"));
         var range = new WowSpellRange(0, 30, 2);
         Check(!range.Contains(4, 3) && range.Contains(12, 3) && !range.Contains(31, 3));
+        Check(range.ApproachRange(4, 3) is null && range.ApproachRange(12, 3) is null && range.ApproachRange(31, 3) == 30);
         var melee = new WowSpellRange(0, 5, 1);
         Check(melee.Contains(4, 1) && !melee.Contains(6, 1));
+        Check(melee.ApproachRange(6, 1) == 5 && melee.ApproachRange(6, 6) is null &&
+            melee.ApproachRange(9, 6) is > 7 and < 8);
     }
 
     internal static void CooldownRules()
