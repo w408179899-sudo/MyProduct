@@ -9,7 +9,7 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
     public static Vector3 ToMesh(HuntRoutePoint p) => new((float)p.X, (float)p.Z, (float)p.Y);
     public static HuntRoutePoint ToWorld(Vector3 p) => new((decimal)p.X, (decimal)p.Z, (decimal)p.Y);
 
-    public bool Check(RadarDoor requested)
+    public bool Check(RadarDoor requested, bool checkSideSupport = false)
     {
         var a = ToMesh(requested.Outside);
         var b = ToMesh(requested.Inside);
@@ -35,6 +35,7 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
             foreach (var side in offsets)
             {
                 var foot = to + side;
+                if (checkSideSupport && !FindFloor(foot, .6f, out _)) return false;
                 if (Intersects(foot + Vector3.UnitY * .16f, foot + Vector3.UnitY * 1.8f)) return false;
                 if (i == 0) continue;
                 var from = adjusted[i - 1];

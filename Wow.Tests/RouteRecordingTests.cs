@@ -44,8 +44,13 @@ internal static class RouteRecordingTests
         var first = new RoutePosition(0, new(0, 0, 0), SampleTime);
         var moved = new RoutePosition(0, new(1, 2, 3), SampleTime.AddSeconds(1));
         var entered = new RoutePosition(1, new(9, 8, 7), SampleTime.AddSeconds(2));
-        var items = new Queue<RoutePositionObservation>([new(initial, null), new(initial, first), new(initial, null),
-            new(initial, moved), new(next, null), new(next, entered), new(null, null)]);
+        var firstActor = new RouteActor(initial, 1, 2, 55, 0);
+        var secondActor = firstActor with { GuidLow = 3 };
+        var nextActor = secondActor with { Process = next, Map = 1 };
+        var changedActor = new RoutePosition(0, new(5, 6, 7), SampleTime.AddSeconds(2));
+        var items = new Queue<RoutePositionObservation>([new(initial, null), new(initial, first, firstActor), new(initial, null),
+            new(initial, moved, firstActor), new(initial, null, secondActor), new(initial, changedActor, secondActor),
+            new(next, null), new(next, entered, nextActor), new(null, null)]);
         var reads = 0;
         var provider = new RoutePositionSnapshotProvider(() =>
         {
@@ -56,11 +61,39 @@ internal static class RouteRecordingTests
         Check(await provider.ReadAsync(term.Token) == first && reads == 2);
         Check(await provider.ReadAsync(term.Token) == first && reads == 3);
         Check(await provider.ReadAsync(term.Token) == moved && reads == 4);
-        Check(await provider.ReadAsync(term.Token) == entered && reads == 6);
+        Check(await provider.ReadAsync(term.Token) == changedActor && reads == 6);
+        Check(await provider.ReadAsync(term.Token) == entered && reads == 8);
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(180));
         try { await provider.ReadAsync(cancel.Token); }
         catch (OperationCanceledException) { return; }
         throw new InvalidOperationException("A closed process must invalidate its published position.");
+    }
+
+    public static async Task PositionWaitsForNewMapAsync()
+    {
+        var process = new RouteProcess(21, 100);
+        var actor = new RouteActor(process, 1, 2, 0x10000, 0);
+        var first = new RoutePosition(0, new(0, 0, 0), SampleTime);
+        var newMap = actor with { Map = 1 };
+        var next = first with { MapId = 1, Point = new(2, 3, 4) };
+        var observations = new Queue<RoutePositionObservation>([
+            new(process, first, actor), new(process, null, newMap), new(process, first, newMap), new(process, next, newMap)]);
+        var briefFailure = false;
+        var provider = new RoutePositionSnapshotProvider(() =>
+        {
+            if (briefFailure) throw new IOException("DMA 短读");
+            return observations.TryDequeue(out var observation) ? observation : new(process, null, Invalidated: true);
+        });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Check(await provider.ReadAsync(deadline.Token) == first);
+        briefFailure = true;
+        Check(await provider.ReadAsync(deadline.Token) == first);
+        briefFailure = false;
+        Check(await provider.ReadAsync(deadline.Token) == next && observations.Count == 0);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(180));
+        try { await provider.ReadAsync(cancel.Token); }
+        catch (OperationCanceledException) { return; }
+        throw new InvalidOperationException("离开游戏世界后不能发布旧坐标。");
     }
 
     public static void SharedLibrary()

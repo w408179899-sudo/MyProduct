@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Wow.Application.Hardware;
@@ -16,6 +17,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeGuard guard, string executable,
     WorkerProcessManager? workers = null)
 {
+    private readonly ConcurrentDictionary<Guid, (HardwareProfile Hardware, SkillCatalog Catalog)> _skillPreviews = new();
+
     public Task<RoutePosition> ReadPositionAsync(AccountProfile account, CancellationToken token) =>
         ReadAsync<RoutePosition>(account, WorkerSnapshotAccess.Position, WowRoutePositionProbe.Command, "角色坐标", token);
 
@@ -23,7 +26,7 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
         ReadAsync<NearbyMonster[]>(account, WorkerSnapshotAccess.Monsters, WowMonsterProbe.Command, "当前怪物", token);
 
     public Task<SkillCatalog> ReadSkillsAsync(AccountProfile account, CancellationToken token) =>
-        ReadAsync<SkillCatalog>(account, WorkerSnapshotAccess.Skills, WowSkillProbe.Command, "技能栏", token);
+        ReadAsync<SkillCatalog>(account, WorkerSnapshotAccess.Skills, WowSkillProbe.PreviewCommand, "技能栏", token);
 
     public async Task<CleanupNpcBinding?> ReadCleanupNpcAsync(AccountProfile account, CancellationToken token) =>
         (await ReadAsync<SelectedCleanupNpc>(account, WorkerSnapshotAccess.CleanupNpc, WowSkillProbe.CleanupNpcCommand,
@@ -39,22 +42,33 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
         where T : class
     {
         var reply = workers is null ? null : await workers.ReadSnapshotAsync<T>(account.Id, method, token).ConfigureAwait(false);
-        if (reply?.Snapshot is { } snapshot) return snapshot;
+        var skillPreview = command == WowSkillProbe.PreviewCommand;
+        if (reply?.Snapshot is { } snapshot)
+        {
+            if (skillPreview) _skillPreviews.TryRemove(account.Id, out _);
+            return snapshot;
+        }
         // A worker without a DMA session can be marked running in the UI. The physical lease still protects the probe.
         var binding = await GetAvailableHardwareAsync(account, token, includeLocalOccupancy: reply is null).ConfigureAwait(false);
         return await guard.ReadDmaExclusiveAsync(binding, async cancellation =>
         {
             var launch = ChildProcess.StartInfo(executable, command, binding.DmaReadEndpoint);
             launch.StandardOutputEncoding = launch.StandardErrorEncoding = Encoding.UTF8;
-            var result = await ChildProcess.RunCapturedAsync(launch, TimeSpan.FromSeconds(8), cancellation).ConfigureAwait(false);
+            var previous = skillPreview && _skillPreviews.TryGetValue(account.Id, out var remembered) &&
+                remembered.Hardware == binding ? remembered.Catalog : null;
+            var result = await ChildProcess.RunCapturedAsync(launch, TimeSpan.FromSeconds(8), cancellation,
+                standardInput: skillPreview ? JsonSerializer.Serialize(previous) : null).ConfigureAwait(false);
             if (result.ExitCode == 2) throw new OperationCanceledException(UiText.Format("等待{0}超时。", UiText.Get(label)), cancellation);
             if (result.ExitCode != 0)
                 throw new InvalidOperationException(result.StandardError.Trim().Length > 0
                     ? result.StandardError.Trim() : UiText.Format("DMA {0}读取进程未正常完成。", UiText.Get(label)));
             try
             {
-                return JsonSerializer.Deserialize<T>(result.StandardOutput)
+                var value = JsonSerializer.Deserialize<T>(result.StandardOutput)
                     ?? throw new InvalidDataException(UiText.Format("读取进程没有返回{0}。", UiText.Get(label)));
+                if (skillPreview && value is SkillCatalog { Session: not null } catalog)
+                    _skillPreviews[account.Id] = (binding, catalog);
+                return value;
             }
             catch (JsonException error) { throw new InvalidDataException(UiText.Format("{0}读取进程返回的数据无效。", UiText.Get(label)), error); }
         }, token).ConfigureAwait(false);

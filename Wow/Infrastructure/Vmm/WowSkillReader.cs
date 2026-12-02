@@ -9,7 +9,7 @@ using NativeVmm = Vmmsharp.Vmm;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? configuredSpells = null,
+internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uint>? configuredSpells = null,
     bool contest = true, bool freeHunt = false, bool checkPetSummon = false)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource
@@ -31,6 +31,7 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
 
     public SkillGameSession? GetSession()
     {
+        vmm.RefreshReadCache();
         var process = vmm.Process("Wow.exe");
         if (process is null || !process.IsValid)
         {
@@ -38,21 +39,28 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             return null;
         }
         var module = process.GetModuleBase("Wow.exe");
-        Require(module != 0, "Wow.exe 主模块尚未加载。");
+        if (module == 0) return Reset();
+        if (_session is { } previous && (previous.ProcessId != process.PID || previous.Module != module))
+            return Reset();
         _process = process;
-        var world = ReadUInt64LittleEndian(Read(module + WorldPointer, 8));
+        var world = ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8));
         if (world == 0) return Reset();
         Require(IsPointer(world), "当前技能会话世界指针无效。");
-        var actor = Read(world + 0x10, 20);
+        var actor = ReadUncached(world + 0x10, 20);
         var guid = new Guid(actor.AsSpan(0, 16));
         if (guid == Guid.Empty) return Reset();
         Require(ReadUInt64LittleEndian(actor.AsSpan(8)) >> 58 == 2 &&
-            ReadUInt64LittleEndian(Read(module + WorldPointer, 8)) == world, "游戏角色会话发生变化。");
-        var session = new SkillGameSession(process.PID, module, world, guid, ReadUInt32LittleEndian(actor.AsSpan(16)));
+            ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8)) == world &&
+            ReadUncached(world + 0x10, 20).AsSpan().SequenceEqual(actor), "游戏角色会话发生变化。");
+        return new SkillGameSession(process.PID, module, world, guid, ReadUInt32LittleEndian(actor.AsSpan(16)));
+    }
+
+    public void PrepareSession(SkillGameSession session)
+    {
         if (_session != session)
         {
-            var layout = WowSkillSignatures.Resolve(module, Read);
-            _memory = new(module, layout, Read);
+            var layout = WowSkillSignatures.Resolve(session.Module, Read);
+            _memory = new(session.Module, layout, Read);
             _bindings = new(_memory);
             _book = new(_memory);
             _units = new(_memory);
@@ -63,7 +71,6 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             _cooldownCategories.Clear();
             _session = session;
         }
-        return session;
     }
 
     public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token)
@@ -75,7 +82,9 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
         var hasPet = ReadUInt64LittleEndian(pet.AsSpan(8)) > 0;
         var petRows = hasPet ? _memory.Relative(layout.PetSlots, PetSlots * 4) : [];
         var slots = ImmutableArray.CreateBuilder<SkillBarEntry>();
-        var complete = true;
+        var confirmedCommands = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var incompleteKeys = ImmutableHashSet.CreateBuilder<(int Slot, bool PetBar)>();
+        _bindings.RefreshReverseHints(token, force: true);
         for (var i = 0; i < SlotCount; i++)
         {
             var value = ReadUInt64LittleEndian(raw.AsSpan(i * 8));
@@ -97,13 +106,20 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet) &&
             (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
             "技能快捷栏在读取期间变化。");
-        return new(new(page.Page, learned, slots.ToImmutable()), complete && playerBookComplete)
-            { PlayerBookComplete = playerBookComplete };
+        return new(new(page.Page, learned, slots.ToImmutable()), incompleteKeys.Count == 0 && playerBookComplete)
+        {
+            PlayerBookComplete = playerBookComplete,
+            UnobservedSkillKeys = incompleteKeys.ToImmutable(),
+            ConfirmedSkillKeys = confirmedCommands.Keys.Select(key =>
+                    WowActionBindings.TryNormalize(key, out var normalized) ? normalized : key)
+                .Concat(_bindings.ConfirmedNonButtonKeys)
+                .ToImmutableHashSet(StringComparer.Ordinal)
+        };
 
         void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
         {
-            var keys = _bindings.GetKeys(slot, page.Special ? -1 : page.Page, petBar, token);
-            complete &= !keys.IsDefault;
+            var (keys, complete) = _bindings.ObserveKeys(slot, page.Special ? -1 : page.Page, petBar, token, confirmedCommands);
+            if (!complete) incompleteKeys.Add((slot, petBar));
             slots.Add(new(slot, petBar, kind, id, keys));
         }
     }
@@ -168,9 +184,9 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (SkillBarActionKind.Spell, id) ||
                 requirements[entry] == 0 || resources[entry] != 0)
                 continue;
-            var keys = _bindings.GetKeys(slot, page, pet: false, token, effective: true);
-            if (keys.IsDefault) unresolved = true;
-            else if (keys.Length > 0) return keys[0];
+            var (keys, complete) = _bindings.ObserveKeys(slot, page, pet: false, token);
+            if (keys.Length > 0) return keys[0];
+            unresolved |= !complete;
         }
         Require(!unresolved, "当前技能的实际键位无法完整读取。");
         return null;
@@ -237,5 +253,12 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
         data = _process.MemRead(address, (uint)size, 0);
         return data is { Length: var retryLength } && retryLength == size
             ? data : throw new IOException("DMA 未返回完整的技能数据。");
+    }
+
+    private byte[] ReadUncached(ulong address, int size)
+    {
+        var data = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
+        return data is { Length: var count } && count == size
+            ? data : throw new IOException("DMA 未返回完整的游戏会话数据。");
     }
 }

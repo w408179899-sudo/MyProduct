@@ -38,7 +38,8 @@ internal static partial class ClientGroundNavigation
 
     internal static CoordinateRoute Plan(IWowNavigationArchive archive, RoutePosition position, HuntRoutePoint goal,
         CancellationToken token, Action<IReadOnlyDictionary<string, object?>>? reportSearch = null,
-        IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null)
+        IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null, double goalReach = 0,
+        Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
@@ -94,14 +95,76 @@ internal static partial class ClientGroundNavigation
             details["attemptMs"] = started.ElapsedMilliseconds;
             reportSearch?.Invoke(details);
             if (outcome == SearchOutcome.Reached)
-                return new(position.MapId, position.Point, route.Select(ToWorld).ToArray(), Measure(start, route),
+            {
+                var exact = new CoordinateRoute(position.MapId, position.Point, route.Select(ToWorld).ToArray(), Measure(start, route),
                     details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
+                if (acceptRoute?.Invoke(exact) != false) return exact;
+            }
+            var hasNearbyGround = false;
+            if (goalReach > 0 && outcome != SearchOutcome.StartOutside)
+            {
+                var nearby = FindRouteNear(nav, position, start, end, (float)goalReach, acceptRoute, goalWalls ?? [], token,
+                    out hasNearbyGround);
+                if (nearby is not null) return nearby;
+            }
             if (outcome == SearchOutcome.StartOutside)
                 throw new InvalidOperationException("当前位置附近没有可走的地面，请先移动到开阔地。");
-            if (outcome == SearchOutcome.EndOutside)
+            if (outcome == SearchOutcome.EndOutside && !hasNearbyGround)
                 throw new InvalidOperationException("目标坐标附近没有可走的地面，请检查 XYZ。");
         }
         throw new InvalidOperationException("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。");
+    }
+
+    private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
+        float reach, Func<CoordinateRoute, bool>? acceptRoute, IReadOnlyList<RadarWall> walls, CancellationToken token, out bool hasGround)
+    {
+        const float floorTolerance = 1.75f;
+        var query = new DtNavMeshQuery(mesh);
+        var filter = new DtQueryDefaultFilter();
+        query.FindNearestPoly(goal, new(reach, floorTolerance, reach), filter, out var nearest, out var projected, out _);
+        var candidates = new HashSet<RcVec3f>();
+        if (nearest != 0 && GoalGap(projected) <= reach) candidates.Add(projected);
+        foreach (var sample in WallLandingSamples(goal, walls, reach))
+            AddGround(sample);
+        foreach (var radius in new[] { reach * .45f, reach * .8f })
+        {
+            foreach (var direction in RecoveryDirections)
+            {
+                var sample = new RcVec3f(goal.X + direction.X * radius, goal.Y, goal.Z + direction.Y * radius);
+                AddGround(sample);
+            }
+        }
+        hasGround = candidates.Count > 0;
+        foreach (var candidate in candidates.OrderBy(point => MathF.Round(GoalGap(point), 2))
+                     .ThenBy(point => HorizontalDistance(start, point)))
+        {
+            token.ThrowIfCancellationRequested();
+            var details = new Dictionary<string, object?>();
+            if (FindPath(mesh, start, candidate, out var points, details, targetHeightTolerance: floorTolerance) != SearchOutcome.Reached)
+                continue;
+            var landing = points.Length == 0 ? start : points[^1];
+            if (GoalGap(landing) > reach || Math.Abs(landing.Y - goal.Y) > floorTolerance) continue;
+            var route = new CoordinateRoute(position.MapId, position.Point, points.Select(ToWorld).ToArray(), Measure(start, points),
+                details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0)
+            {
+                ProjectedGoal = ToWorld(landing)
+            };
+            if (acceptRoute?.Invoke(route) != false) return route;
+        }
+        return null;
+
+        void AddGround(RcVec3f sample)
+        {
+            if (Project(query, filter, sample, out _, out var ground, floorTolerance) && GoalGap(ground) <= reach)
+                candidates.Add(ground);
+        }
+
+        float GoalGap(RcVec3f point)
+        {
+            var horizontal = HorizontalDistance(point, goal);
+            var height = point.Y - goal.Y;
+            return MathF.Sqrt(horizontal * horizontal + height * height);
+        }
     }
 
     internal static IReadOnlyList<CoordinateRoute?> PlanLocal(IWowNavigationArchive archive, RoutePosition position,

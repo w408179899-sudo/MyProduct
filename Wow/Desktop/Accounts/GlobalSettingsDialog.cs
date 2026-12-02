@@ -28,7 +28,7 @@ internal sealed class GlobalSettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
-        ClientSize = new Size(600, 344);
+        ClientSize = new Size(600, 378);
         _closeToTray.Checked = settings.CloseToTray;
 
         var root = new FlowLayoutPanel
@@ -61,6 +61,12 @@ internal sealed class GlobalSettingsDialog : Form
         limits.Controls.AddRange([new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
             new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize]);
         root.Controls.Add(limits);
+        var dmaCache = new NumericUpDown { Minimum = ManagerSettings.DmaTickPeriodMs, Maximum = int.MaxValue,
+            Increment = ManagerSettings.DmaTickPeriodMs, Value = settings.ReadCacheMs, Width = 90, Name = "readCacheMs" };
+        var dmaCacheRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 6, 0, 0), WrapContents = false };
+        dmaCacheRow.Controls.AddRange([new Label { Text = UiText.Get("DMA 读取缓存（毫秒）"), AutoSize = true,
+            Anchor = AnchorStyles.Left }, dmaCache]);
+        root.Controls.Add(dmaCacheRow);
         var clientDirectory = new TextBox
         {
             Name = "globalNavigationClientDirectory", Text = navigationDirectory, Width = 355,
@@ -100,7 +106,8 @@ internal sealed class GlobalSettingsDialog : Form
         {
             var draft = settings with { UiLanguage = ((LanguageOption)language.SelectedItem!).Code,
                 CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
-                LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value };
+                LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value, ReadCacheMs = (int)dmaCache.Value };
+            draft.ValidateReadCache();
             var directory = clientDirectory.Text.Trim();
             return () =>
             {

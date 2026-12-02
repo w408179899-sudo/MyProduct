@@ -12,7 +12,7 @@ internal sealed partial class DmaMerchantSale
 {
     internal static async Task<MerchantSaleResult> SellAsync(MaintenanceSettings settings, WowSkillSnapshotProvider snapshots,
         IKeyboardInput input, IAppLogger logger, CancellationToken token,
-        MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows,
+        MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows | MerchantServices.Repair,
         MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null)
     {
         var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Paths;
@@ -187,6 +188,20 @@ internal static class NavigationBundleTests
                     ClientGroundNavigation.FindDirect(archive, start with { Point = new(-10, -35, 7) },
                         [new(-75, -35, 7)], cache, default) == 0,
                     "同楼层走直线有效，直线可穿过多个相连的导航多边形。");
+
+                var outside = new HuntRoutePoint(-42, -20, 7);
+                var nearest = ClientGroundNavigation.Plan(archive, start, outside, default, cache: cache, goalReach: 7);
+                Check(nearest.ProjectedGoal is { } foot && foot.X < -36 && foot.X > -42 && Math.Abs(foot.Y - outside.Y) < 1 &&
+                    Math.Abs(foot.Z - outside.Z) < 1m, "终点在网格外时沿最近垂线投影到同楼层的导航边。");
+
+                var offMesh = start with { Point = new(-.6m, -20, 7) };
+                var emptyRadar = new NavigationRadarMap(34, 71139, [], []);
+                var recovery = ClientGroundNavigation.PlanRecovery(archive, offMesh, outside, [], emptyRadar, _ => true, cache, default);
+                Check(recovery is { Waypoints.Count: 1 } && recovery.Waypoints[0].X < -1.8m &&
+                    ClientGroundNavigation.FindDirect(archive, offMesh with { Point = recovery.Waypoints[0] }, [goals[0]], cache, default) == 0,
+                    "离开导航网格边缘时只走有真实地面支撑的短段，并能从落脚点重新规划。");
+                Check(ClientGroundNavigation.PlanRecovery(archive, offMesh with { Point = new(1, -20, 7) }, outside, [],
+                    emptyRadar, _ => true, cache, default) is null, "脚下是地洞或无支撑时不发盲走指令。");
             }
 
             var wall = new RadarWall(new(-20, -23, 7), new(-20, -17, 7));
@@ -200,6 +215,10 @@ internal static class NavigationBundleTests
                     navigation.PlanStart(start, sameSide, default) is not null &&
                     navigation.PlanLocal(start, [sameSide], false, default)[0] is not null,
                     "直达检测、起点和接近寻路共享地图档案，直达检测同时保留手绘墙和原始索引。");
+                var wallBlocked = navigation.PlanStart(start, goals[0], default);
+                Check(wallBlocked is { ProjectedGoal: { } safeGoal } && safeGoal != goals[0] &&
+                    HandDrawnRadar.IsDirect(start.Point, safeGoal, radar.Load(34), new() { Enabled = true }),
+                    "导航网格路径被手绘墙截断时，自动选墙外可走的替代终点。");
                 directory = "";
                 Check(navigation.FindDirect(start, [sameSide], default) < 0, "清空目录后停止使用先前的地图档案。");
                 using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
@@ -207,6 +226,16 @@ internal static class NavigationBundleTests
                 Check(navigation.FindDirect(start, [sameSide], default) == 0, "目录恢复后重新打开地图档案。");
             }
             using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+
+            HuntRoutePoint[] corners = [new(-27, -22, 7), new(-23, -22, 7), new(-23, -18, 7), new(-27, -18, 7)];
+            var polygon = corners.Select((point, index) => new RadarWall(point, corners[(index + 1) % corners.Length])).ToArray();
+            var enclosed = new CloudNavigationRadarStore(71139, [new(34, 71139, polygon, [])]);
+            using var enclosureNavigation = new DmaHuntNavigation(() => folder.FullName, enclosed, new() { Enabled = true },
+                cache, NoOpAppLogger.Instance);
+            var enclosureRoute = enclosureNavigation.PlanNear(start, goals[0], reach: 5, default);
+            Check(enclosureRoute is { ProjectedGoal: { } outsideGoal } && outsideGoal.X > -23 &&
+                Math.Abs(outsideGoal.Y - goals[0].Y) < .5m && PathRecordingBuffer.Distance(outsideGoal, goals[0]) <= 4.15,
+                $"目标位于封闭的手绘多边形内时，沿靠近角色这一边的垂线投影，并保留尸体交互距离。落脚点 {enclosureRoute?.ProjectedGoal}");
         }
         finally { folder.Delete(recursive: true); }
     }

@@ -1,10 +1,29 @@
 using System.Runtime.InteropServices;
+using Wow.Core.Configuration;
+using Wow.Core.Diagnostics;
 using NativeVmm = Vmmsharp.Vmm;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowReadOnlyVmm(string endpoint) : NativeVmm(["-device", endpoint])
+internal sealed class WowReadOnlyVmm : NativeVmm
 {
+    private readonly VmmReadCache _readCache;
+    private readonly Func<long, int>? _readCachePeriod;
+
+    internal WowReadOnlyVmm(string endpoint, IAppLogger? logger = null, Func<long, int>? readCachePeriod = null)
+        : base(["-device", endpoint])
+    {
+        _readCache = new(GetConfig, SetConfig, logger ?? NoOpAppLogger.Instance, endpoint);
+        _readCachePeriod = readCachePeriod;
+        RefreshReadCache();
+    }
+
+    internal void RefreshReadCache()
+    {
+        var now = Environment.TickCount64;
+        _readCache.Apply(_readCachePeriod?.Invoke(now) ?? ManagerSettings.DefaultReadCacheMs, now);
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (LeechCore is not null)

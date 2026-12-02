@@ -24,7 +24,8 @@ internal sealed record MerchantInteraction(SkillGameSession Session, bool Alive,
 {
     internal bool CanInteractWith(CleanupNpcBinding binding) =>
         Alive && Target != Guid.Empty && InteractKey is not null &&
-        Npc is { SellsGoods: true, Position: { } location } && Npc.EntryId == binding.EntryId && Npc.MapId == binding.MapId &&
+        Npc is { Position: { } location } && (binding.SellsGoods ? Npc.SellsGoods : binding.CanRepair && Npc.CanRepair) &&
+        Npc.EntryId == binding.EntryId && Npc.MapId == binding.MapId &&
         Session.Map == binding.MapId && PathRecordingBuffer.Distance(Position, location) <= 4 &&
         binding.Position is { } bound && PathRecordingBuffer.Distance(location, bound) <= 8;
 }
@@ -32,19 +33,19 @@ internal sealed record MerchantInteraction(SkillGameSession Session, bool Alive,
 internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly Channel<MerchantSellUi> Merchant = new("maintenance.merchant",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, true, token), (now, _) => now.Value);
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, true, token));
 
     private static readonly Channel<MerchantSellUi> MerchantCursor = new("maintenance.merchant_cursor",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, false, token), (now, _) => now.Value);
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, false, token));
 
     private static readonly Channel<MerchantSellUi> MerchantServices = new("maintenance.merchant_services",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, token), (_, prior) => prior);
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, token));
 
     private static readonly Channel<RepairInventory> RepairItems = new("maintenance.repair_items",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveRepairInventory(session, token), (_, prior) => prior);
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveRepairInventory(session, token));
 
     private static readonly Channel<MerchantInteraction> MerchantInteractionTarget = new("maintenance.interaction_target",
-        (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token), (_, prior) => prior);
+        (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token));
 
     internal Task<MerchantSellUi> ReadMerchantAsync(CancellationToken token, bool readSlots = true) =>
         ReadAsync(readSlots ? Merchant : MerchantCursor, token);
@@ -57,18 +58,26 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var target = CaptureComplete(MerchantInteractionTarget, token);
+            var selectObserved = false;
+            var interactObserved = false;
+            var target = Capture(MerchantInteractionTarget, token, attempt =>
+            {
+                selectObserved = attempt.SelectKeyObserved;
+                interactObserved = attempt.InteractKeyObserved;
+                return true;
+            });
             var ui = CaptureComplete(MerchantCursor, token);
             if (target is not { Alive: true } || target.Session != expected.Session ||
                 ui is null || ui.Session != expected.Session || ui.Merchant != Guid.Empty ||
                 ui.BlockingPopup || ui.Held != MerchantCursorItem.Empty) return null;
             if (target.CanInteractWith(binding))
             {
+                if (!interactObserved) return null;
                 // Once a press is sent, confirm the opened window even if the input acknowledgement is lost.
                 await press(target.InteractKey!, token).ConfigureAwait(false);
                 return target.Target;
             }
-            if (target.SelectFriendlyKey is { } select &&
+            if (selectObserved && target.SelectFriendlyKey is { } select &&
                 binding.Position is { } point && expected.Session.Map == binding.MapId &&
                 PathRecordingBuffer.Distance(target.Position, point) <= 4)
                 await press(select, token).ConfigureAwait(false);

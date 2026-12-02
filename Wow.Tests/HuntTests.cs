@@ -92,10 +92,13 @@ internal static partial class HuntTests
 
     internal static Task FreeHuntLootAndSkinAsync() => VerifyLootAndSkinSameCorpseAsync(HuntMode.Free);
 
-    internal static async Task LootWaitsTenSecondsAsync()
+    internal static async Task LootAndSkinTimeoutsAsync()
     {
+        foreach (var action in new[] { HuntLootAction.Loot, HuntLootAction.Skin })
         foreach (var canDispatch in new[] { false, true })
         {
+            var isLoot = action == HuntLootAction.Loot;
+            var timeoutMs = isLoot ? 20000 : 10000;
             var clock = new Clock();
             var monster = FreeMonster("待拾取", 15, 2);
             var next = FreeMonster("下一只", 15, 4);
@@ -109,22 +112,28 @@ internal static partial class HuntTests
 
             game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false, Lootable = true } };
             game.Monsters = new(Scope, [next]);
-            game.Loot = LootFrame(monster.Id, Start, new(monster.Position!.Value, true, true)) with
+            game.Loot = LootFrame(monster.Id, Start, new(monster.Position!.Value, isLoot, true)) with
             {
-                InteractKey = canDispatch ? "F" : null
+                InteractKey = canDispatch ? "F" : null,
+                SoftInteract = monster.Id
             };
             await bot.TickAsync(default);
-            clock.Advance(6000);
+            if (!isLoot && canDispatch)
+            {
+                clock.Advance(600);
+                await bot.TickAsync(default);
+            }
+            clock.Advance(timeoutMs - 1);
             await bot.TickAsync(default);
-            clock.Advance(3999);
-            await bot.TickAsync(default);
-            Check(bot.State == HuntState.Loot && game.Inputs.Count == 1 && game.LootActions.Count == (canDispatch ? 1 : 0),
-                "拾取未确认满 10 秒前保留原尸体，无论是否已发拾取键。");
+            Check(bot.State == HuntState.Loot && game.Inputs.Count == 1 &&
+                game.LootActions.SequenceEqual(canDispatch ? [action] : []),
+                $"{action} 未满 {timeoutMs / 1000} 秒前保留原尸体，无论是否已发交互键。");
 
             clock.Advance(1);
             await bot.TickAsync(default);
             await bot.TickAsync(default);
-            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]), "满 10 秒未确认时继续选怪。");
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]),
+                $"{action} 满 {timeoutMs / 1000} 秒未确认时继续选怪。");
         }
     }
 
@@ -287,7 +296,8 @@ internal static partial class HuntTests
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2] };
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead, PlayerLevel = 15 } };
         var target = new NearbyMonster(Guid.NewGuid(), 1, "回程后的目标", Point2, Level: 15);
-        game.Monsters = new(Scope, [target]);
+        game.MonsterRead = _ => Task.FromResult(new HuntMonsters(Scope,
+            game.Moves.Count >= 3 && game.World.Position.Point == Point2 ? [target] : []));
         var navigation = new FakeHuntNavigation { Start = (start, corpse) => new(start.MapId, start.Point, [Point2, corpse], 40) };
         var bot = new HuntController(Settings with { Mode = mode, ReviveRoute = route, HuntRoute = route },
             game, NoOpAppLogger.Instance, [], [], navigation: navigation);
@@ -585,29 +595,62 @@ internal static partial class HuntTests
     internal static void TypedSnapshotBoundary()
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
-            .Where(field => field.FieldType.Name == "Channel`1").Select(field => field.Name).Order().ToArray();
-        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+            .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantServices", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryUi", "RepairItems", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in channels)
+        {
+            var channel = field.GetValue(null);
+            var type = field.FieldType;
+            Check(field.IsInitOnly && type.IsNestedPrivate && type.IsSealed &&
+                type.GetProperty("Name")?.GetValue(channel) is string name && name.Length > 0 && names.Add(name),
+                $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
+            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name == "Loot"),
+                $"快照通道 {field.Name} 分区配置错误。");
+            var partialChannels = new[] { "Catalog", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
+            Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
+                $"快照通道 {field.Name} 的字段合并策略未声明。");
+        }
+
         var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
         while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
             sourceRoot = sourceRoot.Parent;
         if (sourceRoot is null) return;
-        foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs",
-            "Wow/Application/Hunting/HuntController.Loot.cs", "Wow/Application/Hunting/HuntController.Free.cs",
-            "Wow/Application/Hunting/HuntController.Recovery.cs", "Wow/Application/Hunting/HuntController.Defense.cs",
-            "Wow/Application/Skills/SkillRotation.cs",
-            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs", "Wow/Desktop/Accounts/AccountSettingsForm.Maintenance.cs",
-            "Wow/Infrastructure/Vmm/DmaHuntSession.cs", "Wow/Infrastructure/Vmm/DmaMerchantSale.Workflow.cs",
-            "Wow/Infrastructure/Vmm/DmaMerchantSale.Maintenance.cs", "Wow/Infrastructure/Vmm/DmaHuntSession.Maintenance.cs",
-            "Wow/Application/Hunting/HuntController.Maintenance.cs" })
+        var rawReaders = new HashSet<string>(StringComparer.Ordinal) { "WowMonsterProbe.cs", "WowRoutePositionProbe.cs", "WowSkillReader.cs" };
+        var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
-            var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
-            Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "IWowCleanupNpcObservationSource",
-                    "IWowInventoryObservationSource", "IWowMerchantObservationSource", "IWowMaintenanceSuppliesSource",
-                    "IWowMerchantInteractionSource", "WowRecoveryUi", "RequireFresh", "SkillObservation<",
-                    "UnobservedMonsterTargets", "UnobservedBagDetails" }
-                .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
+            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs"
+        };
+        var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "WowSkillProbe.cs", "WowHuntProbe.cs" };
+        var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater",
+            "Hardware.Dma", "Hardware.KmBox", "SkillScheduling" };
+        foreach (var project in projects)
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(sourceRoot.FullName, project), "*.cs", SearchOption.AllDirectories))
+        {
+            var path = Path.GetRelativePath(sourceRoot.FullName, file).Replace('\\', '/');
+            if (path.Split('/').Any(segment => segment is "obj" or "bin")) continue;
+            var content = File.ReadAllText(file);
+            var name = Path.GetFileName(file);
+            var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
+            if (!providerDirectory || !rawReaders.Contains(name))
+                Check(!new[] { "MemRead(", ".MemRead)", "ReadProcessMemory(", ".GetModuleBase(" }
+                    .Any(token => content.Contains(token, StringComparison.Ordinal)), $"客户端原始读取越界 · {path}");
+            if (!providerDirectory || !collectors.Contains(name))
+                Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
+                    @"\.Observe(?:Hunt\w+|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|QuiverArrowStock|MaintenanceSupplies|RecoveryUi)\s*\("),
+                    $"必须由快照提供层调用原始采集 · {path}");
+            if (!providerDirectory || !compositions.Contains(name))
+                Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
+            var parts = path.Split('/');
+            if (parts[1] is "Application" or "Core" or "Desktop" ||
+                providerDirectory && (name.StartsWith("DmaHuntSession", StringComparison.Ordinal) ||
+                    name != "DmaMerchantSale.cs" && name.StartsWith("DmaMerchantSale.", StringComparison.Ordinal)))
+                Check(!new[] { "Vmmsharp", "WowSkillReader", "ObservationSource", "RequireFresh", "SkillObservation<",
+                        "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails",
+                        "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(" }
+                    .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");
         }
     }
 
@@ -698,7 +741,10 @@ internal static partial class HuntTests
 
     private static HuntController NewBot(Fake game, Clock clock, AccountAutomationSettings settings) =>
         new(settings, game, NoOpAppLogger.Instance, [], [], clock);
-    private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null);
+    private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null)
+    {
+        PlayerMana = 500
+    };
     private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
     private static HuntLoot LootFrame(Guid id, HuntRoutePoint player, HuntLootCorpse? corpse) =>
         new(Scope, Position(player), HuntLife.Alive, id, id, Guid.Empty, corpse, "F", false, false, false, false);
@@ -741,21 +787,21 @@ internal static partial class HuntTests
         internal readonly List<HuntLootAction> LootActions = [];
         internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
-        internal readonly List<double> BackpedalDistances = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
         internal readonly List<uint> Spells = [];
+        internal Func<CancellationToken, Task<HuntMonsters>>? MonsterRead;
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
         internal Func<RouteExecutionRequest, Func<HuntWorld, CancellationToken, Task<bool>>, CancellationToken, Task<HuntMove>>? FollowMovement;
         internal Action? OnMove;
-        internal Func<HuntMove>? OnBackpedal;
         internal Action? OnFace;
+        internal Action? OnRevive;
         internal Action<HuntInput>? OnInput;
         internal int Faces;
         internal int Releases;
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
-        public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => Task.FromResult(Monsters);
+        public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {
             var corpse = Corpses.GetValueOrDefault(id) ?? (World.Target is { Health: 0, Position: { } point } target && target.Id == id
@@ -789,15 +835,15 @@ internal static partial class HuntTests
             PetSummonKeys.Add(key);
             return Task.FromResult(true);
         }
+        public Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token)
+        {
+            OnRevive?.Invoke();
+            return World.CanRevivePet ? TrySummonPetAsync(expected, "D0", token) : Task.FromResult(false);
+        }
         public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token)
         {
             PetAttacks.Add((expected.Target.Id, key));
             return Task.FromResult(true);
-        }
-        public Task<HuntMove> BackpedalAsync(HuntWorld expected, double distance, CancellationToken token)
-        {
-            BackpedalDistances.Add(distance);
-            return Task.FromResult(OnBackpedal?.Invoke() ?? HuntMove.Blocked);
         }
         public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
             Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
@@ -836,67 +882,58 @@ internal static partial class HuntTests
         internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
-        internal Action? BeforeWorldRead;
         internal HuntRecoveryUi RecoveryUi = new(HuntTests.Scope, new(new(0, 0), new(0, 0, 1280, 720)));
+        internal bool RecoveryUiComplete = true;
         internal Func<HuntRecoveryUi>? RecoveryUiRead;
+        internal Func<SkillObservation<HuntWorld>>? WorldRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
+        internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
         public SkillGameSession? GetSession() => Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
-        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
-        {
-            BeforeWorldRead?.Invoke();
-            return Observe(new SkillObservation<HuntWorld>(World, WorldComplete));
-        }
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
+            Observe(WorldRead?.Invoke() ?? new SkillObservation<HuntWorld>(World, WorldComplete));
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
-        public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) => Observe(Monsters);
+        public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
+            Observe(MonsterRead?.Invoke() ?? Monsters);
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
-            Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, true));
+            Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, RecoveryUiComplete));
         public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<RoutePosition>(World.Position, true));
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
     }
 
-    private sealed class RecordingInput : IKeyboardInput, IInputStateReset
+    internal sealed class RecordingInput : IKeyboardInput, IInputStateReset
     {
         internal readonly List<string> Keys = [];
         internal readonly List<string> CameraButtons = [];
         internal readonly List<string> LeftButtons = [];
-        internal readonly List<string> MovementKeys = [];
-        internal string? HeldMovementKey;
-        internal bool FailMovementUp;
-        internal Action<int, int>? OnMouseMove;
         internal Action? OnLeftDown;
         internal bool FailLeftUp;
+        internal bool FailKeyPress;
         internal Action? OnRightUp;
         internal int Releases;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
             Keys.Add(key);
-            return Task.FromResult(OperationResult.Ok());
+            return Task.FromResult(FailKeyPress ? OperationResult.Fail("Simulated lost key acknowledgement.") : OperationResult.Ok());
         }
         public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken)
         {
             Releases++;
-            HeldMovementKey = null;
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            MovementKeys.Add(key + "-down");
-            HeldMovementKey = key;
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            MovementKeys.Add(key + "-up");
-            if (FailMovementUp) return Task.FromResult(OperationResult.Fail("Simulated lost key-up acknowledgement."));
-            HeldMovementKey = null;
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
@@ -917,9 +954,7 @@ internal static partial class HuntTests
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (OnMouseMove is not { } move) throw new NotSupportedException();
-            move(deltaX, deltaY);
-            return Task.FromResult(OperationResult.Ok());
+            throw new NotSupportedException();
         }
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();
     }

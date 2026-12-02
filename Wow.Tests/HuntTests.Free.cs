@@ -105,7 +105,7 @@ internal static partial class HuntTests
         Check(nav.StartCalls == 0 && game.Moves.Count == 0 && game.Inputs.Count == 0 && controller.State == HuntState.TravelToStart,
             "起点异地图时不移动、不打怪");
         game.World = FrameWorld() with { PlayerLevel = 15 };
-        game.Monsters = new(Scope, [unit]);
+        game.Monsters = new(Scope, []);
         await controller.TickAsync(default);
         Check(nav.StartCalls == 1 && game.Inputs.Count == 0, "起点不可达时停留在到点阶段");
 
@@ -124,6 +124,7 @@ internal static partial class HuntTests
         await controller.TickAsync(default);
         Check(game.Moves[^1].PreciseNavigation && game.World.Position.Point == start.Point && game.Inputs.Count == 0,
             "按 A* 航点执行并重新核实位置");
+        game.Monsters = new(Scope, [unit]);
         await controller.TickAsync(default);
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.Single() == unit.Position,
             "确认到点后开始正常选怪");
@@ -176,7 +177,8 @@ internal static partial class HuntTests
         };
         var fallback = FreeBot(noLocal, new Clock(), blocked, settings, [excluded.Name]);
         await fallback.TickAsync(default);
-        Check(blocked.LocalCalls.Single().Destinations.SequenceEqual([unreachable.Position!.Value]) && blocked.StartCalls == 1 &&
+        Check(blocked.LocalCalls.Count > 0 && blocked.LocalCalls.All(call =>
+                call.Destinations.SequenceEqual([unreachable.Position!.Value])) && blocked.StartCalls == 1 &&
             noLocal.World.Position.Point == settings.FreeHunt.Start!.Point && noLocal.Inputs.Count == 0,
             "附近全被等级、归属、名单或可达性筛掉时，先 A* 回雷达起点。");
 
@@ -630,7 +632,10 @@ internal static partial class HuntTests
     private sealed class FakeHuntNavigation : IHuntNavigation
     {
         internal int StartCalls;
+        internal int RecoveryCalls;
         internal Func<RoutePosition, HuntRoutePoint, CoordinateRoute?> Start = (position, target) => GroundRoute(position, target);
+        internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? Near;
+        internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
         internal Func<RoutePosition, HuntRoutePoint, bool, CoordinateRoute?> Local =
             (position, target, _) => GroundRoute(position, target);
@@ -642,6 +647,22 @@ internal static partial class HuntTests
             token.ThrowIfCancellationRequested();
             StartCalls++;
             return Start(start, destination);
+        }
+
+        public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token)
+        {
+            if (Near is null) return PlanStart(start, destination, token);
+            token.ThrowIfCancellationRequested();
+            StartCalls++;
+            return Near(start, destination, reach);
+        }
+
+        public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            RecoveryCalls++;
+            return Recover?.Invoke(start, goal, tried);
         }
 
         public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,

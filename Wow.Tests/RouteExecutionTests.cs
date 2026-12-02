@@ -422,20 +422,21 @@ internal static class RouteExecutionTests
     public static async Task PublishesTrustedPoseAsync()
     {
         var process = new RouteProcess(123, 0x10000);
-        var actor = new RouteActor(process, 1, 2);
         var input = new SimulatedInput(90, 10);
         var first = Pose(Points[0], input);
+        var actor = new RouteActor(process, 1, 2, 0x10000, first.Position.MapId);
         var samples = new Queue<RouteFollowObservation>([
             new(process, actor, new(first.Position, first.Camera, null)),
             new(process, actor, new(first.Position, null, false)),
             new(process, actor, null),
             new(process, actor, new(first.Position with { Point = Points[1] }, null, null)),
-            new(process, actor with { GuidLow = 3 }, new(first.Position with { Point = Points[2] }, first.Camera, false))]);
+            new(process, actor with { Map = actor.Map + 1 }, null)]);
         var provider = new RouteFollowSnapshotProvider(samples.Dequeue);
         Check(await provider.ReadAsync(CancellationToken.None) == first, "Publish initial pose");
         Check(await provider.ReadAsync(CancellationToken.None) == first, "Hold previous pose briefly");
         var partial = await provider.ReadAsync(CancellationToken.None);
         Check(partial.Position.Point == Points[1] && partial.Camera == first.Camera, "Healthy position and last camera retain their capture times");
+        await ThrowsAsync<InvalidOperationException>(() => provider.ReadAsync(CancellationToken.None));
         await ThrowsAsync<InvalidOperationException>(() => provider.ReadAsync(CancellationToken.None));
     }
 

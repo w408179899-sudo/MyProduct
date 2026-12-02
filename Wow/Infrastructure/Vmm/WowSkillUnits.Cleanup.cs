@@ -10,7 +10,7 @@ internal sealed partial class WowSkillUnits
 {
     private UnitRef? _merchantTarget;
 
-    internal MerchantInteraction ReadMerchantInteraction(SkillGameSession session, WowHuntLayout hunt, uint softAddress,
+    internal SkillObservation<MerchantInteraction> ReadMerchantInteraction(SkillGameSession session, WowHuntLayout hunt, uint softAddress,
         WowActionBindings bindings, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -27,13 +27,14 @@ internal sealed partial class WowSkillUnits
             (useSoft || ReadUInt32LittleEndian(selected.AsSpan(16)) != 4) &&
             Find(ref _merchantTarget, manager, 0x88, id, token) is { } unit
             ? ReadServiceNpc(unit, high, session.Map) : null;
-        var interact = alive ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null;
-        var select = alive ? bindings.GetCommandKey("TARGETNEARESTFRIEND", "CTRL-TAB", token) : null;
+        var interact = alive ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
+        var select = alive ? bindings.ObserveCommandKey("TARGETNEARESTFRIEND", "CTRL-TAB", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager &&
             memory.Relative(softAddress, 16).AsSpan().SequenceEqual(soft) &&
             memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selected),
             "读取期间商人交互目标发生变化。");
-        return new(session, alive, position, id, npc, interact, select);
+        return new(new(session, alive, position, id, npc, interact.Key, select.Key), true)
+            { SelectKeyObserved = select.Observed, InteractKeyObserved = interact.Observed };
     }
 
     internal SelectedCleanupNpc ReadCleanupNpc(SkillGameSession session, CancellationToken token)

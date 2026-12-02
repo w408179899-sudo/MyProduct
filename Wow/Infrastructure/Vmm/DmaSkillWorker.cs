@@ -12,7 +12,7 @@ using Wow.Infrastructure.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
-    IHuntNavigation? huntNavigation = null)
+    IHuntNavigation? huntNavigation = null, Func<long, int>? readCachePeriod = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -20,7 +20,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
-                using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(hardware.DmaReadEndpoint).ToString());
+                using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(hardware.DmaReadEndpoint).ToString(), logger, readCachePeriod);
                 var address = hardware.KmBox;
                 using var keyboard = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
                 {

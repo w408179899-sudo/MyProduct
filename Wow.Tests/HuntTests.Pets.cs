@@ -11,119 +11,51 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
-    internal static async Task HunterBackpedalsBeforeCastingAsync()
+    internal static async Task HunterUsesReadySkillAtCloseRangeAsync()
     {
         foreach (var mode in Enum.GetValues<HuntMode>())
         {
-            var (game, bot) = await SetUpAsync(mode, hunter: true, distance: 12.99m);
-            game.OnBackpedal = () =>
-            {
-                Check(game.Spells.Count == 0, "没有先发角色技能。");
-                game.World = game.World with { Position = Position(new(-0.01m, 0, 0)) };
-                return HuntMove.Blocked;
-            };
+            var (game, bot) = await LockHunterTargetAsync(mode, distance: 6);
+            game.Combat = Frame(game.World.Target.Id);
             await bot.TickAsync(default);
-            Check(game.BackpedalDistances.SequenceEqual([13d]) && game.Spells.Count == 0, $"{mode} 距离 12.99 米时先后退。");
-
-            await bot.TickAsync(default);
-            Check(game.BackpedalDistances.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
-                $"{mode} 后退后刚好 13 米时开始攻击。");
-        }
-
-        foreach (var distance in new[] { 13m, 13.01m })
-        {
-            var (game, bot) = await SetUpAsync(HuntMode.Free, hunter: true, distance);
-            await bot.TickAsync(default);
-            Check(game.BackpedalDistances.Count == 0 && game.Spells.SequenceEqual([Opening.SpellId]),
-                $"开始时距离 {distance} 米，直接攻击。");
-        }
-
-        var (melee, meleeBot) = await SetUpAsync(HuntMode.Free, hunter: false, distance: 4);
-        await meleeBot.TickAsync(default);
-        Check(melee.BackpedalDistances.Count == 0 && melee.Spells.Count == 1, "普通近战仍在原技能距离输出。");
-
-        var (hunter, hunterBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 14);
-        hunter.Combat = hunter.Combat with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
-        await hunterBot.TickAsync(default);
-        Check(hunter.Moves.Count == 0 && hunter.Spells.Count == 0, "退到安全距离后不会为了近战技能再走回 13 米以内。");
-
-        static async Task<(Fake Game, HuntController Bot)> SetUpAsync(HuntMode mode, bool hunter, decimal distance)
-        {
-            var enemy = FreeMonster("测试作战间距", 15, distance);
-            var game = FreeGame(enemy);
-            game.World = game.World with { HasActivePet = true };
-            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { Mode = mode, HunterEnabled = hunter });
-            await bot.TickAsync(default);
-            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定怪物。");
-            game.World = game.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
-            game.Combat = Frame(enemy.Id);
-            return (game, bot);
+            Check(bot.State == HuntState.Fight && game.Spells.SequenceEqual([Opening.SpellId]) &&
+                game.Moves.Count == 0 && game.World.Position.Point == Start,
+                $"{mode} 近距离确认技能可用后原地施放。");
         }
     }
 
-    internal static async Task HunterBackpedalReleasesInputAsync()
+    internal static async Task HunterApproachesToActualSkillRangeAsync()
     {
-        await VerifyAsync(HuntMove.Arrived, failKeyUp: false);
-        await VerifyAsync(HuntMove.Interrupted, failKeyUp: false);
-        await VerifyAsync(HuntMove.Died, failKeyUp: false);
-        await VerifyAsync(null, failKeyUp: true);
-        await VerifyAsync(HuntMove.Blocked, failKeyUp: false);
-
-        static async Task VerifyAsync(HuntMove? expectedResult, bool failKeyUp)
+        foreach (var mode in Enum.GetValues<HuntMode>())
         {
-            var world = FrameWorld() with { Target = new(Guid.NewGuid(), 100, true, false, new(6, 0, 0)) };
-            var input = new RecordingInput { FailMovementUp = failKeyUp };
-            var reader = new FakeReader { World = world };
-            var yaw = expectedResult == HuntMove.Arrived ? 24d : 0d;
-            var pitch = 10d;
-            UpdatePose();
-            input.OnMouseMove = (x, y) =>
+            var (game, bot) = await LockHunterTargetAsync(mode, distance: 10);
+            var ready = Frame(game.World.Target.Id);
+            game.Combat = ready with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
+            var inRange = new HuntRoutePoint(6, 0, 0);
+            game.OnMove = () =>
             {
-                yaw -= x / 5.8;
-                pitch += y / 8.4;
-                UpdatePose();
+                game.World = game.World with { Position = Position(inRange) };
+                game.Combat = ready;
             };
-            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-            var game = new DmaHuntSession(provider, input, input, cameraCalibration: new(5.8m, 8.4m));
-            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-            var heldSamples = 0;
-            reader.BeforeWorldRead = () =>
-            {
-                if (input.HeldMovementKey != "S") return;
-                heldSamples++;
-                Check(input.CameraButtons.SequenceEqual(["down"]) && Math.Abs(yaw) <= 10, "面向怪物并保持右键才后退。");
-                switch (expectedResult)
-                {
-                    case HuntMove.Arrived:
-                        reader.World = world with { Position = Position(new(heldSamples == 1 ? -6.99m : -7m, 0, 0)) };
-                        UpdatePose();
-                        break;
-                    case HuntMove.Interrupted:
-                        reader.World = world with { Target = world.Target with { Id = Guid.NewGuid() } };
-                        break;
-                    case HuntMove.Died:
-                        reader.World = world with { Life = HuntLife.Dead };
-                        break;
-                    case HuntMove.Blocked:
-                        break;
-                    default:
-                        stop.Cancel();
-                        break;
-                }
-            };
-
-            if (expectedResult is { } result)
-                Check(await game.BackpedalAsync(world, 13, stop.Token) == result, "按实时目标距离、锁定和生命状态结束后退。");
-            else
-                await Cancelled(() => game.BackpedalAsync(world, 13, stop.Token));
-            Check(input.MovementKeys.SequenceEqual(["S-down", "S-up"]) && input.HeldMovementKey is null,
-                "只按住一次 S，退出时释放，松键失败由输入复位兜底。");
-            Check((expectedResult == HuntMove.Blocked ? heldSamples > 1 : heldSamples == (expectedResult == HuntMove.Arrived ? 2 : 1)) &&
-                input.Releases == (failKeyUp ? 1 : 0),
-                "达到 13 米或后退流程退出时释放 S。");
-
-            void UpdatePose() => reader.Pose = new(new(Scope, new(reader.World.Position, new(yaw, pitch, Now), false)), true);
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.World.Position.Point == inRange && game.Spells.Count == 0,
+                $"{mode} 按实际短射程接近，技能可用时停止走路。");
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
+                $"{mode} 停在技能范围后施放。");
         }
+    }
+
+    private static async Task<(Fake Game, HuntController Bot)> LockHunterTargetAsync(HuntMode mode, decimal distance)
+    {
+        var enemy = FreeMonster("测试猎人技能距离", 15, distance);
+        var game = FreeGame(enemy);
+        game.World = game.World with { HasActivePet = true };
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { Mode = mode, HunterEnabled = true });
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定怪物。");
+        game.World = game.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
+        return (game, bot);
     }
 
     internal static async Task HunterOrdersPetAttackOnceAfterLockAsync()
@@ -263,22 +195,140 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         clock.Advance(2100);
         await bot.TickAsync(default);
-        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]) && bot.State == HuntState.Acquire,
-            "宠物未出现时结束短暂等待，继续主循环。");
-        clock.Advance(2900);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]) && bot.State == HuntState.SummonPet,
+            "召唤未出现宠物时，只发一次数字 0 复活。");
+        clock.Advance(11_999);
         await bot.TickAsync(default);
-        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "OemPlus"]), "缺宠只在重试间隔届满后再按一次。");
+        Check(game.PetSummonKeys.Count == 2 && bot.State == HuntState.SummonPet, "复活等待期保留当前请求。");
+        clock.Advance(1);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.Count == 2 && bot.State == HuntState.Acquire, "复活未确认且空闲时结束等待。");
+        clock.Advance(4999);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.Count == 2, "复活未成功时按既有间隔重试。");
+        clock.Advance(1);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0", "OemPlus"]), "重试从召唤重新开始。");
 
         game.World = game.World with { Life = HuntLife.Dead };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.ReleaseSpirit && game.PetSummonKeys.Count == 2 && game.Releases == 1,
+        Check(bot.State == HuntState.ReleaseSpirit && game.PetSummonKeys.Count == 3 && game.Releases == 1,
             "角色死亡打断召唤等待，释放输入并进入恢复。");
         game.World = game.World with { Life = HuntLife.Ghost };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.ReachCorpse && game.PetSummonKeys.Count == 2, "鬼魂跑尸时不召唤。");
+        Check(bot.State == HuntState.ReachCorpse && game.PetSummonKeys.Count == 3, "鬼魂跑尸时不召唤。");
         game.World = game.World with { Life = HuntLife.Alive };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.Count == 3, "确认复活并仍缺宠时重新召唤。");
+        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus", "D0", "OemPlus", "OemPlus"]),
+            "确认角色复活并仍缺宠时重新召唤。");
+        clock.Advance(2000);
+        await bot.TickAsync(default);
+        game.World = FrameWorld() with { Session = Scope with { Player = Guid.NewGuid() } };
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.TakeLast(2).SequenceEqual(["D0", "OemPlus"]),
+            "复活等待期间换角色，由新角色重新召唤。");
+    }
+
+    internal static async Task HunterWaitsForLongPetReviveAsync()
+    {
+        var enemy = FreeMonster("战斗目标", 15, 6);
+        var game = FreeGame(enemy);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, HunterEnabled = true });
+        game.World = game.World with { HasActivePet = true };
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
+        game.Combat = Frame(enemy.Id);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight && game.Spells.Count == 1, "先确认角色正在攻击同一目标。");
+
+        game.World = game.World with { HasActivePet = false };
+        await bot.TickAsync(default);
+        game.World = game.World with { PlayerCastingOrChanneling = true };
+        clock.Advance(2100);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "召唤等待已过但仍有读条时，继续等原读条结束。");
+
+        game.World = game.World with { PlayerCastingOrChanneling = false };
+        await bot.TickAsync(default);
+        game.World = game.World with { PlayerCastingOrChanneling = true };
+        clock.Advance(10_000);
+        await bot.TickAsync(default);
+        clock.Advance(2500);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]) && game.Spells.Count == 1 && game.Moves.Count == 0 &&
+            bot.State == HuntState.SummonPet, "复活读条期间停步且不重复按键，读条超过预计时长也继续等。");
+
+        game.World = game.World with { HasActivePet = true, PlayerCastingOrChanneling = false };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight && game.PetSummonKeys.Count == 2 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "快照确认宠物出现后继续原来的战斗。");
+    }
+
+    internal static async Task HunterWaitsForReviveManaAsync()
+    {
+        var clock = new Clock();
+        var game = FreeGame(FreeMonster("附近怪物", 15, 8));
+        game.World = game.World with { PlayerMana = null };
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, HunterEnabled = true });
+        await bot.TickAsync(default);
+        clock.Advance(2000);
+        foreach (int? mana in new int?[] { null, 0, 399, 399 })
+        {
+            game.World = game.World with { PlayerMana = mana };
+            await bot.TickAsync(default);
+            clock.Advance(1000);
+        }
+        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus"]) &&
+            game.Inputs.Count == 0 && game.Moves.Count == 0 && game.Spells.Count == 0,
+            "蓝量未知、为零或只有 399 时停在宠物恢复流程，只执行过初次召唤。");
+
+        game.World = game.World with { PlayerMana = 400 };
+        game.OnRevive = () => game.World = game.World with { PlayerMana = 399 };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus"]),
+            "发键复核时蓝量掉下去，继续等这次复活，无需重新召唤。");
+
+        game.OnRevive = null;
+        game.World = game.World with { PlayerMana = 400 };
+        await bot.TickAsync(default);
+        game.World = game.World with { PlayerMana = 0, PlayerCastingOrChanneling = true };
+        clock.Advance(10_000);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]), "恰好 400 放行一次，耗蓝开始读条后继续等。");
+        game.World = game.World with { HasActivePet = true, PlayerCastingOrChanneling = false };
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
+    }
+
+    internal static async Task HunterReviveDispatchRechecksManaAsync()
+    {
+        var expected = FrameWorld() with { PlayerMana = 400, PlayerLevel = 15 };
+        var reader = new FakeReader { World = expected };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+        Check((await game.ReadWorldAsync(default)).PlayerMana == 400, "先发布已确认的 400 点蓝量。");
+        reader.World = expected with { PlayerMana = null };
+        Check((await game.ReadWorldAsync(default)).PlayerMana == 400 &&
+            !await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
+            "蓝量短读维持正式快照，发 0 必须本轮读到蓝量。");
+
+        reader.World = expected;
+        reader.Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true);
+        Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
+            "模拟复活前需要松开视角右键。");
+        input.OnRightUp = () => reader.World = expected with { PlayerMana = 399 };
+        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0 &&
+            (await game.ReadWorldAsync(default)).PlayerMana == 399, "松开视角右键后复核到 399，立即发布新蓝量并拦截。");
+        input.OnRightUp = null;
+
+        reader.World = expected;
+        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["D0"]), "蓝量恢复到 400 后允许按 0。");
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = expected with { Session = reader.Scope, PlayerMana = null };
+        Check((await game.ReadWorldAsync(default)).PlayerMana is null && !await game.TryRevivePetAsync(expected, default) &&
+            input.Keys.Count == 1, "换角色后不沿用旧角色的蓝量。");
     }
 
     internal static async Task HunterSummonDispatchAsync()
@@ -310,9 +360,12 @@ internal static partial class HuntTests
         reader.Fail = true;
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default), "DMA 短读时不能用旧的缺宠状态发键。");
         reader.Fail = false;
+        input.FailKeyPress = true;
+        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+            "同一缺宠复核允许数字 0，设备未确认时也按已提交等待快照。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope };
-        Check(!await game.TrySummonPetAsync(expected, "OemPlus", default) && input.Keys.Count == 1,
+        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 2,
             "切换角色后不执行上个角色的召唤请求。");
     }
 
@@ -509,11 +562,14 @@ internal static partial class HuntTests
             Monsters = new(new(Scope, [unit]), true)
         };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        IHuntSession game = new DmaHuntSession(provider, new RecordingInput(), new RecordingInput());
         var world = await provider.ReadWorldAsync(default);
-        var monsters = await provider.ReadMonstersAsync(default);
+        var monsters = await game.ReadMonstersAsync(default);
         reader.Fail = true;
-        Check(ReferenceEquals(await provider.ReadWorldAsync(default), world) &&
-            ReferenceEquals(await provider.ReadMonstersAsync(default), monsters), "短读维持同会话已发布的宠物交战快照。");
+        var heldWorld = await provider.ReadWorldAsync(default);
+        var heldMonsters = await game.ReadMonstersAsync(default);
+        Check(ReferenceEquals(heldWorld, world) && ReferenceEquals(heldMonsters, monsters) &&
+            heldWorld.IsDefenseTarget(heldMonsters.Units.Single()), "短读时挂机仍可从正式快照识别宝宝正在打的怪物。");
         reader.Fail = false;
         reader.Monsters = new(new(Scope, [unit with { Position = Point2, Target = Guid.Empty }]), false)
         { UnobservedMonsterTargets = ImmutableHashSet.Create(unit.Id) };
@@ -567,8 +623,9 @@ internal static partial class HuntTests
         memory.ResetSelectedLock();
         memory.SetPetCombat(true);
         memory.SetPetHealth(0);
-        Check(!memory.AllowsAttacking() && memory.World() is { HasActivePet: true, CanSummonPet: false, LocalPets.Count: 0 },
-            "死亡但仍在场的宠物不参与协战，也不按召唤键。");
+        Check(!memory.AllowsAttacking() && memory.World(checkPetSummon: true) is
+            { HasActivePet: false, CanSummonPet: true, LocalPets.Count: 0 },
+            "仍在名单里的死亡宠物不算活动宠物，允许进入召唤与复活流程。");
         memory.SetPetHealth(100);
         memory.SetMonsterTarget(Guid.NewGuid());
         Check(!memory.AllowsAttacking() && memory.AllowsAttacking(contest: true), "只放行同一怪物，普通抢怪设置仍有效。");
@@ -603,6 +660,32 @@ internal static partial class HuntTests
         throw new InvalidOperationException("不匹配的宠物战斗特征必须拒绝。");
     }
 
+    internal static void HunterManaLayoutAndRead()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.SetPetCount(0);
+        memory.SetMana(2, 399, 500);
+        memory.InvalidManaSignature = true;
+        Check(memory.World(checkPetSummon: true) is { CanSummonPet: true, PlayerMana: null },
+            "蓝量特征码不匹配时照常发布缺宠状态，并禁止复活。");
+
+        memory.InvalidManaSignature = false;
+        Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: 399 },
+            "从 71139 的两处取值和共用索引签名解析职业蓝量槽，读取实际 399。");
+        memory.SetMana(2, 400, 500);
+        Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: 400 }, "同一蓝量槽的新值立即可用。");
+        memory.SetMana(2, 0, 500);
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: 0 }, "零蓝是有效值。");
+        memory.SetMana(2, 501, 500);
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: null }, "当前蓝量超过最大值时拒绝该字段。");
+        memory.SetMana(-1, 400, 500);
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: null }, "索引为 -1 时该职业没有蓝量槽。");
+        memory.SetMana(2, 400, 500);
+        memory.ShortMana = true;
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: null, CanSummonPet: true },
+            "当前蓝量短读时保留可用的角色和宠物状态。");
+    }
+
     internal static async Task PetCombatDispatchRechecksOwnershipAsync()
     {
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
@@ -635,9 +718,9 @@ internal static partial class HuntTests
         memory.SetReverseBindingBucket(-1, 1);
         Check(memory.World().SelectKey is null, "按键链的终止标志不需要读取链接偏移。");
         memory.SetReverseBindingBucket(-1, 0x28000);
-        try { _ = memory.World(); }
-        catch (InvalidDataException) { return; }
-        throw new InvalidOperationException("非空按键链依然需要校验链接偏移。");
+        var damaged = memory.ObserveWorld();
+        Check(!damaged.SelectKeyObserved && damaged.Value.SelectKey is null && damaged.Value.Life == HuntLife.Alive,
+            "损坏的按键链无法确认键位，但已核实的角色状态仍可发布。");
     }
 
     private sealed class PetMemory
@@ -648,6 +731,14 @@ internal static partial class HuntTests
         private const ulong PetObject = 0x44000;
         private const ulong MonsterObject = 0x48000;
         private const uint ActivePets = 0x80;
+        private const ulong ManaIndexTable = 0x29000;
+        private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
+        private static readonly Dictionary<uint, byte[]> ManaCode = new()
+        {
+            [0x2FE07F9] = Convert.FromHexString("E8A2297CFF83F8FF740A4898448B8C86C01B0000"),
+            [0x2FE08FD] = Convert.FromHexString("E89E287CFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
+            [0x27A31B6] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B058A31A6054C03C1428B0480C3")
+        };
         private readonly byte[] _bytes = new byte[0x50000];
         private readonly WowSkillUnits _units;
         private readonly WowActionBindings _bindings;
@@ -656,6 +747,8 @@ internal static partial class HuntTests
 
         internal Guid Pet { get; } = MakeGuid(type: 10, entry: 21);
         internal Guid Monster { get; } = MakeGuid(type: 8, entry: 42);
+        internal bool InvalidManaSignature { get; set; }
+        internal bool ShortMana { get; set; }
 
         internal PetMemory(WowPetCombatLayout layout)
         {
@@ -667,7 +760,7 @@ internal static partial class HuntTests
                 SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0, KeyCommandCount: 0,
                 KeyCommandRows: 0, OverrideKeyCount: 0, OverrideKeyRows: 0, AlternateKeys: 0, AlternateKeyFlag1: 0,
                 AlternateKeyFlag2: 0, AlternateKeyFlag3: 0);
-            var memory = new WowSkillMemory(Module, skill, (address, count) => At(address, count).ToArray());
+            var memory = new WowSkillMemory(Module, skill, Capture);
             _units = new(memory);
             _bindings = new(memory);
             WriteUInt64LittleEndian(At(Module + 8, 8), Manager);
@@ -690,9 +783,16 @@ internal static partial class HuntTests
             SetPetTarget(Monster);
             SetPetCombat(true);
             SetDynamicFlags(0x10);
+            At(PlayerObject + 0x1E1D, 1)[0] = 3;
+            // Plant a decoy in slot 0 so the fixture detects any shortcut past the class table.
+            WriteInt32LittleEndian(At(PlayerObject + 0x1BC0, 4), 500);
+            WriteInt32LittleEndian(At(PlayerObject + 0x20F0, 4), 500);
         }
 
         internal HuntWorld World(bool contest = false, bool checkPetSummon = false) =>
+            ObserveWorld(contest, checkPetSummon).Value;
+
+        internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false) =>
             _units.ReadHunt(Scope, Hunt, _bindings, contest, default, petCombat: _petLayout, checkPetSummon: checkPetSummon);
 
         internal void SetReverseBindingBucket(int link, ulong head)
@@ -731,6 +831,28 @@ internal static partial class HuntTests
             WriteUInt32LittleEndian(At(PlayerObject + 0x424, 4), channel);
         }
         internal void SetDynamicFlags(byte flags) => At(MonsterObject + 0x94, 1)[0] = flags;
+
+        internal void SetMana(int index, int current, int maximum)
+        {
+            WriteInt32LittleEndian(At(ManaIndexTable + 2 * 30 * sizeof(int), sizeof(int)), index);
+            WriteInt32LittleEndian(At(ManaSlot, sizeof(int)), current);
+            WriteInt32LittleEndian(At(PlayerObject + 0x20F0 + 2 * sizeof(int), sizeof(int)), maximum);
+        }
+
+        private byte[] Capture(ulong address, int count)
+        {
+            var rva = checked((uint)(address - Module));
+            if (ManaCode.TryGetValue(rva, out var code))
+                return InvalidManaSignature ? new byte[count] : code;
+            if (rva == 0x8206358)
+            {
+                var pointer = new byte[sizeof(ulong)];
+                WriteUInt64LittleEndian(pointer, ManaIndexTable);
+                return pointer;
+            }
+            if (ShortMana && address == ManaSlot) return [];
+            return At(address, count).ToArray();
+        }
 
         private Span<byte> At(ulong address, int count) => _bytes.AsSpan(checked((int)(address - Module)), count);
 

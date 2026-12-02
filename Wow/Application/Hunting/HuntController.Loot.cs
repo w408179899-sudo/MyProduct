@@ -7,7 +7,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController
 {
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
-    private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
     private readonly Queue<(Guid Target, bool ConfirmedDead)> _pendingLoot = new();
     private Guid _lootTarget;
@@ -139,9 +139,12 @@ internal sealed partial class HuntController
             elapsed = TimeSpan.Zero;
         }
 
+        var action = _lootPhase == LootPhase.Find && loot.Corpse is { Lootable: true }
+            ? HuntLootAction.Loot : HuntLootAction.Skin;
+        var timeout = action == HuntLootAction.Loot ? LootTimeout : SkinTimeout;
         if (loot.Selected != Guid.Empty && loot.Selected != _lootTarget)
         {
-            if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < LootTimeout)
+            if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < timeout)
             {
                 if (!loot.WindowOpen && !loot.Busy && now >= _nextLootClear &&
                     !await HasDefenseTargetsAsync(frame, token).ConfigureAwait(false))
@@ -158,14 +161,11 @@ internal sealed partial class HuntController
         if (loot.Corpse is null)
             return _lootPhase == LootPhase.Find && elapsed < CorpseUpdateWait;
 
-        var action = HuntLootAction.Skin;
-        if (_lootPhase == LootPhase.Find && loot.Corpse.Lootable)
-            action = HuntLootAction.Loot;
-        else if (elapsed < CorpseUpdateWait || loot.Corpse.Lootable || !loot.Corpse.Skinnable)
+        if (action == HuntLootAction.Skin && (elapsed < CorpseUpdateWait || loot.Corpse.Lootable || !loot.Corpse.Skinnable))
             return elapsed < CorpseUpdateWait;
 
-        if (elapsed >= LootTimeout)
-            return WaitForLoot(elapsed, LootTimeout, action == HuntLootAction.Loot
+        if (elapsed >= timeout)
+            return WaitForLoot(elapsed, timeout, action == HuntLootAction.Loot
                 ? "hunt.loot.unconfirmed" : "hunt.skin.unconfirmed");
         if (loot.WindowOpen || loot.Busy || loot.InteractKey is null) return true;
 

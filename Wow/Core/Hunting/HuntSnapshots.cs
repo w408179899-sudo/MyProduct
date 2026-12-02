@@ -11,8 +11,7 @@ internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
-    TravelToStart, Explore, SummonPet, Backpedal, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked,
-    WaitForNearbyFaction
+    TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked
 }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
@@ -38,19 +37,20 @@ internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
     HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null)
 {
-    private const double CorpseReach = 5;
+    internal const double CorpseReach = 5;
+    internal const int PetReviveManaCost = 400;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
+    public int? PlayerMana { get; init; }
     internal bool CanSummonPet => Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
+    internal bool CanRevivePet => CanSummonPet && PlayerMana is >= PetReviveManaCost;
     internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
         Target is { Eligible: true, Health: > 0 };
     internal bool IsNearCorpse(RoutePosition corpse) => corpse.MapId == Position.MapId &&
         PathRecordingBuffer.Distance(Position.Point, corpse.Point) <= CorpseReach;
     internal int PetCombatPriority(NearbyMonster unit) => HuntPetCombat.Priority(LocalPets, unit.Id, unit.Target);
     internal bool IsDefenseTarget(NearbyMonster unit) => HuntPetCombat.TargetsLocalSide(unit.Target, Session.Player, LocalPets);
-    internal bool IsDefenseTarget(HuntContact contact) =>
-        contact.Target is { } target && HuntPetCombat.TargetsLocalSide(target, Session.Player, LocalPets);
     internal int CombatPriority(NearbyMonster unit)
     {
         var petPriority = PetCombatPriority(unit);
@@ -83,8 +83,8 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
+    Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
-    Task<HuntMove> BackpedalAsync(HuntWorld expected, double minimumDistance, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
@@ -96,6 +96,9 @@ internal interface IHuntSession : ISkillCombatSession
 internal interface IHuntNavigation
 {
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token);
+    CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token);
+    CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
+        CancellationToken token);
     // Returns the first directly reachable destination in input order, or -1.
     int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token);
     IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,

@@ -61,13 +61,19 @@ public static class ChildProcess
         => (await RunCoreAsync(start, timeout, capture: false, token, exitReconciler).ConfigureAwait(false)).ExitCode;
 
     public static Task<ChildProcessResult> RunCapturedAsync(ProcessStartInfo start, TimeSpan timeout,
-        CancellationToken token = default) => RunCoreAsync(start, timeout, capture: true, token);
+        CancellationToken token = default, string? standardInput = null) =>
+        RunCoreAsync(start, timeout, capture: true, token, standardInput: standardInput);
 
     private static async Task<ChildProcessResult> RunCoreAsync(ProcessStartInfo start, TimeSpan timeout,
-        bool capture, CancellationToken token, IProcessExitReconciler? exitReconciler = null)
+        bool capture, CancellationToken token, IProcessExitReconciler? exitReconciler = null, string? standardInput = null)
     {
         token.ThrowIfCancellationRequested();
         start.RedirectStandardOutput = start.RedirectStandardError = capture;
+        if (standardInput is not null)
+        {
+            start.RedirectStandardInput = true;
+            start.StandardInputEncoding = new System.Text.UTF8Encoding(false);
+        }
         using var process = Process.Start(start) ?? throw new InvalidOperationException("无法启动探测进程。");
         var startedAt = exitReconciler is null ? default : new DateTimeOffset(process.StartTime.ToUniversalTime());
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -76,6 +82,11 @@ public static class ChildProcess
         var error = capture ? process.StandardError.ReadToEndAsync(deadline.Token) : Task.FromResult("");
         try
         {
+            if (standardInput is not null)
+            {
+                using var input = process.StandardInput;
+                await input.WriteLineAsync(standardInput.AsMemory(), deadline.Token).ConfigureAwait(false);
+            }
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
             await Task.WhenAll(output, error).ConfigureAwait(false);
             return new(process.ExitCode, output.Result, error.Result);

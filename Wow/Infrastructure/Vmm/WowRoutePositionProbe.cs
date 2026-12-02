@@ -68,18 +68,19 @@ internal static class WowRoutePositionProbe
             var module = process.GetModuleBase(ImageName);
             if (module == 0) return default;
             var identity = new RouteProcess(process.PID, module);
+            RouteActor? actor = null;
             try
             {
-                var capture = Capture(process, module);
+                var capture = Capture(process, identity, out actor);
                 _reportedReadFailure = false;
-                return new(identity, capture.Position,
-                    new RouteActor(identity, ReadUInt64(capture.Guid), ReadUInt64(capture.Guid.AsSpan(8))));
+                return new(identity, capture.Position, actor);
             }
+            catch (RouteWorldUnavailableException) { return new(identity, null, Invalidated: true); }
             catch (Exception error) when (error is IOException or InvalidDataException or VmmException)
             {
                 if (!_reportedReadFailure) Console.Error.WriteLine(error.Message);
                 _reportedReadFailure = true;
-                return new(identity, null);
+                return new(identity, null, actor);
             }
         }
 
@@ -93,18 +94,17 @@ internal static class WowRoutePositionProbe
             RouteActor? observedActor = null;
             try
             {
-                var capture = Capture(process, module);
-                var actor = new RouteActor(identity, ReadUInt64(capture.Guid), ReadUInt64(capture.Guid.AsSpan(8)));
-                observedActor = actor;
+                var capture = Capture(process, identity, out observedActor);
                 var dead = TryReadDeath(process, capture);
                 var camera = TryReadCamera(process, module, capture.Guid);
-                if (!Read(process, capture.GuidAddress, 16).AsSpan().SequenceEqual(capture.Guid)
-                    || ReadUInt32(Read(process, capture.MapAddress, 4)) != capture.Position.MapId
-                    || !Read(process, capture.ActorObject + Offset("world", "ObjectGuidOffset"), 16).AsSpan().SequenceEqual(capture.Guid))
-                    return new(identity, actor, null, SessionChanged: true);
+                var latest = ReadActor(process, identity, out _);
+                if (latest != observedActor || process.GetModuleBase(ImageName) != module ||
+                    !Read(process, capture.ActorObject + Offset("world", "ObjectGuidOffset"), 16).AsSpan().SequenceEqual(capture.Guid))
+                    return new(identity, latest, null, SessionChanged: true);
                 ReportReadIssue(camera is null || dead is null ? "路径快照部分字段未通过校验。" : null);
-                return new(identity, actor, new(capture.Position, camera, dead));
+                return new(identity, observedActor, new(capture.Position, camera, dead));
             }
+            catch (RouteWorldUnavailableException) { return new(identity, null, null, SessionChanged: true); }
             catch (Exception error) when (error is IOException or InvalidDataException or VmmException)
             {
                 ReportReadIssue(error.Message);
@@ -168,20 +168,18 @@ internal static class WowRoutePositionProbe
 
         private static bool Unit(System.Numerics.Vector3 value) => Math.Abs(value.LengthSquared() - 1) < .02f;
 
-        private sealed record CapturedPosition(RoutePosition Position, byte[] Guid, ulong ActorObject, ulong GuidAddress, ulong MapAddress);
+        private sealed record CapturedPosition(RoutePosition Position, byte[] Guid, ulong ActorObject);
+        private sealed class RouteWorldUnavailableException : Exception { }
 
-        private CapturedPosition Capture(VmmProcess process, ulong module)
+        private CapturedPosition Capture(VmmProcess process, RouteProcess processIdentity, out RouteActor? actor)
         {
+            actor = null;
             ulong World(string name) => Offset("world", name);
             ulong Position(string name) => Offset("position", name);
-            var worldRoot = module + World("WorldPointerRva");
+            var module = processIdentity.ModuleBase;
             var managerRoot = module + World("ObjectManagerPointerRva");
-            var world = ReadPointer(process, worldRoot);
-            var actorGuidLocation = world + World("LocalPlayerGuidOffset");
-            var actorGuid = Read(process, actorGuidLocation, 16);
-            Require((ReadUInt64(actorGuid.AsSpan(8)) >> (int)World("GuidTypeShift")) == World("PlayerGuidType"), "角色 GUID 无效。");
-            var mapAddress = world + World("MapIdOffset");
-            var map = ReadUInt32(Read(process, mapAddress, 4));
+            var initial = ReadActor(process, processIdentity, out var actorGuid);
+            actor = initial;
 
             var manager = ReadPointer(process, managerRoot);
             var table = manager + World("PlayerTableOffset");
@@ -223,9 +221,8 @@ internal static class WowRoutePositionProbe
             var z = ReadSingle(data.AsSpan((int)Position("WorldZOffset")));
             Require(ValidCoordinate(x) && ValidCoordinate(y) && ValidCoordinate(z), "坐标值无效。");
 
-            Require(ReadPointer(process, worldRoot) == world && ReadPointer(process, managerRoot) == manager
-                && Read(process, actorGuidLocation, 16).AsSpan().SequenceEqual(actorGuid)
-                && ReadUInt32(Read(process, mapAddress, 4)) == map
+            actor = ReadActor(process, processIdentity, out _);
+            Require(actor == initial && ReadPointer(process, managerRoot) == manager
                 && Read(process, table, 16).AsSpan().SequenceEqual(header)
                 && Read(process, entries + (uint)slot, (uint)stride).AsSpan().SequenceEqual(slots.AsSpan(slot, stride))
                 && ReadPointer(process, typePointer) == type && ReadPointer(process, objectPointer) == actorObject
@@ -233,8 +230,26 @@ internal static class WowRoutePositionProbe
                 && Read(process, objectGuid, 16).AsSpan().SequenceEqual(actorGuid)
                 && (ReadUInt32(Read(process, position + Position("PositionFlagsOffset"), 4)) & _positionDirtyMask) == 0
                 && process.GetModuleBase(ImageName) == module, "读取期间角色、地图或坐标状态已变化。");
-            return new(new RoutePosition(map, new HuntRoutePoint((decimal)x, (decimal)y, (decimal)z), DateTimeOffset.UtcNow),
-                actorGuid, actorObject, actorGuidLocation, mapAddress);
+            return new(new RoutePosition(initial.Map, new HuntRoutePoint((decimal)x, (decimal)y, (decimal)z), DateTimeOffset.UtcNow),
+                actorGuid, actorObject);
+        }
+
+        private RouteActor ReadActor(VmmProcess process, RouteProcess identity, out byte[] guid)
+        {
+            ulong World(string name) => Offset("world", name);
+            var root = identity.ModuleBase + World("WorldPointerRva");
+            var value = ReadUInt64(Read(process, root, 8));
+            if (value == 0) throw new RouteWorldUnavailableException();
+            var world = Pointer(value);
+            var guidOffset = World("LocalPlayerGuidOffset");
+            var mapDelta = (int)(World("MapIdOffset") - guidOffset);
+            var actor = Read(process, world + guidOffset, (uint)(mapDelta + sizeof(uint)));
+            guid = actor[..16];
+            if (!guid.AsSpan().ContainsAnyExcept((byte)0)) throw new RouteWorldUnavailableException();
+            var high = ReadUInt64(actor.AsSpan(8));
+            Require((high >> (int)World("GuidTypeShift")) == World("PlayerGuidType") &&
+                ReadUInt64(Read(process, root, 8)) == world, "路径快照所属的角色或世界已变化。");
+            return new(identity, ReadUInt64(actor), high, world, ReadUInt32(actor.AsSpan(mapDelta)));
         }
 
         private ulong Offset(string group, string field) => _offsets.FindSection(group)!.RequireObserved(field).Value;

@@ -11,6 +11,7 @@ internal sealed record ItemDurability(Guid Id, uint Current, uint Maximum);
 internal sealed record RepairInventory(ItemDurability[] Items)
 {
     internal IEnumerable<ItemDurability> Damaged => Items.Where(item => item.Current < item.Maximum);
+    internal bool BelowRepairThreshold => Items.Any(item => (ulong)item.Current * 100 < (ulong)item.Maximum * 30);
 }
 
 internal sealed partial class WowSkillUnits
@@ -28,10 +29,19 @@ internal sealed partial class WowSkillUnits
     internal HuntMaintenanceSupplies ReadMaintenanceSupplies(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.Supplies, token);
-        return new(session, result.BagSlots, result.FreeBagSlots, result.Arrows);
+        return new(session, result.BagSlots, result.FreeBagSlots, result.Arrows, result.Durability.BelowRepairThreshold);
     }
 
-    private enum InventoryRead { Bags, Quiver, Durability, Supplies }
+    internal bool EquippedBelowRepairThreshold(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
+        ReadCarriedItems(session, layout, InventoryRead.EquippedDurability, token).Durability.BelowRepairThreshold;
+
+    internal MaintenanceBagSpace ReadMaintenanceBagSpace(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
+    {
+        var result = ReadCarriedItems(session, layout, InventoryRead.BagSpace, token);
+        return new(result.BagSlots, result.FreeBagSlots);
+    }
+
+    private enum InventoryRead { Bags, Quiver, Durability, EquippedDurability, Supplies, BagSpace }
 
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails, RepairInventory Durability,
         int BagSlots, int FreeBagSlots)
@@ -43,7 +53,8 @@ internal sealed partial class WowSkillUnits
         const int backpackFirstSlot = 0x23;
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var checkedReads = new List<(ulong Address, byte[] Data)>();
-        var equipped = Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize);
+        var equippedOnly = kindOfRead == InventoryRead.EquippedDurability;
+        var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize);
         var rows = new Dictionary<Guid, int>();
         var resolved = new List<UnitRef>();
         var listed = new HashSet<Guid>();
@@ -70,34 +81,43 @@ internal sealed partial class WowSkillUnits
         var bagSlots = 0;
         var freeBagSlots = 0;
         var arrowsOnly = kindOfRead == InventoryRead.Quiver;
-        var supplies = kindOfRead == InventoryRead.Supplies;
+        var countBagSpace = kindOfRead is InventoryRead.Supplies or InventoryRead.BagSpace;
         var repair = kindOfRead == InventoryRead.Durability;
         if (!arrowsOnly)
         {
             var player = Resolve(ref _player, manager, 0x60, session.Player, token);
             resolved.Add(player);
             var mainSlots = Capture(player.Object + 0x9460, 16);
-            var capacity = Capture(player.Object + 0x7D04, 1)[0];
             var totalSlots = ReadInt32LittleEndian(mainSlots);
-            Require(capacity is > 0 and <= 128 && totalSlots >= backpackFirstSlot + capacity, "行囊槽位超出有效范围。");
             var slots = Pointer(mainSlots.AsSpan(8));
-            if (repair) ReadSlots(slots, 19, bag: 0, null);
-            ReadSlots(slots + backpackFirstSlot * guidSize, capacity, bag: 0, null);
+            if (repair || equippedOnly || kindOfRead == InventoryRead.Supplies)
+            {
+                const int equipmentSlots = 19;
+                Require(totalSlots >= equipmentSlots, "装备槽位超出有效范围。");
+                ReadSlots(slots, equipmentSlots, bag: 0, null, readDurability: true);
+            }
+            if (!equippedOnly)
+            {
+                var capacity = Capture(player.Object + 0x7D04, 1)[0];
+                Require(capacity is > 0 and <= 128 && totalSlots >= backpackFirstSlot + capacity, "行囊槽位超出有效范围。");
+                ReadSlots(slots + backpackFirstSlot * guidSize, capacity, bag: 0, null, readDurability: repair);
+            }
         }
 
-        for (var bag = 0; bag < carriedBagSlots; bag++)
+        for (var bag = 0; bag < equipped.Length / guidSize; bag++)
         {
             var id = new Guid(equipped.AsSpan(bag * guidSize, guidSize));
             if (id == Guid.Empty) continue;
             var container = ReadObject(id, 0x04);
             var entryId = repair ? 0 : ReadEntry(container);
             var kind = repair ? default : catalog.Kind(entryId);
-            var arrowBag = kind == (11u, 2u) && (arrowsOnly || supplies);
+            var arrowBag = kind == (11u, 2u) && (arrowsOnly || kindOfRead == InventoryRead.Supplies);
             if (!repair && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
             var slots = Capture(container.Object + 0xAC0, 16);
             var capacity = ReadInt32LittleEndian(slots);
             Require(capacity is > 0 and <= 128, "随身背包槽位数量无效。");
-            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag + 1, kindOfRead == InventoryRead.Bags ? catalog.Name(entryId) : null, arrowBag);
+            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag + 1, kindOfRead == InventoryRead.Bags ? catalog.Name(entryId) : null,
+                arrowBag, readDurability: repair);
         }
 
         foreach (var (location, original) in checkedReads)
@@ -139,10 +159,11 @@ internal sealed partial class WowSkillUnits
             return entry;
         }
 
-        void ReadSlots(ulong location, int capacity, int bag, string? bagName, bool arrowBag = false)
+        void ReadSlots(ulong location, int capacity, int bag, string? bagName, bool arrowBag = false, bool readDurability = false)
         {
+            var ordinarySpace = countBagSpace && !arrowBag && !readDurability;
             if (arrowBag) quiverSlots += capacity;
-            else if (supplies) bagSlots += capacity;
+            else if (ordinarySpace) bagSlots += capacity;
             var slots = Capture(location, capacity * guidSize);
             for (var i = 0; i < capacity; i++)
             {
@@ -150,13 +171,13 @@ internal sealed partial class WowSkillUnits
                 if (id == Guid.Empty)
                 {
                     if (arrowBag) quiverFreeSlots++;
-                    else if (supplies) freeBagSlots++;
+                    else if (ordinarySpace) freeBagSlots++;
                     continue;
                 }
                 Require(listed.Add(id), "多个背包格引用了同一物品实例。");
-                if (supplies && !arrowBag) continue;
+                if (ordinarySpace) continue;
                 var item = ReadObject(id, 0x02);
-                if (repair)
+                if (readDurability)
                 {
                     var values = Capture(item.Object + layout.DurabilityOffset, 8);
                     var current = ReadUInt32LittleEndian(values);

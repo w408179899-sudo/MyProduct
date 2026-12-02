@@ -73,6 +73,7 @@ internal static class Program
             ("USB 设备与读取编号下拉隐藏占用项并随刷新恢复", OccupiedHardwareChoices),
             ("占用的 USB 或手填编号无法测试和保存", RejectOccupiedHardware),
             ("WinForms 刷新、测试、状态失效与保存", FormFlow),
+            ("设备/角色完整显示中英文联通测试状态", HardwareConnectionStatusesWrap),
             ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", HardwareDialogOpensDuringCheck),
             ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
             ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
@@ -84,13 +85,22 @@ internal static class Program
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
             ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
+            ("怪物快照分块短读与合法字段合并", () => MonsterSnapshotTests.PartialFieldsAndSlotBlocksAsync().GetAwaiter().GetResult()),
             ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
             ("怪物按阵营、声望、强制反应和攻击标志筛选", MonsterSnapshotTests.FactionAndAttackFlags),
             ("阵营索引 1692/1816 短读后复用已核实页并恢复缺页", MonsterSnapshotTests.FactionIndexPageRecovery),
-            ("怪物正式快照发布待核实单位并在缺页恢复后更新", () => HuntTests.FactionContactsPublishAndResolveAsync().GetAwaiter().GetResult()),
-            ("附近阵营待核实时保留已核实目标并等待空场确认", () => HuntTests.FactionContactsDoNotMeanClearAreaAsync().GetAwaiter().GetResult()),
+            ("怪物阵营短读按身份保留已确认资格，更新其他有效字段", () => HuntTests.FactionContactsPublishAndResolveAsync().GetAwaiter().GetResult()),
+            ("阵营待确认单位不阻止已核实选怪、自卫和寻路", () => HuntTests.FactionContactsDoNotStopHuntAsync().GetAwaiter().GetResult()),
+            ("宝宝遭已确认怪物攻击时，阵营短读仍中断探索并协战", () => HuntTests.KnownPetThreatStopsExplorationDuringFactionFailureAsync().GetAwaiter().GetResult()),
+            ("挂机怪物快照首次等待、失败保留、部分合并与完整清空", () => HuntTests.HuntUsesPublishedMonsterSnapshotAsync().GetAwaiter().GetResult()),
+            ("挂机怪物快照扫描中切图失效并支持等待取消", () => HuntTests.HuntInvalidatesMonstersWhenSessionChangesDuringFailureAsync().GetAwaiter().GetResult()),
+            ("DMA 读取缓存默认 150ms、保留周期与运行中更新", VmmReadCacheTests.AppliesRoadhogPeriods),
+            ("DMA 读取缓存配置失败退避、重试和周期回退", VmmReadCacheTests.RetriesAndUsesNativePeriod),
+            ("DMA 读取缓存配置兼容旧文件、在线加载并保留有效值", VmmReadCacheTests.LoadsPublishedSettings),
+            ("DMA 怪物读取使用缓存、身份确认绕过缓存且拒绝短读", VmmReadCacheTests.MonsterReadFlags),
             ("路径录制三维间距、地图和撤销", RouteRecordingTests.RecordingAndUndo),
             ("路径录制坐标发布、失败保留和会话清理", () => RouteRecordingTests.StablePositionAsync().GetAwaiter().GetResult()),
+            ("路径坐标切图短读等待，只发布当前地图位置", () => RouteRecordingTests.PositionWaitsForNewMapAsync().GetAwaiter().GetResult()),
             ("路径录制共享路径保存、元数据保留和删除", RouteRecordingTests.SharedLibrary),
             ("路径录制子进程可报告无效读取编号", () => RouteRecordingTests.InvalidCaptureEndpointAsync().GetAwaiter().GetResult()),
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
@@ -98,19 +108,24 @@ internal static class Program
             ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
             ("整备配置兼容旧路径、服务能力和云端方案", AccountConfigurationTests.MaintenanceSettingsPersistence),
             ("背包与箭袋快照的会话、短读和合法空值", () => InventoryTests.SnapshotPublicationAsync().GetAwaiter().GetResult()),
+            ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
             ("普通背包与箭袋独立遍历，补给只统计弓箭堆叠", InventoryTests.ReadsSeparateBagKinds),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
             ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
+            ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
             ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
             ("挂机整备按旧清包路点顺序分别拜访两个商人", () => HuntTests.MaintenanceRoutesAndDestinationsAsync().GetAwaiter().GetResult()),
+            ("挂机整备低耐久独立触发，并补满高于缺箭阈值的箭袋", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: true).GetAwaiter().GetResult()),
+            ("挂机整备仅缺箭也先修理再补满", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: false).GetAwaiter().GetResult()),
+            ("挂机整备尝试补箭，确认无商品且箭量足够时返回", () => HuntTests.MaintenanceReturnsWhenOptionalArrowsUnavailableAsync().GetAwaiter().GetResult()),
             ("挂机整备不可达、交互重试和交易取消处理", () => HuntTests.MaintenanceRetryAndCancelAsync().GetAwaiter().GetResult()),
             ("挂机整备受攻击时关闭商店并保护会话边界", () => HuntTests.MaintenanceDefenseAndSessionAsync().GetAwaiter().GetResult()),
             ("挂机整备在交易前遇敌时关窗，自卫结束后继续整备", () => HuntTests.MaintenanceResumesAfterSafeTradePauseAsync().GetAwaiter().GetResult()),
             ("挂机整备长距离 A* 分段并确认往返到达", () => HuntTests.MaintenanceSegmentsLongAStarTripsAsync().GetAwaiter().GetResult()),
             ("挂机整备通过目标、距离、键位和窗口确认选择商人", () => MerchantSaleTests.AutomaticMerchantInteractionAsync().GetAwaiter().GetResult()),
-            ("挂机按键空桶和终止标志不阻塞战斗快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
+            ("挂机已知空桶与损坏按键链不阻塞角色快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
             ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
             ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
@@ -139,6 +154,7 @@ internal static class Program
             ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
             ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
             ("技能栏换页、实际组合键、类型和射程", SkillTests.BindingsAndRange),
+            ("技能键位分段读取保留可用桶并确认实际绑定", SkillTests.BindingBucketsSurviveShortReads),
             ("技能类别冷却、剩余时间、冻结与物品隔离", SkillTests.CooldownRules),
             ("技能顺序、同 ID 施放确认、公共冷却和换目标", () => SkillTests.RotationAsync().GetAwaiter().GetResult()),
             ("技能起手依次释放、冷却跳过和仅首个", () => SkillTests.OpeningAsync().GetAwaiter().GetResult()),
@@ -149,6 +165,7 @@ internal static class Program
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
             ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
+            ("跑尸无路时短步脱困，重算尸体周边落脚点再复活", () => HuntTests.GhostReachesCorpseFromProjectedGoalAsync().GetAwaiter().GetResult()),
             ("路径打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Path).GetAwaiter().GetResult()),
             ("原地打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
             ("自由打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Free).GetAwaiter().GetResult()),
@@ -160,20 +177,26 @@ internal static class Program
             ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
             ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),
             ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
+            ("挂机巡逻卡点与商人无路时继续下一步", () => HuntTests.HuntingContinuesAfterBlockedPatrolAndMerchantAsync().GetAwaiter().GetResult()),
             ("挂机快照部分合并、失败保持、会话切换和输入屏障", () => HuntTests.SnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("挂机选敌键位、复活弹窗点击与失效保护", () => HuntTests.ActionAdapterAsync().GetAwaiter().GetResult()),
             ("挂机鬼魂和尸体特征码、坐标与错版本校验", HuntTests.CorpseSignatureAndCoordinates),
             ("挂机复活弹窗读取活动列表与按钮文字", HuntTests.CorpsePopupMemory),
             ("挂机同尸体拾取与剥皮回合", () => HuntTests.LootAndSkinSameCorpseAsync().GetAwaiter().GetResult()),
-            ("拾取等待 10 秒后才舍弃未确认尸体", () => HuntTests.LootWaitsTenSecondsAsync().GetAwaiter().GetResult()),
+            ("拾取等待 20 秒，剥皮等待 10 秒后舍弃未确认尸体", () => HuntTests.LootAndSkinTimeoutsAsync().GetAwaiter().GetResult()),
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
             ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
-            ("挂机与技能业务层只消费类型化快照", HuntTests.TypedSnapshotBoundary),
+            ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
+            ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
+            ("角色快照保留旧键位但更新坐标，发键只用当前确认绑定", () => HuntTests.StableCommandKeysAsync().GetAwaiter().GetResult()),
             ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
             ("自由打怪主动优先、路径距离、不可达回退与名称限制", () => HuntTests.FreeHuntPrioritiesAndReachabilityAsync().GetAwaiter().GetResult()),
             ("自由打怪起点跨图、中断、到达确认与角色隔离", () => HuntTests.FreeHuntStartGateAsync().GetAwaiter().GetResult()),
+            ("自由打怪起点 A* 无路时短步脱困重算，持续不可达则本地挂机", () => HuntTests.HuntNavigationRecoversFromBlockedStartAsync().GetAwaiter().GetResult()),
             ("自由打怪启动先打合格近怪，无合格近怪再沿 A* 回起点", () => HuntTests.FreeHuntStartsWhereEligibleMonstersAreAsync().GetAwaiter().GetResult()),
+            ("自由打怪去起点途中持续搜怪，遇到合格目标停步开打", () => HuntTests.FreeHuntFindsTargetDuringStartupTravelAsync().GetAwaiter().GetResult()),
+            ("复活回程前和途中先打合格怪，打完继续原路点", () => HuntTests.ReviveReturnSearchesBeforeAndDuringTravelAsync().GetAwaiter().GetResult()),
             ("自由打怪走出去探索、遇怪中止与战后续扫", () => HuntTests.FreeHuntExplorationAsync().GetAwaiter().GetResult()),
             ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离直达快选与分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
@@ -190,12 +213,16 @@ internal static class Program
             ("宝宝协战 71139 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
             ("宝宝协战发技能前短读及换目标复核", () => HuntTests.PetCombatDispatchRechecksOwnershipAsync().GetAwaiter().GetResult()),
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
-            ("猎人召唤等待、限次发键与复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
+            ("猎人召唤失败改按 0 复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
+            ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
+            ("猎人等蓝量达到 400 再复活宠物", () => HuntTests.HunterWaitsForReviveManaAsync().GetAwaiter().GetResult()),
+            ("猎人复活发键复核蓝量并隔离角色会话", () => HuntTests.HunterReviveDispatchRechecksManaAsync().GetAwaiter().GetResult()),
+            ("猎人蓝量特征解析及读取故障隔离", HuntTests.HunterManaLayoutAndRead),
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
-            ("猎人低于 13 米先后退，达到 13 米按正常流程放技能", () => HuntTests.HunterBackpedalsBeforeCastingAsync().GetAwaiter().GetResult()),
-            ("猎人后退到位、换怪、死亡和停止时释放 S", () => HuntTests.HunterBackpedalReleasesInputAsync().GetAwaiter().GetResult()),
+            ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
+            ("猎人各模式按实际技能射程接近和停步", () => HuntTests.HunterApproachesToActualSkillRangeAsync().GetAwaiter().GetResult()),
             ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
@@ -498,6 +525,70 @@ internal static class Program
         var persisted = fixture.NewSetup().Load().Single();
         Require(persisted.Name == "测试配置" && persisted.DmaReadEndpoint == "fpga://devindex=2");
         form.Close();
+    }
+
+    private static void HardwareConnectionStatusesWrap()
+    {
+        var previousLanguage = UiText.Language;
+        try
+        {
+            foreach (var language in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = language;
+                using var fixture = new Fixture();
+                var accounts = fixture.NewAccounts();
+                var id = accounts.Add(Profile(1), "角色", fixture.Online);
+                using var form = new HardwareForm(fixture.Setup, accounts, accounts.Load().Single(profile => profile.Id == id))
+                    { ShowInTaskbar = false, Opacity = 0 };
+                form.Show();
+                var check = Find<Button>(form, "checkHardware");
+                PumpUntil(() => check.Enabled);
+
+                const string dmaSuccess = "FT601 驱动通道打开并关闭成功。";
+                const string kmSuccess = "KMBox 协议握手通过。";
+                var dma = Find<Label>(form, "dmaStatus");
+                var km = Find<Label>(form, "kmBoxStatus");
+                fixture.Devices.DmaResult = new(true, dmaSuccess);
+                fixture.Devices.KmBoxResult = new(true, kmSuccess);
+                check.PerformClick();
+                PumpUntil(() => check.Enabled && dma.Text == UiText.Get(dmaSuccess) && km.Text == UiText.Get(kmSuccess));
+                AssertVisible(dma);
+                AssertVisible(km);
+                var shortHeight = dma.Height;
+
+                var longDma = string.Join(" ", Enumerable.Repeat(UiText.Get("FT601 通道打开成功，驱动关闭失败。"), 5));
+                var longKm = string.Join(" ", Enumerable.Repeat(UiText.Get("KMBox 未返回有效握手，请检查网线、IP、端口和 MAC。"), 5));
+                fixture.Devices.DmaResult = new(false, longDma);
+                fixture.Devices.KmBoxResult = new(false, longKm);
+                check.PerformClick();
+                PumpUntil(() => check.Enabled);
+                if (dma.Text != longDma || km.Text != longKm)
+                    throw new InvalidOperationException($"{language} · DMA: {dma.Text} · KMBox: {km.Text} · {Find<Label>(form, "hardwareMessage").Text}");
+                form.Width = form.MinimumSize.Width;
+                System.Windows.Forms.Application.DoEvents();
+                AssertVisible(dma);
+                AssertVisible(km);
+                Require(dma.Height > shortHeight && dma.Bottom <= Find<TextBox>(form, "kmBoxIp").Top &&
+                    km.Top >= Find<TextBox>(form, "kmBoxMac").Bottom);
+                if (dma.Parent is not TableLayoutPanel { Parent: Panel { AutoScroll: true } viewport } fields)
+                    throw new InvalidOperationException("The connection results must share the scrollable form fields.");
+                Require(viewport.VerticalScroll.Visible);
+                viewport.AutoScrollPosition = new Point(0, fields.Height);
+                var kmBounds = viewport.RectangleToClient(km.RectangleToScreen(km.ClientRectangle));
+                Require(kmBounds.Top >= 0 && kmBounds.Bottom <= viewport.ClientSize.Height);
+                form.Close();
+            }
+        }
+        finally { UiText.Language = previousLanguage; }
+
+        static void AssertVisible(Label label)
+        {
+            var available = label.ClientSize - label.Padding.Size;
+            var required = TextRenderer.MeasureText(label.Text, label.Font, new Size(available.Width, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+            if (label.AutoEllipsis || required.Height > available.Height || required.Width > available.Width)
+                throw new InvalidOperationException($"{label.Name} clips its status · available {available} · required {required}");
+        }
     }
 
     private static void AccountProfiles()
@@ -999,8 +1090,20 @@ internal static class Program
             Find<Button>(dialog, "openingAddSkill").PerformClick();
             tree.SelectedNode = tree.Nodes[2].Nodes[0];
             Find<Button>(dialog, "priorityAddSkill").PerformClick();
-            Require(Find<ListBox>(dialog, "skillPriorityList").Items.Cast<ConfiguredSkill>().Select(rule => rule.SpellId)
-                .SequenceEqual([1978u, 3044u]));
+            var priority = Find<ListBox>(dialog, "skillPriorityList");
+            var opening = Find<ListBox>(dialog, "skillOpeningList");
+            Require(priority.Items.Cast<ConfiguredSkill>().Select(rule => rule.SpellId).SequenceEqual([1978u, 3044u]));
+            catalog = catalog with
+            {
+                Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["Ctrl+D2"] })
+                    .SetItem(1, catalog.Slots[1] with { Keys = ["F7"] })
+            };
+            Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
+            PumpUntil(() => priority.GetItemText(priority.Items[1])?.Contains("[Ctrl+2]") == true);
+            Require(opening.GetItemText(opening.Items[0])?.Contains("[F7]") == true);
+            catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["D5"] }) };
+            Find<Button>(dialog, "refreshSkills").PerformClick();
+            PumpUntil(() => priority.GetItemText(priority.Items[1])?.Contains("[5]") == true);
             Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
             Find<CheckBox>(dialog, "openingSkillsEnabled").Checked = true;
             Find<CheckBox>(dialog, "openingReleaseAll").Checked = true;
@@ -1596,8 +1699,13 @@ internal static class Program
         PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(form, "accountStatus").Text == "账号已添加。");
         Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["account"].Value is "主界面实测"
             && grid.Rows[0].Cells["role"].Value is "初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
-        foreach (var column in new[] { "settings", "deviceRole", "schedule", "start", "stop" })
+        var actions = new[] { "settings", "deviceRole", "workerToggle" };
+        Require(!grid.Columns.Contains("schedule") &&
+            grid.Columns.OfType<DataGridViewButtonColumn>().Select(column => column.Name).SequenceEqual(actions));
+        foreach (var column in actions)
             Require(grid.Rows[0].Cells[column] is DataGridViewButtonCell { Visible: true, FormattedValue: string { Length: > 0 } });
+        Require(!grid.Columns.Contains("start") && !grid.Columns.Contains("stop") &&
+            grid.Rows[0].Cells["workerToggle"].FormattedValue is "启动");
 
         DriveDialog(() => RowClick("settings"), dialog => dialog.Name == "accountConfigurationDialog", dialog =>
         {
@@ -1679,34 +1787,40 @@ internal static class Program
         });
         Require(SameAccount(accounts.Load().Single(), editedAccount) && accounts.ListHardware().Single() == editedHardware);
 
-        DriveDialog(() => RowClick("schedule"), dialog => dialog.Name == "accountScheduleDialog", dialog =>
-        {
-            Find<CheckBox>(dialog, "dailyRestartEnabled").Checked = true;
-            Find<TextBox>(dialog, "dailyRestartTimes").Text = "18:00, 12:00，12:00";
-            Find<NumericUpDown>(dialog, "dailyUtcOffsetMinutes").Value = -300;
-            Find<Button>(dialog, "saveAccountEdit").PerformClick();
-            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
-        });
-        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务计划已保存。");
-        var schedule = accounts.Load().Single().Schedule;
-        Require(schedule is { RestartEnabled: true } && schedule.UtcOffset == TimeSpan.FromHours(-5) &&
-            schedule.RestartTimes.SequenceEqual(["12:00", "18:00"]));
         typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(Find<CheckBox>(form, "selectAllAccounts"), [EventArgs.Empty]);
         Require(start.Enabled && stop.Enabled && remove.Enabled && grid.Rows[0].Cells["checked"].Value is true);
-        start.PerformClick();
-        PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("启动") && grid.Rows[0].Cells["state"].Value is "后台运行中");
-        RowClick("stop");
+        RowClick("workerToggle");
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已启动。");
+        Require(grid.Rows[0].Cells["state"].Value is "后台运行中" &&
+            grid.Rows[0].Cells["workerToggle"].FormattedValue is "停止");
+        RowClick("workerToggle");
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已停止。");
+        Require(grid.Rows[0].Cells["state"].Value is "未运行" &&
+            grid.Rows[0].Cells["workerToggle"].FormattedValue is "启动");
+        start.PerformClick();
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已启动。");
+        Require(grid.Rows[0].Cells["workerToggle"].FormattedValue is "停止");
+        stop.PerformClick();
+        PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已停止。");
+        Require(grid.Rows[0].Cells["workerToggle"].FormattedValue is "启动");
         var gameDirectory = AccountConfigurationTests.WriteClientDirectory(Path.Combine(fixture.Root, "shared-game"));
         DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
         {
             Find<NumericUpDown>(dialog, "logRetentionHours").Value = 48;
+            var readCache = Find<NumericUpDown>(dialog, "readCacheMs");
+            Require(readCache.Value == 150 && readCache.Increment == 50);
             Find<TextBox>(dialog, "globalNavigationClientDirectory").Text = gameDirectory;
-            Find<Button>(dialog, "saveGlobalSettings").PerformClick();
+            var save = Find<Button>(dialog, "saveGlobalSettings");
+            readCache.Value = 151;
+            save.PerformClick();
+            Require(save.Enabled && dialog.DialogResult == DialogResult.None && workspace.Settings.Load().ReadCacheMs == 150);
+            readCache.Value = 200;
+            save.PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
-        Require(workspace.Settings.Load().LogRetentionHours == 48 && workspace.NavigationClient.ReadConfiguredDirectory() == gameDirectory);
+        Require(workspace.Settings.Load() is { LogRetentionHours: 48, ReadCacheMs: 200 } &&
+            workspace.NavigationClient.ReadConfiguredDirectory() == gameDirectory);
         Require(grid.Rows[0].Cells["checked"].Value is true);
         exit.PerformClick();
         PumpUntil(() => !form.Visible);
@@ -1742,7 +1856,8 @@ internal static class Program
         var global = Find<Button>(form, "globalSettings");
         PumpUntil(() => grid.Rows.Count == 1);
         grid.Rows[0].Cells["checked"].Value = true;
-        Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中");
+        Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中" &&
+            grid.Rows[0].Cells["workerToggle"].FormattedValue is "停止");
 
         try
         {
@@ -1753,6 +1868,8 @@ internal static class Program
             Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
                 grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&
                 grid.Rows[0].Cells["role"].Value is "测试角色" && runtime.StopAllCalls == 0);
+            Require(!grid.Columns.Contains("schedule") && grid.Columns["workerToggle"].HeaderText == "Action" &&
+                grid.Rows[0].Cells["workerToggle"].FormattedValue is "Stop");
             Require(new JsonManagerSettingsStore(paths.Settings).Load() is { UiLanguage: UiText.English, LogRetentionHours: 48 });
 
             DriveDialog(Find<Button>(form, "addAccount").PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
@@ -2020,6 +2137,8 @@ internal static class Program
         public string? LastDmaEndpoint { get; private set; }
         public KmBoxAddress? LastKmBoxAddress { get; private set; }
         public bool FailDma { get; set; }
+        public ConnectionCheck? DmaResult { get; set; }
+        public ConnectionCheck? KmBoxResult { get; set; }
         public bool WaitForCancellation { get; set; }
         public IReadOnlyList<DmaOccupation> Occupied { get; set; } = online.Occupied;
 
@@ -2053,14 +2172,14 @@ internal static class Program
             LastDmaEndpoint = endpoint;
             if (WaitForCancellation)
                 await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
-            return new ConnectionCheck(!FailDma, FailDma ? "模拟打开读取编号失败" : "模拟读取编号通过");
+            return DmaResult ?? new ConnectionCheck(!FailDma, FailDma ? "模拟打开读取编号失败" : "模拟读取编号通过");
         }
 
         public Task<ConnectionCheck> CheckKmBoxAsync(KmBoxAddress address, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             LastKmBoxAddress = address;
-            return Task.FromResult(new ConnectionCheck(true, "模拟握手通过"));
+            return Task.FromResult(KmBoxResult ?? new ConnectionCheck(true, "模拟握手通过"));
         }
     }
 }

@@ -15,7 +15,8 @@ internal sealed partial class DmaMerchantSale
         if (!CurrentMerchant(merchant, ui))
             return result with { Repair = RepairOutcome.Interrupted, Arrows = ArrowSupplyOutcome.Interrupted };
 
-        var repair = await RepairAsync(ui, snapshots, input, keepTrading, token).ConfigureAwait(false);
+        var repair = services.HasFlag(MerchantServices.Repair)
+            ? await RepairAsync(ui, snapshots, input, keepTrading, token).ConfigureAwait(false) : RepairOutcome.Skipped;
         result = result with { Repair = repair };
         if (repair != RepairOutcome.Skipped)
             logger.Info("maintenance.repair.result", new Dictionary<string, object?> { ["outcome"] = repair.ToString() });

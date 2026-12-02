@@ -1,3 +1,4 @@
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
 
@@ -60,7 +61,7 @@ internal sealed partial class HuntController
     private async Task BeginRecoveryAsync(CancellationToken token, HuntState phase = HuntState.ReleaseSpirit)
     {
         _returnAfterFight = false;
-        ResetPetSummon();
+        ResetPetRecovery();
         ResetEngagement();
         ClearLoot();
         SetState(phase);
@@ -84,10 +85,11 @@ internal sealed partial class HuntController
     {
         if (_clock.GetUtcNow() < _nextCorpsePlan) return;
         _nextCorpsePlan = _clock.GetUtcNow() + ReviveRetry;
-        var route = navigation?.PlanStart(frame.Position, corpse.Point, token);
+        var route = navigation?.PlanNear(frame.Position, corpse.Point, HuntWorld.CorpseReach, token);
         if (route is null || route.Waypoints.Count == 0)
         {
             logger.Warn("hunt.corpse.path_unavailable", new Dictionary<string, object?> { ["mapId"] = corpse.MapId });
+            await TryRecoverNavigationAsync(frame, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
             return;
         }
 
@@ -100,27 +102,55 @@ internal sealed partial class HuntController
             ["waypointCount"] = route.Waypoints.Count,
             ["length"] = route.Length
         });
-        await MoveAsync(current, route.ToWalkRequest(), (world, _) => Task.FromResult(IsRecoveringCorpse(world)), token)
-            .ConfigureAwait(false);
+        if (await MoveAsync(current, route.ToWalkRequest(), KeepRecoveringAsync, token).ConfigureAwait(false) == HuntMove.Blocked)
+            await TryRecoverNavigationAsync(current, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
 
         bool IsRecoveringCorpse(HuntWorld world) => world is { Life: HuntLife.Ghost, Corpse: { } target } &&
             target.MapId == corpse.MapId && target.Point == corpse.Point;
+        Task<bool> KeepRecoveringAsync(HuntWorld world, CancellationToken _) => Task.FromResult(IsRecoveringCorpse(world));
     }
 
-    private async Task ResumeAfterReviveAsync(HuntWorld frame, CancellationToken token)
+    private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
+    {
+        if (await TryFinishSelectionAsync(frame, token).ConfigureAwait(false)) return true;
+        if (IsFreeHunt)
+        {
+            SkipStalledFreeTarget(frame);
+            var started = _clock.GetTimestamp();
+            if (FindFreeTravelTarget(frame, nearby, token) is not { } target) return false;
+            await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
+        }
+        else
+        {
+            if (Nominate(frame, nearby) is not { } target) return false;
+            await ApproachCandidateAsync(frame, target, defense: false, token).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    private async Task ResumeAfterReviveAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
     {
         var route = settings.ReviveRoute;
         var onMap = (route.MapId ?? frame.Position.MapId) == frame.Position.MapId;
         if (route.Points.Count > 0 && (!IsFreeHunt || onMap))
         {
+            if (onMap && await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
             SetState(HuntState.ReviveReturn);
             if (!onMap) return;
             var request = SinglePoint(frame, route.Points[_revivePoint], settings.PathReachDistance);
-            if (await MoveAsync(frame, request, DefenseMovementGuard(), token).ConfigureAwait(false) != HuntMove.Arrived) return;
+            var keepMoving = HuntTravelMovementGuard();
+            var moved = await MoveAsync(frame, request, keepMoving, token).ConfigureAwait(false);
+            if (moved == HuntMove.Blocked)
+                moved = await TryRecoverNavigationAsync(frame, route.Points[_revivePoint], keepMoving, token).ConfigureAwait(false);
+            if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
             if (++_revivePoint < route.Points.Count) return;
         }
-        else if (_home is not null && _homeMap == frame.Position.MapId &&
-            await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token).ConfigureAwait(false)) return;
+        else if (_home is { } home && _homeMap == frame.Position.MapId &&
+            NeedsHomeReturn(frame, home, (double)settings.PathReachDistance))
+        {
+            if (await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false) ||
+                await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false)) return;
+        }
 
         _recoveryState = null;
         _pathPoint = null;

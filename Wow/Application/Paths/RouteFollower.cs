@@ -75,14 +75,14 @@ internal sealed partial class RouteFollower(
                     if (precise)
                     {
                         if (distance <= reach && _clock.GetElapsedTime(lastAdvance) >= StuckTime)
-                            throw new InvalidOperationException("角色与航点高度不符，寻路已停止。");
+                            throw new RouteWalkBlockedException("角色与航点高度不符，寻路已停止。");
                         if (distance < bestDistance - 0.15)
                         {
                             bestDistance = distance;
                             lastAdvance = _clock.GetTimestamp();
                         }
                         if (_clock.GetElapsedTime(lastAdvance) >= TimeSpan.FromSeconds(7))
-                            throw new InvalidOperationException("角色无法继续向航点前进，寻路已停止。");
+                            throw new RouteWalkBlockedException("角色无法继续向航点前进，寻路已停止。");
                         if (distance <= reach)
                         {
                             await StopForwardAsync(token, refreshRoute is null ? null : "waypoint_height").ConfigureAwait(false);
@@ -145,9 +145,9 @@ internal sealed partial class RouteFollower(
                         }
                         if (_clock.GetElapsedTime(lastProgress, now) >= StuckTime && _clock.GetElapsedTime(lastJump, now) >= StuckTime)
                         {
-                            if (precise) throw new InvalidOperationException("角色停止前进，寻路已停止。");
+                            if (precise) throw new RouteWalkBlockedException("角色停止前进，寻路已停止。");
                             if (jumpsWithoutProgress == 2)
-                                throw new InvalidOperationException("跳跃脱困两次后角色仍未前进，路径已停止。");
+                                throw new RouteWalkBlockedException("跳跃脱困两次后角色仍未前进，路径已停止。");
                             lastJump = now;
                             Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false), "按下空格");
                             jumpsWithoutProgress++;
@@ -270,14 +270,13 @@ internal sealed partial class RouteFollower(
     private async Task ReleaseAsync(string? forwardReason = null)
     {
         var ownsRight = cameraInput is null && _cameraInput.RightDown;
-        if (!_forward && !_backward && !ownsRight) return;
+        if (!_forward && !ownsRight) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try
         {
             try
             {
                 await StopForwardAsync(timeout.Token, forwardReason).ConfigureAwait(false);
-                await StopBackwardAsync(timeout.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -293,7 +292,6 @@ internal sealed partial class RouteFollower(
             using var reset = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             Check(await ((IInputStateReset)input).ReleaseAllAsync(reset.Token).ConfigureAwait(false), "释放键鼠状态");
             _forward = false;
-            _backward = false;
             _cameraInput.Clear();
         }
     }

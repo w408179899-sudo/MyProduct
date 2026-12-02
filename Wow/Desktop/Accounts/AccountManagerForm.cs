@@ -27,6 +27,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly InspectNavigationRadar? _inspectRadar;
     private readonly ValidateRadarDoor? _validateRadarDoor;
     private const string CheckedColumn = "checked";
+    private const string WorkerToggleColumn = "workerToggle";
 
     private readonly AccountSetup _accounts;
     private readonly HardwareSetup _hardware;
@@ -183,12 +184,16 @@ internal sealed partial class AccountManagerForm : Form
         AddText("state", 78);
         AddAction("settings", 70);
         AddAction("deviceRole", 97);
-        AddAction("schedule", 64);
-        AddAction("start", 64);
-        AddAction("stop", 64);
+        AddAction(WorkerToggleColumn, 64, useColumnText: false);
         _grid.CellFormatting += (_, e) =>
         {
-            if (_grid.Columns[e.ColumnIndex].Name == "endpoint" && e.Value is null &&
+            var columnName = _grid.Columns[e.ColumnIndex].Name;
+            if (columnName == WorkerToggleColumn && e.Value is bool active)
+            {
+                e.Value = UiText.Get(active ? "停止" : "启动");
+                e.FormattingApplied = true;
+            }
+            else if (columnName == "endpoint" && e.Value is null &&
                 _grid.Rows[e.RowIndex].Tag is AccountProfile account)
             {
                 e.Value = UiText.Get(account.HardwareProfileId.HasValue ? "配置已删除" : "未绑定");
@@ -208,10 +213,10 @@ internal sealed partial class AccountManagerForm : Form
             ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable
         });
 
-        void AddAction(string name, int width) => _grid.Columns.Add(new DataGridViewButtonColumn
+        void AddAction(string name, int width, bool useColumnText = true) => _grid.Columns.Add(new DataGridViewButtonColumn
         {
             CellTemplate = new SettingsActionCell(),
-            Name = name, UseColumnTextForButtonValue = true, Width = width,
+            Name = name, UseColumnTextForButtonValue = useColumnText, Width = width,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None, SortMode = DataGridViewColumnSortMode.NotSortable
         });
     }
@@ -235,9 +240,7 @@ internal sealed partial class AccountManagerForm : Form
         SetColumnText("state", "状态");
         SetColumnText("settings", "设置");
         SetColumnText("deviceRole", "设备/角色");
-        SetColumnText("schedule", "计划");
-        SetColumnText("start", "启动");
-        SetColumnText("stop", "停止");
+        SetColumnText(WorkerToggleColumn, "操作");
         if (_tray?.ContextMenuStrip is { } trayMenu)
         {
             trayMenu.Items[0].Text = UiText.Get("还原窗口");
@@ -251,7 +254,7 @@ internal sealed partial class AccountManagerForm : Form
         {
             var column = _grid.Columns[name];
             column.HeaderText = UiText.Get(text);
-            if (column is DataGridViewButtonColumn button)
+            if (column is DataGridViewButtonColumn { UseColumnTextForButtonValue: true } button)
                 button.Text = column.HeaderText;
         }
     }
@@ -271,11 +274,12 @@ internal sealed partial class AccountManagerForm : Form
                 var endpoint = account.HardwareProfileId is Guid id && devices.TryGetValue(id, out var device)
                     ? device.DmaReadEndpoint : null;
                 var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name,
-                    string.IsNullOrWhiteSpace(account.CharacterName) ? "—" : account.CharacterName, endpoint,
-                    UiText.Get(_workspace.Runtime.Get(account.Id).Status));
-                _grid.Rows[index].Tag = account;
+                    string.IsNullOrWhiteSpace(account.CharacterName) ? "—" : account.CharacterName, endpoint);
+                var row = _grid.Rows[index];
+                row.Tag = account;
+                UpdateWorkerRow(row, account.Id);
                 if (account.Id == focus)
-                    _grid.CurrentCell = _grid.Rows[index].Cells["account"];
+                    _grid.CurrentCell = row.Cells["account"];
             }
         }
         finally { _filling = false; }
@@ -285,9 +289,10 @@ internal sealed partial class AccountManagerForm : Form
 
     private Task RowActionAsync(DataGridViewCellEventArgs e)
     {
-        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.ColumnIndex < 0 ||
-            _grid.Rows[e.RowIndex].Tag is not AccountProfile account)
+        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.ColumnIndex < 0)
             return Task.CompletedTask;
+        var row = _grid.Rows[e.RowIndex];
+        if (row.Tag is not AccountProfile account) return Task.CompletedTask;
         return _grid.Columns[e.ColumnIndex].Name switch
         {
             "settings" => ConfigureAndReportAsync(async token =>
@@ -313,15 +318,8 @@ internal sealed partial class AccountManagerForm : Form
                 return UiText.Get("账号设置已保存。");
             }),
             "deviceRole" => ConfigureAndReportAsync(token => EditDeviceRoleAsync(account, token)),
-            "schedule" => ConfigureAndReportAsync(async token =>
-            {
-                if (!AccountEditDialogs.ShowSchedule(this, account, settings => _accounts.SaveSchedule(account.Id, settings)))
-                    return null;
-                await ReloadAsync(token, account.Id);
-                return UiText.Get("后台任务计划已保存。");
-            }),
-            "start" => RunWorkersAsync([account.Id], start: true),
-            "stop" => RunWorkersAsync([account.Id], start: false),
+            WorkerToggleColumn when row.Cells[WorkerToggleColumn].Value is bool active =>
+                RunWorkersAsync([account.Id], start: !active, toggleAccountId: account.Id),
             _ => Task.CompletedTask
         };
     }

@@ -32,10 +32,11 @@ internal sealed partial class WowSkillReader
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
-        var world = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat, checkPetSummon);
+        var observation = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat, checkPetSummon);
+        var world = observation.Value;
         var complete = !freeHunt || world.Life != HuntLife.Alive ||
             world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null };
-        return new(world, complete);
+        return observation with { Complete = complete };
     }
 
     public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token)
@@ -43,7 +44,7 @@ internal sealed partial class WowSkillReader
         var hunt = HuntLayout(session);
         _loot ??= WowLootLayout.Resolve(_memory.Relative);
         Require(_loot.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
-        return new(_units.ReadLoot(session, id, hunt, _loot, _bindings, token), true);
+        return _units.ReadLoot(session, id, hunt, _loot, _bindings, token);
     }
 
     public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
@@ -66,17 +67,16 @@ internal sealed partial class WowSkillReader
     {
         var capture = _huntMonsters.Observe(token);
         if (capture.Observations is null && capture.Issue is { } issue) throw new InvalidDataException(issue);
-        Require(!capture.Invalidated && capture.Session is { } scope && scope.World == session.World &&
-            scope.Process == new RouteProcess(session.ProcessId, session.Module) && scope.Actor == session.Player &&
-            scope.Map == session.Map && capture.Observations is not null, "挂机怪物快照与当前角色会话不一致。");
-        // Carry removal observations internally alongside the rows for the provider's partial merge.
+        Require(!capture.Invalidated && capture.Session is { } scope && scope.Game == session &&
+            (capture.Owner is null || capture.Owner == session) && capture.Observations is not null,
+            "挂机怪物快照与当前角色会话不一致。");
+        // Unread fields travel with the observed unit until the provider merges it.
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
-                .Select(row => row.Value!).ToImmutableArray())
-            {
-                Contacts = capture.Observations!.Select(row => row.Contact).OfType<HuntContact>().ToImmutableArray()
-            }, capture.Complete)
+                .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
         {
-            Removed = capture.Observations!.Where(row => row.Value is null && row.Contact is null).Select(row => row.Id).ToImmutableArray(),
+            Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
+            UnobservedMonsterFactions = capture.Observations!.Where(row => !row.FactionObserved)
+                .Select(row => row.Id).ToImmutableHashSet(),
             UnobservedMonsterTargets = capture.Observations!.Where(row => !row.TargetObserved)
                 .Select(row => row.Id).ToImmutableHashSet(),
             Issue = capture.Issue
@@ -97,7 +97,8 @@ internal sealed partial class WowSkillReader
     {
         token.ThrowIfCancellationRequested();
         var capture = _huntPose.Observe();
-        Require(MatchesActor(capture.Actor, session) && capture.Position?.MapId == session.Map, "角色坐标与当前会话不一致。");
+        Require(!capture.Invalidated && MatchesActor(capture.Actor, session) && capture.Position?.MapId == session.Map,
+            "角色坐标与当前会话不一致。");
         return new(capture.Position!, true);
     }
 
@@ -106,6 +107,7 @@ internal sealed partial class WowSkillReader
         Span<byte> guid = stackalloc byte[16];
         session.Player.TryWriteBytes(guid);
         return observed is { } actor && actor.Process == new RouteProcess(session.ProcessId, session.Module) &&
+            actor.World == session.World && actor.Map == session.Map &&
             actor.GuidLow == ReadUInt64LittleEndian(guid) && actor.GuidHigh == ReadUInt64LittleEndian(guid[8..]);
     }
 }

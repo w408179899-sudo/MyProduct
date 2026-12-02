@@ -30,7 +30,9 @@ internal static class Program
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
             catch (ArgumentException) { return Ft601TransportProbe.InvalidEndpoint; }
         }
-        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand,
+        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or
+            WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand or
+            WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand,
             var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
@@ -39,7 +41,8 @@ internal static class Program
             return args[0] switch
             {
                 WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
-                WowSkillProbe.Command or WowSkillProbe.CleanupNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand =>
+                WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowSkillProbe.CleanupNpcCommand or
+                    WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand =>
                     WowSkillProbe.Run(probeEndpoint, args[0]),
                 WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
                 _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
@@ -267,7 +270,9 @@ internal static class Program
                         ? new CloudNavigationRadarStore(build, maps) : localRadar;
                     using var huntNavigation = automation.AutoHuntEnabled
                         ? CreateHuntNavigation() : null;
-                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation);
+                    var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
+                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation,
+                        readCache.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess);
                     return;

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using Vmmsharp;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
 using Wow.Core.Hunting;
@@ -12,8 +11,13 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record SkillObservation<T>(T Value, bool Complete) where T : class
 {
     public ImmutableArray<Guid> Removed { get; init; } = [];
+    internal ImmutableHashSet<Guid> UnobservedMonsterFactions { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedBagDetails { get; init; } = [];
+    internal ImmutableHashSet<(int Slot, bool PetBar)> UnobservedSkillKeys { get; init; } = [];
+    internal ImmutableHashSet<string> ConfirmedSkillKeys { get; init; } = [];
+    internal bool SelectKeyObserved { get; init; } = true;
+    internal bool InteractKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
@@ -21,6 +25,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
 internal interface IWowSkillObservationSource
 {
     SkillGameSession? GetSession();
+    void PrepareSession(SkillGameSession session) { }
     SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token);
     SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token);
 }
@@ -38,11 +43,11 @@ internal interface IWowInventoryObservationSource
 
 internal interface IWowMaintenanceSuppliesSource
 {
-    SkillObservation<HuntMaintenanceSupplies> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token);
+    SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token);
 }
 
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
-    IKeyboardInput? keyboard = null) : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
+    IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null) : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
@@ -50,25 +55,31 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private static readonly Channel<HuntWorld> World = new("hunt.world",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntWorld(session, token), MergeWorld);
     private static readonly Channel<HuntLoot> Loot = new("hunt.loot",
-        (source, session, id, token) => ((IWowHuntObservationSource)source).ObserveHuntLoot(session, id, token), (now, _) => now.Value);
+        (source, session, id, token) => ((IWowHuntObservationSource)source).ObserveHuntLoot(session, id, token),
+        Partitioned: true);
     private static readonly Channel<HuntMonsters> Nearby = new("hunt.monsters",
-        (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntMonsters(session, token), MergeMonsters);
+        (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntMonsters(session, token),
+        MergeMonsters, RetryDelayMs: 25);
     private static readonly Channel<HuntPoseObservation> Pose = new("hunt.pose",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntPose(session, token), MergePose);
     private static readonly Channel<HuntRecoveryUi> RecoveryUi = new("hunt.recovery_ui",
-        (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveRecoveryUi(session, token), (now, _) => now.Value);
+        (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveRecoveryUi(session, token));
     private static readonly Channel<RoutePosition> Position = new("position",
-        (source, session, _, token) => ((IWowHuntObservationSource)source).ObservePosition(session, token), (now, _) => now.Value);
+        (source, session, _, token) => ((IWowHuntObservationSource)source).ObservePosition(session, token));
     private static readonly Channel<SelectedCleanupNpc> CleanupNpc = new("cleanup.selected_npc",
-        (source, session, _, token) => ((IWowCleanupNpcObservationSource)source).ObserveCleanupNpc(session, token), (now, _) => now.Value);
+        (source, session, _, token) => ((IWowCleanupNpcObservationSource)source).ObserveCleanupNpc(session, token));
     private static readonly Channel<BagInventory> Inventory = new("inventory.bags",
         (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveBagInventory(session, token), MergeInventory);
     private static readonly Channel<QuiverArrowStock> QuiverArrows = new("inventory.quiver_arrows",
-        (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveQuiverArrowStock(session, token), (_, prior) => prior);
-    private static readonly Channel<HuntMaintenanceSupplies> MaintenanceSupplies = new("inventory.maintenance_supplies",
-        (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, token), (_, prior) => prior);
+        (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveQuiverArrowStock(session, token));
+    private static readonly Channel<MaintenanceSupplyFields> MaintenanceSupplies = new("inventory.maintenance_supplies",
+        (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, token),
+        (now, prior) => new(now.Value.Session, now.Value.BagSpace ?? prior.BagSpace, now.Value.Arrows ?? prior.Arrows,
+            now.Value.NeedsRepair ?? prior.NeedsRepair));
     private readonly Dictionary<(object Channel, Guid Partition), object> _published = [];
+    private readonly Dictionary<(object Channel, Guid Partition), object> _pending = [];
     private readonly SemaphoreSlim _gate = new(1);
+    private SkillCatalog? _initialCatalog = initialCatalog;
     private SkillGameSession? _session;
     private Guid _lootPartition;
     private long? _lastIssue;
@@ -81,7 +92,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => ReadAsync(Inventory, token);
     public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => ReadAsync(QuiverArrows, token);
-    internal Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token) => ReadAsync(MaintenanceSupplies, token);
+    internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token) =>
+        (await ReadAsync(MaintenanceSupplies, token).ConfigureAwait(false)).Snapshot!;
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
     internal Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
     {
@@ -102,17 +114,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (partition != Guid.Empty && partition != _lootPartition)
+                if (channel.Partitioned && partition != _lootPartition)
                 {
                     _published.Remove((Loot, _lootPartition));
                     _lootPartition = partition;
                 }
                 Capture(channel, token, partition: partition);
-                if (_published.TryGetValue((channel, partition), out var cached) &&
-                    cached is not (HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null })) return (T)cached;
+                token.ThrowIfCancellationRequested();
+                if (_published.TryGetValue((channel, partition), out var cached)) return (T)cached;
             }
             finally { _gate.Release(); }
-            await Task.Delay(80, token).ConfigureAwait(false);
+            await Task.Delay(channel.RetryDelayMs, token).ConfigureAwait(false);
         }
     }
 
@@ -136,12 +148,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     }
 
     internal async Task<bool> TryHuntInputAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> dispatch,
-        CancellationToken token)
+        CancellationToken token, Func<HuntWorld, bool>? canDispatch = null, HuntInput? action = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var observed = Capture(World, token);
+            var observed = Capture(World, token, attempt =>
+                (action != HuntInput.SelectEnemy || attempt.SelectKeyObserved) && (canDispatch?.Invoke(attempt.Value) ?? true));
             if (observed is null || observed.Session != expected.Session || observed.Life != expected.Life) return false;
             token.ThrowIfCancellationRequested();
             return await dispatch(observed, token).ConfigureAwait(false);
@@ -156,7 +169,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         try
         {
             if (expected.Id != _lootPartition) return false;
-            var observed = Capture(Loot, token, partition: expected.Id);
+            var observed = Capture(Loot, token, attempt => attempt.InteractKeyObserved, partition: expected.Id);
             if (observed is null || observed.Session != expected.Session || observed.Life != HuntLife.Alive) return false;
             token.ThrowIfCancellationRequested();
             return await dispatch(observed, token).ConfigureAwait(false);
@@ -184,53 +197,73 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         Func<SkillObservation<T>, bool>? mayDispatch = null, Guid partition = default) where T : class
     {
         token.ThrowIfCancellationRequested();
+        if (channel.Partitioned != (partition != Guid.Empty))
+            throw new ArgumentException($"快照分区与通道 {channel.Name} 不一致。", nameof(partition));
         try
         {
             var session = reader.GetSession();
             ChangeSession(session);
+            if (ReferenceEquals(channel, Catalog) && _initialCatalog is { } recoveredCatalog)
+            {
+                _initialCatalog = null;
+                if (session is not null && recoveredCatalog.Session == session)
+                    _published.TryAdd((Catalog, Guid.Empty), recoveredCatalog);
+            }
             if (session is not { } scope) return null;
-            var observed = channel.Observe(reader, scope, partition, token);
+            SkillObservation<T> observed;
+            try
+            {
+                reader.PrepareSession(scope);
+                observed = channel.Observe(reader, scope, partition, token);
+            }
+            catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+            {
+                ChangeSession(reader.GetSession());
+                throw;
+            }
             var current = reader.GetSession();
             ChangeSession(current);
             if (current != scope) return null;
             token.ThrowIfCancellationRequested();
             var value = observed.Value;
-            if (value is HuntLoot loot && (!observed.Complete || loot.Session != scope || loot.Id != partition)) return null;
+            if (!MatchesScope(value, scope, partition)) return null;
             var key = (channel, partition);
             if (!observed.Complete)
             {
                 if (observed.Issue is { } issue) LogReadIssue(channel.Name, issue);
-                if (_published.TryGetValue(key, out var prior)) value = channel.Merge(observed, (T)prior);
-                else if (value is HuntMonsters monsters)
+                if (channel.Merge is not { } merge) return null;
+                if (_published.TryGetValue(key, out var prior) || _pending.TryGetValue(key, out prior))
+                    value = merge(observed, (T)prior);
+                else if (observed is SkillObservation<HuntMonsters> monsters)
                 {
-                    var units = monsters.Units.Where(unit => !observed.UnobservedMonsterTargets.Contains(unit.Id)).ToImmutableArray();
-                    if (units.Length == 0 && monsters.Contacts.Count == 0)
-                    {
-                        return null;
-                    }
-                    value = (T)(object)(monsters with { Units = units });
+                    var first = MergeMonsters(monsters, new(scope, []));
+                    if (first.Units.Count == 0 && first.Contacts.Count == 0) return null;
+                    value = (T)(object)first;
                 }
                 else if (value is HuntWorld { Life: HuntLife.Alive, PlayerLevel: null } ||
-                    value is QuiverArrowStock or HuntMaintenanceSupplies or MerchantSellUi or RepairInventory or MerchantInteraction ||
                     value is SkillCatalog { Learned.IsEmpty: true, Slots.IsEmpty: true } &&
                     !observed.PlayerBookComplete)
                     return null;
             }
-            if (value is HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null })
+            if (value is HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null } or
+                MaintenanceSupplyFields { Snapshot: null })
             {
-                _published[key] = value;
+                _pending[key] = value;
                 return null;
             }
-            if (value is SkillCatalog catalog && catalog.Slots.Any(slot => slot.Keys.IsDefault))
-                value = (T)(object)(catalog with
-                {
-                    Slots = catalog.Slots.Select(slot => slot.Keys.IsDefault ? slot with { Keys = [] } : slot).ToImmutableArray()
-                });
+            if (!observed.SelectKeyObserved || !observed.InteractKeyObserved)
+            {
+                LogReadIssue(channel.Name, "本次未能核实选怪或交互键位。");
+                if (_published.TryGetValue(key, out var bindingsBaseline))
+                    value = MergeInputKeys(observed, value, (T)bindingsBaseline);
+            }
             if (value is HuntWorld world)
             {
-                var previous = _published.TryGetValue(key, out var last) ? ((HuntWorld)last).LocalPets.Where(pet => pet.InCombat) : [];
+                var previous = _published.TryGetValue(key, out var last) ? (HuntWorld)last : null;
+                if (world.CanSummonPet && world.PlayerMana is null && previous is { CanSummonPet: true, PlayerMana: { } mana })
+                    value = (T)(object)(world with { PlayerMana = mana });
                 var combat = world.LocalPets.Where(pet => pet.InCombat).ToArray();
-                if (!combat.SequenceEqual(previous))
+                if (!combat.SequenceEqual(previous?.LocalPets.Where(pet => pet.InCombat) ?? []))
                     logger.Info("hunt.pet.combat", new Dictionary<string, object?>
                     {
                         ["petCount"] = combat.Length,
@@ -238,14 +271,58 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                         ["playerLevel"] = world.PlayerLevel
                     });
             }
+            if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
+            _pending.Remove(key);
             _published[key] = value;
             return mayDispatch?.Invoke(observed) == false ? null : value;
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or VmmException or System.Text.DecoderFallbackException)
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
         {
             LogReadIssue(channel.Name, error.Message);
             return null;
         }
+    }
+
+    private static bool MatchesScope<T>(T value, SkillGameSession session, Guid partition) where T : class => value switch
+    {
+        SkillCatalog catalog => catalog.Session is null || catalog.Session == session,
+        SkillCombatFrame combat => combat.Session == session,
+        HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
+        HuntMonsters monsters => monsters.Session == session,
+        HuntLoot loot => loot.Session == session && loot.Position.MapId == session.Map && loot.Id == partition,
+        HuntPoseObservation pose => pose.Session == session && pose.Fields.Position.MapId == session.Map,
+        RoutePosition position => position.MapId == session.Map,
+        HuntRecoveryUi recovery => recovery.Session == session,
+        MerchantSellUi merchant => merchant.Session == session,
+        MerchantInteraction interaction => interaction.Session == session,
+        MaintenanceSupplyFields supplies => supplies.Session == session,
+        SelectedCleanupNpc cleanup => cleanup.Npc is null || cleanup.Npc.MapId == session.Map,
+        _ => true // Inventory and durability lack embedded session fields; capture validates their live session before and after the read.
+    };
+
+    private static T MergeInputKeys<T>(SkillObservation<T> observation, T value, T prior) where T : class
+    {
+        var selectObserved = observation.SelectKeyObserved;
+        var interactObserved = observation.InteractKeyObserved;
+        object merged = (value, prior) switch
+        {
+            (HuntWorld current, HuntWorld previous) => current with
+            {
+                SelectKey = selectObserved ? current.SelectKey : previous.SelectKey,
+                InteractKey = interactObserved ? current.InteractKey : previous.InteractKey
+            },
+            (HuntLoot current, HuntLoot previous) => current with
+            {
+                InteractKey = interactObserved ? current.InteractKey : previous.InteractKey
+            },
+            (MerchantInteraction current, MerchantInteraction previous) => current with
+            {
+                SelectFriendlyKey = selectObserved ? current.SelectFriendlyKey : previous.SelectFriendlyKey,
+                InteractKey = interactObserved ? current.InteractKey : previous.InteractKey
+            },
+            _ => value
+        };
+        return (T)merged;
     }
 
     private void LogReadIssue(string channel, string reason)
@@ -263,6 +340,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         if (_session == current) return;
         _published.Clear();
+        _pending.Clear();
         _session = current;
     }
 
@@ -270,10 +348,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         var current = observation.Value;
         var old = prior.Slots.ToDictionary(slot => (slot.PetBar, slot.Slot, slot.Kind, slot.Id));
-        var slots = current.Slots.Select(slot => slot.Keys.IsDefault &&
+        var slots = current.Slots.Select(slot => observation.UnobservedSkillKeys.Contains((slot.Slot, slot.PetBar)) &&
             (!slot.PetBar ? current.MainPage == prior.MainPage : true) &&
             old.TryGetValue((slot.PetBar, slot.Slot, slot.Kind, slot.Id), out var previous)
-                ? slot with { Keys = previous.Keys } : slot).ToImmutableArray();
+                ? slot with
+                {
+                    Keys = slot.Keys.Concat(previous.Keys.Where(key => !observation.ConfirmedSkillKeys.Contains(key)))
+                        .Distinct(StringComparer.Ordinal).ToImmutableArray()
+                } : slot).ToImmutableArray();
         var learned = current.Learned;
         if (!observation.PlayerBookComplete)
             learned = learned.Concat(prior.Learned.Where(skill => !skill.Pet))
@@ -302,24 +384,20 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         foreach (var unit in observation.Value.Units)
         {
             var previous = units.TryGetValue(unit.Id, out var old) && old.EntryId == unit.EntryId ? old : null;
+            var contact = contacts.GetValueOrDefault(unit.Id);
+            var factionObserved = !observation.UnobservedMonsterFactions.Contains(unit.Id);
             var target = observation.UnobservedMonsterTargets.Contains(unit.Id)
-                ? previous?.Target ?? contacts.GetValueOrDefault(unit.Id)?.Target
+                ? previous?.Target ?? contact?.Target
                 : unit.Target;
-            if (target is null)
+            if (MonsterSnapshotFields.Merge(unit, previous, factionObserved, target) is not { } merged)
             {
                 units.Remove(unit.Id);
+                if ((!factionObserved || contact is not null) && unit.Position is { } position)
+                    contacts[unit.Id] = new(unit.Id, position, target);
                 continue;
             }
             contacts.Remove(unit.Id);
-            units[unit.Id] = unit with { Level = unit.Level ?? previous?.Level, Target = target.Value };
-        }
-        foreach (var contact in observation.Value.Contacts)
-        {
-            units.Remove(contact.Id, out var previous);
-            contacts[contact.Id] = contact with
-            {
-                Target = contact.Target ?? contacts.GetValueOrDefault(contact.Id)?.Target ?? previous?.Target
-            };
+            units[unit.Id] = merged;
         }
         return observation.Value with { Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray() };
     }
@@ -351,16 +429,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private static HuntPoseObservation MergePose(SkillObservation<HuntPoseObservation> observation, HuntPoseObservation prior)
     {
-        var fields = observation.Value.Fields;
-        return observation.Value with
-        {
-            Fields = fields with { Camera = fields.Camera ?? prior.Fields.Camera, IsDead = fields.IsDead ?? prior.Fields.IsDead }
-        };
+        return observation.Value with { Fields = observation.Value.Fields.Merge(prior.Fields) };
     }
 
     public void Dispose() => _gate.Dispose();
 
     private sealed record Channel<T>(string Name,
         Func<IWowSkillObservationSource, SkillGameSession, Guid, CancellationToken, SkillObservation<T>> Observe,
-        Func<SkillObservation<T>, T, T> Merge) where T : class;
+        Func<SkillObservation<T>, T, T>? Merge = null, int RetryDelayMs = 80, bool Partitioned = false) where T : class;
 }

@@ -50,7 +50,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 now.Target.Id == expected.Target.Id && now.Target.Health == 0 =>
                 (await input.PressKeyAsync("Escape", Tap, cancellation).ConfigureAwait(false)).Success,
             _ => false
-        }, token);
+        }, token, action: action);
 
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
         snapshots.TryLootInputAsync(expected, async (now, cancellation) =>
@@ -66,13 +66,23 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             return true;
         }, token);
 
-    public async Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token)
+    public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token) =>
+        TryPetRecoveryInputAsync(expected, key, static world => world.CanSummonPet, token);
+
+    public Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token) =>
+        TryPetRecoveryInputAsync(expected, "D0", static world => world.CanRevivePet, token);
+
+    private async Task<bool> TryPetRecoveryInputAsync(HuntWorld expected, string key, Func<HuntWorld, bool> canDispatch,
+        CancellationToken token)
     {
-        if (!expected.CanSummonPet) return false;
+        if (!canDispatch(expected)) return false;
         await ReleaseCameraAsync().ConfigureAwait(false);
-        return await snapshots.TryHuntInputAsync(expected, async (now, cancellation) =>
-            now.CanSummonPet && (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
-            token).ConfigureAwait(false);
+        return await snapshots.TryHuntInputAsync(expected, async (_, cancellation) =>
+        {
+            var result = await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            if (!result.Success) logger?.Warn("hunt.pet.input_unacknowledged", new Dictionary<string, object?> { ["key"] = key });
+            return true;
+        }, token, canDispatch).ConfigureAwait(false);
     }
 
     public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token) =>
@@ -80,24 +90,6 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         snapshots.TryHuntInputAsync(expected, async (now, cancellation) =>
             now.CanOrderPetAttack && now.Target.Id == expected.Target.Id &&
             (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success, token);
-
-    public Task<HuntMove> BackpedalAsync(HuntWorld expected, double minimumDistance, CancellationToken token)
-    {
-        var target = default(HuntRoutePoint);
-        return RunMovementAsync(expected, (now, _) =>
-        {
-            if (now.Life != HuntLife.Alive || now.Target.Id != expected.Target.Id ||
-                now.Target is not { Eligible: true, Health: > 0, Position: { } position }) return Task.FromResult(false);
-            if (PathRecordingBuffer.Distance(now.Position.Point, position) >= minimumDistance)
-                throw new MoveStopped(HuntMove.Arrived);
-            target = position;
-            return Task.FromResult(true);
-        }, async (follower, cancellation) =>
-        {
-            await follower.BackpedalAsync(() => target, cancellation).ConfigureAwait(false);
-            return HuntMove.Blocked;
-        }, token);
-    }
 
     public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)

@@ -5,16 +5,18 @@ using Wow.Core.Skills;
 
 namespace Wow.Core.Hunting;
 
-internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows)
+internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
+    bool NeedsRepair = false)
 {
     internal bool BagsFull => BagSlots > 0 && FreeBagSlots == 0;
+    internal bool CanRefillArrows => Arrows.SlotCount > 0 && Arrows.Quantity < Arrows.Capacity;
 
     internal bool NeedsArrows(int threshold) =>
-        Arrows.SlotCount > 0 && Arrows.Quantity < Arrows.Capacity && Arrows.Quantity <= threshold;
+        CanRefillArrows && Arrows.Quantity <= threshold;
 }
 
 [Flags]
-internal enum MerchantServices { Sale = 1, Arrows = 2 }
+internal enum MerchantServices { Sale = 1, Arrows = 2, Repair = 4 }
 
 internal sealed class MerchantTradingPausedException() : Exception("角色状态变化，整备已在下一笔交易前暂停。");
 

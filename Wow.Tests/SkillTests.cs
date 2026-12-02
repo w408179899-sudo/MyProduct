@@ -70,6 +70,71 @@ internal static class SkillTests
             melee.ApproachRange(9, 6) is > 7 and < 8);
     }
 
+    internal static void BindingBucketsSurviveShortReads()
+    {
+        const ulong module = 0x10000, buckets = 0x20000, rows = 0x30000, strings = 0x40000;
+        const int count = 511, stride = 24;
+        var data = new byte[0x50000];
+        var layout = new WowSkillLayout(null!, Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: 0,
+            BonusPage: 0, PageFlags: 0, KeyByCommand: 0x200, CommandByKey: 0x300, SpellNames: 0, SelectedTarget: 0,
+            History: 0, GameClock: 0, CastSpellOffset: 0, ChannelSpellOffset: 0, ActionRequirements: 0,
+            ActionResources: 0, SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
+            KeyCommandCount: 0x100, KeyCommandRows: 0, OverrideKeyCount: 0x110, OverrideKeyRows: 0,
+            AlternateKeys: 0, AlternateKeyFlag1: 0x120, AlternateKeyFlag2: 0, AlternateKeyFlag3: 0);
+        WriteUInt64LittleEndian(data.AsSpan(0x10330), buckets);
+        WriteUInt32LittleEndian(data.AsSpan(0x10348), count);
+        var keys = new[] { ("1", "ACTIONBUTTON1"), ("2", "ACTIONBUTTON2"), ("5", "ACTIONBUTTON5"),
+            ("SHIFT-F7", "ACTIONBUTTON2") };
+        for (var i = 0; i < keys.Length; i++)
+        {
+            var (key, command) = keys[i];
+            var address = rows + (uint)(i * 0x100);
+            var text = strings + (uint)(i * 0x100);
+            var keyBytes = System.Text.Encoding.UTF8.GetBytes(key);
+            var hash = WowActionBindings.Jenkins(keyBytes);
+            var bucket = (int)buckets + (int)(hash % count) * stride;
+            var node = data.AsSpan((int)address, 0x48);
+            WriteUInt64LittleEndian(node[8..], ReadUInt64LittleEndian(data.AsSpan(bucket + 16)));
+            WriteUInt32LittleEndian(node[0x28..], hash);
+            WriteUInt64LittleEndian(node[0x30..], text);
+            WriteUInt64LittleEndian(node[0x40..], text + 0x40);
+            WriteUInt64LittleEndian(data.AsSpan(bucket + 16), address);
+            keyBytes.CopyTo(data.AsSpan((int)text));
+            System.Text.Encoding.UTF8.GetBytes(command).CopyTo(data.AsSpan((int)text + 0x40));
+        }
+        var failedBucket = buckets + (WowActionBindings.Jenkins("2"u8) % count & ~63u) * stride;
+        var failedTail = buckets + (count - 1) * stride;
+        var shortRead = true;
+        var memory = new WowSkillMemory(module, layout, (address, size) =>
+        {
+            if (address == module + layout.KeyByCommand || shortRead &&
+                (address <= failedTail && address + (uint)size > failedTail || address == failedBucket && size > stride))
+                return [];
+            return data.AsSpan((int)address, size).ToArray();
+        });
+        var bindings = new WowActionBindings(memory);
+        bindings.RefreshReverseHints(default, force: true);
+        var (first, complete) = bindings.ObserveKeys(1, 1, false, default);
+        Check(!complete && first.SequenceEqual(["D1"]));
+        var (second, _) = bindings.ObserveKeys(2, 1, false, default);
+        Check(second.Order().SequenceEqual(new[] { "D2", "Shift+F7" }.Order()));
+        Check(bindings.ObserveKeys(5, 1, false, default).Keys.SequenceEqual(["D5"]));
+
+        var command5 = data.AsSpan((int)strings + 2 * 0x100 + 0x40, 0x40);
+        command5.Clear();
+        "JUMP"u8.CopyTo(command5);
+        var confirmed = new Dictionary<string, string?>();
+        bindings.RefreshReverseHints(default, force: true);
+        Check(bindings.ObserveKeys(5, 1, false, default, confirmed).Keys.IsEmpty && confirmed["5"] == "JUMP");
+        var newPreview = new WowActionBindings(memory);
+        newPreview.RefreshReverseHints(default, force: true);
+        Check(newPreview.ConfirmedNonButtonKeys.Contains("D5"));
+
+        shortRead = false;
+        bindings.RefreshReverseHints(default, force: true);
+        Check(bindings.ObserveKeys(5, 1, false, default) is { Complete: true, Keys.IsEmpty: true });
+    }
+
     internal static void CooldownRules()
     {
         var category = new SkillCooldown(3044, 100, 0, 1173, 100, 6000, 0, 0, 0);
@@ -197,13 +262,41 @@ internal static class SkillTests
 
     internal static async Task CatalogSnapshotsAsync()
     {
-        var first = new SkillCatalog(1, [new(3044, "奥术射击", false)], [new(2, false, SkillBarActionKind.Spell, 3044, ["D2"])]);
+        var first = new SkillCatalog(1, [new(3044, "奥术射击", false)], [new(2, false, SkillBarActionKind.Spell, 3044, ["D2", "Shift+F7"])]);
         var reader = new FakeReader { Catalog = new(first, true) };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
-        Check((await provider.ReadCatalogAsync(default)) == first);
-        reader.Catalog = new(first with { Slots = [first.Slots[0] with { Keys = default }] }, false);
-        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.SequenceEqual(["D2"]));
-        reader.Catalog = new(first with { MainPage = 2, Slots = [first.Slots[0] with { Keys = default }] }, false);
+        var published = await provider.ReadCatalogAsync(default);
+        Check(published == (first with { Session = Game }));
+        reader.Catalog = new(first with { Slots = [first.Slots[0] with { Keys = ["D3"] }] }, false)
+        { UnobservedSkillKeys = [(2, false)], ConfirmedSkillKeys = ["D2", "D3"] };
+        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.SequenceEqual(["D3", "Shift+F7"]));
+        var carried = JsonSerializer.Deserialize<SkillCatalog>(JsonSerializer.Serialize(published))!;
+        using var nextPreview = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, initialCatalog: carried);
+        Check((await nextPreview.ReadCatalogAsync(default)).Slots[0].Keys.SequenceEqual(["D3", "Shift+F7"]));
+        reader.Catalog = new(first with { MainPage = 2, Slots = [first.Slots[0] with { Keys = [] }] }, false)
+        { UnobservedSkillKeys = [(2, false)] };
+        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
+        reader.Catalog = new(first, true);
+        await provider.ReadCatalogAsync(default);
+        reader.Scope = Game with { Player = Guid.NewGuid() };
+        reader.Catalog = new(first with { Slots = [first.Slots[0] with { Keys = [] }] }, false)
+        { UnobservedSkillKeys = [(2, false)] };
+        Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
+        using var switchedPreview = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, initialCatalog: carried);
+        Check((await switchedPreview.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
+        reader.Scope = Game;
+        reader.CatalogRead = () =>
+        {
+            reader.Scope = Game with { Player = Guid.NewGuid() };
+            reader.CatalogRead = null;
+            throw new IOException("角色切换期间按键读取失败");
+        };
+        using var interruptedPreview = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, initialCatalog: carried);
+        var afterSwitch = await interruptedPreview.ReadCatalogAsync(default);
+        Check(afterSwitch.Session == reader.Scope && afterSwitch.Slots[0].Keys.IsEmpty);
+        reader.Catalog = new(first, true);
+        await provider.ReadCatalogAsync(default);
+        reader.Catalog = new(first with { Slots = [first.Slots[0] with { Keys = [] }] }, true);
         Check((await provider.ReadCatalogAsync(default)).Slots[0].Keys.IsEmpty);
         reader.Catalog = new(first with { Learned = [], Slots = [] }, true);
         Check((await provider.ReadCatalogAsync(default)).Learned.IsEmpty);
@@ -275,8 +368,10 @@ internal static class SkillTests
         public bool Error;
         public SkillObservation<SkillCombatFrame> Combat = null!;
         public SkillObservation<SkillCatalog> Catalog = null!;
+        public Func<SkillObservation<SkillCatalog>>? CatalogRead;
         public SkillGameSession? GetSession() => Scope;
-        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession scope, CancellationToken token) => Catalog;
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession scope, CancellationToken token) =>
+            CatalogRead?.Invoke() ?? Catalog;
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession scope, CancellationToken token) =>
             Error ? throw new IOException("short capture") : Combat;
     }

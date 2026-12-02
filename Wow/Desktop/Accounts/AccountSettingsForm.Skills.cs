@@ -156,14 +156,19 @@ internal sealed partial class AccountSettingsForm
             if (refresh.IsCancellationRequested || IsDisposed) return;
             _skillCatalog = result;
             FillSkillCandidates(result);
-            if (updateConfigured)
-            {
-                SetList(_skillPriority, RefreshConfigured(_skillPriority.Items.Cast<ConfiguredSkill>(), result));
-                SetList(_skillOpening, RefreshConfigured(_skillOpening.Items.Cast<ConfiguredSkill>(), result));
-                MarkDirty();
-            }
+            RefreshList(_skillPriority);
+            RefreshList(_skillOpening);
+            if (updateConfigured) MarkDirty();
             _skillReadStatus.Text = UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
                 (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"));
+
+            void RefreshList(ListBox list)
+            {
+                var selected = list.SelectedIndex;
+                var items = list.Items.Cast<ConfiguredSkill>();
+                SetList(list, updateConfigured ? RefreshConfigured(items, result) : items);
+                list.SelectedIndex = Math.Min(selected, list.Items.Count - 1);
+            }
         }
         catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) _skillReadStatus.Text = UiText.Get("等待技能栏读取超时。"); }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or TimeoutException)
@@ -196,8 +201,6 @@ internal sealed partial class AccountSettingsForm
             onBar.Expand();
         }
         finally { _skillCandidates.EndUpdate(); }
-        _skillPriority.Invalidate();
-        _skillOpening.Invalidate();
     }
 
     private IEnumerable<SkillBarEntry> MatchingSlots(uint id, bool pet) =>

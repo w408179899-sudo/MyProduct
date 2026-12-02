@@ -63,7 +63,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach);
     }
 
-    internal HuntWorld ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
+    internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
         bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null,
         bool checkPetSummon = false)
     {
@@ -101,21 +101,26 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
+        var select = life == HuntLife.Alive ? bindings.ObserveCommandKey("TARGETNEARESTENEMY", "TAB", token) :
+            CommandKeyObservation.Unbound;
+        var interact = life == HuntLife.Alive && target.Lootable ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) :
+            CommandKeyObservation.Unbound;
         var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
-            life == HuntLife.Alive ? bindings.GetCommandKey("TARGETNEARESTENEMY", "TAB", token) : null,
-            life == HuntLife.Alive && target.Lootable ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null,
+            select.Key, interact.Key,
             life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null)
         {
-            LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy
+            LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
+            PlayerMana = checkPetSummon && life == HuntLife.Alive && !hasActivePet && !busy
+                ? ObservePlayerMana(player.Object) : null
         };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
         ConfirmDefenseLock(session, target is { Eligible: true, Health: > 0 } ? target.Id : Guid.Empty, target.Defending);
-        return result;
+        return new(result, true) { SelectKeyObserved = select.Observed, InteractKeyObserved = interact.Observed };
     }
 
-    internal HuntLoot ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,
+    internal SkillObservation<HuntLoot> ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,
         WowActionBindings bindings, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -142,15 +147,15 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         }
         var position = new RoutePosition(session.Map, ToPoint(Position(player)), DateTimeOffset.UtcNow);
         var key = life == HuntLife.Alive && corpse is { } candidate && (candidate.Lootable || candidate.Skinnable)
-            ? bindings.GetCommandKey("INTERACTTARGET", "F", token) : null;
+            ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && Life(player, hunt) == life &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
             memory.Relative(loot.SoftInteract, soft.Length).AsSpan().SequenceEqual(soft) &&
             Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager &&
             SpellAt(memory.Layout.CastSpellOffset) == cast && SpellAt(memory.Layout.ChannelSpellOffset) == channel,
             "拾取角色、目标或读条在读取期间变化。");
-        return new(session, position, life, id, selected, softId, corpse, key, windowOpen, ownSource,
-            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel));
+        return new(new(session, position, life, id, selected, softId, corpse, key.Key, windowOpen, ownSource,
+            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)), true) { InteractKeyObserved = key.Observed };
 
         uint SpellAt(uint offset) => ReadUInt32LittleEndian(memory.Read(player.Object + offset, 4));
         static bool IsSkinning(uint spell) => spell is 8613 or 1240952;

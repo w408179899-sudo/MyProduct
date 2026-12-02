@@ -9,6 +9,13 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillUnits
 {
     private readonly Dictionary<Guid, UnitRef> _petUnits = [];
+    private WowPlayerManaLayout? _playerMana;
+
+    private int? ObservePlayerMana(ulong player)
+    {
+        try { return (_playerMana ??= WowPlayerManaLayout.Resolve(memory.Relative)).Read(player, memory); }
+        catch (Exception error) when (IsReadIssue(error)) { return null; }
+    }
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
         WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet)
@@ -36,11 +43,10 @@ internal sealed partial class WowSkillUnits
             _petUnits[id] = pet;
             var owner = new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16));
             var inCombat = IsInCombat(pet);
-            if (owner == session.Player)
+            if (owner == session.Player && Health(pet.Object).Alive)
             {
                 hasActivePet = true;
-                if (Health(pet.Object).Alive)
-                    combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+                combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
             }
             Require(Valid(pet) && new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16)) == owner &&
                 IsInCombat(pet) == inCombat, "宠物身份或战斗状态在读取期间变化。");

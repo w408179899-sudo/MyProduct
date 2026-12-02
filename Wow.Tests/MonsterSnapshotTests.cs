@@ -20,9 +20,9 @@ internal static class MonsterSnapshotTests
             new(process, session, [], false),
             new(process, session, [new(first.Id, first), new(second.Id, second)], true),
             new(process, session, [new(first.Id, changed)]),
-            new(null),
+            new(process, session),
             new(process, session, [new(first.Id, null)]),
-            new(process, otherMap),
+            new(process, Owner: otherMap.Game),
             new(process, otherMap, [], true)
         ]);
         var provider = new MonsterSnapshotProvider(_ => inputs.Dequeue());
@@ -33,6 +33,38 @@ internal static class MonsterSnapshotTests
         Check((await provider.ReadAsync(token)).ToHashSet().SetEquals([changed, second]));
         Check((await provider.ReadAsync(token)).SequenceEqual([second]));
         Check((await provider.ReadAsync(token)).Length == 0 && inputs.Count == 0);
+    }
+
+    internal static async Task PartialFieldsAndSlotBlocksAsync()
+    {
+        const int size = 4096;
+        var data = new byte[3 * size];
+        data[1] = 27;
+        data[2 * size + 1] = 82;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var token = deadline.Token;
+        var slots = MonsterObjectSlots.Read(data.Length, 32, (offset, length) =>
+            length > size || offset == size ? [] : data.AsSpan(offset, length).ToArray(), token);
+        Check(!slots.Complete && slots.At(0)[1] == 27 && slots.At(size).IsEmpty && slots.At(2 * size)[1] == 82);
+        var verified = MonsterObjectSlots.Read(data.Length, 32, (offset, length) => data.AsSpan(offset, length).ToArray(), token);
+        Check(verified.Complete && !verified.Matches(slots));
+
+        var process = new RouteProcess(101, 0x140000000);
+        var session = new MonsterSession(process, 11, 22, Guid.NewGuid(), 1);
+        var row = new NearbyMonster(Guid.NewGuid(), 20, "已确认", new(1, 2, 3), Aggressive: true,
+            Target: Guid.NewGuid(), Level: 15);
+        var partial = row with { Position = new(4, 5, 6), Aggressive = false, Target = Guid.Empty, Level = null };
+        var samples = new Queue<MonsterCapture>([
+            new(process, session, [new(row.Id, row)], true),
+            new(process, session, [new(row.Id, partial, TargetObserved: false, FactionObserved: false)]),
+            new(process, session, [new(row.Id, partial with { EntryId = 21 }, TargetObserved: false)]),
+            new(null),
+            new(process, session with { World = 44 }, [], true)]);
+        var provider = new MonsterSnapshotProvider(_ => samples.Dequeue());
+        Check((await provider.ReadAsync(token)).Single() == row);
+        Check((await provider.ReadAsync(token)).Single() == row with { Position = partial.Position });
+        Check((await provider.ReadAsync(token)).Length == 0);
+        Check((await provider.ReadAsync(token)).Length == 0 && samples.Count == 0);
     }
 
     internal static void SignatureLayout()

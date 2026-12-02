@@ -238,6 +238,35 @@ internal static class MerchantSaleTests
         Check(!await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.Count == 3, "旧会话不能发送商人输入。");
     }
 
+    internal static async Task RepairOnlyMerchantAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(3490, "只修理的商人", 1) { Position = point, CanRepair = true, SellsGoods = false };
+        var item = Item("灰色杂物", ItemQuality.Poor, 1);
+        var source = new Source(npc, [item])
+        {
+            HasRepair = true,
+            Gear = [new(Guid.NewGuid(), 2, 20)],
+            Quiver = Stock(1, 1, []),
+            ArrowOffers = [(1, new(2512, 9, -1))]
+        };
+        var expected = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, "Tab", null);
+        source.Interaction = new(source.Session, true, point, Vendor(npc.EntryId), npc, "F", null);
+        var input = new Input(source);
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(snapshots, input, input);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        Check(await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.SequenceEqual(["F"]),
+            "未出售商品的修理 NPC 也能通过贸易窗口身份确认。");
+        var result = await game.ServiceMerchantAsync(expected, npc, new MaintenanceSettings(), MerchantServices.Repair,
+            _ => Task.FromResult(true), token);
+        Check(result is { Repair: RepairOutcome.Repaired, Sold.Length: 0, ArrowPurchases: 0 } &&
+            input.Actions.SequenceEqual(["repair"]) && source.Bags.SequenceEqual([item]) && source.Gear[0].Current == 20,
+            "修理专用站只点击全部修理并确认耐久，不在该站出售品或买箭。");
+    }
+
     internal static void DecodeArrowOffers()
     {
         var signatures = new Dictionary<uint, byte[]>

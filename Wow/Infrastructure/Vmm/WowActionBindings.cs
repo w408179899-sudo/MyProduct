@@ -6,60 +6,91 @@ using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal readonly record struct CommandKeyObservation(string? Key, bool Observed)
+{
+    internal static CommandKeyObservation Unbound => new(null, true);
+}
+
 internal sealed class WowActionBindings(WowSkillMemory memory)
 {
     private static readonly (int Page, string Frame)[] SideBars =
         [(6, "BottomLeft"), (5, "BottomRight"), (4, "Right"), (3, "Left"), (13, "5"), (14, "6"), (15, "7")];
     private Dictionary<string, List<string>> _reverseHints = new(StringComparer.Ordinal);
+    internal IReadOnlySet<string> ConfirmedNonButtonKeys { get; private set; } = new HashSet<string>();
     private long? _lastScan;
+    private bool _reverseComplete;
 
-    internal string? GetCommandKey(string command, string defaultKey, CancellationToken token)
+    internal CommandKeyObservation ObserveCommandKey(string command, string defaultKey, CancellationToken token)
     {
-        if (TryGet(defaultKey) is { } direct) return direct;
-        foreach (var key in ReadCommandKeys(command))
-            if (TryGet(key) is { } actual) return actual;
+        var verified = true;
+        if (TryGet(defaultKey) is { } direct) return new(direct, true);
+        var forward = true;
+        try
+        {
+            foreach (var key in ReadCommandKeys(command))
+                if (TryGet(key) is { } actual) return new(actual, true);
+        }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { forward = false; }
         RefreshReverseHints(token);
         if (_reverseHints.TryGetValue(command, out var hints))
             foreach (var key in hints)
-                if (TryGet(key) is { } actual) return actual;
-        return null;
+                if (TryGet(key) is { } actual) return new(actual, true);
+        return new(null, verified && (forward || _reverseComplete));
 
-        string? TryGet(string key) =>
-            TryNormalize(key, out var normalized) && ReadEffectiveKeyCommand(key) == command ? normalized : null;
+        string? TryGet(string key)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return TryNormalize(key, out var normalized) && ReadEffectiveKeyCommand(key) == command ? normalized : null; }
+            catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { verified = false; return null; }
+        }
     }
 
-    internal ImmutableArray<string> GetKeys(int slot, int mainPage, bool pet, CancellationToken token, bool effective = false)
+    internal (ImmutableArray<string> Keys, bool Complete) ObserveKeys(int slot, int mainPage, bool pet,
+        CancellationToken token, Dictionary<string, string?>? confirmedCommands = null)
     {
         var keys = ImmutableArray.CreateBuilder<string>();
         var complete = true;
         foreach (var command in ButtonCommands(slot, mainPage, pet))
         {
             token.ThrowIfCancellationRequested();
+            var forwardComplete = true;
             try
             {
-                foreach (var key in ReadCommandKeys(command))
-                    if (TryNormalize(key, out var normalized) && !keys.Contains(normalized) &&
-                        (!effective || ReadEffectiveKeyCommand(key) == command))
-                        keys.Add(normalized);
+                forwardComplete = ConfirmKeys(command, ReadCommandKeys(command));
             }
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
-                complete = false;
-                RefreshReverseHints(token);
-                if (!_reverseHints.TryGetValue(command, out var hints)) continue;
-                foreach (var key in hints)
-                {
-                    try
-                    {
-                        if ((effective ? ReadEffectiveKeyCommand(key) : ReadKeyCommand(key)) == command &&
-                            TryNormalize(key, out var normalized) && !keys.Contains(normalized))
-                            keys.Add(normalized);
-                    }
-                    catch (Exception issue) when (WowSkillMemory.IsReadIssue(issue)) { }
-                }
+                forwardComplete = false;
             }
+            if (confirmedCommands is not null || !forwardComplete)
+            {
+                if (confirmedCommands is null) RefreshReverseHints(token);
+                var readable = ConfirmKeys(command, _reverseHints.GetValueOrDefault(command) ?? []);
+                forwardComplete = readable && (forwardComplete || _reverseComplete);
+            }
+            complete &= forwardComplete;
         }
-        return complete || keys.Count != 0 ? keys.ToImmutable() : default;
+        return (keys.ToImmutable(), complete);
+
+        bool ConfirmKeys(string command, IEnumerable<string> candidates)
+        {
+            var readable = true;
+            foreach (var key in candidates)
+            {
+                if (!TryNormalize(key, out var normalized) || keys.Contains(normalized)) continue;
+                try
+                {
+                    if (confirmedCommands is null || !confirmedCommands.TryGetValue(key, out var effective))
+                    {
+                        effective = ReadEffectiveKeyCommand(key);
+                        if (confirmedCommands is not null) confirmedCommands[key] = effective;
+                    }
+                    if (effective == command) keys.Add(normalized);
+                }
+                catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { readable = false; }
+            }
+            return readable;
+        }
     }
 
     private string[] ReadCommandKeys(string command)
@@ -102,45 +133,92 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
         return [];
     }
 
-    private void RefreshReverseHints(CancellationToken token)
+    internal void RefreshReverseHints(CancellationToken token, bool force = false)
     {
         var tick = Environment.TickCount64;
-        if (_lastScan is { } previous && tick - previous < 1000) return;
-        _lastScan = tick;
+        if (!force && _lastScan is { } previous && tick - previous < 1000) return;
+        var found = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var nonButtonKeys = new HashSet<string>(StringComparer.Ordinal);
+        var useBaseForUnbind = false;
+        _reverseComplete = CaptureReverseHints(null);
         try
         {
-            var (rows, count) = ReverseTable();
-            var data = memory.Read(rows, count * 0x18);
-            var found = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-            for (var i = 0; i < count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var bucket = data.AsSpan(i * 0x18);
-                try
-                {
-                    foreach (var node in ReverseNodes(ReadUInt64LittleEndian(bucket[0x10..]), ReadInt32LittleEndian(bucket)))
-                    {
-                        var action = ReadUInt64LittleEndian(node.AsSpan(0x40));
-                        if (action == 0) continue;
-                        var command = memory.String(action, 192);
-                        if (!command.Contains("BUTTON", StringComparison.OrdinalIgnoreCase) &&
-                            command is not ("TARGETNEARESTENEMY" or "TARGETNEARESTFRIEND" or "INTERACTTARGET")) continue;
-                        var key = memory.String(WowSkillMemory.Pointer(node.AsSpan(0x30)), 128);
-                        var hash = Jenkins(Encoding.UTF8.GetBytes(key));
-                        if (hash != ReadUInt32LittleEndian(node.AsSpan(0x28)) || hash % count != i) continue;
-                        if (!found.TryGetValue(command, out var list)) found.Add(command, list = []);
-                        list.Add(key);
-                    }
-                }
-                catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
-            }
-            // Prior hints remain candidates after an incomplete scan. Each is independently looked up
-            // before it may influence a dispatch.
+            if (HasAlternateKeys()) _reverseComplete &= CaptureReverseHints(memory.Layout.AlternateKeys);
+            else useBaseForUnbind = true;
+        }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { _reverseComplete = false; }
+        if (_reverseComplete) _reverseHints = found;
+        else
+        {
             foreach (var entry in found)
                 _reverseHints[entry.Key] = entry.Value.Concat(_reverseHints.GetValueOrDefault(entry.Key) ?? [])
-                    .Distinct(StringComparer.Ordinal).Take(64).ToList();
+                    .Distinct(StringComparer.Ordinal).ToList();
         }
-        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
+        ConfirmedNonButtonKeys = useBaseForUnbind ? nonButtonKeys : new HashSet<string>();
+        _lastScan = Environment.TickCount64;
+
+        bool CaptureReverseHints(uint? table)
+        {
+            try
+            {
+                const int bucketSize = 0x18;
+                const int batchSize = 64;
+                var (rows, count) = ReverseTable(table);
+                var complete = true;
+                for (var start = 0; start < count; start += batchSize)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var length = Math.Min(batchSize, count - start);
+                    var address = rows + (uint)(start * bucketSize);
+                    byte[]? batch = null;
+                    try { batch = memory.Read(address, length * bucketSize); }
+                    catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
+                    for (var offset = 0; offset < length; offset++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        try
+                        {
+                            var bucket = batch is null
+                                ? memory.Read(address + (uint)(offset * bucketSize), bucketSize).AsSpan()
+                                : batch.AsSpan(offset * bucketSize, bucketSize);
+                            complete &= ReadHints(bucket, start + offset, count, table is null);
+                        }
+                        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { complete = false; }
+                    }
+                }
+                if (ReverseTable(table) == (rows, count)) return complete;
+            }
+            catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
+            if (table is null) nonButtonKeys.Clear();
+            return false;
+        }
+
+        bool ReadHints(ReadOnlySpan<byte> bucket, int index, int count, bool baseTable)
+        {
+            var complete = true;
+            foreach (var node in ReverseNodes(ReadUInt64LittleEndian(bucket[0x10..]), ReadInt32LittleEndian(bucket)))
+            {
+                try
+                {
+                    var name = ReadUInt64LittleEndian(node.AsSpan(0x30));
+                    if (name == 0) continue;
+                    var key = memory.String(name, 128);
+                    var hash = Jenkins(Encoding.UTF8.GetBytes(key));
+                    WowSkillMemory.Require(hash == ReadUInt32LittleEndian(node.AsSpan(0x28)) && hash % count == index,
+                        "按键哈希项与所属位置不一致。");
+                    var command = Command(node);
+                    if (command?.Contains("BUTTON", StringComparison.OrdinalIgnoreCase) == true ||
+                        command is "TARGETNEARESTENEMY" or "TARGETNEARESTFRIEND" or "INTERACTTARGET")
+                    {
+                        if (!found.TryGetValue(command, out var list)) found.Add(command, list = []);
+                        if (!list.Contains(key)) list.Add(key);
+                    }
+                    else if (baseTable && TryNormalize(key, out var normalized)) nonButtonKeys.Add(normalized);
+                }
+                catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { complete = false; }
+            }
+            return complete;
+        }
     }
 
     private string? ReadKeyCommand(string key)
@@ -164,14 +242,20 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                     (ReadUInt64LittleEndian(row.AsSpan(0x60)) & 1) == 0))
                 return null;
         }
-        if (memory.Relative(layout.AlternateKeyFlag1, 1)[0] != 0 &&
-            memory.Relative(layout.AlternateKeyFlag2, 1)[0] == 1 &&
-            memory.Relative(layout.AlternateKeyFlag3, 1)[0] != 0)
+        if (HasAlternateKeys())
         {
             var (rows, count) = ReverseTable(layout.AlternateKeys);
             if (FindKeyNode(rows, count, key) is { } row) return Command(row);
         }
         return ReadKeyCommand(key);
+    }
+
+    private bool HasAlternateKeys()
+    {
+        var layout = memory.Layout;
+        return memory.Relative(layout.AlternateKeyFlag1, 1)[0] != 0 &&
+            memory.Relative(layout.AlternateKeyFlag2, 1)[0] == 1 &&
+            memory.Relative(layout.AlternateKeyFlag3, 1)[0] != 0;
     }
 
     private string? Command(byte[]? node)

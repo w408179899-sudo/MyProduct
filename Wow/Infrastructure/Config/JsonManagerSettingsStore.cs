@@ -10,7 +10,7 @@ internal sealed class JsonManagerSettingsStore(string path)
     private static readonly JsonSerializerOptions LegacyJson = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> LegacySettings = new(StringComparer.OrdinalIgnoreCase)
     {
-        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB", "uiLanguage"
+        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB", "uiLanguage", "readCacheMs"
     };
 
     private readonly JsonProfileFile<ManagerSettings> _file = new(path, "ManagerSettings", "全局设置",
@@ -33,6 +33,7 @@ internal sealed class JsonManagerSettingsStore(string path)
     {
         var result = value ?? new ManagerSettings();
         result.Validate();
+        result.ValidateReadCache();
         var language = UiText.NormalizeLanguage(result.UiLanguage);
         return language == result.UiLanguage ? result : result with { UiLanguage = language };
     }
@@ -40,6 +41,7 @@ internal sealed class JsonManagerSettingsStore(string path)
     public void Save(ManagerSettings settings)
     {
         settings.Validate();
+        settings.ValidateReadCache();
         _file.Update(_ => [settings]);
     }
 }

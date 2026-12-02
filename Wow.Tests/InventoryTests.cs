@@ -114,6 +114,10 @@ internal static class InventoryTests
         var supplies = units.ReadMaintenanceSupplies(scope, layout, default);
         Check(supplies is { BagSlots: 3, FreeBagSlots: 1, BagsFull: false, Arrows.Quantity: 212, Arrows.FreeSlots: 1 },
             "整备读取普通背包容量和空槽、排除箭袋格数，普通物品无需读取实例细节。");
+        ignoredReads.Add(quiver + 0xAC0);
+        Check(units.ReadMaintenanceBagSpace(scope, layout, default) is { Slots: 3, FreeSlots: 1 },
+            "单独核实普通包空间时不读取箭袋槽位。");
+        ignoredReads.Remove(quiver + 0xAC0);
         ids[3].TryWriteBytes(At(0x3A000, 16));
         At(0x3A000 + 16, 16).Clear();
         Check(!units.ReadMaintenanceSupplies(scope, layout, default).BagsFull, "调整格位不会改变包满判定。");
@@ -128,6 +132,14 @@ internal static class InventoryTests
         U32(0x46000 + 0x1A0, 40);
         Check(units.ReadRepairInventory(scope, layout, default).Damaged.SequenceEqual(
             [new(ids[0], 0, 30), new(ids[3], 21, 40)]), "修理快照覆盖装备和随身背包，并识别已损坏的零耐久。");
+        Check(units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair, "已装备物品为零耐久时需要修理。");
+        U32(0x43000 + 0x19C, 9);
+        U32(0x46000 + 0x19C, 0);
+        Check(!units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair,
+            "已装备物品恰好 30% 时不回程，普通包里的零耐久备用装备也不触发。");
+        U32(0x43000 + 0x19C, 8);
+        ignoredReads.UnionWith([player + 0x7D04, quiver + 0xAC0, normalBag + 0xAC0]);
+        Check(units.EquippedBelowRepairThreshold(scope, layout, default), "独立耐久扫描不依赖背包和箭袋，低于 30% 时触发。");
 
         Span<byte> At(ulong address, int count) => bytes.AsSpan(checked((int)(address - module)), count);
         void U64(ulong address, ulong value) => WriteUInt64LittleEndian(At(address, 8), value);
@@ -197,28 +209,73 @@ internal static class InventoryTests
         Check((await provider.ReadQuiverArrowStockAsync(token)).Quantity == 200, "箭袋遍历不完整时保留已知总量。");
         source.ArrowsComplete = true;
         Check((await provider.ReadQuiverArrowStockAsync(token)).Quantity == 0, "已验证的零箭量直接发布。");
-        var supplies = await provider.ReadMaintenanceSuppliesAsync(token);
-        Check(supplies is { BagSlots: 24, FreeBagSlots: 4, Arrows.Quantity: 0 }, "整备快照正式发布包容量和合法零箭量。");
-        source.FreeSlots = 0;
-        source.SuppliesComplete = false;
-        Check(ReferenceEquals(supplies, await provider.ReadMaintenanceSuppliesAsync(token)), "半读保留旧容量，不伪造满包。");
-        source.SuppliesComplete = true;
-        Check((await provider.ReadMaintenanceSuppliesAsync(token)).BagsFull, "满包实测立即发布。");
-
         source.Session = source.Session with { Player = Guid.NewGuid() };
-        source.SuppliesComplete = false;
-        using (var cold = new CancellationTokenSource(TimeSpan.FromMilliseconds(150)))
-        {
-            var canceled = false;
-            try { await provider.ReadMaintenanceSuppliesAsync(cold.Token); }
-            catch (OperationCanceledException) { canceled = true; }
-            Check(canceled, "新角色半读时等待该会话的首个正式库存。");
-        }
         source.Bags = new([changed]);
         Check((await provider.ReadBagInventoryAsync(token)).Items.Single().Name is null, "切换角色后不把旧角色的名称并入新会话。");
         source.NamesComplete = true;
         source.Bags = new([]);
         Check((await provider.ReadBagInventoryAsync(token)).Items.Length == 0, "完整的空背包会清除旧物品。");
+    }
+
+    internal static async Task MaintenanceSupplySnapshotAsync()
+    {
+        var source = new Source(new([])) { Arrows = new(200, 4) };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = deadline.Token;
+        var input = new HuntTests.RecordingInput();
+        IHuntMaintenanceSession worker = new DmaHuntSession(provider, input, input);
+
+        var initial = await worker.ReadSuppliesAsync(token);
+        Check(initial is { BagSlots: 24, FreeBagSlots: 4, Arrows.Quantity: 200 }, "挂机入口读取已发布整备库存。");
+        source.FreeSlots = null;
+        source.SupplyArrowsObserved = false;
+        source.NeedsRepair = null;
+        Check(ReferenceEquals(initial, await worker.ReadSuppliesAsync(token)), "整次库存短读时挂机和 Provider 都沿用同一份快照。");
+
+        source.SupplyArrowsObserved = true;
+        source.Arrows = new(0, 4);
+        var low = await worker.ReadSuppliesAsync(token);
+        Check(low is { FreeBagSlots: 4, Arrows.Quantity: 0 } && low.NeedsArrows(200), "读准的零箭量立即发布，同时保留包空格。");
+        source.FreeSlots = 0;
+        source.SupplyArrowsObserved = false;
+        var full = await worker.ReadSuppliesAsync(token);
+        Check(full.BagsFull && full.Arrows.Quantity == 0, "弓箭短读时仍能发布确认过的满包。");
+        source.FreeSlots = null;
+        source.NeedsRepair = true;
+        var repair = await worker.ReadSuppliesAsync(token);
+        Check(repair.NeedsRepair && repair.BagsFull && repair.Arrows.Quantity == 0,
+            "包和箭袋短读时，已确认的低耐久仍会发布。");
+
+        source.Session = source.Session with { Player = Guid.NewGuid() };
+        source.PrepareFails = true;
+        using (var blocked = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var pending = worker.ReadSuppliesAsync(blocked.Token);
+            Check(!pending.IsCompleted, "已确认换角色后，即使新会话读取尚未初始化也清除旧库存。");
+            blocked.Cancel();
+            try { await pending; }
+            catch (OperationCanceledException) when (blocked.IsCancellationRequested) { }
+            Check(pending.IsCanceled, "新会话尚未初始化时等待可取消。");
+        }
+        source.PrepareFails = false;
+        source.FreeSlots = 3;
+        source.NeedsRepair = null;
+        using var cold = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var waiting = worker.ReadSuppliesAsync(cold.Token);
+        Check(!waiting.IsCompleted, "换角色后只读到普通包时，等新会话的箭袋快照。");
+        cold.Cancel();
+        try { await waiting; }
+        catch (OperationCanceledException) when (cold.IsCancellationRequested) { }
+        Check(waiting.IsCanceled, "首份正式整备快照等待可取消。");
+
+        source.FreeSlots = null;
+        source.SupplyArrowsObserved = true;
+        source.Arrows = new(600, 4);
+        source.NeedsRepair = false;
+        var newActor = await worker.ReadSuppliesAsync(token);
+        Check(newActor.Session == source.Session && newActor is { FreeBagSlots: 3, Arrows.Quantity: 600, NeedsRepair: false },
+            "新会话的两项数据可分别核实，凑齐后发布首份库存。");
     }
 
     private static void Check(bool result, string message)
@@ -234,11 +291,17 @@ internal static class InventoryTests
         internal bool NamesComplete = true;
         internal bool UnobservedDetails;
         internal bool ArrowsComplete = true;
-        internal bool SuppliesComplete = true;
-        internal int FreeSlots = 4;
+        internal bool SupplyArrowsObserved = true;
+        internal int? FreeSlots = 4;
+        internal bool? NeedsRepair = false;
         internal bool FailNext;
+        internal bool PrepareFails;
 
         public SkillGameSession? GetSession() => Session;
+        public void PrepareSession(SkillGameSession session)
+        {
+            if (PrepareFails) throw new IOException("模拟新角色读取布局短读。");
+        }
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
 
@@ -258,7 +321,12 @@ internal static class InventoryTests
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
             new(Arrows, ArrowsComplete);
 
-        public SkillObservation<HuntMaintenanceSupplies> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token) =>
-            new(new(session, 24, FreeSlots, Arrows), SuppliesComplete);
+        public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
+        {
+            if (FreeSlots is null && !SupplyArrowsObserved && NeedsRepair is null) throw new IOException("模拟整备库存短读。");
+            var bagSpace = FreeSlots is { } free ? new MaintenanceBagSpace(24, free) : null;
+            return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair),
+                bagSpace is not null && SupplyArrowsObserved && NeedsRepair is not null);
+        }
     }
 }

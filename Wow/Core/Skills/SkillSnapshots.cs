@@ -8,7 +8,10 @@ internal sealed record LearnedSkill(uint SpellId, string Name, bool Pet);
 
 internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind Kind, uint Id, ImmutableArray<string> Keys);
 
-internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots);
+internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots)
+{
+    public SkillGameSession? Session { get; init; }
+}
 
 internal readonly record struct SkillGameSession(uint ProcessId, ulong Module, ulong World, Guid Player, uint Map = 0);
 

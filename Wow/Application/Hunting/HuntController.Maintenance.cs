@@ -13,6 +13,7 @@ internal sealed partial class HuntController
     private const double MaintenanceLegLength = 120;
     private static readonly TimeSpan SupplyCheckInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MerchantRetry = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan UnreachableMerchantRetry = TimeSpan.FromSeconds(30);
     private MaintenanceTrip? _maintenanceTrip;
     private DateTimeOffset _nextSupplyCheck;
 
@@ -30,34 +31,50 @@ internal sealed partial class HuntController
         {
             if (now < _nextSupplyCheck) return false;
             var cleanup = CleanupMerchant(frame.Position.MapId);
+            var configuredRepair = settings.Maintenance.RepairNpc is { IsValid: true, CanRepair: true, Position: not null } npc &&
+                npc.MapId == frame.Position.MapId ? npc : null;
             var arrow = settings.HunterEnabled
-                ? SameMapVendor(settings.Maintenance.ArrowNpc, frame.Position.MapId) ?? cleanup : null;
-            if (cleanup is null && arrow is null) return false;
+                ? SameMapVendor(settings.Maintenance.ArrowNpc, frame.Position.MapId) ?? cleanup ??
+                  SameMapVendor(configuredRepair, frame.Position.MapId) : null;
+            var repair = configuredRepair ?? ((cleanup, arrow) switch
+            {
+                ({ CanRepair: true }, _) => cleanup,
+                (_, { CanRepair: true }) => arrow,
+                _ => null
+            });
+            if (cleanup is null && arrow is null && repair is null) return false;
             _nextSupplyCheck = now + SupplyCheckInterval;
             var stock = await maintenance.ReadSuppliesAsync(token).ConfigureAwait(false);
-            if (stock.Session != frame.Session) return true;
+            if (stock.Session != frame.Session) return false;
             var bagsFull = cleanup is not null && stock.BagsFull;
             var lowArrows = arrow is not null && stock.NeedsArrows(settings.Maintenance.ArrowRestockThreshold);
-            if (!bagsFull && !lowArrows) return false;
+            var lowDurability = stock.NeedsRepair;
+            if (!bagsFull && !lowArrows && !lowDurability) return false;
+            var refillArrows = arrow is not null && stock.CanRefillArrows;
 
             var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
                 ? home : frame.Position.Point;
-            if (IsFreeHunt && _freeStartState != FreeStartState.Started &&
+            if (IsFreeHunt && !_freeStarted &&
                 settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
                 resume = start.Point;
-            _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, arrow, bagsFull, lowArrows),
-                bagsFull, lowArrows);
+            var sell = bagsFull || lowArrows && SameMerchantLocation(cleanup, arrow);
+            var repairStop = (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
+                (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
+                (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
+            _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null),
+                bagsFull, lowDurability, refillArrows);
             PauseLoot();
             ResetEngagement();
             logger.Info("hunt.maintenance.started", new Dictionary<string, object?>
             {
-                ["bagsFull"] = bagsFull, ["lowArrows"] = lowArrows, ["freeBagSlots"] = stock.FreeBagSlots,
+                ["bagsFull"] = bagsFull, ["lowArrows"] = lowArrows, ["lowDurability"] = lowDurability, ["freeBagSlots"] = stock.FreeBagSlots,
                 ["arrows"] = stock.Arrows.Quantity, ["stops"] = _maintenanceTrip.Stops.Length
             });
         }
 
         var trip = _maintenanceTrip;
-        if (now < trip.RetryAt) return true;
+        if (now < trip.RetryAt)
+            return trip.Phase is MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close;
         switch (trip.Phase)
         {
             case MaintenancePhase.Travel:
@@ -69,10 +86,11 @@ internal sealed partial class HuntController
                     .ConfigureAwait(false);
                 if (outbound == HuntMove.Arrived)
                 {
+                    trip.RouteFailures = 0;
                     if (isAnchor) trip.Waypoint++;
                     else trip.Phase = MaintenancePhase.Open;
                 }
-                else if (outbound == HuntMove.Blocked) trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
+                else if (outbound == HuntMove.Blocked) return RetryMaintenanceRoute(trip);
                 break;
             case MaintenancePhase.Open:
                 SetState(HuntState.MerchantMaintenance);
@@ -105,6 +123,7 @@ internal sealed partial class HuntController
                 {
                     var result = await maintenance.ServiceMerchantAsync(frame, trip.CurrentStop.Npc, settings.Maintenance,
                         trip.CurrentStop.Services, KeepTradingAsync, token).ConfigureAwait(false);
+                    if (result.Arrows == ArrowSupplyOutcome.NoOffer) trip.ArrowsUnavailable = true;
                     trip.StoppedEarly = result.Unconfirmed is not null ||
                         result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed ||
                         result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed;
@@ -129,13 +148,18 @@ internal sealed partial class HuntController
                 break;
             case MaintenancePhase.Verify:
                 var after = await maintenance.ReadSuppliesAsync(token).ConfigureAwait(false);
-                if (after.Session != frame.Session) break;
-                if (trip.BagsFull && after.BagsFull ||
-                    trip.LowArrows && (after.Arrows.SlotCount == 0 || after.NeedsArrows(settings.Maintenance.ArrowRestockThreshold)))
+                if (after.Session != frame.Session)
+                {
+                    trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
+                    return false;
+                }
+                var arrowsUnresolved = trip.RefillArrows && (after.Arrows.SlotCount == 0 ||
+                    (trip.ArrowsUnavailable ? after.NeedsArrows(settings.Maintenance.ArrowRestockThreshold) : after.CanRefillArrows));
+                if (trip.BagsFull && after.BagsFull || trip.LowDurability && after.NeedsRepair || arrowsUnresolved)
                 {
                     if (State != HuntState.MaintenanceBlocked)
                         logger.Warn("hunt.maintenance.supplies_unresolved", new Dictionary<string, object?>
-                            { ["freeBagSlots"] = after.FreeBagSlots, ["arrows"] = after.Arrows.Quantity });
+                            { ["freeBagSlots"] = after.FreeBagSlots, ["arrows"] = after.Arrows.Quantity, ["needsRepair"] = after.NeedsRepair });
                     SetState(HuntState.MaintenanceBlocked);
                     trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
                 }
@@ -149,11 +173,11 @@ internal sealed partial class HuntController
                     ResetMaintenance();
                     _nextSupplyCheck = _clock.GetUtcNow() + SupplyCheckInterval;
                     _returnAfterFight = false;
-                    if (IsFreeHunt) _freeStartState = FreeStartState.Started;
+                    if (IsFreeHunt) _freeStarted = true;
                     SetState(HuntState.Acquire);
                     logger.Info("hunt.maintenance.resumed");
                 }
-                else if (returning == HuntMove.Blocked) trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
+                else if (returning == HuntMove.Blocked) return RetryMaintenanceRoute(trip);
                 break;
         }
         return true;
@@ -164,6 +188,19 @@ internal sealed partial class HuntController
             return current.Session == frame.Session && current.Life == HuntLife.Alive &&
                 !await HasDefenseTargetsAsync(current, cancellation).ConfigureAwait(false);
         }
+    }
+
+    private bool RetryMaintenanceRoute(MaintenanceTrip trip)
+    {
+        if (++trip.RouteFailures < 3)
+        {
+            trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
+            return true;
+        }
+        ResetMaintenance();
+        _nextSupplyCheck = _clock.GetUtcNow() + UnreachableMerchantRetry;
+        logger.Warn("hunt.maintenance.route_deferred", new Dictionary<string, object?> { ["phase"] = trip.Phase.ToString() });
+        return false;
     }
 
     private async Task<bool> CloseMerchantForDefenseAsync(HuntWorld frame, CancellationToken token)
@@ -178,11 +215,11 @@ internal sealed partial class HuntController
     private async Task<HuntMove> TravelForMaintenanceAsync(HuntWorld frame, HuntRoutePoint destination, decimal reach, CancellationToken token)
     {
         if (AtMaintenancePoint(frame.Position.Point, destination, reach)) return HuntMove.Arrived;
-        var route = navigation!.PlanStart(frame.Position, destination, token);
+        var route = navigation!.PlanNear(frame.Position, destination, (double)reach, token);
         if (route is null || route.MapId != frame.Position.MapId || route.Waypoints.Count == 0)
         {
             logger.Warn("hunt.maintenance.route_unreachable", new Dictionary<string, object?> { ["mapId"] = frame.Position.MapId });
-            return HuntMove.Blocked;
+            return await TryRecoverNavigationAsync(frame, destination, DefenseMovementGuard(), token).ConfigureAwait(false);
         }
         var plannedFrom = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (plannedFrom.Session != frame.Session || plannedFrom.Life != HuntLife.Alive ||
@@ -197,6 +234,8 @@ internal sealed partial class HuntController
             CornerReachDistance = walk.CornerReachDistance ?? walk.ReachDistance
         };
         var moved = await MoveAsync(plannedFrom, request, DefenseMovementGuard(), token).ConfigureAwait(false);
+        if (moved == HuntMove.Blocked)
+            return await TryRecoverNavigationAsync(plannedFrom, destination, DefenseMovementGuard(), token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return moved;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive) return HuntMove.Interrupted;
@@ -241,22 +280,38 @@ internal sealed partial class HuntController
         return route.MapId == map && route.Points.Count != 0 ? npc with { Position = route.Points[^1] } : null;
     }
 
-    private MerchantStop[] BuildMerchantStops(CleanupNpcBinding? cleanup, CleanupNpcBinding? arrow, bool bagsFull, bool lowArrows)
+    private MerchantStop[] BuildMerchantStops(CleanupNpcBinding? cleanup, bool sell, CleanupNpcBinding? repair, CleanupNpcBinding? arrow)
     {
-        var same = cleanup is not null && arrow is not null && cleanup.EntryId == arrow.EntryId && cleanup.MapId == arrow.MapId &&
-            PathRecordingBuffer.Distance(cleanup.Position!.Value, arrow.Position!.Value) <= 8;
         var route = settings.CleanupRoute;
         IReadOnlyList<HuntRoutePoint> anchors = cleanup is not null && route.MapId == cleanup.MapId &&
             (route.CleanupNpc is null || route.CleanupNpc.EntryId == cleanup.EntryId) ? route.Points : [];
         List<MerchantStop> stops = [];
-        if (bagsFull)
-            stops.Add(new(cleanup!, anchors, same ? MerchantServices.Sale | MerchantServices.Arrows : MerchantServices.Sale));
-        if (lowArrows && (!bagsFull || !same))
-            stops.Add(same
-                ? new(cleanup!, anchors, MerchantServices.Sale | MerchantServices.Arrows)
-                : new(arrow!, [], MerchantServices.Arrows));
+        if (sell) Add(cleanup, MerchantServices.Sale);
+        Add(repair, MerchantServices.Repair);
+        Add(arrow, MerchantServices.Arrows);
         return stops.ToArray();
+
+        void Add(CleanupNpcBinding? npc, MerchantServices service)
+        {
+            if (npc is null) return;
+            var previous = stops.FindIndex(stop => SameMerchantLocation(stop.Npc, npc));
+            if (previous < 0)
+            {
+                stops.Add(new(npc, SameMerchantLocation(cleanup, npc) ? anchors : [], service));
+                return;
+            }
+            var stop = stops[previous];
+            stops[previous] = stop with
+            {
+                Services = stop.Services | service,
+                Npc = stop.Npc with { CanRepair = stop.Npc.CanRepair || npc.CanRepair, SellsGoods = stop.Npc.SellsGoods || npc.SellsGoods }
+            };
+        }
     }
+
+    private static bool SameMerchantLocation(CleanupNpcBinding? first, CleanupNpcBinding? second) =>
+        first is { Position: { } from } && second is { Position: { } to } &&
+        first.EntryId == second.EntryId && first.MapId == second.MapId && PathRecordingBuffer.Distance(from, to) <= 8;
 
     private static CleanupNpcBinding? SameMapVendor(CleanupNpcBinding? npc, uint map) =>
         npc is { IsValid: true, SellsGoods: true, Position: not null } && npc.MapId == map ? npc : null;
@@ -284,15 +339,18 @@ internal sealed partial class HuntController
     private enum MaintenancePhase { Travel, Open, Trade, Close, Verify, Return }
     private sealed record MerchantStop(CleanupNpcBinding Npc, IReadOnlyList<HuntRoutePoint> Anchors, MerchantServices Services);
 
-    private sealed class MaintenanceTrip(HuntRoutePoint resume, MerchantStop[] stops, bool bagsFull, bool lowArrows)
+    private sealed class MaintenanceTrip(HuntRoutePoint resume, MerchantStop[] stops, bool bagsFull, bool lowDurability, bool refillArrows)
     {
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; } = stops;
         internal bool BagsFull { get; } = bagsFull;
-        internal bool LowArrows { get; } = lowArrows;
+        internal bool LowDurability { get; } = lowDurability;
+        internal bool RefillArrows { get; } = refillArrows;
+        internal bool ArrowsUnavailable { get; set; }
         internal MaintenancePhase Phase { get; set; }
         internal int StopIndex { get; set; }
         internal int Waypoint { get; set; }
+        internal int RouteFailures { get; set; }
         internal bool FacedMerchant { get; set; }
         internal bool StoppedEarly { get; set; }
         internal bool ReopenAfterClose { get; set; }

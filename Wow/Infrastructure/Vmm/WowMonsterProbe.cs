@@ -5,6 +5,7 @@ using Hardware.Dma;
 using Vmmsharp;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
 using NativeVmm = Vmmsharp.Vmm;
 
@@ -65,25 +66,27 @@ internal static class WowMonsterProbe
             var module = process.GetModuleBase(Image);
             if (module == 0) return new(null);
             var identity = new RouteProcess(process.PID, module);
+            var memory = new MonsterMemory(process.MemRead);
             MonsterSession? session = null;
+            SkillGameSession? owner = null;
             string? issue = null;
             try
             {
                 if (_layoutProcess != identity)
                 {
-                    _layout = WowMonsterLayout.Resolve(module, (address, length) => Read(process, address, length));
+                    _layout = WowMonsterLayout.Resolve(module, (address, length) => memory.Read(address, length));
                     if (freeHunt)
-                        _levels = WowUnitLevelLayout.Resolve((rva, length) => Read(process, module + rva, length));
+                        _levels = WowUnitLevelLayout.Resolve((rva, length) => memory.Read(module + rva, length));
                     if (hunting)
-                        _petCombat = WowPetCombatLayout.Resolve((rva, length) => Read(process, module + rva, length));
+                        _petCombat = WowPetCombatLayout.Resolve((rva, length) => memory.Read(module + rva, length));
                     _layoutProcess = identity;
                     Console.Error.WriteLine($"怪物特征码校验通过 · 对象管理器 RVA 0x{_layout.ObjectManagerRva:X} · 类型表 RVA 0x{_layout.TypeTableRva:X}。");
                 }
                 var layout = _layout!;
-                var initial = ReadSession(process, identity, layout);
+                var initial = ReadSession(memory, identity, layout, ref owner);
                 session = initial;
-                var actor = ReadPlayerFaction(process, initial);
-                byte[] ReadFaction(ulong address, int length) => Read(process, address, length);
+                var actor = ReadPlayerFaction(memory, initial);
+                byte[] ReadFaction(ulong address, int length) => memory.Read(address, length, fresh: true);
                 if (_factionScope != initial)
                 {
                     _factionScope = initial;
@@ -91,18 +94,23 @@ internal static class WowMonsterProbe
                 }
                 var factions = new WowMonsterFactionTable(module, ReadFaction, _factionTemplates);
                 var table = initial.Manager + Offset(Entities, "OrdinaryUnitTableOffset");
-                var header = Read(process, table, 16);
+                var header = memory.Read(table, 16);
                 var capacity = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableCapacityOffset")));
                 Require(capacity <= 524288, "怪物对象表容量超出范围。");
                 var bytesPerSlot = (int)Offset(World, "ObjectTableSlotStride");
                 var slotsPointer = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableEntriesPointerOffset")));
-                var slots = capacity == 0 ? [] : Read(process, Pointer(slotsPointer), checked((int)capacity * bytesPerSlot));
+                var length = checked((int)capacity * bytesPerSlot);
+                if (length != 0) Pointer(slotsPointer);
+                var slots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
+                    memory.Read(slotsPointer + (uint)offset, size), token);
+                if (!slots.Complete) issue ??= "怪物对象表部分槽位未读完整。";
                 var results = new Dictionary<Guid, (int Index, MonsterObservation Observation)>();
                 var seen = new HashSet<Guid>();
-                for (var index = 0; index < slots.Length; index += bytesPerSlot)
+                for (var index = 0; index < length; index += bytesPerSlot)
                 {
                     token.ThrowIfCancellationRequested();
-                    var slot = slots.AsSpan(index, bytesPerSlot);
+                    var slot = slots.At(index);
+                    if (slot.IsEmpty) continue;
                     var guidOffset = (int)Offset(World, "ObjectTableSlotGuidOffset");
                     var id = new Guid(slot.Slice(guidOffset, 16));
                     if (id == Guid.Empty) continue;
@@ -119,75 +127,86 @@ internal static class WowMonsterProbe
                     try
                     {
                         var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
-                        var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
-                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved, out var contact,
-                            out var factionIssue);
+                        var monster = ReadMonster(memory, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
+                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved, out var factionIssue);
                         issue ??= factionIssue;
                         if (_levels is not null && monster is { Level: null })
                             issue ??= "怪物等级数据未通过校验。";
                         if (!targetObserved) issue ??= "怪物当前目标未通过校验。";
-                        results.Add(id, (index, new(id, monster, targetObserved, contact)));
+                        results.Add(id, (index, new(id, monster, targetObserved, FactionObserved: factionIssue is null)));
                     }
                     catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
                 }
-                var confirmed = ReadSession(process, identity, layout);
+                var confirmed = ReadSession(memory, identity, layout, ref owner);
                 if (confirmed != initial || process.GetModuleBase(Image) != module)
                     return new(identity, confirmed, Invalidated: true);
-                Require(Read(process, table, 16).AsSpan().SequenceEqual(header), "怪物对象表在读取期间变化。");
-                var confirmedSlots = slots.Length == 0 ? [] : Read(process, slotsPointer, slots.Length);
-                if (!slots.AsSpan().SequenceEqual(confirmedSlots))
+                Require(memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header), "怪物对象表在读取期间变化。");
+                var confirmedSlots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
+                    memory.Read(slotsPointer + (uint)offset, size, fresh: true), token);
+                if (!slots.Matches(confirmedSlots))
                     issue ??= "怪物部分槽位在读取期间变化。";
-                var actorNow = ReadPlayerFactionFields(process, actor.Object);
-                Require(ReadPointer(process, actor.Slot, aligned: false) == actor.Object &&
-                    new Guid(Read(process, actor.Object + Offset(World, "ObjectGuidOffset"), 16)) == initial.Actor &&
+                var actorNow = ReadPlayerFactionFields(memory, actor.Object, fresh: true);
+                Require(ReadPointer(memory, actor.Slot, aligned: false, fresh: true) == actor.Object &&
+                    new Guid(memory.Read(actor.Object + Offset(World, "ObjectGuidOffset"), 16, fresh: true)) == initial.Actor &&
                     actorNow.TemplateId == actor.Faction.TemplateId && actorNow.PlayerFlags == actor.Faction.PlayerFlags &&
                     actorNow.UnitFlags2 == actor.Faction.UnitFlags2 &&
                     actorNow.Overrides.AsSpan().SequenceEqual(actor.Faction.Overrides), "角色阵营状态在读取期间变化。");
                 factions.Confirm();
                 var observed = results.Values.Where(result =>
-                    slots.AsSpan(result.Index, bytesPerSlot).SequenceEqual(confirmedSlots.AsSpan(result.Index, bytesPerSlot)))
+                    slots.At(result.Index).SequenceEqual(confirmedSlots.At(result.Index)))
                     .Select(result => result.Observation).ToArray();
                 Report(issue);
-                return new(identity, initial, observed, Complete: issue is null, Issue: issue);
+                return new(identity, initial, observed, Complete: issue is null, Issue: issue, Owner: owner);
             }
+            catch (MonsterWorldUnavailableException) { return new(identity, Invalidated: true); }
             catch (Exception error) when (IsReadIssue(error))
             {
                 Report(error.Message);
-                return new(identity, session, Issue: error.Message);
+                return new(identity, session, Issue: error.Message, Owner: owner);
             }
         }
 
-        private static MonsterSession ReadSession(VmmProcess process, RouteProcess identity, WowMonsterLayout layout)
+        private sealed class MonsterWorldUnavailableException : Exception { }
+
+        private static MonsterSession ReadSession(MonsterMemory memory, RouteProcess identity, WowMonsterLayout layout,
+            ref SkillGameSession? owner)
         {
-            var world = ReadPointer(process, identity.ModuleBase + Offset(World, "WorldPointerRva"));
-            var manager = ReadPointer(process, identity.ModuleBase + layout.ObjectManagerRva);
+            var worldAddress = identity.ModuleBase + Offset(World, "WorldPointerRva");
+            var worldValue = ReadUInt64LittleEndian(memory.Read(worldAddress, 8, fresh: true));
+            if (worldValue == 0) throw new MonsterWorldUnavailableException();
+            var world = Pointer(worldValue);
             var guidOffset = Offset(World, "LocalPlayerGuidOffset");
             var mapDelta = (int)(Offset(World, "MapIdOffset") - guidOffset);
-            var player = Read(process, world + guidOffset, mapDelta + sizeof(uint));
+            var player = memory.Read(world + guidOffset, mapDelta + sizeof(uint), fresh: true);
+            var guid = new Guid(player.AsSpan(0, 16));
+            if (guid == Guid.Empty) throw new MonsterWorldUnavailableException();
             Require(ReadUInt64LittleEndian(player.AsSpan(8)) >> (int)Offset(World, "GuidTypeShift") == Offset(World, "PlayerGuidType"),
                 "正在等待当前角色进入游戏世界。");
-            return new(identity, world, manager, new Guid(player.AsSpan(0, 16)), ReadUInt32LittleEndian(player.AsSpan(mapDelta)));
+            Require(ReadPointer(memory, worldAddress, fresh: true) == world, "怪物快照所属的游戏世界已变化。");
+            var map = ReadUInt32LittleEndian(player.AsSpan(mapDelta));
+            owner = new(identity.Pid, identity.ModuleBase, world, guid, map);
+            var manager = ReadPointer(memory, identity.ModuleBase + layout.ObjectManagerRva, fresh: true);
+            return new(identity, world, manager, guid, map);
         }
 
-        private static NearbyMonster? ReadMonster(VmmProcess process, ulong module, ulong entity, ReadOnlySpan<byte> guid,
+        private static NearbyMonster? ReadMonster(MonsterMemory memory, ulong module, ulong entity, ReadOnlySpan<byte> guid,
             Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
             WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
-            out bool targetObserved, out HuntContact? contact, out string? factionIssue)
+            out bool targetObserved, out string? factionIssue)
         {
             targetObserved = true;
-            contact = null;
             factionIssue = null;
-            if (Read(process, entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
-            var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
-            var descriptor = ReadInt32LittleEndian(Read(process, archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
+            if (memory.Read(entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
+            var archetype = ReadPointer(memory, entity + Offset(World, "TypeTablePointerOffset"));
+            var descriptor = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
             if (descriptor == -1) return null;
-            var slotAddress = ObjectSlot(process, entity, archetype, descriptor);
+            var slotAddress = ObjectSlot(memory, entity, archetype, descriptor);
             // Some Unit allocations are four-byte aligned. Confirm identity through GUID and entity backlink.
-            var obj = ReadPointer(process, slotAddress, aligned: false);
+            var obj = ReadPointer(memory, slotAddress, aligned: false);
             var templateOffset = Offset(Entities, "TemplateRecordPointerOffset");
             var backlinkOffset = (int)Offset(World, "ObjectEntityTaggedPointerOffset");
             var guidOffset = (int)Offset(World, "ObjectGuidOffset");
-            var objData = Read(process, obj, (int)templateOffset + sizeof(ulong));
+            var objData = memory.Read(obj, (int)templateOffset + sizeof(ulong));
             Require((ReadUInt64LittleEndian(objData.AsSpan(backlinkOffset)) & ~Offset(World, "ObjectEntityPointerTagMask")) == entity
                 && objData.AsSpan(guidOffset, 16).SequenceEqual(guid), "怪物对象 GUID 或回指未通过校验。");
 
@@ -196,22 +215,22 @@ internal static class WowMonsterProbe
             const uint playerMask = 0x40;
             var type = objData[objectTypeOffset];
             Require(type < 14, "怪物对象类型下标超出范围。");
-            var mask = ReadUInt32LittleEndian(Read(process, module + layout.TypeTableRva + (uint)type * sizeof(uint), sizeof(uint)));
+            var mask = ReadUInt32LittleEndian(memory.Read(module + layout.TypeTableRva + (uint)type * sizeof(uint), sizeof(uint)));
             if ((mask & (ordinaryUnitMask | playerMask)) != ordinaryUnitMask) return Confirm(null);
 
-            var health = Read(process, obj + layout.HealthOffset, 2 * sizeof(long));
+            var health = memory.Read(obj + layout.HealthOffset, 2 * sizeof(long));
             var hp = ReadInt64LittleEndian(health);
             var maximum = ReadInt64LittleEndian(health.AsSpan(sizeof(long)));
             Require(hp >= 0 && maximum > 0 && hp <= maximum, "怪物血量没有通过范围校验。");
-            var state = Read(process, obj + FactionTemplateOffset, 4 * sizeof(uint));
+            var state = memory.Read(obj + FactionTemplateOffset, 4 * sizeof(uint));
             var flags3 = ReadUInt32LittleEndian(state.AsSpan((int)(layout.DeathFlagsOffset - FactionTemplateOffset)));
             if (hp == 0 || (flags3 & layout.DeadMask) != 0 ||
                 HasAttackBlock(ReadUInt32LittleEndian(state.AsSpan(4)), flags3, objData[0x94])) return Confirm(null);
 
             const uint charmerGuidOffset = 0x1D68;
-            if (ReadUInt64LittleEndian(Read(process, obj + layout.NpcFlagsOffset, sizeof(ulong))) != 0 ||
-                Read(process, obj + charmerGuidOffset, 3 * 16).AsSpan().ContainsAnyExcept((byte)0) ||
-                (Read(process, obj + 0x1ABE, 1)[0] & 0x80) != 0)
+            if (ReadUInt64LittleEndian(memory.Read(obj + layout.NpcFlagsOffset, sizeof(ulong))) != 0 ||
+                memory.Read(obj + charmerGuidOffset, 3 * 16).AsSpan().ContainsAnyExcept((byte)0) ||
+                (memory.Read(obj + 0x1ABE, 1)[0] & 0x80) != 0)
                 return Confirm(null);
 
             var aggressive = false;
@@ -230,15 +249,15 @@ internal static class WowMonsterProbe
             var fromGuid = (guidHigh >> (int)Offset(Entities, "NpcEntryGuidShift")) & Offset(Entities, "NpcEntryGuidMask");
             var template = Pointer(ReadUInt64LittleEndian(objData.AsSpan((int)templateOffset)));
             Require(entry != 0 && entry == fromGuid &&
-                entry == ReadUInt32LittleEndian(Read(process, template + Offset(Entities, "TemplateNpcEntryOffset"), sizeof(uint))),
+                entry == ReadUInt32LittleEndian(memory.Read(template + Offset(Entities, "TemplateNpcEntryOffset"), sizeof(uint))),
                 "怪物模板编号与 GUID 不一致。");
             if (!hunting) return Confirm(new(id, entry, Name()));
 
-            var positionDescriptor = ReadInt32LittleEndian(Read(process,
+            var positionDescriptor = ReadInt32LittleEndian(memory.Read(
                 archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
             if (positionDescriptor == -1) return Confirm(null);
-            var position = ObjectSlot(process, entity, archetype, positionDescriptor);
-            var bytes = Read(process, position, 0x88);
+            var position = ObjectSlot(memory, entity, archetype, positionDescriptor);
+            var bytes = memory.Read(position, 0x88);
             Require((ReadUInt32LittleEndian(bytes.AsSpan(0x20)) & 0x40) == 0,
                 "怪物坐标尚未完成更新。");
             var point = WowHuntLayout.ReadPoint(bytes.AsSpan(0x7C));
@@ -246,25 +265,19 @@ internal static class WowMonsterProbe
             var target = Guid.Empty;
             try
             {
-                if (petCombat is not null) target = petCombat.ReadTarget(obj, (address, length) => Read(process, address, length));
+                if (petCombat is not null) target = petCombat.ReadTarget(obj, (address, length) => memory.Read(address, length));
             }
             catch (Exception error) when (IsReadIssue(error)) { targetObserved = false; }
-            if (factionIssue is not null)
-            {
-                Confirm(null);
-                contact = new(id, point, targetObserved ? target : null);
-                return null;
-            }
-            var level = levels?.Observe(obj, (address, length) => Read(process, address, length));
+            var level = levels?.Observe(obj, (address, length) => memory.Read(address, length));
             return Confirm(new(id, entry, Name(), point, tapped, level, aggressive, target));
 
-            string Name() => ReadName(process,
-                ReadPointer(process, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false));
+            string Name() => ReadName(memory,
+                ReadPointer(memory, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false));
 
             NearbyMonster? Confirm(NearbyMonster? value)
             {
-                Require(ReadPointer(process, slotAddress, aligned: false) == obj &&
-                    new Guid(Read(process, obj + (uint)guidOffset, 16)) == id,
+                Require(ReadPointer(memory, slotAddress, aligned: false, fresh: true) == obj &&
+                    new Guid(memory.Read(obj + (uint)guidOffset, 16, fresh: true)) == id,
                     "读取期间怪物对象已变化。");
                 return value;
             }
@@ -279,15 +292,15 @@ internal static class WowMonsterProbe
         }
 
         private static (WowMonsterPlayerFaction Faction, ulong Object, ulong Slot) ReadPlayerFaction(
-            VmmProcess process, MonsterSession session)
+            MonsterMemory memory, MonsterSession session)
         {
             var table = session.Manager + Offset(World, "PlayerTableOffset");
-            var header = Read(process, table, 16);
+            var header = memory.Read(table, 16);
             var capacity = ReadUInt64LittleEndian(header);
             Require(capacity is > 0 and <= 524288, "角色对象表容量超出范围。");
             var rowsAddress = Pointer(ReadUInt64LittleEndian(header.AsSpan(8)));
             var stride = (int)Offset(World, "ObjectTableSlotStride");
-            var rows = Read(process, rowsAddress, (int)capacity * stride);
+            var rows = memory.Read(rowsAddress, (int)capacity * stride);
             var match = -1;
             for (var offset = 0; offset < rows.Length; offset += stride)
             {
@@ -298,29 +311,29 @@ internal static class WowMonsterProbe
             Require(match >= 0, "角色对象表尚未包含当前角色。");
             var row = rows.AsSpan(match, stride);
             var entity = Pointer(ReadUInt64LittleEndian(row[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
-            var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
-            var descriptor = ReadInt32LittleEndian(Read(process, archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
+            var archetype = ReadPointer(memory, entity + Offset(World, "TypeTablePointerOffset"));
+            var descriptor = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
             Require(descriptor != -1, "角色对象组件尚未初始化。");
-            var slot = ObjectSlot(process, entity, archetype, descriptor);
-            var obj = ReadPointer(process, slot, aligned: false);
-            var faction = ReadPlayerFactionFields(process, obj);
-            var identity = Read(process, obj + Offset(World, "ObjectEntityTaggedPointerOffset"), 24);
+            var slot = ObjectSlot(memory, entity, archetype, descriptor);
+            var obj = ReadPointer(memory, slot, aligned: false);
+            var faction = ReadPlayerFactionFields(memory, obj);
+            var identity = memory.Read(obj + Offset(World, "ObjectEntityTaggedPointerOffset"), 24, fresh: true);
             Require((ReadUInt64LittleEndian(identity) & ~Offset(World, "ObjectEntityPointerTagMask")) == entity &&
                 new Guid(identity.AsSpan(8, 16)) == session.Actor &&
-                Read(process, table, 16).AsSpan().SequenceEqual(header) &&
-                Read(process, rowsAddress + (uint)match, stride).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
+                memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header) &&
+                memory.Read(rowsAddress + (uint)match, stride, fresh: true).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
             return (faction, obj, slot);
         }
 
-        private static WowMonsterPlayerFaction ReadPlayerFactionFields(VmmProcess process, ulong obj)
+        private static WowMonsterPlayerFaction ReadPlayerFactionFields(MonsterMemory memory, ulong obj, bool fresh = false)
         {
-            var state = Read(process, obj + FactionTemplateOffset, 3 * sizeof(uint));
+            var state = memory.Read(obj + FactionTemplateOffset, 3 * sizeof(uint), fresh);
             return new(ReadUInt32LittleEndian(state), ReadUInt32LittleEndian(state.AsSpan(8)),
-                ReadUInt32LittleEndian(Read(process, obj + PlayerFlagsOffset, sizeof(uint))),
-                Read(process, obj + ForcedReactionsOffset, ForcedReactionsLength));
+                ReadUInt32LittleEndian(memory.Read(obj + PlayerFlagsOffset, sizeof(uint), fresh)),
+                memory.Read(obj + ForcedReactionsOffset, ForcedReactionsLength, fresh));
         }
 
-        private static ulong ObjectSlot(VmmProcess process, ulong entity, ulong archetype, int descriptor)
+        private static ulong ObjectSlot(MonsterMemory memory, ulong entity, ulong archetype, int descriptor)
         {
             if (descriptor >= 0)
             {
@@ -329,21 +342,21 @@ internal static class WowMonsterProbe
             }
             const uint entityIndexOffset = 0x10;
             const uint indirectTableOffset = 0x448;
-            var index = ReadUInt32LittleEndian(Read(process, entity + entityIndexOffset, sizeof(uint)));
+            var index = ReadUInt32LittleEndian(memory.Read(entity + entityIndexOffset, sizeof(uint)));
             var component = (uint)descriptor & 0x7FFFFFFF;
             Require(index < 0x100000 && component < 0x1000, "怪物间接组件索引超出范围。");
-            var table = ReadPointer(process, archetype + indirectTableOffset);
-            var row = ReadPointer(process, table + (ulong)index * 0x30 + 0x18);
+            var table = ReadPointer(memory, archetype + indirectTableOffset);
+            var row = ReadPointer(memory, table + (ulong)index * 0x30 + 0x18);
             return row + (ulong)component * 0x10;
         }
 
-        private static string ReadName(VmmProcess process, ulong pointer)
+        private static string ReadName(MonsterMemory memory, ulong pointer)
         {
             const int maxLength = 128;
             var firstLength = (int)Math.Min(maxLength, 0x1000 - (pointer & 0xFFF));
-            var bytes = Read(process, pointer, firstLength);
+            var bytes = memory.Read(pointer, firstLength);
             if (Array.IndexOf(bytes, (byte)0) < 0 && firstLength < maxLength)
-                bytes = [.. bytes, .. Read(process, pointer + (uint)firstLength, maxLength - firstLength)];
+                bytes = [.. bytes, .. memory.Read(pointer + (uint)firstLength, maxLength - firstLength)];
             var end = Array.IndexOf(bytes, (byte)0);
             Require(end > 0, "怪物名称为空或超过读取长度。");
             var name = Names.GetString(bytes, 0, end).Trim();
@@ -362,15 +375,8 @@ internal static class WowMonsterProbe
 
         private static ulong Offset(WowOffsetSection section, string name) => section.RequireObserved(name).Value;
 
-        private static byte[] Read(VmmProcess process, ulong address, int size, [CallerMemberName] string operation = "")
-        {
-            var data = process.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
-            return data?.Length == size
-                ? data : throw new IOException($"DMA 怪物读取不完整（{operation}，{data?.Length ?? 0}/{size} 字节）。");
-        }
-
-        private static ulong ReadPointer(VmmProcess process, ulong address, bool aligned = true) =>
-            Pointer(ReadUInt64LittleEndian(Read(process, address, sizeof(ulong))), aligned);
+        private static ulong ReadPointer(MonsterMemory memory, ulong address, bool aligned = true, bool fresh = false) =>
+            Pointer(ReadUInt64LittleEndian(memory.Read(address, sizeof(ulong), fresh)), aligned);
 
         private static ulong Pointer(ulong address, bool aligned = true) =>
             address is >= 0x10000 and < 0x800000000000 && (!aligned || (address & 7) == 0)
@@ -379,6 +385,16 @@ internal static class WowMonsterProbe
         private static void Require(bool condition, string message)
         {
             if (!condition) throw new InvalidDataException(message);
+        }
+    }
+
+    internal sealed class MonsterMemory(Func<ulong, uint, uint, byte[]?> read)
+    {
+        internal byte[] Read(ulong address, int size, bool fresh = false, [CallerMemberName] string operation = "")
+        {
+            var data = read(address, (uint)size, fresh ? NativeVmm.FLAG_NOCACHE : 0);
+            return data?.Length == size
+                ? data : throw new IOException($"DMA 怪物读取不完整（{operation}，{data?.Length ?? 0}/{size} 字节）。");
         }
     }
 }

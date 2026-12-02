@@ -12,17 +12,49 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationRadarStore radar, ObstacleSettings obstacles,
     NavigationMeshCache cache, IAppLogger logger) : IHuntNavigation, IDisposable
 {
+    private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
     private DateTimeOffset _nextFailureLog;
     private string? _directory;
     private IWowNavigationArchive? _archive;
 
     public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token)
+        => PlanRoute(start, destination, token, goalReach: 7);
+
+    public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token)
+        => PlanRoute(start, destination, token, goalReach: Math.Max(0, reach - .85));
+
+    private CoordinateRoute? PlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(HuntPlanBudget);
+        try
+        {
+            var map = radar.Load(start.MapId);
+            return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
+                doors: map.Doors, cache: cache, goalReach: goalReach,
+                acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z));
+        }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            LogFailure(start.MapId, error);
+            return null;
+        }
+        catch (Exception error) when (IsNavigationFailure(error))
+        {
+            LogFailure(start.MapId, error);
+            return null;
+        }
+    }
+
+    public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
+        CancellationToken token)
     {
         try
         {
             var map = radar.Load(start.MapId);
-            var route = ClientGroundNavigation.Plan(GetArchive(token), start, destination, token, doors: map.Doors, cache: cache);
-            return RespectWalls(route, map);
+            var recoveryMap = map with { Walls = PlanningWalls(map, start.Point.Z) };
+            return ClientGroundNavigation.PlanRecovery(GetArchive(token), start, goal, tried, recoveryMap,
+                point => !obstacles.Enabled || HandDrawnRadar.IsDirect(start.Point, point, map, obstacles), cache, token);
         }
         catch (Exception error) when (IsNavigationFailure(error))
         {
@@ -107,6 +139,10 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         }
         return route;
     }
+
+    private RadarWall[] PlanningWalls(NavigationRadarMap map, decimal floor) => obstacles.Enabled
+        ? [.. map.Walls, .. obstacles.Segments.Select(s => new RadarWall(new(s.X1, s.Y1, floor), new(s.X2, s.Y2, floor)))]
+        : [];
 
     private static bool IsNavigationFailure(Exception error) =>
         error is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException;

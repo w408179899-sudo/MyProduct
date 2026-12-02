@@ -40,7 +40,7 @@ internal static partial class HuntTests
         Check(game.Moves.Select(move => move.Route.Points[^1]).SequenceEqual([start, vendor.Position!.Value, workPoint]) &&
             game.Moves.All(move => move.PreciseNavigation), "三段移动都沿 A*，整备后返回实际出发的挂机位置。");
         Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]) &&
-            service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Arrows]),
+            service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows]),
             "满包或恰好达到缺箭阈值时，同一商人只开窗整备一次。");
 
         var monster = FreeMonster("整备后可打", 15, 48);
@@ -57,7 +57,7 @@ internal static partial class HuntTests
         var cleanup = Merchant(3488, 80);
         var arrow = Merchant(3489, 120);
         var anchor = new HuntRoutePoint(40, 0, 0);
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 0) };
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 1400) };
         var settings = Settings with
         {
             HunterEnabled = true,
@@ -66,7 +66,7 @@ internal static partial class HuntTests
         };
         service.OnService = (npc, _, _) =>
         {
-            service.Supplies = npc.EntryId == cleanup.EntryId ? Supplies(free: 2, arrows: 0) : Supplies(free: 2, arrows: 2000);
+            service.Supplies = npc.EntryId == cleanup.EntryId ? Supplies(free: 2, arrows: 1400) : Supplies(free: 2, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
         var nav = new FakeHuntNavigation();
@@ -75,9 +75,64 @@ internal static partial class HuntTests
         Check(game.Moves.Select(move => move.Route.Points[^1])
             .SequenceEqual([anchor, cleanup.Position!.Value, arrow.Position!.Value, Start]),
             "旧清包路径保留手工路点顺序，分别拜访清包和弓箭商人，再回原地。");
-        Check(service.Work.SequenceEqual([MerchantServices.Sale, MerchantServices.Arrows]) &&
+        Check(service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair, MerchantServices.Arrows]) &&
             service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488", "open:3489", "service:3489", "close:3489"]),
-            "两个商人的服务按用途执行，关闭窗口后再开始移动。");
+            "满包出发时先出售并修理，箭量高于回程阈值也会顺路补满。");
+    }
+
+    internal static async Task MaintenanceVisitsRepairAndArrowVendorsAsync(bool lowDurability)
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var repair = Merchant(3490, 55) with { SellsGoods = false };
+        var arrow = Merchant(3489, 90) with { CanRepair = false };
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(free: 4, arrows: lowDurability ? 1400 : 200) with { NeedsRepair = lowDurability }
+        };
+        var bot = new HuntController(Settings with
+        {
+            HunterEnabled = true,
+            Maintenance = new() { RepairNpc = repair, ArrowNpc = arrow }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (npc, flags, _) =>
+        {
+            if (npc == arrow && flags == MerchantServices.Arrows)
+                service.Supplies = service.Supplies with { Arrows = new(2000, 10) };
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        if (lowDurability)
+        {
+            await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
+            Check(game.World.Position.Point == arrow.Position && service.Work.Count == 2,
+                "未确认低耐久解除时暂不返回，也不重复提交交易。");
+            service.Supplies = service.Supplies with { NeedsRepair = false };
+        }
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start && service.Events.Contains("close:3489"));
+        Check(service.Events.SequenceEqual(["open:3490", "service:3490", "close:3490", "open:3489", "service:3489", "close:3489"]) &&
+            service.Work.SequenceEqual([MerchantServices.Repair, MerchantServices.Arrows]) &&
+            game.Moves.Select(move => move.Route.Points[^1]).SequenceEqual([repair.Position!.Value, arrow.Position!.Value, Start]),
+            "耐久或箭量单独触发后，分别修理和补满弓箭，再返回原挂机点。");
+    }
+
+    internal static async Task MaintenanceReturnsWhenOptionalArrowsUnavailableAsync()
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var merchant = Merchant(3488, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 1400) };
+        var bot = new HuntController(Settings with { HunterEnabled = true, Maintenance = new() { CleanupNpc = merchant } },
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 4, arrows: 1400);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null) { Arrows = ArrowSupplyOutcome.NoOffer });
+        };
+        await TickUntilAsync(bot, clock, () => game.Moves.Count == 2 && game.World.Position.Point == Start);
+        Check(service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows]),
+            "卖完仍会尝试补箭，商人没有合适商品而剩余箭量足够时，仅访问一次并返回。");
     }
 
     internal static async Task MaintenanceRetryAndCancelAsync()

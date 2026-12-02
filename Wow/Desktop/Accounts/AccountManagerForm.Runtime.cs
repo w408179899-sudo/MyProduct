@@ -12,6 +12,7 @@ internal sealed partial class AccountManagerForm
     private readonly ConsoleWorkspace _workspace;
     private readonly MainWindowOperations _operations = new();
     private readonly SemaphoreSlim _configurationGate = new(1);
+    private readonly HashSet<Guid> _workerToggles = [];
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer _schedulePoll = new() { Interval = 2000 };
     private NotifyIcon? _tray;
@@ -65,15 +66,24 @@ internal sealed partial class AccountManagerForm
         _operations.Dispose();
     }
 
-    private async Task RunWorkersAsync(IEnumerable<Guid> ids, bool start)
+    private Task RunWorkersAsync(IEnumerable<Guid> ids, bool start, Guid? toggleAccountId = null)
     {
-        await RunUiAsync(async token =>
+        return RunUiAsync(async token =>
         {
             var selection = ids.ToHashSet();
             var profiles = ProfilesOnScreen().Where(profile => selection.Contains(profile.Id)).ToArray();
             if (profiles.Length == 0) return;
-            _status.Text = start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…");
-            var errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
+            if (toggleAccountId is Guid accountId && !_workerToggles.Add(accountId)) return;
+            string[] errors;
+            try
+            {
+                _status.Text = start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…");
+                errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
+            }
+            finally
+            {
+                if (toggleAccountId is Guid completed) _workerToggles.Remove(completed);
+            }
             RefreshWorkerRows();
             _status.Text = errors.Length > 0 ? UiText.Get("部分任务未完成。 ") + string.Join(UiText.Get("；"), errors)
                 : start ? UiText.Get("后台任务已启动。") : UiText.Get("后台任务已停止。");
@@ -110,10 +120,17 @@ internal sealed partial class AccountManagerForm
     {
         foreach (DataGridViewRow row in _grid.Rows)
             if (row.Tag is AccountProfile account)
-            {
-                var status = UiText.Get(_workspace.Runtime.Get(account.Id).Status);
-                if (!Equals(row.Cells["state"].Value, status)) row.Cells["state"].Value = status;
-            }
+                UpdateWorkerRow(row, account.Id);
+    }
+
+    private void UpdateWorkerRow(DataGridViewRow row, Guid accountId)
+    {
+        var worker = _workspace.Runtime.Get(accountId);
+        var status = UiText.Get(worker.Status);
+        var stateCell = row.Cells["state"];
+        if (!Equals(stateCell.Value, status)) stateCell.Value = status;
+        var toggleCell = row.Cells[WorkerToggleColumn];
+        if (!Equals(toggleCell.Value, worker.Active)) toggleCell.Value = worker.Active;
     }
 
     private async Task RunUiAsync(Func<CancellationToken, Task> action)

@@ -270,6 +270,12 @@
   <data name="保存诊断日志" xml:space="preserve">
     <value>Save Diagnostic Logs</value>
   </data>
+  <data name="DMA 读取缓存（毫秒）" xml:space="preserve">
+    <value>DMA read cache (ms)</value>
+  </data>
+  <data name="DMA 读取缓存须为 50 毫秒的正整数倍。" xml:space="preserve">
+    <value>The DMA read cache must be a positive multiple of 50 ms.</value>
+  </data>
   <data name="保存账号设置" xml:space="preserve">
     <value>Save Account Settings</value>
   </data>
@@ -1450,6 +1456,9 @@
   </data>
   <data name="撤销上一步" xml:space="preserve">
     <value>Undo Last Edit</value>
+  </data>
+  <data name="操作" xml:space="preserve">
+    <value>Action</value>
   </data>
   <data name="操作已取消。" xml:space="preserve">
     <value>Operation canceled.</value>

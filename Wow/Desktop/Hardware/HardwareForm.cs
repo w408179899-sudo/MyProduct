@@ -28,8 +28,8 @@ internal sealed class HardwareForm : Form
     private readonly TextBox _port = new() { Dock = DockStyle.Fill };
     private readonly TextBox _mac = new() { Dock = DockStyle.Fill };
     private readonly Label _deviceNote = StatusLabel();
-    private readonly Label _dmaStatus = StatusLabel();
-    private readonly Label _kmStatus = StatusLabel();
+    private readonly Label _dmaStatus = new ConnectionStatusLabel();
+    private readonly Label _kmStatus = new ConnectionStatusLabel();
     private readonly Label _message = StatusLabel();
     private readonly Button _refresh = MakeButton(UiText.Get("刷新 DMA"), "refreshDma");
     private readonly Button _check = MakeButton(UiText.Get("联通测试"), "checkHardware");
@@ -214,7 +214,8 @@ internal sealed class HardwareForm : Form
 
         var fields = new TableLayoutPanel
         {
-            BackColor = SettingsPalette.Surface, Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true,
+            BackColor = SettingsPalette.Surface, Dock = DockStyle.Top, ColumnCount = 2,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(18, 12, 18, 12), Margin = Padding.Empty
         };
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
@@ -244,14 +245,16 @@ internal sealed class HardwareForm : Form
         AddRow(UiText.Get("USB 设备"), _dma, 36);
         AddRow("", _deviceNote, 34);
         AddRow(UiText.Get("读取编号"), _endpoint, 36);
-        AddRow(UiText.Get("DMA 状态"), _dmaStatus, 42);
+        AddRow(UiText.Get("DMA 状态"), _dmaStatus);
         AddSection("KMBox Net");
         AddRow(UiText.Get("IP 地址"), _ip, 35);
         AddRow(UiText.Get("端口"), _port, 35);
         AddRow("MAC", _mac, 35);
-        AddRow(UiText.Get("KMBox 状态"), _kmStatus, 42);
+        AddRow(UiText.Get("KMBox 状态"), _kmStatus);
         fields.ResumeLayout(false);
-        columns.Controls.Add(DesktopTheme.Card(fields, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
+        var fieldViewport = new Panel { BackColor = SettingsPalette.Surface, AutoScroll = true, Margin = Padding.Empty };
+        fieldViewport.Controls.Add(fields);
+        columns.Controls.Add(DesktopTheme.Card(fieldViewport, SettingsPalette.Surface, new Padding(2, 2, 2, 4)), _accounts is null ? 1 : 0, 0);
         columns.ResumeLayout(false);
         root.Controls.Add(columns, 0, 1);
         var actions = Buttons(_save, _check, _refresh);
@@ -268,10 +271,10 @@ internal sealed class HardwareForm : Form
         root.ResumeLayout(false);
         Controls.Add(root);
 
-        void AddRow(string label, Control field, int height)
+        void AddRow(string label, Control field, int height = 0)
         {
             var row = fields.RowCount++;
-            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            fields.RowStyles.Add(height > 0 ? new RowStyle(SizeType.Absolute, height) : new RowStyle(SizeType.AutoSize));
             if (label.Length > 0)
                 fields.Controls.Add(Caption(label), 0, row);
             fields.Controls.Add(field, 1, row);
@@ -298,6 +301,38 @@ internal sealed class HardwareForm : Form
         Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = SettingsPalette.Muted,
         AutoEllipsis = true, Margin = new Padding(3, 0, 3, 0)
     };
+
+    private sealed class ConnectionStatusLabel : Label
+    {
+        private const TextFormatFlags Format = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl;
+
+        public ConnectionStatusLabel()
+        {
+            AutoSize = true;
+            UseMnemonic = false;
+            Dock = DockStyle.Fill;
+            ForeColor = SettingsPalette.Muted;
+            Margin = new Padding(3, 0, 3, 0);
+            Padding = new Padding(0, 4, 0, 4);
+            MinimumSize = new Size(0, 42);
+        }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            var width = proposedSize.Width > 0 ? Math.Max(1, proposedSize.Width - Padding.Horizontal) : int.MaxValue;
+            var measured = TextRenderer.MeasureText(Text, Font, new Size(width, int.MaxValue), Format);
+            return new(Math.Min(width, measured.Width) + Padding.Horizontal,
+                Math.Max(MinimumSize.Height, measured.Height + Padding.Vertical));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var bounds = new Rectangle(Padding.Left, Padding.Top,
+                ClientSize.Width - Padding.Horizontal, ClientSize.Height - Padding.Vertical);
+            if (bounds.Width > 0 && bounds.Height > 0)
+                TextRenderer.DrawText(e.Graphics, Text, Font, bounds, ForeColor, Format | TextFormatFlags.VerticalCenter);
+        }
+    }
 
     private static Button MakeButton(string text, string name, bool primary = false)
     {
