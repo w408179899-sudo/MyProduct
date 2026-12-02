@@ -1,6 +1,7 @@
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -8,11 +9,19 @@ internal sealed partial class HuntController
 {
     private static readonly TimeSpan ReviveRetry = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan ReviveLegTimeout = TimeSpan.FromSeconds(25);
+    private const double ReviveLegLength = 120;
+    private const int ReviveRouteFailureLimit = 3;
     // Defense can temporarily change State after resurrection while the return route is pending.
     private HuntState? _recoveryState;
     private DateTimeOffset _nextReviveInput;
     private DateTimeOffset _nextCorpsePlan;
     private int _revivePoint;
+    private ReviveWalk? _reviveWalk;
+    private DateTimeOffset _nextReviveRouteAttempt;
+    private int _reviveRouteFailures;
+
+    private sealed record ReviveWalk(SkillGameSession Session, HuntRoutePoint Goal, CoordinateRoute Route);
 
     private async Task TickCorpseRecoveryAsync(HuntWorld frame, CancellationToken token)
     {
@@ -68,6 +77,7 @@ internal sealed partial class HuntController
         await game.ReleaseAsync(token).ConfigureAwait(false);
         _recoveryState = phase;
         _revivePoint = 0;
+        ResetReviveWalk();
         _nextReviveInput = _clock.GetUtcNow() + ReleaseDelay;
         _nextCorpsePlan = default;
         logger.Info("hunt.death.observed");
@@ -137,26 +147,108 @@ internal sealed partial class HuntController
             if (onMap && await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
             SetState(HuntState.ReviveReturn);
             if (!onMap) return;
-            var request = SinglePoint(frame, route.Points[_revivePoint], settings.PathReachDistance);
-            var keepMoving = HuntTravelMovementGuard();
-            var moved = await MoveAsync(frame, request, keepMoving, token).ConfigureAwait(false);
-            if (moved == HuntMove.Blocked)
-                moved = await TryRecoverNavigationAsync(frame, route.Points[_revivePoint], keepMoving, token).ConfigureAwait(false);
+            var moved = await MoveReviveRoutePointAsync(frame, route.Points[_revivePoint], token).ConfigureAwait(false);
             if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
+            ResetReviveWalk();
             if (++_revivePoint < route.Points.Count) return;
         }
         else if (_home is { } home && _homeMap == frame.Position.MapId &&
-            NeedsHomeReturn(frame, home, (double)settings.PathReachDistance))
+            (!IsAtNavigationPoint(frame.Position.Point, home, settings.PathReachDistance) ||
+                !game.IsDirectMovementClear(frame.Position, home)))
         {
-            if (await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false) ||
-                await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false)) return;
+            if (await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
+            SetState(HuntState.ReturnHome);
+            var moved = await MoveReviveRoutePointAsync(frame, home, token).ConfigureAwait(false);
+            if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
         }
 
+        ResetReviveWalk();
         _recoveryState = null;
         _pathPoint = null;
         _direction = 1;
         _patrolFinished = false;
         if (!IsFreeHunt) SetHome(frame);
         SetState(HuntState.Acquire);
+    }
+
+    private async Task<HuntMove> MoveReviveRoutePointAsync(HuntWorld frame, HuntRoutePoint point, CancellationToken token)
+    {
+        if (_clock.GetUtcNow() < _nextReviveRouteAttempt) return HuntMove.Interrupted;
+        var keepMoving = HuntTravelMovementGuard();
+        var reach = settings.PathReachDistance;
+        var previous = _reviveWalk;
+        _reviveWalk = null;
+        var route = previous is not null && previous.Session == frame.Session && previous.Goal == point &&
+            IsAtNavigationPoint(frame.Position.Point, previous.Route.Start, 1.5m) ? previous.Route : null;
+        var reuse = route is not null;
+        route ??= navigation?.PlanNear(frame.Position, point, (double)reach, token);
+        if (route is null || route.MapId != frame.Position.MapId)
+            return await RetryReviveRoutePointAsync(frame, point, keepMoving, "no_route", token).ConfigureAwait(false);
+
+        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
+            !IsAtNavigationPoint(current.Position.Point, route.Start, 1.5m)) return HuntMove.Interrupted;
+        if (route.Waypoints.Count == 0 && IsAtNavigationPoint(current.Position.Point, point, reach)) return HuntMove.Arrived;
+        if (route.Waypoints.Count == 0 || CreatePointWalk(route, point, reach) is not { } walk)
+            return await RetryReviveRoutePointAsync(current, point, keepMoving, "unreachable_goal", token).ConfigureAwait(false);
+        if (!reuse) LogPlannedPoint(route);
+
+        var (points, consumed) = TakeNavigationLeg(route, ReviveLegLength);
+        var complete = consumed == route.Waypoints.Count;
+        var request = walk with
+        {
+            Route = walk.Route with { Points = points },
+            ReachDistance = complete ? walk.ReachDistance : walk.CornerReachDistance ?? walk.ReachDistance
+        };
+
+        var started = _clock.GetTimestamp();
+        var timedOut = false;
+        var moved = await MoveAsync(current, request, KeepWalkingAsync, token).ConfigureAwait(false);
+        if (moved == HuntMove.Died || (moved == HuntMove.Interrupted && !timedOut)) return moved;
+
+        var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        if (after.Session != current.Session || after.Life != HuntLife.Alive) return HuntMove.Interrupted;
+        if (timedOut && PathRecordingBuffer.Distance(after.Position.Point, current.Position.Point) >= 1)
+            return HuntMove.Interrupted;
+        var reached = complete ? point : points[^1];
+        if (moved != HuntMove.Arrived ||
+            !IsAtNavigationPoint(after.Position.Point, reached, complete ? reach : request.ReachDistance))
+            return await RetryReviveRoutePointAsync(after, point, keepMoving, timedOut ? "leg_timeout" : "leg_blocked", token)
+                .ConfigureAwait(false);
+        if (complete) return HuntMove.Arrived;
+
+        _reviveWalk = new(after.Session, point, route with
+        {
+            Start = points[^1], Waypoints = route.Waypoints.Skip(consumed).ToArray()
+        });
+        return HuntMove.Interrupted;
+
+        async Task<bool> KeepWalkingAsync(HuntWorld next, CancellationToken cancellation)
+        {
+            timedOut = _clock.GetElapsedTime(started) >= ReviveLegTimeout;
+            return !timedOut && await keepMoving(next, cancellation).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<HuntMove> RetryReviveRoutePointAsync(HuntWorld frame, HuntRoutePoint point,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, string reason, CancellationToken token)
+    {
+        var exhausted = ++_reviveRouteFailures >= ReviveRouteFailureLimit;
+        logger.Warn(exhausted ? "hunt.revive.route_skipped" : "hunt.revive.route_retry", new Dictionary<string, object?>
+        {
+            ["state"] = State.ToString(), ["point"] = _revivePoint + 1, ["attempt"] = _reviveRouteFailures,
+            ["reason"] = reason, ["mapId"] = frame.Position.MapId
+        });
+        if (exhausted) return HuntMove.Blocked;
+        _nextReviveRouteAttempt = _clock.GetUtcNow() + ExplorationRetry;
+        var recovery = await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false);
+        return recovery == HuntMove.Died ? HuntMove.Died : HuntMove.Interrupted;
+    }
+
+    private void ResetReviveWalk()
+    {
+        _reviveWalk = null;
+        _nextReviveRouteAttempt = default;
+        _reviveRouteFailures = 0;
     }
 }

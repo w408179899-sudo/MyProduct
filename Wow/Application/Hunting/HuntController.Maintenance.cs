@@ -226,7 +226,8 @@ internal sealed partial class HuntController
             !AtMaintenancePoint(plannedFrom.Position.Point, route.Start, 1.5m))
             return HuntMove.Interrupted;
         var walk = route.ToWalkRequest();
-        var (points, complete) = MaintenanceLeg(route);
+        var (points, consumed) = TakeNavigationLeg(route, MaintenanceLegLength);
+        var complete = consumed == route.Waypoints.Count;
         var request = walk with
         {
             Route = walk.Route with { Points = points },
@@ -245,31 +246,6 @@ internal sealed partial class HuntController
 
     private static bool AtMaintenancePoint(HuntRoutePoint current, HuntRoutePoint point, decimal reach) =>
         RouteFollower.Distance(current, point) <= (double)reach && Math.Abs(current.Z - point.Z) <= 2.5m;
-
-    private static (IReadOnlyList<HuntRoutePoint> Points, bool Complete) MaintenanceLeg(CoordinateRoute route)
-    {
-        var last = route.Start;
-        var remaining = MaintenanceLegLength;
-        List<HuntRoutePoint> points = [];
-        foreach (var point in route.Waypoints)
-        {
-            var length = PathRecordingBuffer.Distance(last, point);
-            if (length > remaining)
-            {
-                if (remaining > 0)
-                {
-                    var fraction = (decimal)(remaining / length);
-                    points.Add(new(last.X + (point.X - last.X) * fraction, last.Y + (point.Y - last.Y) * fraction,
-                        last.Z + (point.Z - last.Z) * fraction));
-                }
-                return (points, false);
-            }
-            points.Add(point);
-            last = point;
-            remaining -= length;
-        }
-        return (points, true);
-    }
 
     private CleanupNpcBinding? CleanupMerchant(uint map)
     {

@@ -130,6 +130,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _recentExploration.Clear();
             _recentRecoverySteps.Clear();
             _nextNavigationRecovery = default;
+            ResetReviveWalk();
             _nextExploration = default;
             _failedStartRoutes = 0;
             _reportedPetCandidate = null;
@@ -179,7 +180,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (!await ReachFreeStartAsync(frame, nearby, token).ConfigureAwait(false)) return;
         }
         else if (!onRouteMap || _homeMap != frame.Position.MapId) return;
-        if (_returnAfterFight && await ReturnHomeAsync(frame, (double)settings.ReturnHomeDistance, token).ConfigureAwait(false)) return;
+        if (_returnAfterFight && await ReturnHomeAsync(frame, settings.ReturnHomeDistance, token).ConfigureAwait(false)) return;
         _returnAfterFight = false;
 
         if (await TryFinishSelectionAsync(frame, token).ConfigureAwait(false)) return;
@@ -202,7 +203,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (settings.Mode == HuntMode.Path)
             await PatrolAsync(frame, token).ConfigureAwait(false);
         else if (settings.ReturnHomeWhenIdle)
-            await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false);
+            await ReturnHomeAsync(frame, settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false);
         else
             SetState(HuntState.Acquire);
     }
@@ -502,7 +503,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             .MinBy(index => RouteFollower.Distance(frame.Position.Point, route.Points[index]));
         SetState(HuntState.Patrol);
         var keepMoving = HuntTravelMovementGuard();
-        var moved = await MoveAsync(frame, SinglePoint(frame, route.Points[point], settings.PathReachDistance),
+        var moved = await MoveToPatrolOrHomePointAsync(frame, route.Points[point], settings.PathReachDistance,
             keepMoving, token).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
@@ -517,18 +518,18 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         else _pathPoint = 0;
     }
 
-    private async Task<bool> ReturnHomeAsync(HuntWorld frame, double threshold, CancellationToken token, bool searchWhileMoving = false)
+    private async Task<bool> ReturnHomeAsync(HuntWorld frame, decimal reach, CancellationToken token,
+        bool searchWhileMoving = false)
     {
-        if (_home is not { } point || !NeedsHomeReturn(frame, point, threshold)) return false;
+        if (_home is not { } point) return false;
+        if (IsAtNavigationPoint(frame.Position.Point, point, reach) && game.IsDirectMovementClear(frame.Position, point))
+            return false;
         SetState(HuntState.ReturnHome);
         var keepMoving = searchWhileMoving ? HuntTravelMovementGuard() : DefenseMovementGuard();
-        var moved = await MoveAsync(frame, SinglePoint(frame, point, (decimal)threshold), keepMoving, token).ConfigureAwait(false);
+        var moved = await MoveToPatrolOrHomePointAsync(frame, point, reach, keepMoving, token).ConfigureAwait(false);
         return moved != HuntMove.Blocked ||
             await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false) != HuntMove.Blocked;
     }
-
-    private bool NeedsHomeReturn(HuntWorld frame, HuntRoutePoint point, double threshold) =>
-        RouteFollower.Distance(frame.Position.Point, point) > threshold || !game.IsDirectMovementClear(frame.Position, point);
 
     private async Task<HuntMove> MoveAsync(HuntWorld frame, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)

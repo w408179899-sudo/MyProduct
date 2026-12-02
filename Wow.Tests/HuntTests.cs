@@ -283,11 +283,12 @@ internal static partial class HuntTests
             "尸体先消失时继续等存活确认，不重新移动或点击");
 
         game.World = game.World with { Life = HuntLife.Alive, Corpse = null };
+        navigation.Start = (position, destination) => GroundRoute(position, destination);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3]) &&
-            game.Moves.All(move => move.FromStart && !move.Route.Loop), "复活确认后从首点一次性走回");
+            game.Moves.All(move => move.FromStart && !move.Route.Loop && move.PreciseNavigation), "复活确认后按 A* 依次走过回程点");
         Check(bot.State == HuntState.Acquire, "终点恢复挂机");
     }
 
@@ -298,7 +299,11 @@ internal static partial class HuntTests
         var target = new NearbyMonster(Guid.NewGuid(), 1, "回程后的目标", Point2, Level: 15);
         game.MonsterRead = _ => Task.FromResult(new HuntMonsters(Scope,
             game.Moves.Count >= 3 && game.World.Position.Point == Point2 ? [target] : []));
-        var navigation = new FakeHuntNavigation { Start = (start, corpse) => new(start.MapId, start.Point, [Point2, corpse], 40) };
+        var navigation = new FakeHuntNavigation
+        {
+            Near = (start, goal, _) => game.World.Life == HuntLife.Ghost
+                ? new(start.MapId, start.Point, [Point2, goal], 40) : GroundRoute(start, goal)
+        };
         var bot = new HuntController(Settings with { Mode = mode, ReviveRoute = route, HuntRoute = route },
             game, NoOpAppLogger.Instance, [], [], navigation: navigation);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
@@ -319,9 +324,9 @@ internal static partial class HuntTests
         };
 
         await Cancelled(() => bot.RunAsync(() => true, stop.Token));
-        Check(game.Releases == 1 && navigation.StartCalls == 1 &&
+        Check(game.Releases == 1 && navigation.StartCalls == 3 &&
             game.Inputs.SequenceEqual([HuntInput.ReleaseSpirit, HuntInput.ReclaimCorpse, HuntInput.SelectEnemy]) &&
-            game.Moves.Count == 3 && game.Moves[0].PreciseNavigation &&
+            game.Moves.Count == 3 && game.Moves.All(move => move.PreciseNavigation) &&
             game.Moves[0].Route.Points.SequenceEqual([Point2, Point3]) &&
             game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2]),
             "账号挂机循环完成释放、A* 跑尸和复活回程后继续选怪");
@@ -332,7 +337,7 @@ internal static partial class HuntTests
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
         var clock = new Clock();
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
-        var bot = NewBot(game, clock, Settings with { ReviveRoute = route });
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { ReviveRoute = route });
         await bot.TickAsync(default);
         game.World = game.World with { Life = HuntLife.Alive, Position = Position(Point3) };
         await bot.TickAsync(default);
@@ -351,7 +356,8 @@ internal static partial class HuntTests
         var unit = new NearbyMonster(Guid.NewGuid(), 111, "路径怪", Point1);
         var game = new Fake { World = FrameWorld() with { Position = Position(Point1) } };
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3], Loop = true, ReverseAtEnd = true };
-        var bot = NewBot(game, clock, Settings with { Mode = HuntMode.Path, HuntRoute = route });
+        var bot = new HuntController(Settings with { Mode = HuntMode.Path, HuntRoute = route },
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
@@ -381,7 +387,7 @@ internal static partial class HuntTests
     {
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
-        var bot = NewBot(game, new Clock(), Settings with { ReviveRoute = route });
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { ReviveRoute = route });
         await bot.TickAsync(default);
         game.World = game.World with { Life = HuntLife.Alive };
         await bot.TickAsync(default);

@@ -64,11 +64,20 @@ internal static partial class HuntTests
             var foreign = FreeMonster("已有他人归属", 15, 5) with { Tapped = true };
             var first = new HuntRoutePoint(70, 0, 0);
             var route = new HuntRouteSettings { MapId = Scope.Map, Points = [first, new(90, 0, 0)] };
+            var plannedStarts = new List<HuntRoutePoint>();
+            var navigation = new FakeHuntNavigation
+            {
+                Near = (position, goal, _) =>
+                {
+                    plannedStarts.Add(position.Point);
+                    return GroundRoute(position, goal);
+                }
+            };
             var bot = new HuntController(Settings with
             {
                 Mode = mode, ReviveRoute = route, HuntRoute = route, EnableLoot = false, PathRadius = 40,
                 StationaryRadius = 40
-            }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
+            }, game, NoOpAppLogger.Instance, [], [], clock, navigation);
             game.World = game.World with { Life = HuntLife.Dead };
             await bot.TickAsync(default);
             game.World = game.World with { Life = HuntLife.Alive };
@@ -77,7 +86,8 @@ internal static partial class HuntTests
             {
                 game.FollowMovement = async (request, keepMoving, token) =>
                 {
-                    Check(request.Route.Points.Single() == first && await keepMoving(game.World, token),
+                    Check(request is { PreciseNavigation: true } && request.Route.Points.Single() == first &&
+                        await keepMoving(game.World, token),
                         $"{mode} 周围只有被占的怪时，开始走复活路线首点。");
                     game.World = game.World with { Position = Position(new(3, 0, 0)) };
                     game.Monsters = new(Scope, [foreign, target]);
@@ -98,8 +108,10 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             Check(bot.State == HuntState.Fight && game.Spells.Count == 1, $"{mode} 在回程恢复前接管普通目标的战斗。");
             ClearTarget(game);
+            var gamePositionBeforeResume = game.World.Position.Point;
             await bot.TickAsync(default);
-            Check(game.Moves.Count == travelAttempts + 1 && game.Moves[^1].Route.Points.Single() == first,
+            Check(game.Moves.Count == travelAttempts + 1 && game.Moves[^1] is { PreciseNavigation: true } move &&
+                move.Route.Points.Single() == first && plannedStarts.Last() == gamePositionBeforeResume,
                 $"{mode} 战斗结束后继续走尚未完成的复活路线首点。");
         }
     }
