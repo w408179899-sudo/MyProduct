@@ -43,10 +43,13 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
                         if (automation.AutoHuntEnabled)
-                            await new HuntController(automation, new DmaHuntSession(session, keyboard, keyboard,
-                                    radarMaps, automation.Obstacle, logger, automation.CameraCalibration),
-                                    logger, excludedNames, priorities, navigation: huntNavigation)
+                        {
+                            var game = new DmaHuntSession(session, keyboard, keyboard,
+                                radarMaps, automation.Obstacle, logger, automation.CameraCalibration);
+                            await new HuntController(automation, game, logger, excludedNames, priorities,
+                                    navigation: huntNavigation, maintenance: game)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);
+                        }
                         else
                             await new SkillRotation(settings, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
                         return true;

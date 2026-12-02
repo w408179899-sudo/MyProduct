@@ -3,6 +3,7 @@ using Vmmsharp;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
 using Wow.Core.Hunting;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
@@ -12,6 +13,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
 {
     public ImmutableArray<Guid> Removed { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
+    internal ImmutableHashSet<Guid> UnobservedBagDetails { get; init; } = [];
     internal string? Issue { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
@@ -28,7 +30,18 @@ internal interface IWowCleanupNpcObservationSource
     SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token);
 }
 
-internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
+internal interface IWowInventoryObservationSource
+{
+    SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token);
+    SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token);
+}
+
+internal interface IWowMaintenanceSuppliesSource
+{
+    SkillObservation<HuntMaintenanceSupplies> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token);
+}
+
+internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null) : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
@@ -48,6 +61,12 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObservePosition(session, token), (now, _) => now.Value);
     private static readonly Channel<SelectedCleanupNpc> CleanupNpc = new("cleanup.selected_npc",
         (source, session, _, token) => ((IWowCleanupNpcObservationSource)source).ObserveCleanupNpc(session, token), (now, _) => now.Value);
+    private static readonly Channel<BagInventory> Inventory = new("inventory.bags",
+        (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveBagInventory(session, token), MergeInventory);
+    private static readonly Channel<QuiverArrowStock> QuiverArrows = new("inventory.quiver_arrows",
+        (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveQuiverArrowStock(session, token), (_, prior) => prior);
+    private static readonly Channel<HuntMaintenanceSupplies> MaintenanceSupplies = new("inventory.maintenance_supplies",
+        (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, token), (_, prior) => prior);
     private readonly Dictionary<(object Channel, Guid Partition), object> _published = [];
     private readonly SemaphoreSlim _gate = new(1);
     private SkillGameSession? _session;
@@ -60,6 +79,9 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
     internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token) => ReadAsync(RecoveryUi, token);
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
+    public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => ReadAsync(Inventory, token);
+    public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => ReadAsync(QuiverArrows, token);
+    internal Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token) => ReadAsync(MaintenanceSupplies, token);
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
     internal Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
     {
@@ -177,18 +199,19 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
             var key = (channel, partition);
             if (!observed.Complete)
             {
+                if (observed.Issue is { } issue) LogReadIssue(channel.Name, issue);
                 if (_published.TryGetValue(key, out var prior)) value = channel.Merge(observed, (T)prior);
                 else if (value is HuntMonsters monsters)
                 {
                     var units = monsters.Units.Where(unit => !observed.UnobservedMonsterTargets.Contains(unit.Id)).ToImmutableArray();
-                    if (units.Length == 0)
+                    if (units.Length == 0 && monsters.Contacts.Count == 0)
                     {
-                        if (observed.Issue is { } issue) LogReadIssue(channel.Name, issue);
                         return null;
                     }
                     value = (T)(object)(monsters with { Units = units });
                 }
                 else if (value is HuntWorld { Life: HuntLife.Alive, PlayerLevel: null } ||
+                    value is QuiverArrowStock or HuntMaintenanceSupplies or MerchantSellUi or RepairInventory or MerchantInteraction ||
                     value is SkillCatalog { Learned.IsEmpty: true, Slots.IsEmpty: true } &&
                     !observed.PlayerBookComplete)
                     return null;
@@ -270,19 +293,35 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
     private static HuntMonsters MergeMonsters(SkillObservation<HuntMonsters> observation, HuntMonsters prior)
     {
         var units = prior.Units.ToDictionary(unit => unit.Id);
-        foreach (var id in observation.Removed) units.Remove(id);
+        var contacts = prior.Contacts.ToDictionary(contact => contact.Id);
+        foreach (var id in observation.Removed)
+        {
+            units.Remove(id);
+            contacts.Remove(id);
+        }
         foreach (var unit in observation.Value.Units)
         {
             var previous = units.TryGetValue(unit.Id, out var old) && old.EntryId == unit.EntryId ? old : null;
-            var targetObserved = !observation.UnobservedMonsterTargets.Contains(unit.Id);
-            if (!targetObserved && previous is null)
+            var target = observation.UnobservedMonsterTargets.Contains(unit.Id)
+                ? previous?.Target ?? contacts.GetValueOrDefault(unit.Id)?.Target
+                : unit.Target;
+            if (target is null)
             {
                 units.Remove(unit.Id);
                 continue;
             }
-            units[unit.Id] = unit with { Level = unit.Level ?? previous?.Level, Target = targetObserved ? unit.Target : previous!.Target };
+            contacts.Remove(unit.Id);
+            units[unit.Id] = unit with { Level = unit.Level ?? previous?.Level, Target = target.Value };
         }
-        return observation.Value with { Units = units.Values.ToImmutableArray() };
+        foreach (var contact in observation.Value.Contacts)
+        {
+            units.Remove(contact.Id, out var previous);
+            contacts[contact.Id] = contact with
+            {
+                Target = contact.Target ?? contacts.GetValueOrDefault(contact.Id)?.Target ?? previous?.Target
+            };
+        }
+        return observation.Value with { Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray() };
     }
 
     private static HuntWorld MergeWorld(SkillObservation<HuntWorld> observation, HuntWorld prior)
@@ -292,6 +331,22 @@ internal sealed class WowSkillSnapshotProvider(IWowSkillObservationSource reader
         if (target.Id == prior.Target.Id && target is { Eligible: true, Health: > 0, Level: null })
             target = target with { Level = prior.Target.Level };
         return world with { PlayerLevel = world.PlayerLevel ?? prior.PlayerLevel, Target = target };
+    }
+
+    private static BagInventory MergeInventory(SkillObservation<BagInventory> observation, BagInventory prior)
+    {
+        var known = prior.Items.ToDictionary(item => (item.Id, item.EntryId));
+        return new(observation.Value.Items.Select(item =>
+        {
+            if (!known.TryGetValue((item.Id, item.EntryId), out var old)) return item;
+            var detailsUnobserved = observation.UnobservedBagDetails.Contains(item.Id);
+            return item with
+            {
+                Name = item.Name ?? old.Name,
+                Quality = detailsUnobserved ? item.Quality ?? old.Quality : item.Quality,
+                HasNoVendorValue = detailsUnobserved ? item.HasNoVendorValue ?? old.HasNoVendorValue : item.HasNoVendorValue
+            };
+        }).ToArray());
     }
 
     private static HuntPoseObservation MergePose(SkillObservation<HuntPoseObservation> observation, HuntPoseObservation prior)

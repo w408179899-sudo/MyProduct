@@ -4,6 +4,7 @@ using System.Text.Json;
 using Hardware.Dma;
 using Vmmsharp;
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using static System.Buffers.Binary.BinaryPrimitives;
 using NativeVmm = Vmmsharp.Vmm;
 
@@ -53,6 +54,8 @@ internal static class WowMonsterProbe
         private WowMonsterLayout? _layout;
         private WowUnitLevelLayout? _levels;
         private WowPetCombatLayout? _petCombat;
+        private MonsterSession? _factionScope;
+        private WowMonsterFactionTemplates? _factionTemplates;
         private string? _lastIssue;
 
         public MonsterCapture Observe(CancellationToken token)
@@ -80,7 +83,13 @@ internal static class WowMonsterProbe
                 var initial = ReadSession(process, identity, layout);
                 session = initial;
                 var actor = ReadPlayerFaction(process, initial);
-                var factions = new WowMonsterFactionTable(module, (address, length) => Read(process, address, length));
+                byte[] ReadFaction(ulong address, int length) => Read(process, address, length);
+                if (_factionScope != initial)
+                {
+                    _factionScope = initial;
+                    _factionTemplates = new(module, ReadFaction);
+                }
+                var factions = new WowMonsterFactionTable(module, ReadFaction, _factionTemplates);
                 var table = initial.Manager + Offset(Entities, "OrdinaryUnitTableOffset");
                 var header = Read(process, table, 16);
                 var capacity = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableCapacityOffset")));
@@ -111,11 +120,13 @@ internal static class WowMonsterProbe
                     {
                         var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
                         var monster = ReadMonster(process, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
-                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved);
+                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved, out var contact,
+                            out var factionIssue);
+                        issue ??= factionIssue;
                         if (_levels is not null && monster is { Level: null })
                             issue ??= "怪物等级数据未通过校验。";
                         if (!targetObserved) issue ??= "怪物当前目标未通过校验。";
-                        results.Add(id, (index, new(id, monster, targetObserved)));
+                        results.Add(id, (index, new(id, monster, targetObserved, contact)));
                     }
                     catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
                 }
@@ -161,9 +172,11 @@ internal static class WowMonsterProbe
         private static NearbyMonster? ReadMonster(VmmProcess process, ulong module, ulong entity, ReadOnlySpan<byte> guid,
             Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
             WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
-            out bool targetObserved)
+            out bool targetObserved, out HuntContact? contact, out string? factionIssue)
         {
             targetObserved = true;
+            contact = null;
+            factionIssue = null;
             if (Read(process, entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
             var archetype = ReadPointer(process, entity + Offset(World, "TypeTablePointerOffset"));
             var descriptor = ReadInt32LittleEndian(Read(process, archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
@@ -198,9 +211,20 @@ internal static class WowMonsterProbe
             const uint charmerGuidOffset = 0x1D68;
             if (ReadUInt64LittleEndian(Read(process, obj + layout.NpcFlagsOffset, sizeof(ulong))) != 0 ||
                 Read(process, obj + charmerGuidOffset, 3 * 16).AsSpan().ContainsAnyExcept((byte)0) ||
-                (Read(process, obj + 0x1ABE, 1)[0] & 0x80) != 0 ||
-                !factions.AllowsTarget(actor, ReadUInt32LittleEndian(state)))
+                (Read(process, obj + 0x1ABE, 1)[0] & 0x80) != 0)
                 return Confirm(null);
+
+            var aggressive = false;
+            var factionId = ReadUInt32LittleEndian(state);
+            try
+            {
+                if (!factions.AllowsTarget(actor, factionId)) return Confirm(null);
+                aggressive = levels is not null && factions.IsHostileToPlayer(actor, factionId);
+            }
+            catch (FactionTemplateUnavailableException error) when (hunting)
+            {
+                factionIssue = error.Message;
+            }
 
             var entry = ReadUInt32LittleEndian(objData.AsSpan((int)Offset(Entities, "UnitNpcEntryOffset")));
             var fromGuid = (guidHigh >> (int)Offset(Entities, "NpcEntryGuidShift")) & Offset(Entities, "NpcEntryGuidMask");
@@ -208,9 +232,7 @@ internal static class WowMonsterProbe
             Require(entry != 0 && entry == fromGuid &&
                 entry == ReadUInt32LittleEndian(Read(process, template + Offset(Entities, "TemplateNpcEntryOffset"), sizeof(uint))),
                 "怪物模板编号与 GUID 不一致。");
-            var namePointer = ReadPointer(process, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false);
-            var name = ReadName(process, namePointer);
-            if (!hunting) return Confirm(new(id, entry, name));
+            if (!hunting) return Confirm(new(id, entry, Name()));
 
             var positionDescriptor = ReadInt32LittleEndian(Read(process,
                 archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
@@ -221,15 +243,23 @@ internal static class WowMonsterProbe
                 "怪物坐标尚未完成更新。");
             var point = WowHuntLayout.ReadPoint(bytes.AsSpan(0x7C));
             var tapped = (objData[0x94] & 0x10) != 0;
-            var level = levels?.Observe(obj, (address, length) => Read(process, address, length));
-            var aggressive = levels is not null && factions.IsHostileToPlayer(actor, ReadUInt32LittleEndian(state));
             var target = Guid.Empty;
             try
             {
                 if (petCombat is not null) target = petCombat.ReadTarget(obj, (address, length) => Read(process, address, length));
             }
             catch (Exception error) when (IsReadIssue(error)) { targetObserved = false; }
-            return Confirm(new(id, entry, name, point, tapped, level, aggressive, target));
+            if (factionIssue is not null)
+            {
+                Confirm(null);
+                contact = new(id, point, targetObserved ? target : null);
+                return null;
+            }
+            var level = levels?.Observe(obj, (address, length) => Read(process, address, length));
+            return Confirm(new(id, entry, Name(), point, tapped, level, aggressive, target));
+
+            string Name() => ReadName(process,
+                ReadPointer(process, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false));
 
             NearbyMonster? Confirm(NearbyMonster? value)
             {

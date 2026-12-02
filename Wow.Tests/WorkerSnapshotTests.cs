@@ -5,6 +5,7 @@ using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Inventory;
 using Wow.Core.Hardware;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -54,13 +55,19 @@ internal static class WorkerSnapshotTests
             var monsters = reader.ReadMonstersAsync(account, lifetime.Token);
             var skills = reader.ReadSkillsAsync(account, lifetime.Token);
             var npc = reader.ReadCleanupNpcAsync(account, lifetime.Token);
-            await Task.WhenAll(position, monsters, skills, npc);
+            var inventory = reader.ReadBagInventoryAsync(account, lifetime.Token);
+            var arrows = reader.ReadQuiverArrowStockAsync(account, lifetime.Token);
+            await Task.WhenAll(position, monsters, skills, npc, inventory, arrows);
             Check(position.Result == source.Position && monsters.Result.SequenceEqual([source.Monster]) &&
                 skills.Result.Learned.SequenceEqual(source.Catalog.Learned) && npc.Result == source.Cleanup.Npc,
                 "坐标、带位置的怪物、技能和 NPC 绑定都从后台的同一只读会话返回。");
+            Check(inventory.Result.Items.SequenceEqual(source.Inventory.Items) && arrows.Result == source.Arrows,
+                "普通背包与箭袋分别通过后台的正式快照读取。");
             source.Empty = true;
             Check((await reader.ReadMonstersAsync(account, lifetime.Token)).Length == 0 &&
                 await reader.ReadCleanupNpcAsync(account, lifetime.Token) is null, "正式的空怪物列表和未选 NPC 不启动本地探针。");
+            Check((await reader.ReadBagInventoryAsync(account, lifetime.Token)).Items.Length == 0 &&
+                (await reader.ReadQuiverArrowStockAsync(account, lifetime.Token)).Quantity == 0, "合法空背包与零箭量同样走后台通道。");
 
             var rpc = new WorkerRpcClient(launch.PipeName, launch.Token);
             await ExpectAsync<WorkerRpcException>(() => rpc.CallAsync<RoutePosition>(WorkerSnapshotAccess.Position, [account.Id], lifetime.Token));
@@ -172,6 +179,8 @@ internal static class WorkerSnapshotTests
         internal readonly NearbyMonster Monster = new(Guid.NewGuid(), 3255, "赤鳞尖啸龙", new(-5, 38, 6), Level: 14, Aggressive: true);
         internal readonly SkillCatalog Catalog = new(1, [new(3044, "奥术射击", false)], []);
         internal readonly SelectedCleanupNpc Cleanup = new(new(1, "商人", 1));
+        internal readonly BagInventory Inventory = new([new(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)]);
+        internal readonly QuiverArrowStock Arrows = new(200);
         internal readonly TaskCompletionSource ReadingCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource ClosedCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool BlockCatalog;
@@ -182,6 +191,8 @@ internal static class WorkerSnapshotTests
             Task.FromResult(new HuntMonsters(default, Empty ? [] : [Monster]));
         public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) =>
             Task.FromResult(Empty ? new SelectedCleanupNpc(null) : Cleanup);
+        public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => Task.FromResult(Empty ? new BagInventory([]) : Inventory);
+        public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => Task.FromResult(Empty ? new QuiverArrowStock(0) : Arrows);
         public async Task<SkillCatalog> ReadCatalogAsync(CancellationToken token)
         {
             if (!BlockCatalog) return Catalog;

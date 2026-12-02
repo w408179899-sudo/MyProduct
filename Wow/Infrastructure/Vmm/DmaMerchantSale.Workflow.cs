@@ -1,0 +1,146 @@
+using System.Drawing;
+using Wow.Application.Input;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Input;
+using Wow.Core.Inventory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed partial class DmaMerchantSale
+{
+    internal static async Task<MerchantSaleResult> SellAsync(MaintenanceSettings settings, WowSkillSnapshotProvider snapshots,
+        IKeyboardInput input, IAppLogger logger, CancellationToken token,
+        MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows,
+        MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null)
+    {
+        var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
+        using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
+        open.CancelAfter(TimeSpan.FromSeconds(8));
+        var ui = await snapshots.ReadMerchantAsync(open.Token, readSlots: false).ConfigureAwait(false);
+        if (ui.BlockingPopup) throw new InvalidOperationException("请先处理游戏中的弹窗。");
+        if (expectedWindow is not null && !CurrentMerchant(expectedWindow, ui))
+            throw new InvalidOperationException("开始整备前商人窗口已变化。");
+        if (ui.Merchant == Guid.Empty)
+        {
+            var opened = await snapshots.TryOpenMerchantAsync(ui, vendor, async cancellation =>
+            {
+                var pressed = await input.PressKeyAsync("F", TimeSpan.FromMilliseconds(50), cancellation).ConfigureAwait(false);
+                if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "交互按键发送失败。");
+            }, open.Token).ConfigureAwait(false);
+            if (!opened) throw new InvalidOperationException("请靠近并选中已绑定的清包商人。");
+            try
+            {
+                do
+                {
+                    await Task.Delay(80, open.Token).ConfigureAwait(false);
+                    ui = await snapshots.ReadMerchantAsync(open.Token, readSlots: false).ConfigureAwait(false);
+                }
+                while (ui.Merchant == Guid.Empty && !ui.BlockingPopup);
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("按 F 后未看到商人窗口，请靠近商人并检查交互按键。");
+            }
+        }
+        if (ui.BlockingPopup || ui.EntryId != vendor.EntryId || ui.Session.Map != vendor.MapId)
+            throw new InvalidOperationException("当前窗口与已绑定的清包商人不一致。");
+        var result = services.HasFlag(MerchantServices.Sale)
+            ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, open.Token, token).ConfigureAwait(false)
+            : new MerchantSaleResult(0, [], [], null);
+        return result.Unconfirmed is not null ? result :
+            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, token).ConfigureAwait(false);
+    }
+
+    private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,
+        WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger,
+        Func<CancellationToken, Task<bool>>? keepTrading, CancellationToken open, CancellationToken token)
+    {
+        var inventory = await snapshots.ReadBagInventoryAsync(open).ConfigureAwait(false);
+        var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
+            .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
+        var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
+        if (candidates.Length == noValue.Length) return new(candidates.Length, [], noValue, null);
+
+        var ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+        if (CurrentMerchant(merchant, ui) && ui.Slots.Length == 0)
+        {
+            var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), open).ConfigureAwait(false);
+            if (!opened.Success) throw new InvalidOperationException(opened.Error ?? "打开背包按键发送失败。");
+            do
+            {
+                await Task.Delay(80, open).ConfigureAwait(false);
+                ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+            }
+            while (CurrentMerchant(merchant, ui) && ui.Slots.Length == 0);
+        }
+
+        List<BagItem> sold = [];
+        foreach (var item in candidates)
+        {
+            if (item.HasNoVendorValue == true) continue;
+            ui = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
+            if (!CurrentMerchant(merchant, ui)) break;
+            var slot = ui.Slots.SingleOrDefault(slot => (slot.Bag, slot.Slot, slot.Quantity) == (item.Bag, item.Slot, item.Quantity));
+            if (slot is null) continue;
+            await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
+            await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
+            var sent = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
+                cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
+            if (!sent) continue;
+            using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            confirmation.CancelAfter(TimeSpan.FromSeconds(3));
+            var confirmed = false;
+            try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, confirmation.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
+            logger.Info(confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
+                new Dictionary<string, object?> { ["entryId"] = item.EntryId, ["item"] = item.Name, ["quantity"] = item.Quantity });
+            if (!confirmed) return new(candidates.Length, sold.ToArray(), noValue, item);
+            sold.Add(item);
+        }
+        return new(candidates.Length, sold.ToArray(), noValue, null);
+    }
+
+    private static bool CurrentMerchant(MerchantSellUi expected, MerchantSellUi ui) =>
+        WowSkillSnapshotProvider.SameMerchant(expected, ui) && !ui.BlockingPopup;
+
+    private static async Task CheckTradingAsync(Func<CancellationToken, Task<bool>>? keepTrading, CancellationToken token)
+    {
+        if (keepTrading is not null && !await keepTrading(token).ConfigureAwait(false))
+            throw new MerchantTradingPausedException();
+    }
+
+    private static Task MoveToMerchantControlAsync(MerchantSellUi merchant, Rectangle bounds, WowSkillSnapshotProvider snapshots,
+        IKeyboardInput input, CancellationToken token)
+    {
+        var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+        return new FeedbackMouseMover(input, async cancellation =>
+        {
+            var current = await snapshots.ReadMerchantAsync(cancellation, readSlots: false).ConfigureAwait(false);
+            if (!CurrentMerchant(merchant, current)) throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
+            return current.Cursor;
+        }).MoveAsync(center, token, arrivalTolerance: 3);
+    }
+
+    private static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token, int dragPixels = 0)
+    {
+        try
+        {
+            var pressed = await input.MouseDownAsync(button, token).ConfigureAwait(false);
+            if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "商人鼠标按键发送失败。");
+            await Task.Delay(45, token).ConfigureAwait(false);
+            if (dragPixels != 0)
+            {
+                var moved = await input.MoveMouseRelativeAsync(dragPixels, 0, token).ConfigureAwait(false);
+                if (!moved.Success) throw new InvalidOperationException(moved.Error ?? "拖动背包物品失败。");
+                await Task.Delay(170, token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await input.MouseUpAsync(button, release.Token).ConfigureAwait(false);
+        }
+    }
+}

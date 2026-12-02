@@ -100,10 +100,12 @@ internal static partial class HuntTests
         var controller = FreeBot(game, clock, nav, settings);
         var other = Scope with { Map = 530 };
         game.World = game.World with { Session = other, Position = Position(Start) with { MapId = other.Map } };
+        game.Monsters = new(other, []);
         await controller.TickAsync(default);
         Check(nav.StartCalls == 0 && game.Moves.Count == 0 && game.Inputs.Count == 0 && controller.State == HuntState.TravelToStart,
             "起点异地图时不移动、不打怪");
         game.World = FrameWorld() with { PlayerLevel = 15 };
+        game.Monsters = new(Scope, [unit]);
         await controller.TickAsync(default);
         Check(nav.StartCalls == 1 && game.Inputs.Count == 0, "起点不可达时停留在到点阶段");
 
@@ -129,6 +131,9 @@ internal static partial class HuntTests
         var nextCharacter = Scope with { Player = Guid.NewGuid() };
         game.World = game.World with { Session = nextCharacter, Position = Position(Start) };
         clock.Advance(3100);
+        await controller.TickAsync(default);
+        Check(game.World.Position.Point == Start && game.Inputs.Count == 1, "换角色后等待新会话的附近快照");
+        game.Monsters = new(nextCharacter, [unit]);
         await controller.TickAsync(default);
         Check(game.World.Position.Point == start.Point && game.Inputs.Count == 1, "同一后台换角色后重新执行配置起点");
     }

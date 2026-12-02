@@ -124,7 +124,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                         if (action == 0) continue;
                         var command = memory.String(action, 192);
                         if (!command.Contains("BUTTON", StringComparison.OrdinalIgnoreCase) &&
-                            command is not ("TARGETNEARESTENEMY" or "INTERACTTARGET")) continue;
+                            command is not ("TARGETNEARESTENEMY" or "TARGETNEARESTFRIEND" or "INTERACTTARGET")) continue;
                         var key = memory.String(WowSkillMemory.Pointer(node.AsSpan(0x30)), 128);
                         var hash = Jenkins(Encoding.UTF8.GetBytes(key));
                         if (hash != ReadUInt32LittleEndian(node.AsSpan(0x28)) || hash % count != i) continue;
@@ -204,6 +204,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
 
     private IEnumerable<byte[]> ReverseNodes(ulong pointer, int link, int minimumSize = 0x48)
     {
+        if (pointer == 0 || (pointer & 1) != 0) yield break;
         WowSkillMemory.Require(link is >= 0 and <= 0x100, "按键链表链接偏移无效。");
         HashSet<ulong> seen = [];
         while (pointer != 0 && (pointer & 1) == 0)

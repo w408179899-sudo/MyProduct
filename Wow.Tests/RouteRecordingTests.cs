@@ -99,7 +99,7 @@ internal static class RouteRecordingTests
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var token = deadline.Token;
-        var merchant = new CleanupNpcBinding(3488, "阿瑟罗克", 1);
+        var merchant = new CleanupNpcBinding(3488, "阿瑟罗克", 1) { Position = new(5, 8, 13), CanRepair = true };
         var attempts = 0;
         source.Capture = () => ++attempts == 1 ? throw new IOException("short read") : new(merchant);
         Check((await provider.ReadCleanupNpcAsync(token)).Npc == merchant && attempts == 2);

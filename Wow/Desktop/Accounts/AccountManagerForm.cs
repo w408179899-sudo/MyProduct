@@ -3,6 +3,7 @@ using Wow.Application.Hardware;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Core.Skills;
@@ -18,6 +19,8 @@ internal sealed partial class AccountManagerForm : Form
 {
     private readonly Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? _readSkills;
     private readonly Func<AccountProfile, CancellationToken, Task<CleanupNpcBinding?>>? _readCleanupNpc;
+    private readonly Func<AccountProfile, CancellationToken, Task<BagInventory>>? _readInventory;
+    private readonly Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? _sellInventory;
     private readonly Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? _navigate;
     private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readNavigationPosition;
     private readonly INavigationRadarStore? _radarMaps;
@@ -70,7 +73,8 @@ internal sealed partial class AccountManagerForm : Form
         Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? navigate = null,
         Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
         INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
-        ValidateRadarDoor? validateRadarDoor = null)
+        ValidateRadarDoor? validateRadarDoor = null, Func<AccountProfile, CancellationToken, Task<BagInventory>>? readInventory = null,
+        Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null)
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -86,6 +90,8 @@ internal sealed partial class AccountManagerForm : Form
         _readMonsters = readMonsters;
         _readSkills = readSkills;
         _readCleanupNpc = readCleanupNpc;
+        _readInventory = readInventory;
+        _sellInventory = sellInventory;
         Name = "accountManager";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -297,7 +303,9 @@ internal sealed partial class AccountManagerForm : Form
                     _readCleanupNpc is null ? null : token => _readCleanupNpc(account, token),
                     _navigate is null ? null : (request, progress, cancellation) => _navigate(account, request, progress, cancellation),
                     _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
-                    _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace);
+                    _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
+                    readInventory: _readInventory is null ? null : token => _readInventory(account, token),
+                    sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token));
                 OwnedDialogs.Show(form, this);
                 if (!form.HasSaved)
                     return null;

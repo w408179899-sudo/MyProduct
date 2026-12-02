@@ -1,32 +1,33 @@
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
+using FactionTemplate = Wow.Infrastructure.Vmm.WowMonsterFactionTemplates.FactionTemplate;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte[]> read)
+internal sealed class WowMonsterFactionTable
 {
-    // 71139: UnitReaction's faction template lookup.
-    private const uint TemplatesRva = 0x7F54A40;
-    private const int RowStride = 7;
-    private const int FieldStride = 24;
-    private const int MemberListSize = 8 * sizeof(uint);
-
-    private readonly ulong _table = module + TemplatesRva;
-    private readonly WowMonsterReputation _reputation = new(module, read);
-    private byte[]? _header;
-    private byte[] _records = [];
-    private Field[] _fields = [];
-    private Dictionary<uint, int> _index = [];
+    private readonly WowMonsterReputation _reputation;
+    private readonly Lazy<WowMonsterFactionTemplates> _templates;
     private readonly Dictionary<uint, bool> _eligible = [];
-    private readonly Dictionary<uint, FactionTemplate> _templates = [];
-    private readonly Dictionary<(int Column, uint Index), byte[]> _memberLists = [];
-    private ulong _friendlyMasks;
-    private ulong _memberPointers;
+
+    internal WowMonsterFactionTable(ulong module, Func<ulong, int, byte[]> read, WowMonsterFactionTemplates? cache = null)
+    {
+        _reputation = new(module, read);
+        _templates = new(() =>
+        {
+            var templates = cache ?? new(module, read);
+            try { templates.Refresh(); }
+            catch (Exception error) when (IsReadIssue(error))
+            {
+                throw new FactionTemplateUnavailableException(error.Message);
+            }
+            return templates;
+        });
+    }
 
     internal bool AllowsTarget(WowMonsterPlayerFaction player, uint templateId)
     {
         if (_eligible.TryGetValue(templateId, out var eligible)) return eligible;
-        if (_header is null) LoadTemplates();
         var target = Template(templateId);
         var forced = player.ForcedReaction(target.Faction);
         eligible = forced is { } reaction ? reaction < 4 : CanAttack(player, target);
@@ -36,7 +37,6 @@ internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte
 
     internal bool IsHostileToPlayer(WowMonsterPlayerFaction player, uint templateId)
     {
-        if (_header is null) LoadTemplates();
         var actor = Template(player.TemplateId);
         var target = Template(templateId);
         return (target.EnemyMask & actor.GroupMask) != 0 || Includes(5, target.EnemyList, actor.Faction);
@@ -44,8 +44,7 @@ internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte
 
     internal void Confirm()
     {
-        Require(_header is null || read(_table, _header.Length).AsSpan().SequenceEqual(_header),
-            "阵营模板表在读取期间变化。");
+        if (_templates.IsValueCreated) _templates.Value.Confirm();
         _reputation.Confirm();
     }
 
@@ -69,91 +68,9 @@ internal sealed class WowMonsterFactionTable(ulong module, Func<ulong, int, byte
         return (source.FriendMask & target.GroupMask) != 0 || Includes(6, source.FriendList, target.Faction);
     }
 
-    private bool Includes(int column, uint index, uint faction)
-    {
-        if (faction == 0) return false;
-        var key = (column, index);
-        if (!_memberLists.TryGetValue(key, out var list))
-        {
-            var pointer = Pointer(read(_memberPointers + (uint)column * sizeof(ulong), sizeof(ulong)));
-            Require(index < _fields[column].DataBytes / MemberListSize, "阵营关系列表索引无效。");
-            list = read(pointer + index * MemberListSize, MemberListSize);
-            _memberLists.Add(key, list);
-        }
-        for (var offset = 0; offset < list.Length; offset += sizeof(uint))
-        {
-            var member = ReadUInt16LittleEndian(list.AsSpan(offset));
-            if (member == 0) break;
-            if (member == faction) return true;
-        }
-        return false;
-    }
+    private bool Includes(int column, uint index, uint faction) => _templates.Value.Includes(column, index, faction);
 
-    private FactionTemplate Template(uint id)
-    {
-        if (_templates.TryGetValue(id, out var template)) return template;
-        Require(id != 0 && _index.TryGetValue(id, out _), "单位阵营模板未通过校验。");
-        var row = _index[id];
-        ulong bits = 0;
-        for (var index = 0; index < RowStride; index++)
-            bits |= (ulong)_records[row * RowStride + index] << (index * 8);
-        uint Value(int column) => (uint)(bits >> _fields[column].Offset) & ((1u << _fields[column].Width) - 1);
-
-        var maskIndex = Value(3);
-        Require(maskIndex < _fields[3].DataBytes / sizeof(uint), "友方阵营掩码索引无效。");
-        var friendMask = read(_friendlyMasks + maskIndex * sizeof(uint), sizeof(uint))[0];
-        template = new(Value(0), Value(1), Value(2), friendMask, Value(4), Value(5), Value(6));
-        _templates.Add(id, template);
-        return template;
-    }
-
-    private void LoadTemplates()
-    {
-        int[] compression = [1, 5, 1, 3, 1, 4, 4];
-        var header = read(_table, 0x168);
-        var metadata = Pointer(read(Pointer(header.AsSpan(8)), sizeof(ulong)));
-        Require(read(metadata, 16).AsSpan().SequenceEqual("FactionTemplate\0"u8) &&
-            ReadUInt64LittleEndian(header.AsSpan(0x18)) == (uint)compression.Length, "阵营模板表身份无效。");
-        var fields = read(Pointer(header.AsSpan(0x10)), compression.Length * FieldStride);
-        _fields = new Field[compression.Length];
-        for (var index = 0; index < _fields.Length; index++)
-        {
-            var field = fields.AsSpan(index * FieldStride, FieldStride);
-            var offset = ReadInt32LittleEndian(field[12..]);
-            var width = ReadInt32LittleEndian(field[16..]);
-            Require(ReadInt32LittleEndian(field[8..]) == compression[index] &&
-                offset is >= 0 and < 56 && width is > 0 and <= 16 && offset + width <= 56 &&
-                (index < 5 || ReadInt32LittleEndian(field[20..]) == 8), "阵营模板字段布局无效。");
-            _fields[index] = new(offset, width, ReadUInt32LittleEndian(field[4..]));
-        }
-        _friendlyMasks = Pointer(read(Pointer(header.AsSpan(0x28)) + 3 * FieldStride, sizeof(ulong)));
-        _memberPointers = Pointer(header.AsSpan(0x40));
-        var storage = read(Pointer(header.AsSpan(0x160)), 0xC0);
-        var count = BoundedCount(ReadUInt32LittleEndian(storage.AsSpan(0x48)), 65533);
-        var firstId = ReadUInt32LittleEndian(storage.AsSpan(0x40));
-        var lastId = ReadUInt32LittleEndian(storage.AsSpan(0x44));
-        var indexCount = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 65536);
-        Require(count > 0 && indexCount >= count && firstId is > 0 and <= int.MaxValue &&
-            lastId >= firstId && lastId - firstId <= ushort.MaxValue &&
-            ReadInt32LittleEndian(storage.AsSpan(0x38)) == RowStride, "阵营模板记录布局无效。");
-        _records = read(Pointer(storage.AsSpan(8)), count * RowStride);
-        var ids = read(Pointer(storage.AsSpan(0xB0)), indexCount * 4);
-        var recordIndex = new Dictionary<uint, int>(indexCount);
-        for (var offset = 0; offset < ids.Length; offset += 4)
-        {
-            var id = firstId + ReadUInt16LittleEndian(ids.AsSpan(offset));
-            var row = ReadUInt16LittleEndian(ids.AsSpan(offset + 2));
-            Require(id <= lastId, "阵营模板编号超出范围。");
-            // Multiple IDs can reference the same physical record; special entries use a separate record store.
-            if (row < count) Require(recordIndex.TryAdd(id, row), "阵营模板编号重复。");
-        }
-        _index = recordIndex;
-        _header = header;
-    }
-
-    private readonly record struct Field(int Offset, int Width, uint DataBytes);
-    private readonly record struct FactionTemplate(uint Faction, uint Flags, uint GroupMask,
-        uint FriendMask, uint EnemyMask, uint EnemyList, uint FriendList);
+    private FactionTemplate Template(uint id) => _templates.Value.Template(id);
 }
 
 internal sealed record WowMonsterPlayerFaction(uint TemplateId, uint UnitFlags2, uint PlayerFlags, byte[] Overrides)

@@ -4,6 +4,7 @@ using Wow.Application.Hardware;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 using Wow.Core.Localization;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Hardware;
@@ -27,6 +28,12 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
     public async Task<CleanupNpcBinding?> ReadCleanupNpcAsync(AccountProfile account, CancellationToken token) =>
         (await ReadAsync<SelectedCleanupNpc>(account, WorkerSnapshotAccess.CleanupNpc, WowSkillProbe.CleanupNpcCommand,
             "清包 NPC", token).ConfigureAwait(false)).Npc;
+
+    public Task<BagInventory> ReadBagInventoryAsync(AccountProfile account, CancellationToken token) =>
+        ReadAsync<BagInventory>(account, WorkerSnapshotAccess.BagInventory, WowSkillProbe.BagInventoryCommand, "背包物品", token);
+
+    public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(AccountProfile account, CancellationToken token) =>
+        ReadAsync<QuiverArrowStock>(account, WorkerSnapshotAccess.QuiverArrows, WowSkillProbe.QuiverArrowsCommand, "箭袋弓箭", token);
 
     private async Task<T> ReadAsync<T>(AccountProfile account, string method, string command, string label, CancellationToken token)
         where T : class

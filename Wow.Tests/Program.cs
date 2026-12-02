@@ -9,6 +9,7 @@ using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Hardware;
+using Wow.Core.Inventory;
 using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -85,12 +86,32 @@ internal static class Program
             ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
             ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
             ("怪物按阵营、声望、强制反应和攻击标志筛选", MonsterSnapshotTests.FactionAndAttackFlags),
+            ("阵营索引 1692/1816 短读后复用已核实页并恢复缺页", MonsterSnapshotTests.FactionIndexPageRecovery),
+            ("怪物正式快照发布待核实单位并在缺页恢复后更新", () => HuntTests.FactionContactsPublishAndResolveAsync().GetAwaiter().GetResult()),
+            ("附近阵营待核实时保留已核实目标并等待空场确认", () => HuntTests.FactionContactsDoNotMeanClearAreaAsync().GetAwaiter().GetResult()),
             ("路径录制三维间距、地图和撤销", RouteRecordingTests.RecordingAndUndo),
             ("路径录制坐标发布、失败保留和会话清理", () => RouteRecordingTests.StablePositionAsync().GetAwaiter().GetResult()),
             ("路径录制共享路径保存、元数据保留和删除", RouteRecordingTests.SharedLibrary),
             ("路径录制子进程可报告无效读取编号", () => RouteRecordingTests.InvalidCaptureEndpointAsync().GetAwaiter().GetResult()),
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
             ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
+            ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
+            ("整备配置兼容旧路径、服务能力和云端方案", AccountConfigurationTests.MaintenanceSettingsPersistence),
+            ("背包与箭袋快照的会话、短读和合法空值", () => InventoryTests.SnapshotPublicationAsync().GetAwaiter().GetResult()),
+            ("普通背包与箭袋独立遍历，补给只统计弓箭堆叠", InventoryTests.ReadsSeparateBagKinds),
+            ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
+            ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
+            ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
+            ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
+            ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
+            ("挂机整备按旧清包路点顺序分别拜访两个商人", () => HuntTests.MaintenanceRoutesAndDestinationsAsync().GetAwaiter().GetResult()),
+            ("挂机整备不可达、交互重试和交易取消处理", () => HuntTests.MaintenanceRetryAndCancelAsync().GetAwaiter().GetResult()),
+            ("挂机整备受攻击时关闭商店并保护会话边界", () => HuntTests.MaintenanceDefenseAndSessionAsync().GetAwaiter().GetResult()),
+            ("挂机整备在交易前遇敌时关窗，自卫结束后继续整备", () => HuntTests.MaintenanceResumesAfterSafeTradePauseAsync().GetAwaiter().GetResult()),
+            ("挂机整备长距离 A* 分段并确认往返到达", () => HuntTests.MaintenanceSegmentsLongAStarTripsAsync().GetAwaiter().GetResult()),
+            ("挂机整备通过目标、距离、键位和窗口确认选择商人", () => MerchantSaleTests.AutomaticMerchantInteractionAsync().GetAwaiter().GetResult()),
+            ("挂机按键空桶和终止标志不阻塞战斗快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
+            ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
             ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
             ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
@@ -1238,6 +1259,138 @@ internal static class Program
             Require(Find<TextBox>(dialog, "cleanupRouteNpc").Text == merchant.Name &&
                 Find<TextBox>(dialog, "cleanupRouteName").Text == "去十字路口");
         });
+    }
+
+    private static void MaintenanceSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var merchant = new CleanupNpcBinding(3488, "材料商", 1) { Position = new(110.25m, 210, 12) };
+        var repair = new CleanupNpcBinding(3489, "修理工", 1) { Position = new(120, 215, 12), SellsGoods = false, CanRepair = true };
+        var arrows = new CleanupNpcBinding(3490, "弓箭商", 1) { Position = new(130, 220, 13) };
+        var bagItems = new BagInventory([
+            new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 12) { Quality = ItemQuality.Common },
+            new BagItem(Guid.NewGuid(), 2589, "亚麻布", 2, "棕色小包", 3, 4) { Quality = ItemQuality.Poor },
+            new(Guid.NewGuid(), 4523, null, 2, "棕色小包", 4, 1)
+        ]);
+        var selections = new Queue<CleanupNpcBinding?>([merchant with { Position = null }, merchant, merchant, repair, arrows, arrows]);
+        MaintenanceSettings? saleSettings = null;
+        using (var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+                   readCleanupNpc: _ => Task.FromResult(selections.Dequeue()), readInventory: _ => Task.FromResult(bagItems),
+                   sellInventory: (settings, _) =>
+                   {
+                       saleSettings = settings;
+                       return Task.FromResult(new MerchantSaleResult(1, [bagItems.Items[1]], [], null)
+                       {
+                           Repair = RepairOutcome.Repaired, Arrows = ArrowSupplyOutcome.Full, Quiver = new(400, 2), ArrowPurchases = 2
+                       });
+                   }))
+        {
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                Find<TextBox>(dialog, "accountSchemeName").Text = "整备方案";
+                var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+                var page = Find<TabPage>(dialog, "maintenanceSettingsPage");
+                Require(page.Text == "整备" && !page.HasChildren);
+                tabs.SelectedTab = page;
+                Require(!Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
+                tabs.SelectedIndex = 0;
+                Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
+                tabs.SelectedTab = page;
+                var bindCleanup = Find<Button>(dialog, "maintenanceCleanupNpcBind");
+                var cleanup = Find<TextBox>(dialog, "maintenanceCleanupNpc");
+                var status = Find<Label>(dialog, "accountSettingsStatus");
+                bindCleanup.PerformClick();
+                Require(cleanup.Text == "未绑定" && status.Text.Contains("NPC 坐标"));
+                bindCleanup.PerformClick();
+                Require(cleanup.Text.Contains(merchant.Name) && cleanup.Text.Contains("地图 1"));
+
+                var bindRepair = Find<Button>(dialog, "maintenanceRepairNpcBind");
+                var repairField = Find<TextBox>(dialog, "maintenanceRepairNpc");
+                bindRepair.PerformClick();
+                Require(repairField.Text == "未绑定" && status.Text.Contains("支持修理"));
+                bindRepair.PerformClick();
+                Require(repairField.Text.Contains(repair.Name));
+
+                var bindArrows = Find<Button>(dialog, "maintenanceArrowNpcBind");
+                var arrowField = Find<TextBox>(dialog, "maintenanceArrowNpc");
+                var threshold = Find<NumericUpDown>(dialog, "maintenanceArrowThreshold");
+                Require(threshold.Enabled && threshold.Value == 200);
+                threshold.Value = 360;
+                bindArrows.PerformClick();
+                Find<Button>(dialog, "maintenanceArrowNpcClear").PerformClick();
+                Require(arrowField.Text == "未绑定");
+                bindArrows.PerformClick();
+                Require(arrowField.Text.Contains(arrows.Name));
+                Find<TextBox>(dialog, "maintenanceBagKeep").Lines = ["弓箭"];
+                var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
+                Require(saleList.Rows.Count == 0);
+                saleList.Rows.Add("零件");
+                saleList.Rows.Add("删除项");
+                saleList.Rows.Add("弓箭");
+                var addSaleEntry = Find<Button>(dialog, "maintenanceAddSaleEntry");
+                addSaleEntry.PerformClick();
+                Require(saleList.EditingControl is TextBox);
+                ((TextBox)saleList.EditingControl!).Text = "删除末行";
+                Require(saleList.EndEdit() && SaleEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "删除末行"]));
+                var remove = saleList.Columns["remove"].Index;
+                Require(saleList.Rows.Cast<DataGridViewRow>().All(row => row.Cells[remove] is DataGridViewButtonCell { FormattedValue: "×" }) &&
+                    saleList.GetCellDisplayRectangle(remove, 0, false).Left >= saleList.GetCellDisplayRectangle(0, 0, false).Right);
+                var clickCell = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                saleList.CurrentCell = saleList.Rows[0].Cells["item"];
+                clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 1)]);
+                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "删除末行"]));
+                clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 2)]);
+                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]) && status.Text.Contains("未保存修改"));
+                Find<TextBox>(dialog, "maintenanceBagDiscard").Lines = ["破布"];
+                Find<Button>(dialog, "maintenanceRefreshInventory").PerformClick();
+                var grid = Find<DataGridView>(dialog, "maintenanceInventory");
+                Require(grid.Rows.Count == 3 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
+                    Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4u));
+                Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["quality"].Value).SequenceEqual<object?>
+                    (["普通（白）", "粗糙（灰）", "未知"]));
+                var sell = Find<Button>(dialog, "maintenanceAddSell");
+                var discard = Find<Button>(dialog, "maintenanceAddDiscard");
+                var keep = Find<Button>(dialog, "maintenanceAddKeep");
+                grid.Rows[0].Selected = true;
+                sell.PerformClick();
+                Require(SaleEntries(saleList).Contains("轻皮"));
+                discard.PerformClick();
+                Require(Find<TextBox>(dialog, "maintenanceBagDiscard").Lines.Contains("轻皮") &&
+                    !SaleEntries(saleList).Contains("轻皮"));
+                keep.PerformClick();
+                Require(Find<TextBox>(dialog, "maintenanceBagKeep").Lines.Contains("轻皮"));
+                grid.ClearSelection();
+                grid.Rows[2].Selected = true;
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+                Find<Button>(dialog, "maintenanceSellInventory").PerformClick();
+                Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.Keep.Contains("轻皮") &&
+                    status.Text.Contains("已出售 1 格") && status.Text.Contains("已修理装备") && status.Text.Contains("400/400"));
+                Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                PumpUntil(() => form.HasSaved);
+            });
+        }
+
+        var profile = accounts.Load().Single();
+        Verify(profile.Automation.Maintenance);
+        Verify(schemes.Load().Single().Settings.Maintenance);
+        using var reopened = new AccountSettingsForm(profile, accounts, schemes);
+        DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
+                SaleEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件"]));
+        });
+
+        static IEnumerable<string> SaleEntries(DataGridView list) =>
+            list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>();
+
+        void Verify(MaintenanceSettings saved) => Require(saved.CleanupNpc == merchant && saved.RepairNpc == repair && saved.ArrowNpc == arrows &&
+            saved.ArrowRestockThreshold == 360 &&
+            saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮"]) && saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
+            saved.BagFilter.Discard.SequenceEqual(["破布"]));
     }
 
     private static void AccountPathExecutionFlow()

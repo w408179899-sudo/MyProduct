@@ -1,4 +1,5 @@
 using Wow.Core.Hunting;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
@@ -10,6 +11,8 @@ internal interface IWorkerSnapshotSource
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
     Task<SkillCatalog> ReadCatalogAsync(CancellationToken token);
     Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token);
+    Task<BagInventory> ReadBagInventoryAsync(CancellationToken token);
+    Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token);
 }
 
 internal sealed class WorkerSnapshotAccess
@@ -18,6 +21,8 @@ internal sealed class WorkerSnapshotAccess
     internal const string Monsters = "snapshot.monsters";
     internal const string Skills = "snapshot.skills";
     internal const string CleanupNpc = "snapshot.cleanupNpc";
+    internal const string BagInventory = "snapshot.bagInventory";
+    internal const string QuiverArrows = "snapshot.quiverArrows";
 
     private readonly object _gate = new();
     private ActiveSession? _active;
@@ -50,7 +55,7 @@ internal sealed class WorkerSnapshotAccess
 
     internal async Task<object?> ReadAsync(string method, CancellationToken token)
     {
-        if (method is not (Position or Monsters or Skills or CleanupNpc))
+        if (method is not (Position or Monsters or Skills or CleanupNpc or BagInventory or QuiverArrows))
             throw new InvalidOperationException("未知后台快照命令。");
         token.ThrowIfCancellationRequested();
         ActiveSession current;
@@ -71,6 +76,8 @@ internal sealed class WorkerSnapshotAccess
                 Monsters => (await current.Source.ReadMonstersAsync(cancellation).ConfigureAwait(false)).Units.ToArray(),
                 Skills => await current.Source.ReadCatalogAsync(cancellation).ConfigureAwait(false),
                 CleanupNpc => await current.Source.ReadCleanupNpcAsync(cancellation).ConfigureAwait(false),
+                BagInventory => await current.Source.ReadBagInventoryAsync(cancellation).ConfigureAwait(false),
+                QuiverArrows => await current.Source.ReadQuiverArrowStockAsync(cancellation).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("未知后台快照命令。")
             };
         }

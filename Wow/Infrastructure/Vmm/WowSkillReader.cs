@@ -11,7 +11,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? configuredSpells = null,
     bool contest = true, bool freeHunt = false, bool checkPetSummon = false)
-    : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource
+    : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
+        IWowMerchantObservationSource, IWowMerchantInteractionSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -56,6 +57,8 @@ internal sealed partial class WowSkillReader(NativeVmm vmm, IEnumerable<uint>? c
             _book = new(_memory);
             _units = new(_memory);
             _ranges = new(_memory);
+            _inventoryLayout = null;
+            _durabilityLayout = null;
             _recoveryUi = null;
             _cooldownCategories.Clear();
             _session = session;

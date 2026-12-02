@@ -586,20 +586,27 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").Select(field => field.Name).Order().ToArray();
-        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Loot", "Nearby", "Pose", "Position", "RecoveryUi", "World" }),
-            "挂机、技能、拾取、路径、复活弹窗和清包 NPC 频道全注册在固定类型目录");
+        Check(channels.SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+                "MerchantInteractionTarget", "MerchantServices", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryUi", "RepairItems", "World" }),
+            "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
         while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
             sourceRoot = sourceRoot.Parent;
         if (sourceRoot is null) return;
         foreach (var name in new[] { "Wow/Application/Hunting/HuntController.cs",
             "Wow/Application/Hunting/HuntController.Loot.cs", "Wow/Application/Hunting/HuntController.Free.cs",
-            "Wow/Application/Hunting/HuntController.Recovery.cs", "Wow/Application/Skills/SkillRotation.cs",
-            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs", "Wow/Infrastructure/Vmm/DmaHuntSession.cs" })
+            "Wow/Application/Hunting/HuntController.Recovery.cs", "Wow/Application/Hunting/HuntController.Defense.cs",
+            "Wow/Application/Skills/SkillRotation.cs",
+            "Wow/Desktop/Accounts/RouteSettingsEditor.Cleanup.cs", "Wow/Desktop/Accounts/AccountSettingsForm.Maintenance.cs",
+            "Wow/Infrastructure/Vmm/DmaHuntSession.cs", "Wow/Infrastructure/Vmm/DmaMerchantSale.Workflow.cs",
+            "Wow/Infrastructure/Vmm/DmaMerchantSale.Maintenance.cs", "Wow/Infrastructure/Vmm/DmaHuntSession.Maintenance.cs",
+            "Wow/Application/Hunting/HuntController.Maintenance.cs" })
         {
             var content = File.ReadAllText(Path.Combine(sourceRoot.FullName, name));
             Check(!new[] { "Vmmsharp", "MemRead", "WowSkillReader", "IWowHuntObservationSource", "IWowCleanupNpcObservationSource",
-                    "WowRecoveryUi", "RequireFresh", "SkillObservation<", "UnobservedMonsterTargets" }
+                    "IWowInventoryObservationSource", "IWowMerchantObservationSource", "IWowMaintenanceSuppliesSource",
+                    "IWowMerchantInteractionSource", "WowRecoveryUi", "RequireFresh", "SkillObservation<",
+                    "UnobservedMonsterTargets", "UnobservedBagDetails" }
                 .Any(token => content.Contains(token, StringComparison.Ordinal)), "业务层只能使用已发布的快照");
         }
     }

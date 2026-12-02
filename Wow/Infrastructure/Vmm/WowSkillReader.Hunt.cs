@@ -71,9 +71,12 @@ internal sealed partial class WowSkillReader
             scope.Map == session.Map && capture.Observations is not null, "挂机怪物快照与当前角色会话不一致。");
         // Carry removal observations internally alongside the rows for the provider's partial merge.
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
-                .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
+                .Select(row => row.Value!).ToImmutableArray())
+            {
+                Contacts = capture.Observations!.Select(row => row.Contact).OfType<HuntContact>().ToImmutableArray()
+            }, capture.Complete)
         {
-            Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
+            Removed = capture.Observations!.Where(row => row.Value is null && row.Contact is null).Select(row => row.Id).ToImmutableArray(),
             UnobservedMonsterTargets = capture.Observations!.Where(row => !row.TargetObserved)
                 .Select(row => row.Id).ToImmutableHashSet(),
             Issue = capture.Issue

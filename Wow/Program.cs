@@ -30,7 +30,7 @@ internal static class Program
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
             catch (ArgumentException) { return Ft601TransportProbe.InvalidEndpoint; }
         }
-        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand,
+        if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or WowSkillProbe.Command or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand,
             var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
@@ -39,8 +39,8 @@ internal static class Program
             return args[0] switch
             {
                 WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
-                WowSkillProbe.Command => WowSkillProbe.Run(probeEndpoint),
-                WowSkillProbe.CleanupNpcCommand => WowSkillProbe.Run(probeEndpoint, cleanupNpc: true),
+                WowSkillProbe.Command or WowSkillProbe.CleanupNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand =>
+                    WowSkillProbe.Run(probeEndpoint, args[0]),
                 WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
                 _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
             };
@@ -205,6 +205,7 @@ internal static class Program
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
+        var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision);
         var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
         if (hardwareOnly) return new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
@@ -214,6 +215,8 @@ internal static class Program
                 (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token),
                 readCleanupNpc: (account, token) => Task.Run(() => snapshots.ReadCleanupNpcAsync(account, token), token),
+                readInventory: (account, token) => Task.Run(() => snapshots.ReadBagInventoryAsync(account, token), token),
+                sellInventory: (account, settings, token) => Task.Run(() => merchantSale.ExecuteAsync(account, settings, token), token),
                 navigate: (account, request, progress, token) =>
                     Task.Run(() => coordinateNavigator.NavigateAsync(account, request, progress, token), token),
                 readNavigationPosition: (account, token) => Task.Run(() => coordinateNavigator.ReadCurrentAsync(account, token), token),

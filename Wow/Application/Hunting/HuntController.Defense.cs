@@ -43,18 +43,22 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private Func<HuntWorld, CancellationToken, Task<bool>> DefenseMovementGuard()
+    private Func<HuntWorld, CancellationToken, Task<bool>> DefenseMovementGuard(bool requireResolvedContacts = false)
     {
         var nextScan = DateTimeOffset.MinValue;
         return async (frame, token) =>
         {
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            return !await HasDefenseTargetsAsync(frame, token).ConfigureAwait(false);
+            return !await HasDefenseTargetsAsync(frame, token, requireResolvedContacts).ConfigureAwait(false);
         };
     }
 
-    private async Task<bool> HasDefenseTargetsAsync(HuntWorld frame, CancellationToken token) =>
-        frame.Target is { Defending: true, Eligible: true, Health: > 0 } ||
-        (await ReadNearbyAsync(frame, token).ConfigureAwait(false)).Any(frame.IsDefenseTarget);
+    private async Task<bool> HasDefenseTargetsAsync(HuntWorld frame, CancellationToken token, bool requireResolvedContacts = false)
+    {
+        if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return true;
+        var snapshot = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+        return snapshot.Session != frame.Session || snapshot.Units.Any(frame.IsDefenseTarget) ||
+            snapshot.Contacts.Any(frame.IsDefenseTarget) || requireResolvedContacts && HasNearbyContacts(frame, snapshot);
+    }
 }

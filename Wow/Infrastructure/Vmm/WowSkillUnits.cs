@@ -205,17 +205,22 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             Require(memory.Read(table, 16).AsSpan().SequenceEqual(header), "场景对象表在读取期间变化。");
             return null;
         }
-        var entity = Pointer(entries.AsSpan(slot + 24));
-        var archetype = Pointer(memory.Read(entity + 8, 8));
-        var descriptor = ReadInt32LittleEndian(memory.Read(archetype + 0x34, 4));
-        var address = Component(entity, archetype, descriptor);
-        var obj = Pointer(memory.Read(address, 8));
-        var unit = new UnitRef(manager, guid, entity, archetype, address, obj);
+        var unit = ResolveEntity(manager, guid, entries.AsSpan(slot, 32));
         Require(Valid(unit) && memory.Read(table, 16).AsSpan().SequenceEqual(header) &&
             memory.Read(rows + (uint)slot, 32).AsSpan().SequenceEqual(entries.AsSpan(slot, 32)),
             "锁定单位对象身份已变化。");
         cached = unit;
         return unit;
+    }
+
+    private UnitRef ResolveEntity(ulong manager, Guid guid, ReadOnlySpan<byte> row)
+    {
+        var entity = Pointer(row[24..]);
+        var archetype = Pointer(memory.Read(entity + 8, 8));
+        var descriptor = ReadInt32LittleEndian(memory.Read(archetype + 0x34, 4));
+        var address = Component(entity, archetype, descriptor);
+        var obj = Pointer(memory.Read(address, 8));
+        return new(manager, guid, entity, archetype, address, obj);
     }
 
     private bool Valid(UnitRef unit)

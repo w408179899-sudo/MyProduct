@@ -1,0 +1,322 @@
+using Wow.Core.Accounts;
+using Wow.Core.Inventory;
+using Wow.Core.Localization;
+using Wow.Core.Paths;
+using Wow.Desktop.Shared;
+
+namespace Wow.Desktop.Accounts;
+
+internal sealed partial class AccountSettingsForm
+{
+    private readonly TabPage _maintenancePage = Page(UiText.Get("整备"), "maintenanceSettingsPage");
+    private readonly TextBox _maintenanceCleanupNpc = MaintenanceNpcField("maintenanceCleanupNpc");
+    private readonly TextBox _maintenanceRepairNpc = MaintenanceNpcField("maintenanceRepairNpc");
+    private readonly TextBox _maintenanceArrowNpc = MaintenanceNpcField("maintenanceArrowNpc");
+    private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
+        MaintenanceSettings.MaximumArrowRestockThreshold);
+    private readonly TextBox _bagKeep = BagFilterField("maintenanceBagKeep");
+    private readonly DataGridView _bagSell = SaleFilterField();
+    private readonly TextBox _bagDiscard = BagFilterField("maintenanceBagDiscard");
+    private MaintenanceSettings _maintenance = new();
+
+    private void PopulateMaintenancePage(Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
+        Func<CancellationToken, Task<BagInventory>>? readInventory,
+        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
+    {
+        var body = Stack();
+        var cleanup = MaintenanceNpcRow("清包", _maintenanceCleanupNpc, readNpc,
+            () => _maintenance.CleanupNpc, npc => _maintenance = _maintenance with { CleanupNpc = npc });
+        var repair = MaintenanceNpcRow("修理", _maintenanceRepairNpc, readNpc,
+            () => _maintenance.RepairNpc, npc => _maintenance = _maintenance with { RepairNpc = npc }, repair: true);
+        var arrows = MaintenanceNpcRow("弓箭补给（猎人）", _maintenanceArrowNpc, readNpc,
+            () => _maintenance.ArrowNpc, npc => _maintenance = _maintenance with { ArrowNpc = npc });
+        var threshold = Row(Caption(UiText.Get("弓箭补给阈值")), _maintenanceArrowThreshold);
+        UpdateHunterSettings();
+        _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
+        Section(body, UiText.Get("整备 NPC"), cleanup, repair, arrows, threshold);
+
+        var rules = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Height = 150 };
+        for (var index = 0; index < rules.ColumnCount; index++) rules.ColumnStyles.Add(new(SizeType.Percent, 100f / 3));
+        rules.RowStyles.Add(new(SizeType.AutoSize));
+        rules.RowStyles.Add(new(SizeType.Percent, 100));
+        rules.Controls.Add(Caption(UiText.Get("保留")), 0, 0);
+        var addSaleEntry = Button(UiText.Get("添加"), "maintenanceAddSaleEntry");
+        addSaleEntry.MinimumSize = new(52, 24);
+        addSaleEntry.Margin = new(4, 0, 0, 0);
+        addSaleEntry.Click += (_, _) =>
+        {
+            var row = _bagSell.Rows.Add();
+            _bagSell.CurrentCell = _bagSell.Rows[row].Cells["item"];
+            _bagSell.Focus();
+            _bagSell.BeginEdit(true);
+        };
+        rules.Controls.Add(Row(Caption(UiText.Get("出售")), addSaleEntry), 1, 0);
+        rules.Controls.Add(Caption(UiText.Get("丢弃")), 2, 0);
+        rules.Controls.Add(_bagKeep, 0, 1);
+        rules.Controls.Add(_bagSell, 1, 1);
+        rules.Controls.Add(_bagDiscard, 2, 1);
+        _bagSell.CellContentClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex == _bagSell.Columns["remove"].Index)
+                _bagSell.Rows.RemoveAt(e.RowIndex);
+        };
+        _bagSell.RowsAdded += (_, _) => MarkDirty();
+        _bagSell.RowsRemoved += (_, _) => MarkDirty();
+        _bagSell.CellValueChanged += (_, _) => MarkDirty();
+        Section(body, UiText.Get("背包过滤"), Row(Caption(UiText.Get("每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。"))), rules);
+        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold);
+        AddInventoryList(body, readInventory, sellInventory);
+        _maintenancePage.Controls.Add(body);
+
+        void UpdateHunterSettings() => arrows.Enabled = threshold.Enabled = _hunter.Checked;
+    }
+
+    private Control MaintenanceNpcRow(string title, TextBox display, Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
+        Func<CleanupNpcBinding?> current, Action<CleanupNpcBinding?> apply, bool repair = false)
+    {
+        var caption = Caption(UiText.Get(title));
+        caption.MinimumSize = new(120, 0);
+        var bind = Button(UiText.Get("绑定当前 NPC"), display.Name + "Bind");
+        bind.Enabled = readNpc is not null;
+        var clear = Button(UiText.Get("解除绑定"), display.Name + "Clear");
+        clear.Enabled = current() is not null;
+        display.TextChanged += (_, _) => clear.Enabled = current() is not null;
+        clear.Click += (_, _) =>
+        {
+            apply(null);
+            display.Text = FormatMaintenanceNpc(null);
+            MarkDirty();
+        };
+        bind.Click += async (_, _) => await EditSettingsAsync(async () =>
+        {
+            if (readNpc is null) return;
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            _status.Text = UiText.Get("正在读取游戏中选中的 NPC…");
+            CleanupNpcBinding? npc;
+            try
+            {
+                npc = await readNpc(request.Token);
+                request.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException)
+            {
+                if (!IsDisposed) _status.Text = UiText.Get("读取已取消或超时，请重试。");
+                return;
+            }
+            if (IsDisposed || Disposing) return;
+            if (npc is not { IsValid: true } || !(repair ? npc.CanRepair : npc.SellsGoods))
+            {
+                _status.Text = UiText.Get(repair ? "请在游戏中选中支持修理的 NPC，再点绑定。" : "请在游戏中选中一位商人，再点绑定。");
+                return;
+            }
+            if (npc.Position is null)
+            {
+                _status.Text = UiText.Get("未读到 NPC 坐标，请重新选中后绑定。");
+                return;
+            }
+            apply(npc);
+            display.Text = FormatMaintenanceNpc(npc);
+            MarkDirty();
+        });
+        return Row(caption, display, bind, clear);
+    }
+
+    private void AddInventoryList(Panel body, Func<CancellationToken, Task<BagInventory>>? readInventory,
+        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
+    {
+        var refresh = Button(UiText.Get("刷新背包"), "maintenanceRefreshInventory");
+        refresh.Enabled = readInventory is not null;
+        var sell = Button(UiText.Get("加入出售"), "maintenanceAddSell");
+        var discard = Button(UiText.Get("加入丢弃"), "maintenanceAddDiscard");
+        var keep = Button(UiText.Get("加入保留"), "maintenanceAddKeep");
+        var sellNow = Button(UiText.Get("出售并整备"), "maintenanceSellInventory");
+        sellNow.Enabled = sellInventory is not null;
+        var grid = new DataGridView
+        {
+            Name = "maintenanceInventory", Height = 200, ReadOnly = true, AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
+        };
+        AddColumn("bag", "背包", 110);
+        AddColumn("slot", "格位", 48);
+        AddColumn("item", "物品", null);
+        AddColumn("quality", "品质", 100);
+        AddColumn("quantity", "数量", 60);
+        grid.SelectionChanged += (_, _) => UpdateActions();
+        UpdateActions();
+
+        refresh.Click += async (_, _) => await EditSettingsAsync(async () =>
+        {
+            if (readInventory is null) return;
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            BagInventory inventory;
+            try
+            {
+                inventory = await readInventory(request.Token);
+                request.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException)
+            {
+                if (!IsDisposed) _status.Text = UiText.Get("读取已取消或超时，请重试。");
+                return;
+            }
+            Display(inventory);
+        });
+        sellNow.Click += async (_, _) => await EditSettingsAsync(async () =>
+        {
+            if (sellInventory is null) return;
+            using var request = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            _status.Text = UiText.Get("正在出售物品并整备…");
+            MerchantSaleResult result;
+            try { result = await sellInventory(ReadMaintenanceSettings(), request.Token); }
+            catch (OperationCanceledException)
+            {
+                if (!IsDisposed) _status.Text = UiText.Get("整备已超时，请在游戏中核对实际结果。");
+                return;
+            }
+            if (IsDisposed || Disposing) return;
+            if (result.Unconfirmed is { } pending)
+                _status.Text = UiText.Format("已确认出售 {0} 格，无法确认「{1}」的出售结果，操作已停止。", result.Sold.Length, pending.Name);
+            else if (result.NoVendorValue.Length != 0)
+                _status.Text = UiText.Format("已出售 {0} 格，跳过 {1} 格（{2} 格无商人售价）。", result.Sold.Length,
+                    result.Candidates - result.Sold.Length, result.NoVendorValue.Length);
+            else
+                _status.Text = UiText.Format("已出售 {0} 格，跳过 {1} 格。", result.Sold.Length, result.Candidates - result.Sold.Length);
+            _status.Text += result.Repair switch
+            {
+                RepairOutcome.Repaired => UiText.Get(" 已修理装备。"),
+                RepairOutcome.Interrupted => UiText.Get(" 修理已中断。"),
+                RepairOutcome.Unconfirmed => UiText.Get(" 修理结果未确认。"),
+                _ => ""
+            };
+            _status.Text += result.Arrows switch
+            {
+                ArrowSupplyOutcome.Full => UiText.Format(" 箭袋已满（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
+                    result.Quiver.Capacity, result.ArrowPurchases),
+                ArrowSupplyOutcome.NoOffer => UiText.Format(" 当前商人的商品无法继续补满箭袋（{0}/{1}）。", result.Quiver!.Quantity,
+                    result.Quiver.Capacity),
+                ArrowSupplyOutcome.Interrupted => UiText.Get(" 补箭已中断。"),
+                ArrowSupplyOutcome.Unconfirmed => UiText.Get(" 补箭结果未确认。"),
+                _ => ""
+            };
+            if (readInventory is not null)
+            {
+                using var refreshDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                try { Display(await readInventory(refreshDeadline.Token)); }
+                catch (OperationCanceledException) when (refreshDeadline.IsCancellationRequested) { }
+            }
+        });
+        sell.Click += (_, _) => Assign(_bagSell);
+        discard.Click += (_, _) => Assign(_bagDiscard);
+        keep.Click += (_, _) => Assign(_bagKeep);
+        Section(body, UiText.Get("背包物品"), Row(refresh, sell, discard, keep, sellNow), grid);
+
+        void Display(BagInventory inventory)
+        {
+            if (IsDisposed || Disposing) return;
+            grid.Rows.Clear();
+            foreach (var item in inventory.Items.OrderBy(item => item.Bag).ThenBy(item => item.Slot))
+            {
+                var bag = item.Bag == 0 ? UiText.Get("行囊") : item.BagName ?? UiText.Format("背包 {0}", item.Bag);
+                var row = grid.Rows.Add(bag, item.Slot, item.Name ?? $"#{item.EntryId}", FormatQuality(item.Quality), item.Quantity);
+                grid.Rows[row].Tag = item.Name;
+            }
+            grid.ClearSelection();
+        }
+
+        void AddColumn(string name, string caption, int? width)
+        {
+            var column = new DataGridViewTextBoxColumn { Name = name, HeaderText = UiText.Get(caption) };
+            if (width is { } fixedWidth)
+            {
+                column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
+                column.Width = fixedWidth;
+            }
+            grid.Columns.Add(column);
+        }
+
+        void UpdateActions() => sell.Enabled = discard.Enabled = keep.Enabled =
+            grid.SelectedRows.Cast<DataGridViewRow>().Any(row => row.Tag is string);
+
+        void Assign(Control destination)
+        {
+            var names = grid.SelectedRows.Cast<DataGridViewRow>().OrderBy(row => row.Index)
+                .Select(row => row.Tag).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var list in new[] { _bagKeep, _bagDiscard })
+            {
+                var remaining = list.Lines.Where(name => !names.Contains(name.Trim()));
+                list.Lines = (list == destination ? remaining.Concat(names) : remaining).ToArray();
+            }
+            var remainingSaleEntries = ReadSaleEntries().Where(name => !names.Contains(name.Trim()));
+            SetSaleEntries((destination == _bagSell ? remainingSaleEntries.Concat(names) : remainingSaleEntries).ToArray());
+        }
+    }
+
+    private static string FormatQuality(ItemQuality? quality) => UiText.Get(quality switch
+    {
+        ItemQuality.Poor => "粗糙（灰）", ItemQuality.Common => "普通（白）", ItemQuality.Uncommon => "优秀（绿）",
+        ItemQuality.Rare => "精良（蓝）", ItemQuality.Epic => "史诗（紫）", ItemQuality.Legendary => "传说（橙）",
+        ItemQuality.Artifact => "神器", ItemQuality.Heirloom => "传家宝", ItemQuality.Token => "时光徽章", _ => "未知"
+    });
+
+    private void ApplyMaintenanceSettings(MaintenanceSettings settings)
+    {
+        _maintenance = settings;
+        _maintenanceCleanupNpc.Text = FormatMaintenanceNpc(settings.CleanupNpc);
+        _maintenanceRepairNpc.Text = FormatMaintenanceNpc(settings.RepairNpc);
+        _maintenanceArrowNpc.Text = FormatMaintenanceNpc(settings.ArrowNpc);
+        _maintenanceArrowThreshold.Value = settings.ArrowRestockThreshold;
+        _bagKeep.Lines = settings.BagFilter.Keep.ToArray();
+        SetSaleEntries(settings.BagFilter.Sell);
+        _bagDiscard.Lines = settings.BagFilter.Discard.ToArray();
+    }
+
+    private MaintenanceSettings ReadMaintenanceSettings() => _maintenance with
+    {
+        ArrowRestockThreshold = (int)_maintenanceArrowThreshold.Value,
+        BagFilter = new() { Keep = _bagKeep.Lines, Sell = ReadSaleEntries(), Discard = _bagDiscard.Lines }
+    };
+
+    private string[] ReadSaleEntries()
+    {
+        _bagSell.EndEdit();
+        return _bagSell.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>().ToArray();
+    }
+
+    private void SetSaleEntries(IEnumerable<string> entries)
+    {
+        _bagSell.Rows.Clear();
+        foreach (var entry in entries) _bagSell.Rows.Add(entry);
+    }
+
+    private static string FormatMaintenanceNpc(CleanupNpcBinding? npc) => npc?.Position is { } point
+        ? UiText.Format("{0} · 地图 {1} · X {2:0.0} · Y {3:0.0} · Z {4:0.0}", npc.Name, npc.MapId, point.X, point.Y, point.Z)
+        : UiText.Get("未绑定");
+
+    private static TextBox MaintenanceNpcField(string name) => new()
+    {
+        Name = name, ReadOnly = true, Width = 344, BackColor = SettingsPalette.Input
+    };
+
+    private static TextBox BagFilterField(string name) => new()
+    {
+        Name = name, Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = SettingsPalette.Input
+    };
+
+    private static DataGridView SaleFilterField()
+    {
+        var list = new DataGridView
+        {
+            Name = "maintenanceBagSell", Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+            AllowUserToResizeRows = false, RowHeadersVisible = false, ColumnHeadersVisible = false, MultiSelect = false,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, ScrollBars = ScrollBars.Vertical
+        };
+        list.Columns.Add(new DataGridViewTextBoxColumn { Name = "item", SortMode = DataGridViewColumnSortMode.NotSortable });
+        list.Columns.Add(new DataGridViewButtonColumn
+        {
+            Name = "remove", Text = "×", UseColumnTextForButtonValue = true, ToolTipText = UiText.Get("删除"),
+            FlatStyle = FlatStyle.Flat, AutoSizeMode = DataGridViewAutoSizeColumnMode.None, Width = 28, Resizable = DataGridViewTriState.False
+        });
+        return list;
+    }
+}

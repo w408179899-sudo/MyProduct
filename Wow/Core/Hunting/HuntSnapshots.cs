@@ -8,7 +8,12 @@ internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ClearDeadTarget }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
-internal enum HuntState { Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn, TravelToStart, Explore, SummonPet, Backpedal }
+internal enum HuntState
+{
+    Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
+    TravelToStart, Explore, SummonPet, Backpedal, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked,
+    WaitForNearbyFaction
+}
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
     int? Level = null, bool Defending = false);
@@ -44,13 +49,20 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
         PathRecordingBuffer.Distance(Position.Point, corpse.Point) <= CorpseReach;
     internal int PetCombatPriority(NearbyMonster unit) => HuntPetCombat.Priority(LocalPets, unit.Id, unit.Target);
     internal bool IsDefenseTarget(NearbyMonster unit) => HuntPetCombat.TargetsLocalSide(unit.Target, Session.Player, LocalPets);
+    internal bool IsDefenseTarget(HuntContact contact) =>
+        contact.Target is { } target && HuntPetCombat.TargetsLocalSide(target, Session.Player, LocalPets);
     internal int CombatPriority(NearbyMonster unit)
     {
         var petPriority = PetCombatPriority(unit);
         return IsDefenseTarget(unit) ? (petPriority == 2 ? 4 : 3) : petPriority;
     }
 }
-internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units);
+// Identity and position are verified while the faction relationship is unresolved.
+internal sealed record HuntContact(Guid Id, HuntRoutePoint Position, Guid? Target);
+internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units)
+{
+    public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
+}
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
     Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse, string? InteractKey,

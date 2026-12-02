@@ -1,0 +1,195 @@
+using System.Drawing;
+using System.Globalization;
+using Wow.Application.Input;
+using Wow.Core.Inventory;
+using Wow.Core.Skills;
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record MerchantBagSlot(int Bag, int Slot, uint Quantity, Rectangle Bounds);
+internal sealed record MerchantArrowButton(MerchantArrowOffer Offer, Rectangle Bounds);
+internal sealed record MerchantControls(int Tab, int Page, Rectangle RepairAll, Rectangle ShopTab,
+    Rectangle Previous, Rectangle Next, MerchantArrowOffer[] ArrowOffers, MerchantArrowButton[] ArrowButtons);
+internal enum MerchantCursorItem { Empty, Item, Other }
+
+internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot Cursor, Guid Merchant, bool BlockingPopup,
+    MerchantBagSlot[] Slots)
+{
+    internal uint EntryId => (uint)((ReadUInt64LittleEndian(Merchant.ToByteArray().AsSpan(8)) >> 6) & 0x7FFFFF);
+    internal MerchantControls? Controls { get; init; }
+    internal MerchantCursorItem Held { get; init; }
+}
+
+internal sealed partial class WowRecoveryUi
+{
+    private uint? _merchantGuid;
+    private uint? _merchantCursorMode;
+    private WowMerchantLayout? _merchantLayout;
+
+    internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
+        WowInventoryLayout? inventoryLayout = null)
+    {
+        _merchantGuid ??= ResolveMerchantGuid();
+        _merchantCursorMode ??= Resolve(memory, 0x1320257, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
+        var (state, globals, viewport) = ReadViewport();
+        var vendor = Get(globals, "MerchantFrame");
+        var vendorHit = FrameHit(vendor);
+        var firstMerchant = memory.Relative(_merchantGuid.Value, 16);
+        var mode = memory.Relative(_merchantCursorMode.Value, 1)[0];
+        var shown = ShownDialogs(globals);
+        var merchant = Guid.Empty;
+        MerchantControls? controls = null;
+        List<MerchantBagSlot> slots = [];
+        if (!vendorHit.IsEmpty && firstMerchant.AsSpan().ContainsAnyExcept((byte)0))
+        {
+            var high = ReadUInt64LittleEndian(firstMerchant.AsSpan(8));
+            Require(high >> 58 is 8 or 10, "商人窗口缺少有效的交互 NPC。");
+            merchant = new Guid(firstMerchant);
+            if (readSlots && shown.Length == 0)
+            {
+                var merged = Get(globals, "ContainerFrameCombinedBags");
+                if (!FrameHit(merged).IsEmpty) AddSlots(merged);
+                else
+                {
+                    for (var i = 1; i <= 13; i++)
+                    {
+                        var frame = Get(globals, $"ContainerFrame{i}");
+                        if (!FrameHit(frame).IsEmpty) AddSlots(frame);
+                    }
+                }
+                Require(slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() == slots.Count, "可见背包格位重复。");
+            }
+            if (inventoryLayout is not null && shown.Length == 0)
+                controls = ReadControls(inventoryLayout);
+        }
+        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
+            memory.Relative(_merchantGuid.Value, 16).AsSpan().SequenceEqual(firstMerchant) &&
+            memory.Relative(_merchantCursorMode.Value, 1)[0] == mode &&
+            Get(globals, "MerchantFrame") == vendor && FrameHit(vendor) == vendorHit &&
+            shown.AsSpan().SequenceEqual(ShownDialogs(globals)), "读取期间商人窗口发生变化。");
+        return new(session, viewport.Cursor, merchant, shown.Length != 0, slots.ToArray())
+        {
+            Controls = controls,
+            Held = mode switch { 0 => MerchantCursorItem.Empty, 1 or 8 => MerchantCursorItem.Item, _ => MerchantCursorItem.Other }
+        };
+
+        Rectangle FrameHit((byte Kind, ulong Address) value) => value.Kind == TableType
+            ? NativeHit(Native(Table(value))) : Rectangle.Empty;
+
+        Rectangle NativeHit(ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0
+            ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
+
+        void AddSlots((byte Kind, ulong Address) frame)
+        {
+            var items = Get(Table(frame), "Items");
+            if (items.Kind != TableType) return;
+            var list = memory.Read(Table(items), 0x48);
+            var count = BoundedCount(ReadUInt32LittleEndian(list.AsSpan(0x40)), 512);
+            if (count == 0) return;
+            var buttons = memory.Read(Pointer(list.AsSpan(0x20)), count * ValueSize);
+            for (var i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var value = buttons.AsSpan(i * ValueSize, ValueSize);
+                if (value[8] != TableType) continue;
+                var button = Table((value[8], ReadUInt64LittleEndian(value)));
+                var hasItem = HasItem(Get(button, "hasItem"));
+                var bag = Integer(Get(button, "bagID"), 0, 5);
+                var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
+                if (bag is null || quantity is null) continue;
+                var native = Native(button);
+                var hit = NativeHit(native);
+                if (hit.IsEmpty || hit.IntersectsWith(vendorHit)) continue;
+                var slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
+                if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
+            }
+        }
+
+        MerchantControls ReadControls(WowInventoryLayout layout)
+        {
+            var merchantLayout = _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
+            var frame = Table(vendor);
+            var tab = Integer(Get(frame, "selectedTab"), 1, 2);
+            var page = Integer(Get(frame, "page"), 1, 100);
+            Require(tab.HasValue && page.HasValue, "商人窗口页码或标签无效。");
+            var repair = Button("MerchantRepairAllButton");
+            var shopTab = tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
+            var previous = tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
+            var next = tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
+            var offers = tab == 1 ? merchantLayout.ReadArrowOffers(memory, new(memory, layout)) : [];
+            List<MerchantArrowButton> productButtons = [];
+            if (offers.Length != 0)
+            {
+                for (var i = 1; i <= 10; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var key = $"MerchantItem{i}ItemButton";
+                    var field = Get(globals, key);
+                    if (field.Kind != TableType || !HasItem(Get(field.Address, "hasItem"))) continue;
+                    var hit = Button(key);
+                    if (hit.IsEmpty) continue;
+                    var identity = Get(field.Address, "link");
+                    var id = ItemLinkEntry(identity.Kind == String ? Text(identity) : "");
+                    if (id == 0 || Integer(Get(field.Address, "count"), 1, int.MaxValue) != QuiverArrowStock.StackSize) continue;
+                    var price = Integer(Get(field.Address, "price"), 0, int.MaxValue);
+                    var stock = Integer(Get(field.Address, "numInStock"), -1, int.MaxValue);
+                    var offer = offers.FirstOrDefault(offer => offer.EntryId == id && offer.Copper == price && offer.Stock == stock);
+                    if (offer is null) continue;
+                    Require(Get(globals, key) == field && Get(field.Address, "link") == identity &&
+                        Integer(Get(field.Address, "price"), 0, int.MaxValue) == price &&
+                        Integer(Get(field.Address, "count"), 1, int.MaxValue) == QuiverArrowStock.StackSize &&
+                        Integer(Get(field.Address, "numInStock"), -1, int.MaxValue) == stock &&
+                        HasItem(Get(field.Address, "hasItem")) && Button(key) == hit, "商人商品格在读取期间变化。");
+                    productButtons.Add(new(offer, hit));
+                }
+            }
+            Require(Integer(Get(frame, "selectedTab"), 1, 2) == tab && Integer(Get(frame, "page"), 1, 100) == page,
+                "商人窗口正在切换页面。");
+            return new(tab!.Value, page!.Value, repair, shopTab, previous, next, offers, productButtons.ToArray());
+
+            Rectangle Button(string key, bool insideWindow = true)
+            {
+                var field = Get(globals, key);
+                if (field.Kind != TableType) return Rectangle.Empty;
+                var native = Native(Table(field));
+                var bounds = NativeHit(native);
+                return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
+                    (memory.Read(native + merchantLayout.EnabledOffset, 1)[0] & merchantLayout.EnabledMask) != 0
+                    ? bounds : Rectangle.Empty;
+            }
+        }
+    }
+
+    private static bool HasItem((byte Kind, ulong Address) value) =>
+        value.Kind == 1 && (uint)value.Address == 1 || Integer(value, 1, 1) == 1;
+
+    internal static uint ItemLinkEntry(string link)
+    {
+        const string prefix = "|Hitem:";
+        var start = link.IndexOf(prefix, StringComparison.Ordinal);
+        if (start < 0) return 0;
+        var payload = link.AsSpan(start + prefix.Length);
+        var end = payload.IndexOf(':');
+        return end > 0 && uint.TryParse(payload[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : 0;
+    }
+
+    private uint ResolveMerchantGuid()
+    {
+        var context = Resolve(memory, 0x2DE80B0, "4883EC28E8", "C744243005000000C644243401");
+        var address = Resolve(memory, context + 0x20, "488D05", "4883C428C3");
+        var getId = Convert.FromHexString("488B5D408B8348010000894538");
+        Require(memory.Relative(0x99D8BC, getId.Length).AsSpan().SequenceEqual(getId), "当前客户端未通过背包格位特征码校验。");
+        var visible = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+        Require(memory.Relative(0x9B036C, visible.Length).AsSpan().SequenceEqual(visible), "当前客户端未通过背包可见性特征码校验。");
+        return checked(address + 0x10);
+    }
+
+    private static int? Integer((byte Kind, ulong Address) value, int min, int max)
+    {
+        if (value.Kind != Number) return null;
+        var number = BitConverter.UInt64BitsToDouble(value.Address);
+        return number >= min && number <= max && number == Math.Truncate(number) ? (int)number : null;
+    }
+}

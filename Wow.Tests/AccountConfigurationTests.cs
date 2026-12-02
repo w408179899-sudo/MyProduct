@@ -4,6 +4,7 @@ using Wow.Application.Hardware;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Hardware;
+using Wow.Core.Paths;
 using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Hardware;
@@ -170,6 +171,39 @@ internal static class AccountConfigurationTests
         var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(Json)!;
         Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" },
             "云端方案读取出所选猎人键位。");
+    }
+
+    public static void MaintenanceSettingsPersistence()
+    {
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"cleanupRoute":{"cleanupNpc":{"entryId":55,"name":"旧商人","mapId":0}}}""", Json)!.Normalize();
+        Require(legacy.CleanupRoute.CleanupNpc is { EntryId: 55, Position: null, SellsGoods: true } &&
+            legacy.Maintenance is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null, ArrowRestockThreshold: 200 },
+            "旧路线继续有效，整备默认没有绑定且按一组箭设置阈值。");
+
+        var merchant = new CleanupNpcBinding(56, "材料商", 0) { Position = new(1.25m, 2, 3) };
+        var repairOnly = new CleanupNpcBinding(57, "修理工", 1) { Position = new(4, 5, 6), SellsGoods = false, CanRepair = true };
+        var config = legacy with
+        {
+            HunterEnabled = true,
+            Maintenance = new()
+            {
+                CleanupNpc = merchant,
+                RepairNpc = repairOnly,
+                ArrowNpc = merchant with { EntryId = 58, Position = new(20, 21, 22) },
+                ArrowRestockThreshold = 450,
+                BagFilter = new() { Keep = [" 布料 "], Sell = ["零件", "布料", "冲突"], Discard = ["垃圾", "冲突", "垃圾"] }
+            }
+        };
+        var plan = new CloudPlanSettings { Automation = config };
+        var saved = plan.ToJson().Deserialize<CloudPlanSettings>(Json)!.ToLocalAutomation().Maintenance;
+        Require(saved.CleanupNpc == merchant && saved.RepairNpc == repairOnly && saved.ArrowNpc == config.Maintenance.ArrowNpc &&
+            saved.ArrowRestockThreshold == 450,
+            "云端方案保留每个服务的 NPC、地图、坐标和能力。");
+        Require(saved.BagFilter.Keep.SequenceEqual(["布料", "冲突"]) && saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
+            saved.BagFilter.Discard.SequenceEqual(["垃圾"]), "同名冲突归为保留，三类规则互斥。");
+        Require((saved with { CleanupNpc = repairOnly, RepairNpc = merchant, ArrowNpc = merchant with { Position = null } })
+            .Normalize() is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null }, "无坐标或能力不匹配的 NPC 无法成为整备目的地。");
+        Require((saved with { ArrowRestockThreshold = -1 }).Normalize().ArrowRestockThreshold == 0, "零箭量阈值合法。");
     }
 
     public static void SharedNavigationClientDirectory()

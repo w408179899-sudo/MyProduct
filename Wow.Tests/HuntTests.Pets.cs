@@ -627,6 +627,19 @@ internal static partial class HuntTests
             "该怪物仍在攻击本方宝宝时，允许角色实际发出技能键。");
     }
 
+    internal static void EmptyReverseBindingBucketsDoNotBlockHunting()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.SetReverseBindingBucket(-1, 0);
+        Check(memory.World().SelectKey is null, "空按键桶没有命令，仍应发布挂机快照。");
+        memory.SetReverseBindingBucket(-1, 1);
+        Check(memory.World().SelectKey is null, "按键链的终止标志不需要读取链接偏移。");
+        memory.SetReverseBindingBucket(-1, 0x28000);
+        try { _ = memory.World(); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("非空按键链依然需要校验链接偏移。");
+    }
+
     private sealed class PetMemory
     {
         private const ulong Module = 0x10000;
@@ -681,6 +694,12 @@ internal static partial class HuntTests
 
         internal HuntWorld World(bool contest = false, bool checkPetSummon = false) =>
             _units.ReadHunt(Scope, Hunt, _bindings, contest, default, petCombat: _petLayout, checkPetSummon: checkPetSummon);
+
+        internal void SetReverseBindingBucket(int link, ulong head)
+        {
+            WriteInt32LittleEndian(At(0x27000, 4), link);
+            WriteUInt64LittleEndian(At(0x27010, 8), head);
+        }
 
         internal bool AllowsAttacking(bool contest = false)
         {

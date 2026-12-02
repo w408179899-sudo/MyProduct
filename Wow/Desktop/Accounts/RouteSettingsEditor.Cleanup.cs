@@ -44,7 +44,7 @@ internal sealed partial class RouteSettingsEditor
             var npc = await _readCleanupNpc(request.Token);
             request.Token.ThrowIfCancellationRequested();
             if (IsDisposed || Disposing) return;
-            if (npc is null)
+            if (npc is not { SellsGoods: true })
                 _status.Text = UiText.Get("请在游戏中选中一位商人，再点绑定。");
             else if (!_buffer.AcceptsMap(npc.MapId))
                 _status.Text = UiText.Get("该 NPC 与当前路径的地图不同。");

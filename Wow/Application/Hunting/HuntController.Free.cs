@@ -25,7 +25,7 @@ internal sealed partial class HuntController
     private bool IsFreeHunt => settings.Mode == HuntMode.Free;
     private IHuntNavigation FreeNavigation => navigation ?? throw new InvalidOperationException("自由打怪缺少地面寻路服务。");
 
-    private async Task<bool> ReachFreeStartAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
+    private async Task<bool> ReachFreeStartAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, bool hasContacts, CancellationToken token)
     {
         if (_freeStartState == FreeStartState.Started) return true;
         if (settings.FreeHunt.Start is not { } start)
@@ -49,9 +49,14 @@ internal sealed partial class HuntController
                 await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
                 return false;
             }
-            _freeStartState = FreeStartState.Returning;
+            if (!hasContacts) _freeStartState = FreeStartState.Returning;
         }
 
+        if (hasContacts)
+        {
+            SetState(HuntState.WaitForNearbyFaction);
+            return false;
+        }
         SetState(HuntState.TravelToStart);
         if (_clock.GetUtcNow() < _nextExploration) return false;
         _nextExploration = _clock.GetUtcNow() + ExplorationRetry;
@@ -68,7 +73,7 @@ internal sealed partial class HuntController
             logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = start.MapId });
             return false;
         }
-        if (await FollowFreeRouteAsync(frame, route, DefenseMovementGuard(), token).ConfigureAwait(false) != HuntMove.Arrived)
+        if (await FollowFreeRouteAsync(frame, route, DefenseMovementGuard(requireResolvedContacts: true), token).ConfigureAwait(false) != HuntMove.Arrived)
             return false;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -84,7 +89,8 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token)
+    private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token,
+        bool deferExploration = false)
     {
         if (_nominated != Guid.Empty && _clock.GetUtcNow() - _lastProgress >= TargetTimeout)
         {
@@ -106,7 +112,8 @@ internal sealed partial class HuntController
             SetState(HuntState.Acquire);
             return;
         }
-        await ExploreAsync(frame, token).ConfigureAwait(false);
+        if (deferExploration) SetState(HuntState.WaitForNearbyFaction);
+        else await ExploreAsync(frame, token).ConfigureAwait(false);
     }
 
     private FreeCandidate? FindFreeTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> units, CancellationToken token,
@@ -302,16 +309,18 @@ internal sealed partial class HuntController
 
     private static double Distance(HuntWorld frame, HuntRoutePoint point) => RouteFollower.Distance(frame.Position.Point, point);
 
-    private async Task<IReadOnlyList<NearbyMonster>> ReadNearbyAsync(HuntWorld frame, CancellationToken token)
+    private async Task<HuntMonsters> ReadNearbySnapshotAsync(HuntWorld frame, CancellationToken token)
     {
         var now = _clock.GetUtcNow();
         foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
             _skipped.Remove(id);
         var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        if (snapshot.Session != frame.Session) return [];
-        ReportPetCandidate(frame, snapshot.Units);
-        return snapshot.Units;
+        if (snapshot.Session == frame.Session) ReportPetCandidate(frame, snapshot.Units);
+        return snapshot;
     }
+
+    private bool HasNearbyContacts(HuntWorld frame, HuntMonsters snapshot) =>
+        snapshot.Contacts.Any(contact => InAcquireRange(frame, contact.Position));
 
     private void ReportPetCandidate(HuntWorld frame, IReadOnlyList<NearbyMonster> units)
     {
@@ -377,8 +386,10 @@ internal sealed partial class HuntController
         {
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            return !(await ReadNearbyAsync(next, cancellation).ConfigureAwait(false))
-                .Any(unit => next.IsDefenseTarget(unit) || IsSelectable(next, unit));
+            var snapshot = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
+            return snapshot.Session == next.Session && !HasNearbyContacts(next, snapshot) &&
+                !snapshot.Contacts.Any(next.IsDefenseTarget) &&
+                !snapshot.Units.Any(unit => next.IsDefenseTarget(unit) || IsSelectable(next, unit));
         }, token).ConfigureAwait(false);
         if (result is HuntMove.Arrived or HuntMove.Blocked)
             RememberExploration(ExplorationCell(route.Waypoints[^1]));

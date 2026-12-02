@@ -10,7 +10,7 @@ internal sealed class JsonSharedRouteStore(string path) : ISharedRouteStore
     private readonly JsonProfileFile<SharedRoute> _routes = new(path, "SharedRoutes", "共享路径",
         routes => routes.All(route => route is not null && !string.IsNullOrWhiteSpace(route.Name) && route.Points is not null
             && route.BoundStationaryRadius is null or >= 1 and <= 500
-            && (route.CleanupNpc is null || route.CleanupNpc.IsValid && route.MapId == route.CleanupNpc.MapId)
+            && (route.CleanupNpc is null || route.CleanupNpc is { IsValid: true, SellsGoods: true } && route.MapId == route.CleanupNpc.MapId)
             && route.MonsterKillPriorities is not null
             && route.MonsterKillPriorities.SequenceEqual(MonsterSelection.NormalizeNames(route.MonsterKillPriorities)))
             && routes.Select(route => route.Name).Distinct(Names).Count() == routes.Length);

@@ -1,9 +1,10 @@
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 
 namespace Wow.Infrastructure.Vmm;
 
 internal readonly record struct MonsterSession(RouteProcess Process, ulong World, ulong Manager, Guid Actor, uint Map);
-internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value, bool TargetObserved = true);
+internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value, bool TargetObserved = true, HuntContact? Contact = null);
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
     IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null);
 
@@ -52,7 +53,7 @@ internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCap
         {
             if (observation.Value is { } unit)
                 next[observation.Id] = unit;
-            else
+            else if (observation.Contact is null)
                 next.Remove(observation.Id);
         }
 

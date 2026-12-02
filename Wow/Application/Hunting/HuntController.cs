@@ -10,7 +10,7 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
-    IHuntNavigation? navigation = null)
+    IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan TargetTimeout = TimeSpan.FromSeconds(9);
@@ -132,6 +132,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (IsFreeHunt) _skipped.Clear();
             ResetEngagement();
             ClearLoot();
+            ResetMaintenance();
             _returnAfterFight = false;
         }
 
@@ -152,18 +153,32 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (!IsFreeHunt && onRouteMap && _recoveryState is null) SetHome(frame);
         if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return;
 
-        var nearby = await ReadNearbyAsync(frame, token).ConfigureAwait(false);
+        var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+        if (survey.Session != frame.Session) return;
+        var nearby = survey.Units;
+        var unresolvedThreat = survey.Contacts.Any(frame.IsDefenseTarget);
+        if (_maintenanceTrip is { Phase: MaintenancePhase.Trade or MaintenancePhase.Close } &&
+            (frame.Target is { Defending: true, Eligible: true, Health: > 0 } || nearby.Any(frame.IsDefenseTarget) || unresolvedThreat) &&
+            !await CloseMerchantForDefenseAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickDefenseAsync(frame, nearby, token).ConfigureAwait(false)) return;
-        if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
+        if (unresolvedThreat)
+        {
+            SetState(HuntState.WaitForNearbyFaction);
+            return;
+        }
         if (_recoveryState == HuntState.ReviveReturn)
         {
+            if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
             await ResumeAfterReviveAsync(frame, token).ConfigureAwait(false);
             return;
         }
+        if (await TickMaintenanceAsync(frame, token).ConfigureAwait(false)) return;
+        if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
 
+        var hasContacts = HasNearbyContacts(frame, survey);
         if (IsFreeHunt)
         {
-            if (!await ReachFreeStartAsync(frame, nearby, token).ConfigureAwait(false)) return;
+            if (!await ReachFreeStartAsync(frame, nearby, hasContacts, token).ConfigureAwait(false)) return;
         }
         else if (!onRouteMap || _homeMap != frame.Position.MapId) return;
         if (_returnAfterFight && await ReturnHomeAsync(frame, (double)settings.ReturnHomeDistance, token).ConfigureAwait(false)) return;
@@ -189,7 +204,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (IsFreeHunt)
         {
-            await TickFreeTargetAsync(frame, nearby.Where(unit => IsSelectable(frame, unit)).ToArray(), defense: false, token)
+            await TickFreeTargetAsync(frame, nearby.Where(unit => IsSelectable(frame, unit)).ToArray(), defense: false, token,
+                    deferExploration: hasContacts)
                 .ConfigureAwait(false);
             return;
         }
@@ -202,7 +218,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         _nominated = Guid.Empty;
-        if (settings.Mode == HuntMode.Path)
+        if (settings.Mode == HuntMode.Path && hasContacts)
+            SetState(HuntState.WaitForNearbyFaction);
+        else if (settings.Mode == HuntMode.Path)
             await PatrolAsync(frame, token).ConfigureAwait(false);
         else if (settings.ReturnHomeWhenIdle)
             await ReturnHomeAsync(frame, (double)settings.PathReachDistance, token).ConfigureAwait(false);
@@ -478,8 +496,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             {
                 if (_clock.GetUtcNow() < nextScan) return true;
                 nextScan = _clock.GetUtcNow() + MovingScanInterval;
-                var nearby = await ReadNearbyAsync(next, cancellation).ConfigureAwait(false);
-                return !nearby.Any(next.IsDefenseTarget) && Nominate(next, nearby) is null;
+                var survey = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
+                return survey.Session == next.Session && !HasNearbyContacts(next, survey) &&
+                    !survey.Contacts.Any(next.IsDefenseTarget) && !survey.Units.Any(next.IsDefenseTarget) &&
+                    Nominate(next, survey.Units) is null;
             }, token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return;
         var subsequent = point + _direction;

@@ -9,17 +9,23 @@ internal static class WowSkillProbe
 {
     internal const string Command = "--capture-skill-catalog";
     internal const string CleanupNpcCommand = "--capture-cleanup-npc";
+    internal const string BagInventoryCommand = "--capture-bag-inventory";
+    internal const string QuiverArrowsCommand = "--capture-quiver-arrows";
 
-    internal static int Run(string endpoint, bool cleanupNpc = false)
+    internal static int Run(string endpoint, string command)
     {
         try
         {
             using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(endpoint).ToString());
             using var provider = new WowSkillSnapshotProvider(new WowSkillReader(vmm), new ProbeLog());
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-            var output = cleanupNpc
-                ? JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult())
-                : JsonSerializer.Serialize(provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult());
+            var output = command switch
+            {
+                CleanupNpcCommand => JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult()),
+                BagInventoryCommand => JsonSerializer.Serialize(provider.ReadBagInventoryAsync(deadline.Token).GetAwaiter().GetResult()),
+                QuiverArrowsCommand => JsonSerializer.Serialize(provider.ReadQuiverArrowStockAsync(deadline.Token).GetAwaiter().GetResult()),
+                _ => JsonSerializer.Serialize(provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult())
+            };
             Console.WriteLine(output);
             return 0;
         }

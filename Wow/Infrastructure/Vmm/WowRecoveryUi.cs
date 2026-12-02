@@ -21,7 +21,7 @@ internal sealed record HuntRecoveryUi(SkillGameSession Session, CursorSnapshot C
     };
 }
 
-internal sealed class WowRecoveryUi(WowSkillMemory memory)
+internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
 {
     private const int NodeSize = 0x38;
     private const byte Nil = 0;
@@ -39,23 +39,7 @@ internal sealed class WowRecoveryUi(WowSkillMemory memory)
 
     internal HuntRecoveryUi Read(SkillGameSession session, CancellationToken token)
     {
-        var state = Pointer(memory.Relative(_script, 8));
-        var environment = memory.Read(state + 0x90, 16);
-        Require(environment[8] == TableType, "游戏 UI 全局表类型不匹配。");
-        var globals = Pointer(environment);
-        var root = ReadRect(Native(Table(Get(globals, "UIParent"))));
-        var render = Pointer(memory.Relative(_screen, 8));
-        var renderer = memory.Read(render, 0x48);
-        var display = ReadUInt64LittleEndian(renderer.AsSpan(0x18));
-        var extent = display == 0 ? ReadUInt32LittleEndian(renderer.AsSpan(0x44))
-            : ReadUInt32LittleEndian(memory.Read(display + 0xC, 4));
-        if (display != 0 && extent >> 16 == 0) extent = ReadUInt32LittleEndian(renderer.AsSpan(0x40));
-        var bounds = new Rectangle(0, 0, (int)(extent & 0xFFFF), (int)(extent >> 16));
-        Require(bounds.Width is >= 320 and <= 16384 && bounds.Height is >= 200 and <= 16384 && root.Width > 0 && root.Height > 0,
-            "游戏 UI 视口无效。");
-        var pointer = Pointer(memory.Relative(_cursor, 8));
-        var cursor = memory.Read(pointer + 0xE38, 8);
-        var position = Pixels(ReadSingleLittleEndian(cursor), ReadSingleLittleEndian(cursor.AsSpan(4)));
+        var (state, globals, viewport) = ReadViewport();
         var shown = ShownDialogs(globals);
 
         RecoveryButton? release = null, reclaim = null;
@@ -78,24 +62,36 @@ internal sealed class WowRecoveryUi(WowSkillMemory memory)
             var label = ReadLabel(memory, Native(Table(Get(button, "Text"))));
             var expected = Text(Get(globals, kind == "DEATH" ? "DEATH_RELEASE" : "ACCEPT"));
             if (label != expected || label.Length == 0) continue;
-            var origin = Pixels(geometry.Left, geometry.Top);
-            var end = Pixels(geometry.Right, geometry.Bottom);
-            var hit = Rectangle.FromLTRB(origin.X, origin.Y, end.X, end.Y);
-            Require(hit.Width > 0 && hit.Height > 0 && bounds.Contains(hit), "复活按钮矩形无效。");
+            var hit = viewport.Hit(geometry);
+            Require(!hit.IsEmpty, "复活按钮矩形无效。");
             Require(Get(table, "which") == which && ReadRect(Native(button)) == geometry, "复活弹窗正在变化。");
             if (kind == "DEATH") release = new(slot, hit);
             else reclaim = new(slot, hit);
         }
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state && shown.AsSpan().SequenceEqual(ShownDialogs(globals)),
             "游戏 UI 弹窗列表已变化。");
-        return new(session, new(position, bounds), release, reclaim);
+        return new(session, viewport.Cursor, release, reclaim);
+    }
 
-        Point Pixels(float x, float y)
-        {
-            Require(float.IsFinite(x) && float.IsFinite(y) && Math.Abs(x) < 10 && Math.Abs(y) < 10, "游戏 UI 坐标非法。");
-            return new((int)MathF.Round((x - root.Left) * bounds.Width / root.Width),
-                (int)MathF.Round((root.Top - y) * bounds.Height / root.Height));
-        }
+    private (ulong State, ulong Globals, UiViewport Viewport) ReadViewport()
+    {
+        var state = Pointer(memory.Relative(_script, 8));
+        var environment = memory.Read(state + 0x90, 16);
+        Require(environment[8] == TableType, "游戏 UI 全局表类型不匹配。");
+        var globals = Pointer(environment);
+        var root = ReadRect(Native(Table(Get(globals, "UIParent"))));
+        var render = Pointer(memory.Relative(_screen, 8));
+        var renderer = memory.Read(render, 0x48);
+        var display = ReadUInt64LittleEndian(renderer.AsSpan(0x18));
+        var extent = display == 0 ? ReadUInt32LittleEndian(renderer.AsSpan(0x44))
+            : ReadUInt32LittleEndian(memory.Read(display + 0xC, 4));
+        if (display != 0 && extent >> 16 == 0) extent = ReadUInt32LittleEndian(renderer.AsSpan(0x40));
+        var bounds = new Rectangle(0, 0, (int)(extent & 0xFFFF), (int)(extent >> 16));
+        Require(bounds.Width is >= 320 and <= 16384 && bounds.Height is >= 200 and <= 16384 && root.Width > 0 && root.Height > 0,
+            "游戏 UI 视口无效。");
+        var pointer = Pointer(memory.Relative(_cursor, 8));
+        var cursor = memory.Read(pointer + 0xE38, 8);
+        return (state, globals, new(root, bounds, ReadSingleLittleEndian(cursor), ReadSingleLittleEndian(cursor.AsSpan(4))));
     }
 
     private ulong[] ShownDialogs(ulong globals)
@@ -214,5 +210,26 @@ internal sealed class WowRecoveryUi(WowSkillMemory memory)
     {
         internal float Width => Right - Left;
         internal float Height => Top - Bottom;
+    }
+
+    private readonly record struct UiViewport(UiRect Root, Rectangle Bounds, float CursorX, float CursorY)
+    {
+        internal CursorSnapshot Cursor => new(Pixels(CursorX, CursorY), Bounds);
+
+        internal Rectangle Hit(UiRect rect)
+        {
+            if (!rect.Visible || rect.Width <= 0 || rect.Height <= 0) return Rectangle.Empty;
+            var start = Pixels(rect.Left, rect.Top);
+            var end = Pixels(rect.Right, rect.Bottom);
+            var hit = Rectangle.FromLTRB(start.X, start.Y, end.X, end.Y);
+            return hit.Width > 0 && hit.Height > 0 && Bounds.Contains(hit) ? hit : Rectangle.Empty;
+        }
+
+        private Point Pixels(float x, float y)
+        {
+            Require(float.IsFinite(x) && float.IsFinite(y) && Math.Abs(x) < 10 && Math.Abs(y) < 10, "游戏 UI 坐标非法。");
+            return new((int)MathF.Round((x - Root.Left) * Bounds.Width / Root.Width),
+                (int)MathF.Round((Root.Top - y) * Bounds.Height / Root.Height));
+        }
     }
 }

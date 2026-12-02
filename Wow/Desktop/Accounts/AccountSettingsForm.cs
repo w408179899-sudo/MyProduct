@@ -4,6 +4,7 @@ using Wow.Application.Paths;
 using Wow.Cloud;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Core.Skills;
@@ -65,7 +66,9 @@ internal sealed partial class AccountSettingsForm : Form
         NavigateToCoordinate? navigate = null, Func<CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
         INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
         ValidateRadarDoor? validateRadarDoor = null, CloudPlanClient? cloud = null,
-        ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null)
+        ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null,
+        Func<CancellationToken, Task<BagInventory>>? readInventory = null,
+        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null)
     {
         _account = account;
         _accounts = accounts;
@@ -91,7 +94,8 @@ internal sealed partial class AccountSettingsForm : Form
             _makeCloudEditor = document => new AccountSettingsForm(account, accounts, schemes, readRoutePosition,
                 runRoute: runRoute, readSkills: readSkills, readCleanupNpc: readCleanupNpc, navigate: navigate,
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
-                validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory);
+                validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory,
+                readInventory: readInventory);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -115,7 +119,7 @@ internal sealed partial class AccountSettingsForm : Form
         header.Controls.Add(_save, 1, 0);
         root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Input, new Padding(8, 3, 6, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
-        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _navigationPage, _skillPage]);
+        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _navigationPage, _maintenancePage, _skillPage]);
         if (_cloudDraft is null) _tabs.TabPages.Add(_identityPage);
         root.ResumeLayout(false);
         Controls.Add(root);
@@ -160,7 +164,8 @@ internal sealed partial class AccountSettingsForm : Form
         };
         _save.Click += async (_, _) => await EditSettingsAsync(SaveAsync);
         _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing ||
-            (_cloudDraft is null && _cloudSource.Checked && (args.TabPage == _pathPage || args.TabPage == _skillPage || args.TabPage == _navigationPage));
+            (_cloudDraft is null && _cloudSource.Checked &&
+                (args.TabPage == _pathPage || args.TabPage == _skillPage || args.TabPage == _navigationPage || args.TabPage == _maintenancePage));
         var radarPosition = readNavigationPosition ?? readRoutePosition;
         var canOpenRadar = radarPosition is not null && radarMaps is not null;
         _pickFreeStart.Enabled = canOpenRadar;
@@ -190,6 +195,7 @@ internal sealed partial class AccountSettingsForm : Form
             PopulateSkillPage(_skillPage);
             ApplySkillSettings(_settings.Skills);
         });
+        BuildOnSelection(_tabs, _maintenancePage, () => PopulateMaintenancePage(readCleanupNpc, readInventory, sellInventory));
         BuildOnSelection(_tabs, _identityPage, PopulateIdentityPage);
         _tabs.Selected += (_, _) => RefreshRouteLibraries();
         _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
@@ -404,6 +410,7 @@ internal sealed partial class AccountSettingsForm : Form
                 : null;
         }
         ApplyHuntSettings(normalized);
+        ApplyMaintenanceSettings(normalized.Maintenance);
         _pointSpacing.Value = normalized.PathPointSpacing;
         _cameraYaw.Text = normalized.CameraCalibration.YawPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
         _cameraPitch.Text = normalized.CameraCalibration.PitchPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
@@ -424,6 +431,7 @@ internal sealed partial class AccountSettingsForm : Form
         ReviveRoute = CurrentReviveRoute,
         HuntRoute = CurrentHuntRoute,
         CleanupRoute = CurrentCleanupRoute,
+        Maintenance = ReadMaintenanceSettings(),
         Obstacle = _obstacle?.ReadSettings() ?? _settings.Obstacle,
         Skills = _skillPage.HasChildren ? ReadSkillSettings() : _settings.Skills,
         PortableRules = _settings.PortableRules is { } portable && _localPortableRadar is { } radar

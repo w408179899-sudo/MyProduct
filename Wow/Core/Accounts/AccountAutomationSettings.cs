@@ -43,6 +43,7 @@ internal sealed record AccountAutomationSettings
     public HuntRouteSettings ReviveRoute { get; init; } = new();
     public HuntRouteSettings HuntRoute { get; init; } = new();
     public HuntRouteSettings CleanupRoute { get; init; } = new() { Loop = false };
+    public MaintenanceSettings Maintenance { get; init; } = new();
     public ObstacleSettings Obstacle { get; init; } = new();
     public AccountSkillSettings Skills { get; init; } = new();
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -69,6 +70,7 @@ internal sealed record AccountAutomationSettings
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
         CleanupRoute = (CleanupRoute ?? new()).Normalize() with { Loop = false, ReverseAtEnd = false },
+        Maintenance = (Maintenance ?? new()).Normalize(),
         Obstacle = (Obstacle ?? new()).Normalize(),
         Skills = (Skills ?? new()).Normalize()
     };
@@ -129,8 +131,8 @@ internal sealed record HuntRouteSettings
     {
         Name = Name?.Trim() ?? "",
         Points = (Points ?? []).ToArray(),
-        MapId = MapId ?? (CleanupNpc is { IsValid: true } binding ? binding.MapId : null),
-        CleanupNpc = CleanupNpc is { IsValid: true } npc && (MapId is null || MapId == npc.MapId)
+        MapId = MapId ?? (CleanupNpc is { IsValid: true, SellsGoods: true } binding ? binding.MapId : null),
+        CleanupNpc = CleanupNpc is { IsValid: true, SellsGoods: true } npc && (MapId is null || MapId == npc.MapId)
             ? npc with { Name = npc.Name.Trim() } : null,
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         ClearThreatRadius = Math.Clamp(ClearThreatRadius, 1, 500)

@@ -174,7 +174,8 @@ internal sealed partial class AccountSettingsForm
                 ?? throw new InvalidOperationException("本地方案已删除，请重新选择。");
             var local = AccountRunConfiguration.FromLocal(scheme.Settings, _monsterRoutes, _monsterFilters);
             var automation = local.Automation;
-            var maps = new[] { automation.ReviveRoute.MapId, automation.HuntRoute.MapId, automation.CleanupRoute.MapId }
+            var maps = new[] { automation.ReviveRoute.MapId, automation.HuntRoute.MapId, automation.CleanupRoute.MapId,
+                automation.Maintenance.CleanupNpc?.MapId, automation.Maintenance.RepairNpc?.MapId, automation.Maintenance.ArrowNpc?.MapId }
                 .OfType<uint>().Distinct();
             return new CloudPlanSettings
             {

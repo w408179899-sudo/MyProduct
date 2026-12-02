@@ -77,7 +77,11 @@ internal static class MonsterSnapshotTests
         }
     }
 
-    internal static void FactionAndAttackFlags()
+    internal static void FactionAndAttackFlags() => CheckFactionData(missingTailPage: false);
+
+    internal static void FactionIndexPageRecovery() => CheckFactionData(missingTailPage: true);
+
+    private static void CheckFactionData(bool missingTailPage)
     {
         const ulong module = 0x140000000;
         const ulong table = module + 0x7F54A40;
@@ -90,7 +94,11 @@ internal static class MonsterSnapshotTests
         const ulong memberPallets = 0x100500;
         const ulong storage = 0x100600;
         const ulong records = 0x100800;
-        const ulong ids = 0x100900;
+        var ids = missingTailPage ? 0x110964UL : 0x100900UL;
+        const int readableIndexBytes = 1692;
+        var indexPrefixReads = 0;
+        var indexTailReads = 0;
+        var tailUnavailable = missingTailPage;
         const ulong friendMasks = 0x100A00;
         const ulong enemyMembers = 0x100B00;
         const ulong friendMembers = 0x100C00;
@@ -149,17 +157,24 @@ internal static class MonsterSnapshotTests
         WriteUInt64LittleEndian(store[8..], records);
         WriteInt32LittleEndian(store[0x38..], 7);
         WriteUInt32LittleEndian(store[0x40..], 2);
-        WriteUInt32LittleEndian(store[0x44..], 304);
+        WriteUInt32LittleEndian(store[0x44..], missingTailPage ? 900u : 304u);
         WriteInt32LittleEndian(store[0x48..], templates.Length);
         WriteUInt64LittleEndian(store[0xB0..], ids);
-        WriteUInt64LittleEndian(store[0xB8..], (ulong)templates.Length);
+        var indexCount = missingTailPage ? 454 : templates.Length;
+        WriteUInt64LittleEndian(store[0xB8..], (ulong)indexCount);
         var payload = Add(records, templates.Length * 7);
-        var index = Add(ids, templates.Length * 4);
+        var index = Add(ids, indexCount * 4);
+        for (var row = templates.Length - 1; row < indexCount - 1; row++)
+        {
+            WriteUInt16LittleEndian(index[(row * 4)..], (ushort)(305 + row - 2));
+            WriteUInt16LittleEndian(index[(row * 4 + 2)..], ushort.MaxValue);
+        }
         for (var row = 0; row < templates.Length; row++)
         {
             var (id, values) = templates[row];
-            WriteUInt16LittleEndian(index[(row * 4)..], (ushort)(id - 2));
-            WriteUInt16LittleEndian(index[(row * 4 + 2)..], (ushort)row);
+            var entry = row == templates.Length - 1 ? indexCount - 1 : row;
+            WriteUInt16LittleEndian(index[(entry * 4)..], (ushort)(id - 2));
+            WriteUInt16LittleEndian(index[(entry * 4 + 2)..], (ushort)row);
             ulong packed = 0;
             for (var column = 0; column < values.Length; column++)
                 packed |= (ulong)values[column] << offsets[column];
@@ -202,6 +217,38 @@ internal static class MonsterSnapshotTests
         WriteUInt32LittleEndian(standing[16..], 21);
         standing[28] = 1;
         var player = new WowMonsterPlayerFaction(2, 0, 0, new byte[32 * 8]);
+        if (missingTailPage)
+        {
+            Check(Read(ids, 1816).Length == readableIndexBytes);
+            var cachedTemplates = new WowMonsterFactionTemplates(module, Read);
+            var partial = new WowMonsterFactionTable(module, Read, cachedTemplates);
+            Check(partial.AllowsTarget(player, 14) && partial.IsHostileToPlayer(player, 14));
+            Check(!partial.AllowsTarget(player, 35) && !partial.AllowsTarget(player, 120));
+            Check(ThrowsUnavailable(partial, 304));
+            partial.Confirm();
+            Check(indexPrefixReads == 1 && indexTailReads == 1);
+
+            standing[28] |= 2;
+            var next = new WowMonsterFactionTable(module, Read, cachedTemplates);
+            Check(next.AllowsTarget(player, 120) && ThrowsUnavailable(next, 304));
+            Check(indexPrefixReads == 1 && indexTailReads == 2);
+
+            tailUnavailable = false;
+            var recovered = new WowMonsterFactionTable(module, Read, cachedTemplates);
+            Check(recovered.AllowsTarget(player, 304) && recovered.IsHostileToPlayer(player, 304));
+            Check(indexPrefixReads == 1 && indexTailReads == 3);
+            Check(new WowMonsterFactionTable(module, Read, cachedTemplates).AllowsTarget(player, 304));
+            Check(indexPrefixReads == 1 && indexTailReads == 3);
+
+            // The DB2 storage changes while its outer header remains in place.
+            WriteUInt32LittleEndian(store[0x44..], 901);
+            tailUnavailable = true;
+            var replaced = new WowMonsterFactionTable(module, Read, cachedTemplates);
+            Check(ThrowsUnavailable(replaced, 304) && indexPrefixReads == 2 && indexTailReads == 4);
+            Check(replaced.AllowsTarget(player, 14));
+            return;
+        }
+
         var first = new WowMonsterFactionTable(module, Read);
         Check(!first.AllowsTarget(player, 35));
         Check(first.AllowsTarget(player, 14));
@@ -250,12 +297,27 @@ internal static class MonsterSnapshotTests
 
         byte[] Read(ulong address, int count)
         {
+            if (missingTailPage && address == ids && count == readableIndexBytes) indexPrefixReads++;
+            if (missingTailPage && address == ids + readableIndexBytes)
+            {
+                indexTailReads++;
+                if (tailUnavailable) return [];
+            }
+            if (missingTailPage && address == ids && count == 1816 && tailUnavailable)
+                count = readableIndexBytes;
             foreach (var (start, bytes) in memory)
             {
                 if (address >= start && address - start + (uint)count <= (ulong)bytes.Length)
                     return bytes.AsSpan((int)(address - start), count).ToArray();
             }
             throw new IOException($"模拟阵营读取未命中 · 0x{address:X}。");
+        }
+
+        bool ThrowsUnavailable(WowMonsterFactionTable source, uint id)
+        {
+            try { _ = source.AllowsTarget(player, id); }
+            catch (FactionTemplateUnavailableException) { return true; }
+            return false;
         }
     }
 

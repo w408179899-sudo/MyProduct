@@ -570,6 +570,107 @@
   <data name="宠物攻击" xml:space="preserve">
     <value>Pet Attack</value>
   </data>
+  <data name="整备" xml:space="preserve">
+    <value>Maintenance</value>
+  </data>
+  <data name="整备 NPC" xml:space="preserve">
+    <value>Maintenance NPCs</value>
+  </data>
+  <data name="清包" xml:space="preserve">
+    <value>Bag Cleanup</value>
+  </data>
+  <data name="修理" xml:space="preserve">
+    <value>Repair</value>
+  </data>
+  <data name="弓箭补给阈值" xml:space="preserve"><value>Arrow restock threshold</value></data>
+  <data name="弓箭补给（猎人）" xml:space="preserve">
+    <value>Arrows (Hunter)</value>
+  </data>
+  <data name="背包过滤" xml:space="preserve">
+    <value>Bag Filters</value>
+  </data>
+  <data name="刷新背包" xml:space="preserve">
+    <value>Refresh Bags</value>
+  </data>
+  <data name="出售并整备" xml:space="preserve"><value>Sell and Resupply</value></data>
+  <data name="每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。" xml:space="preserve"><value>Use the full item name for each entry. Sells poor-quality items and entries in Sell, skipping Keep, Discard, and conflicts.</value></data>
+  <data name="正在出售物品并整备…" xml:space="preserve"><value>Selling items and resupplying…</value></data>
+  <data name="已确认出售 {0} 格，无法确认「{1}」的出售结果，操作已停止。" xml:space="preserve"><value>Sold {0} slots. Stopped after the sale of {1} could not be confirmed.</value></data>
+  <data name="已出售 {0} 格，跳过 {1} 格。" xml:space="preserve"><value>Sold {0} slots and skipped {1} slots.</value></data>
+  <data name="已出售 {0} 格，跳过 {1} 格（{2} 格无商人售价）。" xml:space="preserve"><value>Sold {0} slots and skipped {1} slots ({2} with no vendor value).</value></data>
+  <data name="整备已超时，请在游戏中核对实际结果。" xml:space="preserve"><value>Maintenance timed out. Check the result in game.</value></data>
+  <data name=" 已修理装备。" xml:space="preserve"><value> Equipment repaired.</value></data>
+  <data name=" 修理已中断。" xml:space="preserve"><value> Repair interrupted.</value></data>
+  <data name=" 修理结果未确认。" xml:space="preserve"><value> Repair could not be confirmed.</value></data>
+  <data name=" 箭袋已满（{0}/{1}），补给 {2} 组。" xml:space="preserve"><value> Quiver full ({0}/{1}), {2} bundles purchased.</value></data>
+  <data name=" 当前商人的商品无法继续补满箭袋（{0}/{1}）。" xml:space="preserve"><value> This merchant cannot fill the remaining quiver space ({0}/{1}).</value></data>
+  <data name=" 补箭已中断。" xml:space="preserve"><value> Arrow resupply interrupted.</value></data>
+  <data name=" 补箭结果未确认。" xml:space="preserve"><value> Arrow purchase could not be confirmed.</value></data>
+  <data name="品质" xml:space="preserve"><value>Quality</value></data>
+  <data name="粗糙（灰）" xml:space="preserve"><value>Poor (gray)</value></data>
+  <data name="普通（白）" xml:space="preserve"><value>Common (white)</value></data>
+  <data name="优秀（绿）" xml:space="preserve"><value>Uncommon (green)</value></data>
+  <data name="精良（蓝）" xml:space="preserve"><value>Rare (blue)</value></data>
+  <data name="史诗（紫）" xml:space="preserve"><value>Epic (purple)</value></data>
+  <data name="传说（橙）" xml:space="preserve"><value>Legendary (orange)</value></data>
+  <data name="神器" xml:space="preserve"><value>Artifact</value></data>
+  <data name="传家宝" xml:space="preserve"><value>Heirloom</value></data>
+  <data name="时光徽章" xml:space="preserve"><value>WoW Token</value></data>
+  <data name="未知" xml:space="preserve"><value>Unknown</value></data>
+  <data name="加入出售" xml:space="preserve">
+    <value>Add to Sell</value>
+  </data>
+  <data name="加入丢弃" xml:space="preserve">
+    <value>Add to Discard</value>
+  </data>
+  <data name="加入保留" xml:space="preserve">
+    <value>Add to Keep</value>
+  </data>
+  <data name="背包物品" xml:space="preserve">
+    <value>Bag Items</value>
+  </data>
+  <data name="背包" xml:space="preserve">
+    <value>Bag</value>
+  </data>
+  <data name="背包 {0}" xml:space="preserve">
+    <value>Bag {0}</value>
+  </data>
+  <data name="行囊" xml:space="preserve">
+    <value>Backpack</value>
+  </data>
+  <data name="格位" xml:space="preserve">
+    <value>Slot</value>
+  </data>
+  <data name="物品" xml:space="preserve">
+    <value>Item</value>
+  </data>
+  <data name="数量" xml:space="preserve">
+    <value>Quantity</value>
+  </data>
+  <data name="箭袋弓箭" xml:space="preserve">
+    <value>Quiver Arrows</value>
+  </data>
+  <data name="保留" xml:space="preserve">
+    <value>Keep</value>
+  </data>
+  <data name="出售" xml:space="preserve">
+    <value>Sell</value>
+  </data>
+  <data name="丢弃" xml:space="preserve">
+    <value>Discard</value>
+  </data>
+  <data name="每行填写一个完整物品名称。未列出或规则冲突的物品默认保留。" xml:space="preserve">
+    <value>Enter one exact item name per line. Unlisted items and conflicts are kept.</value>
+  </data>
+  <data name="请在游戏中选中支持修理的 NPC，再点绑定。" xml:space="preserve">
+    <value>Select an NPC that repairs equipment, then click Bind.</value>
+  </data>
+  <data name="未读到 NPC 坐标，请重新选中后绑定。" xml:space="preserve">
+    <value>NPC coordinates are unavailable. Select the NPC again, then click Bind.</value>
+  </data>
+  <data name="{0} · 地图 {1} · X {2:0.0} · Y {3:0.0} · Z {4:0.0}" xml:space="preserve">
+    <value>{0} · Map {1} · X {2:0.0} · Y {3:0.0} · Z {4:0.0}</value>
+  </data>
   <data name="启用起手技能" xml:space="preserve">
     <value>Enable Opening Skills</value>
   </data>

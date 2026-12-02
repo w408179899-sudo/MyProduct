@@ -1,0 +1,54 @@
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record WowInventoryLayout(uint EquippedBags, uint ItemTable, uint ItemSparseTable)
+{
+    internal uint DurabilityOffset { get; init; } = 0x19C;
+
+    internal static WowInventoryLayout Resolve(Func<uint, int, byte[]> read)
+    {
+        // Mapped 71139 instructions. Verify each hint and resolve the actual RIP target.
+        var equipped = Rip(0x2C976C3, "48 8D 0D ?? ?? ?? ?? 48 C1 E0 04 48 03 C1");
+        var item = Rip(0x23016B, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 C7 05");
+        var sparse = Rip(0x22D121, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 FF 48 C7 05");
+        Match(0x2C97793, "48 85 C0 74 ?? 89 3E 85 DB 0F 89 ?? ?? ?? ?? 48 8D 88 60 94 00 00 49 89 0E");
+        Match(0x2859134, "0F B6 80 04 7D 00 00 48 83 C4 28 C3 33 C0");
+        Match(0x2C97843, "E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 05 C0 0A 00 00 49 89 06");
+        Match(0x5E30D5, "48 8B 89 80 00 00 00 4D 8B 98 88 00 00 00 49 C1 E3 04");
+        Match(0x2738C53, "48 8B 83 C8 01 00 00 48 8D 14 C8 48 3B C2 74 ?? 80 38 04 74 ?? 48 83 C0 08 48 3B C2 75 ??");
+        Match(0x2738D72, "F7 80 20 01 00 00 00 02 00 00 74 ?? B0 07 C6 43 01 01 88 03 EB ?? 0F B6 80 7C 01 00 00 88 03 C6 43 01 01");
+        Match(0x273CE53, "8B 8E 24 01 00 00 8B D0 C1 E9 13 0A CB 80 E1 01 0F B6 C1 85 D2 B9 01 00 00 00 0F 44 C1");
+        Match(0x48619A, "F7 81 1C 01 00 00 00 40 00 00 8B FA 48 8B D9 74 ?? 8B 81 04 01 00 00");
+        return new(equipped, item, sparse);
+
+        uint Rip(uint rva, string pattern)
+        {
+            var code = Match(rva, pattern);
+            var target = rva + 7L + ReadInt32LittleEndian(code.AsSpan(3));
+            Require(target is > 0 and <= uint.MaxValue, "背包特征码的全局地址无效。");
+            return (uint)target;
+        }
+
+        byte[] Match(uint rva, string pattern)
+        {
+            var parts = pattern.Split(' ');
+            var code = read(rva, parts.Length);
+            for (var i = 0; i < parts.Length; i++)
+                Require(parts[i] == "??" || code[i] == Convert.ToByte(parts[i], 16), "当前客户端未通过背包特征码校验。");
+            return code;
+        }
+    }
+
+    internal WowInventoryLayout WithDurability(Func<uint, int, byte[]> read)
+    {
+        var equipment = Convert.FromHexString("4C8DB8609400000F297424208BD3498BCF");
+        Require(read(0x2DE8598, equipment.Length).AsSpan().SequenceEqual(equipment),
+            "当前客户端未通过修理装备槽特征码校验。");
+        var field = Convert.FromHexString("8BAF9C010000488B03488BCBFF5008A808");
+        var code = read(0x273CF69, field.Length);
+        Require(code.AsSpan().SequenceEqual(field), "当前客户端未通过装备耐久特征码校验。");
+        return this with { DurabilityOffset = ReadUInt32LittleEndian(code.AsSpan(2)) };
+    }
+}

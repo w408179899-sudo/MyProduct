@@ -11,10 +11,10 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
+internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
-    CameraTurnCalibration cameraCalibration = default) : IHuntSession
+    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
