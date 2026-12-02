@@ -88,7 +88,7 @@ internal sealed class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboa
         {
             if (now.Life != HuntLife.Alive || now.Target.Id != expected.Target.Id ||
                 now.Target is not { Eligible: true, Health: > 0, Position: { } position }) return Task.FromResult(false);
-            if (PathRecordingBuffer.Distance(now.Position.Point, position) > minimumDistance)
+            if (PathRecordingBuffer.Distance(now.Position.Point, position) >= minimumDistance)
                 throw new MoveStopped(HuntMove.Arrived);
             target = position;
             return Task.FromResult(true);

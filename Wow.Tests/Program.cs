@@ -173,7 +173,7 @@ internal static class Program
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
-            ("猎人低于 8 先后退，大于 8 再放技能", () => HuntTests.HunterBackpedalsBeforeCastingAsync().GetAwaiter().GetResult()),
+            ("猎人低于 13 米先后退，达到 13 米按正常流程放技能", () => HuntTests.HunterBackpedalsBeforeCastingAsync().GetAwaiter().GetResult()),
             ("猎人后退到位、换怪、死亡和停止时释放 S", () => HuntTests.HunterBackpedalReleasesInputAsync().GetAwaiter().GetResult()),
             ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),

@@ -15,40 +15,37 @@ internal static partial class HuntTests
     {
         foreach (var mode in Enum.GetValues<HuntMode>())
         {
-            var (game, bot) = await SetUpAsync(mode, hunter: true, distance: 6);
+            var (game, bot) = await SetUpAsync(mode, hunter: true, distance: 12.99m);
             game.OnBackpedal = () =>
             {
                 Check(game.Spells.Count == 0, "没有先发角色技能。");
-                game.World = game.World with { Position = Position(new(-2, 0, 0)) };
+                game.World = game.World with { Position = Position(new(-0.01m, 0, 0)) };
                 return HuntMove.Blocked;
             };
             await bot.TickAsync(default);
-            Check(game.BackpedalDistances.SequenceEqual([8d]) && game.Spells.Count == 0, $"{mode} 距离低于 8 时先后退。");
+            Check(game.BackpedalDistances.SequenceEqual([13d]) && game.Spells.Count == 0, $"{mode} 距离 12.99 米时先后退。");
 
-            game.OnBackpedal = () =>
-            {
-                game.World = game.World with { Position = Position(new(-3, 0, 0)) };
-                return HuntMove.Arrived;
-            };
             await bot.TickAsync(default);
-            Check(game.BackpedalDistances.Count == 2 && game.Spells.Count == 0, $"{mode} 后退过程中刚到 8 仍需拉开。");
-            await bot.TickAsync(default);
-            Check(game.BackpedalDistances.Count == 2 && game.Spells.SequenceEqual([Opening.SpellId]),
-                $"{mode} 确认大于 8 后再发角色技能。");
+            Check(game.BackpedalDistances.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
+                $"{mode} 后退后刚好 13 米时开始攻击。");
         }
 
-        var (boundary, boundaryBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 8);
-        await boundaryBot.TickAsync(default);
-        Check(boundary.BackpedalDistances.Count == 0 && boundary.Spells.Count == 1, "开始时刚好 8 无须后退。");
+        foreach (var distance in new[] { 13m, 13.01m })
+        {
+            var (game, bot) = await SetUpAsync(HuntMode.Free, hunter: true, distance);
+            await bot.TickAsync(default);
+            Check(game.BackpedalDistances.Count == 0 && game.Spells.SequenceEqual([Opening.SpellId]),
+                $"开始时距离 {distance} 米，直接攻击。");
+        }
 
         var (melee, meleeBot) = await SetUpAsync(HuntMode.Free, hunter: false, distance: 4);
         await meleeBot.TickAsync(default);
         Check(melee.BackpedalDistances.Count == 0 && melee.Spells.Count == 1, "普通近战仍在原技能距离输出。");
 
-        var (hunter, hunterBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 9);
+        var (hunter, hunterBot) = await SetUpAsync(HuntMode.Free, hunter: true, distance: 14);
         hunter.Combat = hunter.Combat with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
         await hunterBot.TickAsync(default);
-        Check(hunter.Moves.Count == 0 && hunter.Spells.Count == 0, "退到安全距离后不会为了近战技能再走回 8 以内。");
+        Check(hunter.Moves.Count == 0 && hunter.Spells.Count == 0, "退到安全距离后不会为了近战技能再走回 13 米以内。");
 
         static async Task<(Fake Game, HuntController Bot)> SetUpAsync(HuntMode mode, bool hunter, decimal distance)
         {
@@ -98,7 +95,7 @@ internal static partial class HuntTests
                 switch (expectedResult)
                 {
                     case HuntMove.Arrived:
-                        reader.World = world with { Position = Position(new(heldSamples == 1 ? -2 : -3, 0, 0)) };
+                        reader.World = world with { Position = Position(new(heldSamples == 1 ? -6.99m : -7m, 0, 0)) };
                         UpdatePose();
                         break;
                     case HuntMove.Interrupted:
@@ -116,14 +113,14 @@ internal static partial class HuntTests
             };
 
             if (expectedResult is { } result)
-                Check(await game.BackpedalAsync(world, 8, stop.Token) == result, "按实时目标距离、锁定和生命状态结束后退。");
+                Check(await game.BackpedalAsync(world, 13, stop.Token) == result, "按实时目标距离、锁定和生命状态结束后退。");
             else
-                await Cancelled(() => game.BackpedalAsync(world, 8, stop.Token));
+                await Cancelled(() => game.BackpedalAsync(world, 13, stop.Token));
             Check(input.MovementKeys.SequenceEqual(["S-down", "S-up"]) && input.HeldMovementKey is null,
                 "只按住一次 S，退出时释放，松键失败由输入复位兜底。");
             Check((expectedResult == HuntMove.Blocked ? heldSamples > 1 : heldSamples == (expectedResult == HuntMove.Arrived ? 2 : 1)) &&
                 input.Releases == (failKeyUp ? 1 : 0),
-                "刚好 8 时仍按住 S。");
+                "达到 13 米或后退流程退出时释放 S。");
 
             void UpdatePose() => reader.Pose = new(new(Scope, new(reader.World.Position, new(yaw, pitch, Now), false)), true);
         }
@@ -133,8 +130,8 @@ internal static partial class HuntTests
     {
         foreach (var mode in Enum.GetValues<HuntMode>())
         {
-            var first = FreeMonster("要打的怪", 15, 8);
-            var next = FreeMonster("下一只怪", 15, 10);
+            var first = FreeMonster("要打的怪", 15, 13);
+            var next = FreeMonster("下一只怪", 15, 14);
             var game = FreeGame(first, next);
             game.World = game.World with { HasActivePet = true };
             var settings = Settings with

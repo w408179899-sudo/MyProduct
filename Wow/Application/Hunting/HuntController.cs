@@ -18,7 +18,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private static readonly TimeSpan MovingScanInterval = TimeSpan.FromMilliseconds(700);
     private static readonly TimeSpan PetSummonWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan PetSummonRetry = TimeSpan.FromSeconds(5);
-    private const double HunterRetreatDistance = 8;
+    private const double HunterRetreatDistance = 13;
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider);
     private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
@@ -37,7 +37,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private DateTimeOffset? _selectedAt;
     private DateTimeOffset _petSummonUntil;
     private DateTimeOffset _nextPetSummon;
-    private bool _hunterRetreating;
     private int? _pathPoint;
     private int _direction = 1;
     private bool _patrolFinished;
@@ -361,8 +360,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (settings.HunterEnabled && frame.Target.Position is { } enemy)
         {
             var distance = PathRecordingBuffer.Distance(frame.Position.Point, enemy);
-            _hunterRetreating = distance < HunterRetreatDistance || _hunterRetreating && distance <= HunterRetreatDistance;
-            if (_hunterRetreating && combat is { CastingSpell: 0, ChannelSpell: 0 })
+            if (distance < HunterRetreatDistance && combat is { CastingSpell: 0, ChannelSpell: 0 })
             {
                 SetState(HuntState.Backpedal);
                 var result = await game.BackpedalAsync(frame, HunterRetreatDistance, token).ConfigureAwait(false);
@@ -531,7 +529,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _engaged = _nominated = Guid.Empty;
         _nominatedDefense = _engagedDefense = false;
         _selectedAt = null;
-        _hunterRetreating = false;
         _freeSelectAttempts = 0;
         _skills.Reset();
     }
