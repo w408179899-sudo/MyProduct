@@ -448,6 +448,11 @@ internal sealed partial class HuntController
                 reason = "target_invalid";
                 return false;
             }
+            if (EnteredHunterMeleeRange(current))
+            {
+                reason = "melee_distance";
+                return false;
+            }
             latestPosition = observed;
 
             var now = _clock.GetUtcNow();
@@ -464,7 +469,7 @@ internal sealed partial class HuntController
                 return false;
             }
 
-            var combat = await game.ReadAsync(cancellation).ConfigureAwait(false);
+            var combat = RangedCombatFrame(await game.ReadAsync(cancellation).ConfigureAwait(false));
             if (combat.Session == current.Session && combat.Target == target && combat.ShouldApproach) return true;
             reason = combat.Session == current.Session && combat.Target == target && combat.HasReadySkill
                 ? "skill_ready" : "combat_changed";

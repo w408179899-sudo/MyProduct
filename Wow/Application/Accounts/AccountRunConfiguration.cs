@@ -15,7 +15,7 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
         if (account.CloudPlan is not { } binding)
         {
             var local = account.Automation?.Normalize() ?? new();
-            if (!local.AutoHuntEnabled || !local.Skills.HasWork)
+            if (!local.AutoHuntEnabled || !local.HasSkillWork)
                 return new(local, [], [], local.PortableRules?.RadarMaps);
             return FromLocal(local, localRoutes, localFilters);
         }

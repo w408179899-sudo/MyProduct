@@ -408,10 +408,23 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
         if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight) return true;
+        if (_hunterRangedSpells is not null)
+        {
+            if (frame.Target.Position is not { } target) return true;
+            var distance = PathRecordingBuffer.Distance(frame.Position.Point, target);
+            _hunterMeleeCombat = distance < HunterCombatDistance.EnterMelee ||
+                _hunterMeleeCombat && distance <= HunterCombatDistance.ReturnToRanged;
+            if (_hunterMeleeCombat)
+            {
+                await ContinueHunterMeleeAsync(frame, combat, target, distance, token).ConfigureAwait(false);
+                return true;
+            }
+            combat = RangedCombatFrame(combat);
+        }
         if (combat.Busy || combat.HasReadySkill || _skills.HasPendingAction)
         {
             SetState(HuntState.Fight);
-            if (!combat.Busy && !_skills.HasPendingAction && frame.Target.Position is { } face)
+            if (_hunterRangedSpells is null && !combat.Busy && !_skills.HasPendingAction && frame.Target.Position is { } face)
             {
                 var faced = await game.FaceAsync(frame, face,
                     (current, _) => Task.FromResult(current.Target.Id == frame.Target.Id &&
@@ -420,7 +433,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
                 if (faced != HuntMove.Arrived) return true;
             }
-            await _skills.TickAsync(combat, token).ConfigureAwait(false);
+            Task<bool>? facing = null;
+            await _skills.TickAsync(combat, token, beforeInput: _hunterRangedSpells is null ? null :
+                cancellation => facing ??= ConfirmHunterFacingAsync(combat, melee: false, cancellation)).ConfigureAwait(false);
             return true;
         }
 
@@ -443,8 +458,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var moved = await MoveAsync(frame, SinglePoint(frame, position, reach), async (next, cancellation) =>
         {
             if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
-                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3) return false;
-            var skill = await game.ReadAsync(cancellation).ConfigureAwait(false);
+                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3 ||
+                EnteredHunterMeleeRange(next)) return false;
+            var skill = RangedCombatFrame(await game.ReadAsync(cancellation).ConfigureAwait(false));
             return skill.Session == next.Session && skill.Target == _engaged && skill.ShouldApproach;
         }, token).ConfigureAwait(false);
         logger.Info("hunt.combat.approach", new Dictionary<string, object?>
@@ -503,7 +519,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             .MinBy(index => RouteFollower.Distance(frame.Position.Point, route.Points[index]));
         SetState(HuntState.Patrol);
         var keepMoving = HuntTravelMovementGuard();
-        var moved = await MoveToPatrolOrHomePointAsync(frame, route.Points[point], settings.PathReachDistance,
+        var moved = await MoveToPlannedPointAsync(frame, route.Points[point], settings.PathReachDistance,
             keepMoving, token).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
@@ -526,7 +542,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         SetState(HuntState.ReturnHome);
         var keepMoving = searchWhileMoving ? HuntTravelMovementGuard() : DefenseMovementGuard();
-        var moved = await MoveToPatrolOrHomePointAsync(frame, point, reach, keepMoving, token).ConfigureAwait(false);
+        var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token).ConfigureAwait(false);
         return moved != HuntMove.Blocked ||
             await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false) != HuntMove.Blocked;
     }
@@ -566,6 +582,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private void ResetEngagement()
     {
         _engaged = _nominated = Guid.Empty;
+        _hunterMeleeCombat = false;
         _nominatedDefense = _engagedDefense = false;
         _selectedAt = null;
         _freeSelectAttempts = 0;

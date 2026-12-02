@@ -10,7 +10,7 @@ internal sealed partial class HuntController
     private readonly Queue<HuntRoutePoint> _recentRecoverySteps = new();
     private DateTimeOffset _nextNavigationRecovery;
 
-    private async Task<HuntMove> MoveToPatrolOrHomePointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
+    private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
     {
         var route = navigation?.PlanNear(frame.Position, point, (double)reach, token);

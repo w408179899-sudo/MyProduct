@@ -1271,6 +1271,18 @@
   <data name="技能执行顺序" xml:space="preserve">
     <value>Skill Priority</value>
   </data>
+  <data name="远程与起手" xml:space="preserve">
+    <value>Ranged and Opening</value>
+  </data>
+  <data name="远程技能执行顺序" xml:space="preserve">
+    <value>Ranged Skill Priority</value>
+  </data>
+  <data name="近战技能" xml:space="preserve">
+    <value>Melee Skills</value>
+  </data>
+  <data name="近战技能执行顺序" xml:space="preserve">
+    <value>Melee Skill Priority</value>
+  </data>
   <data name="技能文字超出读取边界。" xml:space="preserve">
     <value>The skill text exceeds the read bounds.</value>
   </data>

@@ -15,6 +15,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private readonly SkillAttempts<Attempt> _attempts = new();
     private readonly Dictionary<uint, long> _retryAfter = [];
     private readonly HashSet<uint> _releasedThisRound = [];
+    private readonly HashSet<uint> _meleeReleasedThisRound = [];
     private (SkillGameSession Session, Guid Target)? _engagement;
     private bool _openingComplete;
     private int _nextOpening;
@@ -26,6 +27,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         _attempts.Clear();
         _retryAfter.Clear();
         _releasedThisRound.Clear();
+        _meleeReleasedThisRound.Clear();
     }
 
     public async Task RunAsync(Func<bool> authorized, CancellationToken token)
@@ -51,7 +53,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     internal async Task TickAsync(CancellationToken token) =>
         await TickAsync(await session.ReadAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
 
-    internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token)
+    internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token, bool melee = false,
+        Func<CancellationToken, Task<bool>>? beforeInput = null)
     {
         var engagement = (frame.Session, frame.Target);
         if (_engagement != engagement || !frame.CanFight)
@@ -71,40 +74,46 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             var completedCast = attempt.EndTick is not { } end || unchecked((int)(frame.GameTick - end)) >= 0;
             var confirmed = attempt.SpellCooldown || completedCast && attempt.GlobalCooldown;
             var outcome = active.Confirmation.Evaluate(confirmed, _clock.GetUtcNow());
-            if (outcome == SkillConfirmation.Pending)
+            if (outcome == SkillConfirmation.Pending && attempt.Melee != melee && !frame.Busy)
+                _attempts.ClearActive();
+            else if (outcome == SkillConfirmation.Pending)
             {
-                if (!confirmed && attempt.EndTick is null && !attempt.GlobalCooldown &&
+                if (attempt.Melee == melee && !confirmed && attempt.EndTick is null && !attempt.GlobalCooldown &&
                     attempt.Presses < MaximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
-                    frame.ReadyKey(attempt.SpellId) is { } key && key == attempt.Baseline.ReadyKey(attempt.SpellId))
+                    frame.ReadyKey(attempt.SpellId) is { } key && key == attempt.Baseline.ReadyKey(attempt.SpellId) &&
+                    (beforeInput is null || await beforeInput(token).ConfigureAwait(false)))
                 {
                     active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
                     await session.TryCastAsync(frame, attempt.SpellId, token).ConfigureAwait(false);
                 }
                 return;
             }
-            _attempts.ClearActive();
-            if (confirmed)
-            {
-                if (attempt.Opening && !settings.ReleaseAllOpening) _openingComplete = true;
-                if (!attempt.Opening) _releasedThisRound.Add(attempt.SpellId);
-                logger.Info("skill.cast.confirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
-            }
             else
             {
-                _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
-                logger.Warn("skill.cast.unconfirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
+                _attempts.ClearActive();
+                if (confirmed)
+                {
+                    if (attempt.Opening && !settings.ReleaseAllOpening) _openingComplete = true;
+                    if (!attempt.Opening) ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
+                    logger.Info("skill.cast.confirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
+                }
+                else
+                {
+                    _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
+                    logger.Warn("skill.cast.unconfirmed", new Dictionary<string, object?> { ["spellId"] = attempt.SpellId });
+                }
+                return;
             }
-            return;
         }
         if (frame.Busy) return;
 
-        if (!_openingComplete)
+        if (!melee && !_openingComplete)
         {
             for (; _nextOpening < settings.Opening.Count; _nextOpening++)
             {
                 var skill = settings.Opening[_nextOpening];
                 if (frame.ReadyKey(skill.SpellId) is null) continue;
-                if (await ChooseAsync(frame, [skill], opening: true, token).ConfigureAwait(false) is not null)
+                if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeInput, token).ConfigureAwait(false) is not null)
                     _nextOpening++;
                 return;
             }
@@ -112,25 +121,30 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         }
 
         // Roadhog's ordinary quickbar roots yield after a confirmed release for the rest of the round.
-        if (!settings.Priority.Any(skill => !_releasedThisRound.Contains(skill.SpellId) && IsReady(frame, skill)))
-            _releasedThisRound.Clear();
-        await ChooseAsync(frame, settings.Priority, opening: false, token).ConfigureAwait(false);
+        var priority = melee ? settings.Melee : settings.Priority;
+        var released = ReleasedThisRound(melee);
+        if (!priority.Any(skill => !released.Contains(skill.SpellId) && IsReady(frame, skill)))
+            released.Clear();
+        await ChooseAsync(frame, priority, opening: false, melee, beforeInput, token).ConfigureAwait(false);
     }
 
     private Task<SkillCandidate<uint>?> ChooseAsync(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> skills,
-        bool opening, CancellationToken token) =>
+        bool opening, bool melee, Func<CancellationToken, Task<bool>>? beforeInput, CancellationToken token) =>
         SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId, order,
-            IsReady(frame, skill) && (opening || !_releasedThisRound.Contains(skill.SpellId)),
+            IsReady(frame, skill) && (opening || !ReleasedThisRound(melee).Contains(skill.SpellId)),
             async cancellation =>
             {
+                if (beforeInput is not null && !await beforeInput(cancellation).ConfigureAwait(false)) return false;
                 var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation).ConfigureAwait(false);
                 if (dispatched is null) return false;
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();
-                _attempts.Start(new(new(skill.SpellId, opening, dispatched, timestamp),
+                _attempts.Start(new(new(skill.SpellId, opening, melee, dispatched, timestamp),
                     new SkillConfirmationWindow(now, ConfirmationTimeout, _clock, timestamp), now, timestamp), false);
                 return true;
             })).ToArray(), token);
+
+    private HashSet<uint> ReleasedThisRound(bool melee) => melee ? _meleeReleasedThisRound : _releasedThisRound;
 
     private bool IsReady(SkillCombatFrame frame, ConfiguredSkill skill) =>
         frame.ReadyKey(skill.SpellId) is not null &&
@@ -162,6 +176,6 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             !baseline.Cooldowns.Any(cd => cd.SpellId == id && cd.ItemId == 0 && fields(cd) == (start, duration));
     }
 
-    private sealed record Attempt(uint SpellId, bool Opening, SkillCombatFrame Baseline, long LastPressed,
+    private sealed record Attempt(uint SpellId, bool Opening, bool Melee, SkillCombatFrame Baseline, long LastPressed,
         int Presses = 1, uint? EndTick = null, bool SpellCooldown = false, bool GlobalCooldown = false);
 }

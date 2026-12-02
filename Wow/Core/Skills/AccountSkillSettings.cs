@@ -14,14 +14,19 @@ internal sealed record AccountSkillSettings
     public bool ReleaseAllOpening { get; init; }
     public IReadOnlyList<ConfiguredSkill> Opening { get; init; } = [];
     public IReadOnlyList<ConfiguredSkill> Priority { get; init; } = [];
+    public IReadOnlyList<ConfiguredSkill> Melee { get; init; } = [];
 
     [JsonIgnore]
     public bool HasWork => Enabled && (Priority.Count != 0 || OpeningEnabled && Opening.Count != 0);
 
+    internal IEnumerable<uint> HunterRangedSpellIds() => (OpeningEnabled ? Priority.Concat(Opening) : Priority)
+        .Select(skill => skill.SpellId).Except(Melee.Select(skill => skill.SpellId));
+
     public AccountSkillSettings Normalize() => this with
     {
         Opening = Normalize(Opening),
-        Priority = Normalize(Priority)
+        Priority = Normalize(Priority),
+        Melee = Normalize(Melee)
     };
 
     private static ConfiguredSkill[] Normalize(IReadOnlyList<ConfiguredSkill>? source) =>
@@ -29,4 +34,14 @@ internal sealed record AccountSkillSettings
         .DistinctBy(skill => skill.SpellId)
         .Select(skill => skill with { Name = string.IsNullOrWhiteSpace(skill.Name) ? "技能" : skill.Name.Trim() })
         .ToArray();
+}
+
+internal static class HunterCombatDistance
+{
+    internal const int EnterMelee = 8;
+    internal const int ReturnToRanged = 10;
+    internal const int MeleeReach = 1;
+
+    internal static bool AllowsInput(bool melee, double distance) =>
+        melee ? distance <= MeleeReach : distance >= EnterMelee;
 }

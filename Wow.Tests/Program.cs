@@ -153,6 +153,7 @@ internal static class Program
             ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
             ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
             ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
+            ("猎人近战技能设置手动添加、排序、刷新键位和保存", HunterMeleeSkillSettingsFlow),
             ("技能栏换页、实际组合键、类型和射程", SkillTests.BindingsAndRange),
             ("技能键位分段读取保留可用桶并确认实际绑定", SkillTests.BindingBucketsSurviveShortReads),
             ("技能类别冷却、剩余时间、冻结与物品隔离", SkillTests.CooldownRules),
@@ -229,6 +230,9 @@ internal static class Program
             ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
             ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
             ("猎人各模式按实际技能射程接近和停步", () => HuntTests.HunterApproachesToActualSkillRangeAsync().GetAwaiter().GetResult()),
+            ("猎人近战贴近停步、面对同一目标才释放及补发", () => HuntTests.HunterMeleeClosesAndFacesBeforeCastingAsync().GetAwaiter().GetResult()),
+            ("猎人近战距离边界、缓冲区和换怪隔离", () => HuntTests.HunterMeleeSwitchesWithDistanceAndTargetAsync().GetAwaiter().GetResult()),
+            ("猎人近战可用时不拦截远程接近", () => HuntTests.HunterRangedApproachIgnoresMeleeReadinessAsync().GetAwaiter().GetResult()),
             ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
@@ -1067,6 +1071,63 @@ internal static class Program
             Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point &&
                 scannedDirectory == globalDirectory);
         });
+    }
+
+    private static void HunterMeleeSkillSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var catalog = new SkillCatalog(1, [new(2973, "猛禽一击", false), new(1495, "猫鼬撕咬", false)],
+            [new(4, false, SkillBarActionKind.Spell, 2973, ["D4"]), new(5, false, SkillBarActionKind.Spell, 1495, ["D5"])]);
+        using (var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+            readSkills: _ => Task.FromResult(catalog)) { ShowInTaskbar = false, Opacity = 0 })
+        {
+            dialog.Show();
+            Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
+            Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
+            OpenMeleeTab(dialog);
+            var tree = Find<TreeView>(dialog, "skillCandidates");
+            Find<Button>(dialog, "refreshSkills").PerformClick();
+            PumpUntil(() => tree.Nodes.Count == 3);
+            var learned = tree.Nodes[0].Nodes.Cast<TreeNode>().ToDictionary(node => ((LearnedSkill)node.Tag!).SpellId);
+            var melee = Find<ListBox>(dialog, "skillMeleeList");
+            foreach (var spell in new[] { 2973u, 1495u })
+            {
+                tree.SelectedNode = learned[spell];
+                Find<Button>(dialog, "meleeAddSkill").PerformClick();
+            }
+            Find<Button>(dialog, "meleeUpSkill").PerformClick();
+            Require(melee.Items.Cast<ConfiguredSkill>().Select(skill => skill.SpellId).SequenceEqual([1495u, 2973u]));
+            Require(Find<ListBox>(dialog, "skillPriorityList").Items.Count == 0);
+            catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["F8"] }) };
+            Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
+            PumpUntil(() => melee.GetItemText(melee.Items[1])?.Contains("[F8]") == true);
+            Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
+            Find<TextBox>(dialog, "accountSchemeName").Text = "近战测试";
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            PumpUntil(() => dialog.HasSaved);
+            dialog.Close();
+        }
+        var saved = accounts.Load().Single(x => x.Id == id);
+        Require(saved.Automation is { HasSkillWork: true, Skills.Priority.Count: 0 } &&
+            schemes.Load().Single().Settings.Skills.Melee.Select(skill => skill.SpellId).SequenceEqual([1495u, 2973u]));
+        using var reopened = new AccountSettingsForm(saved, accounts, schemes) { ShowInTaskbar = false, Opacity = 0 };
+        reopened.Show();
+        OpenMeleeTab(reopened);
+        Require(Find<ListBox>(reopened, "skillMeleeList").Items.Cast<ConfiguredSkill>().Select(skill => skill.SpellId)
+            .SequenceEqual([1495u, 2973u]));
+        reopened.Close();
+
+        static void OpenMeleeTab(AccountSettingsForm dialog)
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("skillSettingsPage");
+            System.Windows.Forms.Application.DoEvents();
+            var groups = Find<TabControl>(dialog, "skillGroups");
+            groups.SelectTab("hunterMeleeSkillsPage");
+            System.Windows.Forms.Application.DoEvents();
+        }
     }
 
     private static void SkillSettingsFlow()

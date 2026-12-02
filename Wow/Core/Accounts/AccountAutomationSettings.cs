@@ -51,6 +51,8 @@ internal sealed record AccountAutomationSettings
 
     internal decimal EffectiveStationaryRadius => ReviveRoute.BindStationaryRadius ? ReviveRoute.StationaryRadius
         : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
+    internal bool UsesHunterMelee => AutoHuntEnabled && HunterEnabled && Skills.Enabled && Skills.Melee.Count != 0;
+    internal bool HasSkillWork => Skills.HasWork || UsesHunterMelee;
 
     internal AccountAutomationSettings Normalize() => this with
     {

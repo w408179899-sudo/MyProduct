@@ -260,9 +260,9 @@ internal static class Program
                 var configuration = account is null ? null :
                     await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token);
                 var automation = configuration?.Automation;
-                if (automation is { AutoHuntEnabled: true, Skills.HasWork: false })
+                if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
                     throw new InvalidOperationException(UiText.Get("自动挂机需要启用技能释放并配置至少一个技能。"));
-                if (configuration is not null && automation is { Skills.HasWork: true } && account is not null)
+                if (configuration is not null && automation is { HasSkillWork: true } && account is not null)
                 {
                     var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
                         ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));

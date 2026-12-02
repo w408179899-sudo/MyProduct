@@ -10,7 +10,7 @@ using NativeVmm = Vmmsharp.Vmm;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uint>? configuredSpells = null,
-    bool contest = true, bool freeHunt = false, bool checkPetSummon = false)
+    bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource
 {
@@ -20,6 +20,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
         .RequireObserved("WorldPointerRva").Value;
     private readonly uint[] _configured = configuredSpells?.Distinct().ToArray() ?? [];
+    private readonly HashSet<uint> _hunterMelee = hunterMeleeSpells?.ToHashSet() ?? [];
     private VmmProcess? _process;
     private SkillGameSession? _session;
     private WowSkillMemory _memory = null!;
@@ -154,12 +155,15 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        var canUse = !cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id)));
+                        var melee = _hunterMelee.Contains(id);
+                        var canUse = (_hunterMelee.Count == 0 || HunterCombatDistance.AllowsInput(melee, units.Distance)) &&
+                            !cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id)));
                         if (!canUse) { keys[id] = null; continue; }
                         var key = FindKey(id, page.Page, actions, requirements, resources, token);
                         var range = key is not null ? _ranges.Read(id) : null;
                         var inRange = range?.Contains(units.Distance, units.Reach) == true;
-                        approachRange = Math.Max(approachRange, range?.ApproachRange(units.Distance, units.Reach) ?? 0);
+                        if (!melee)
+                            approachRange = Math.Max(approachRange, range?.ApproachRange(units.Distance, units.Reach) ?? 0);
                         keys[id] = inRange ? key : null;
                     }
                     catch (Exception error) when (IsReadIssue(error)) { complete = false; }
