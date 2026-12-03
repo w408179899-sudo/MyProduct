@@ -24,10 +24,11 @@
   <ItemGroup>
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="Wow.Desktop.Shared.ApplicationIcon.ico" />
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />
+    <None Remove="Native\MemProcFS\**\*;Native\Casc\**\*" />
     <Content Include="Native\MemProcFS\vmm.dll;Native\MemProcFS\leechcore.dll;Native\MemProcFS\leechcore_driver.dll;Native\MemProcFS\tinylz4.dll"
-             Condition="Exists('Native\MemProcFS\vmm.dll')" Link="%(Filename)%(Extension)"
+             Condition="Exists('Native\MemProcFS\vmm.dll')" Link="%(Filename)%(Extension)" Visible="false"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Native\Casc\CascLib.dll;Native\Casc\CascLib-LICENSE.txt" Condition="Exists('Native\Casc\CascLib.dll')"
-             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+             Link="%(Filename)%(Extension)" Visible="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
