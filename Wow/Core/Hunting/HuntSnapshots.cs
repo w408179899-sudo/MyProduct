@@ -69,6 +69,8 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
     bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
 {
     internal const decimal Reach = 3;
+    internal bool CorpseWithinReach => Corpse is { } corpse &&
+        PathRecordingBuffer.Distance(Position.Point, corpse.Position) <= (double)Reach;
 
     internal bool CanDirectInteraction(HuntLootAction action) =>
         (Selected == Guid.Empty || Selected == Id) &&

@@ -492,14 +492,6 @@ internal sealed partial class HuntController
         }
     }
 
-    private Task<HuntMove> MoveToCombatPointAsync(HuntWorld frame, HuntRoutePoint destination, decimal reach,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
-    {
-        if (!IsFreeHunt) return MoveAsync(frame, SinglePoint(frame, destination, reach), keepMoving, token);
-        var route = FreeNavigation.PlanLocal(frame.Position, [destination], projectGround: false, token)[0];
-        return route is null ? Task.FromResult(HuntMove.Blocked) : FollowFreeRouteAsync(frame, route, keepMoving, token);
-    }
-
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
         Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null)

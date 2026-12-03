@@ -92,6 +92,104 @@ internal static partial class HuntTests
 
     internal static Task FreeHuntLootAndSkinAsync() => VerifyLootAndSkinSameCorpseAsync(HuntMode.Free);
 
+    internal static async Task LootAndSkinAtThreeMetersAsync()
+    {
+        foreach (var mode in new[] { HuntMode.Stationary, HuntMode.Path, HuntMode.Free })
+        {
+            var clock = new Clock();
+            var unit = FreeMonster("三米处的尸体", 15, 3);
+            var game = FreeGame(unit);
+            game.Combat = Frame(unit.Id);
+            var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = mode });
+            await bot.TickAsync(default);
+            game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
+            await bot.TickAsync(default);
+
+            game.DirectMovementClear = false;
+            game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
+            var point = unit.Position!.Value;
+            var loot = LootFrame(unit.Id, Start, new(point, true, true)) with { SoftInteract = unit.Id };
+            game.Loot = loot;
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 0 && game.LootActions.SequenceEqual([HuntLootAction.Loot]),
+                $"{mode} 与尸体正好相距 3 米且交互目标有效时直接拾取。");
+
+            game.Loot = loot with { Corpse = new(point, false, true), Selected = Guid.Empty };
+            game.World = game.World with { Target = NoTarget };
+            await bot.TickAsync(default);
+            clock.Advance(600);
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 0 && game.LootActions.SequenceEqual([HuntLootAction.Loot, HuntLootAction.Skin]),
+                $"{mode} 与同一尸体正好相距 3 米时可以开始剥皮。");
+        }
+    }
+
+    internal static async Task FreeLootApproachesWithinThreeMetersAsync()
+    {
+        var clock = new Clock();
+        var unit = FreeMonster("尸体旁可走", 15, 8);
+        var next = FreeMonster("下一只", 15, 12);
+        var point = unit.Position!.Value;
+        var landing = new HuntRoutePoint(6, 0, 0);
+        var game = FreeGame(unit);
+        game.Combat = Frame(unit.Id);
+        var nav = new FakeHuntNavigation();
+        var bot = FreeBot(game, clock, nav);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = new(unit.Id, 80, true, false, point, unit.Level) };
+        await bot.TickAsync(default);
+
+        nav.Local = (position, target, _) => target == point ? null : GroundRoute(position, target);
+        nav.Near = (position, target, reach) =>
+            target == point && reach == 3 ? GroundRoute(position, landing) : null;
+        game.World = game.World with
+        {
+            Position = Position(new(4.99m, 0, 0)),
+            Target = game.World.Target with { Health = 0, Lootable = true },
+            InteractKey = "F"
+        };
+        game.Monsters = new(Scope, [next]);
+        game.MoveOutcome = HuntMove.Blocked;
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Single() == landing && game.LootActions.Count == 0,
+            "超出 3 米时寻路去尸体旁的落脚点，尚未发出交互。");
+
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.LootActions.Count == 0,
+            "接近短暂受阻时保留当前尸体，未切下一只怪。");
+        clock.Advance(1000);
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(5, 0, 0)) };
+            Check(!await keepMoving(game.World, token), "走进 3 米后立即停止本次接近。");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.LootActions.SequenceEqual([HuntLootAction.Loot]),
+            "保留原尸体并在进入 3 米后拾取。");
+    }
+
+    internal static async Task LootInputChecksThreeDimensionalDistanceAsync()
+    {
+        foreach (var action in new[] { HuntLootAction.Loot, HuntLootAction.Skin })
+        {
+            var id = Guid.NewGuid();
+            var atReach = new HuntRoutePoint(3, 0, 0);
+            var loot = LootFrame(id, Start, new(atReach, action == HuntLootAction.Loot, true)) with { SoftInteract = id };
+            var reader = new FakeReader { Loot = new(loot, true) };
+            var input = new RecordingInput();
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+            var game = new DmaHuntSession(provider, input, input);
+            var published = await game.ReadLootAsync(id, default);
+            Check(await game.TryLootAsync(published, action, default), $"{action} 可在 3 米边界发键。");
+
+            reader.Loot = new(loot with { Position = Position(new(0, 0, 1)) }, true);
+            Check(!await game.TryLootAsync(published, action, default) && input.Keys.SequenceEqual(["F"]),
+                $"{action} 发键前发现三维距离超出 3 米时拦截交互。");
+        }
+    }
+
     internal static async Task LootAndSkinTimeoutsAsync()
     {
         foreach (var action in new[] { HuntLootAction.Loot, HuntLootAction.Skin })
@@ -798,6 +896,7 @@ internal static partial class HuntTests
         internal Func<CancellationToken, Task<HuntMonsters>>? MonsterRead;
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
+        internal bool DirectMovementClear = true;
         internal Func<RouteExecutionRequest, Func<HuntWorld, CancellationToken, Task<bool>>, CancellationToken, Task<HuntMove>>? FollowMovement;
         internal Action? OnMove;
         internal Action? OnFace;
@@ -807,6 +906,7 @@ internal static partial class HuntTests
         internal int Releases;
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
+        public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {

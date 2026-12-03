@@ -57,7 +57,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         {
             if (now is not { InteractKey: { } key, Corpse: { } corpse, Busy: false, WindowOpen: false } ||
                 key != expected.InteractKey || !now.CanDirectInteraction(action) ||
-                RouteFollower.Distance(now.Position.Point, corpse.Position) > (double)HuntLoot.Reach ||
+                !now.CorpseWithinReach ||
                 (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable))
                 return false;
 

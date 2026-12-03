@@ -1,4 +1,3 @@
-using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 
@@ -14,6 +13,7 @@ internal sealed partial class HuntController
     private bool _lootKillConfirmed;
     private DateTimeOffset? _lootPausedAt;
     private DateTimeOffset _nextLootClear;
+    private DateTimeOffset _nextLootApproach;
     private DateTimeOffset? _lootSince;
     private LootPhase _lootPhase;
     private DateTimeOffset? _skinResultAt;
@@ -70,7 +70,7 @@ internal sealed partial class HuntController
         _lootTarget = Guid.Empty;
         _lootKillConfirmed = false;
         _lootSince = _skinResultAt = _lootPausedAt = null;
-        _nextLootClear = default;
+        _nextLootClear = _nextLootApproach = default;
         _lootPhase = LootPhase.Find;
         _lootWindowSeen = _skinCastSeen = _lootFaced = false;
     }
@@ -173,12 +173,21 @@ internal sealed partial class HuntController
         var target = _lootTarget;
         var noDefense = DefenseMovementGuard();
         var interruptedForDefense = false;
-        if (RouteFollower.Distance(loot.Position.Point, position) > (double)HuntLoot.Reach ||
-            !game.IsDirectMovementClear(loot.Position, position))
+        var approaching = !loot.CorpseWithinReach;
+        var reachedInteractionRange = false;
+        if (approaching)
         {
-            var moved = await MoveToCombatPointAsync(frame, position, HuntLoot.Reach, KeepCorpseAsync, token)
-                .ConfigureAwait(false);
-            return interruptedForDefense || moved == HuntMove.Died || moved == HuntMove.Arrived;
+            if (now < _nextLootApproach) return true;
+            var moved = await (IsFreeHunt
+                ? MoveToPlannedPointAsync(frame, position, HuntLoot.Reach, KeepCorpseAsync, token)
+                : MoveAsync(frame, SinglePoint(frame, position, HuntLoot.Reach), KeepCorpseAsync, token)).ConfigureAwait(false);
+            if (!interruptedForDefense && !reachedInteractionRange && moved is HuntMove.Blocked or HuntMove.Interrupted)
+            {
+                if (_nextLootApproach == default)
+                    logger.Info("hunt.loot.approach", new Dictionary<string, object?> { ["target"] = target, ["result"] = moved.ToString() });
+                _nextLootApproach = _clock.GetUtcNow() + InputWait;
+            }
+            return true;
         }
         if (!loot.CanDirectInteraction(action))
         {
@@ -210,9 +219,12 @@ internal sealed partial class HuntController
                 return false;
             }
             var value = await game.ReadLootAsync(target, cancellation).ConfigureAwait(false);
-            return value.Session == current.Session && value.Life == HuntLife.Alive &&
+            var sameCorpse = value.Session == current.Session && value.Life == HuntLife.Alive &&
                 (value.Selected == Guid.Empty || value.Selected == target) && value.Corpse is { } corpse &&
                 (action == HuntLootAction.Loot ? corpse.Lootable : !corpse.Lootable && corpse.Skinnable);
+            if (!approaching || !sameCorpse) return sameCorpse;
+            reachedInteractionRange = value.CorpseWithinReach;
+            return !reachedInteractionRange;
         }
     }
 
@@ -220,6 +232,7 @@ internal sealed partial class HuntController
     {
         _lootPhase = phase;
         _lootSince = now;
+        _nextLootApproach = default;
         _lootWindowSeen = false;
         _lootFaced = false;
     }
