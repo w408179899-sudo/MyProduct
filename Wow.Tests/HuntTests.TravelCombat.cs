@@ -48,14 +48,17 @@ internal static partial class HuntTests
         ConfirmTarget(game, target);
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Fight && game.Spells.Count == 1, "确认目标后在途中实际进入技能流程。");
-        ClearTarget(game);
+        game.World = game.World with { Target = game.World.Target with { Health = 0 } };
+        game.Monsters = new(Scope, []);
         await bot.TickAsync(default);
-        Check(nav.StartCalls == 1 && bot.State == HuntState.Explore, "自由挂机在途中开打后，以当前位置继续探索。");
+        Check(game.Moves.Count == 2 && game.Moves[^1].PreciseNavigation &&
+            game.Moves[^1].Route.Points[^1] == start.Point && game.World.Position.Point == start.Point,
+            "途中打完且附近没有其他可打的怪时，从交战位置继续回同一个配置中心。");
     }
 
     internal static async Task ReviveReturnSearchesBeforeAndDuringTravelAsync()
     {
-        foreach (var mode in Enum.GetValues<HuntMode>())
+        foreach (var mode in new[] { HuntMode.Stationary, HuntMode.Path })
         foreach (var appearsWhileMoving in new[] { false, true })
         {
             var clock = new Clock();
@@ -113,6 +116,59 @@ internal static partial class HuntTests
             Check(game.Moves.Count == travelAttempts + 1 && game.Moves[^1] is { PreciseNavigation: true } move &&
                 move.Route.Points.Single() == first && plannedStarts.Last() == gamePositionBeforeResume,
                 $"{mode} 战斗结束后继续走尚未完成的复活路线首点。");
+        }
+    }
+
+    internal static async Task FreeHuntSkipsRecordedRoutesAfterRevivalAsync(bool hasCenter)
+    {
+        var start = new HuntRoutePoint(90, 0, 0);
+        var patrol = new HuntRoutePoint(110, 45, 0);
+        var revive = new HuntRoutePoint(200, 75, 0);
+        var game = FreeGame();
+        var plannedStarts = new List<HuntRoutePoint>();
+        var navigation = new FakeHuntNavigation
+        {
+            Start = (from, destination) =>
+            {
+                plannedStarts.Add(from.Point);
+                return GroundRoute(from, destination);
+            }
+        };
+        var bot = FreeBot(game, new Clock(), navigation, Settings with
+        {
+            Mode = HuntMode.Free,
+            FreeHunt = new() { Start = hasCenter ? new(Scope.Map, start) : null },
+            HuntRoute = new() { MapId = Scope.Map, Points = [patrol] },
+            ReviveRoute = new() { MapId = Scope.Map, Points = [revive] }
+        });
+
+        await bot.TickAsync(default);
+        Check(hasCenter ? game.Moves.Single().Route.Points.Single() == start : bot.State == HuntState.Explore,
+            "有中心时沿 A* 回中心，无中心时按自由打怪规则探索。");
+
+        game.World = game.World with { Life = HuntLife.Ghost, Corpse = Position(Point3), Position = Position(Start) };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Last().Route.Points.Single() == Point3 &&
+            game.Inputs.SequenceEqual([HuntInput.ReclaimCorpse]), "自由挂机仍需走到尸体并尝试复活。");
+
+        game.World = game.World with { Life = HuntLife.Alive, Corpse = null };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Acquire && navigation.StartCalls == (hasCenter ? 2 : 1) && game.Moves.Count == 2,
+            "自由挂机确认复活后不规划录制路线。");
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 3 && game.Moves[^1].Route.Points.All(point => point != patrol && point != revive),
+            "自由挂机复活后跳过保存的巡逻和复活路径。");
+        if (hasCenter)
+        {
+            Check(plannedStarts.Count == 3 && plannedStarts[^1] == Point3 &&
+                game.Moves[^1].Route.Points.Single() == start && game.World.Position.Point == start,
+                "复活后附近没怪时，从实际复活位置直接规划回中心。");
+        }
+        else
+        {
+            Check(bot.State == HuntState.Explore && navigation.StartCalls == 1 &&
+                navigation.LocalCalls[^1].Position.Point == Point3, "无中心时从实际复活位置继续探索。");
         }
     }
 

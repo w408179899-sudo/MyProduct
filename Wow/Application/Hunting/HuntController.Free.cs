@@ -15,12 +15,14 @@ internal sealed partial class HuntController
     private const int ApproachBatchSize = 4;
     private const int SelectAttemptLimit = 3;
     private const double TargetDriftLimit = 3;
+    private const decimal FreeCenterReach = 2.25m;
     // Includes the navmesh endpoint projection and the close-enough empty-route tolerance.
     private const double RouteEndpointAllowance = 5;
     private readonly Queue<(decimal X, decimal Y)> _recentExploration = new();
     private DateTimeOffset _nextExploration;
+    private DateTimeOffset _nextFreeCenterRetry;
+    private HuntRoutePoint? _freeCenterLanding;
     private bool _freeStarted;
-    private int _failedStartRoutes;
     private int _freeSelectAttempts;
     private (Guid Target, string Result)? _reportedPetCandidate;
     private bool IsFreeHunt => settings.Mode == HuntMode.Free;
@@ -39,7 +41,6 @@ internal sealed partial class HuntController
         if (FindFreeTravelTarget(frame, nearby, token) is { } target)
         {
             _freeStarted = true;
-            _nextExploration = default;
             logger.Info("hunt.free.start_local", new Dictionary<string, object?>
             {
                 ["mapId"] = frame.Position.MapId, ["targetId"] = target.Monster.Id,
@@ -48,49 +49,59 @@ internal sealed partial class HuntController
             await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
             return false;
         }
-        SetState(HuntState.TravelToStart);
-        if (_clock.GetUtcNow() < _nextExploration) return false;
-        _nextExploration = _clock.GetUtcNow() + ExplorationRetry;
-        if (start.MapId != frame.Position.MapId)
+        await ReturnToFreeCenterAsync(frame, start, token).ConfigureAwait(false);
+        return false;
+    }
+
+    private async Task ReturnToFreeCenterAsync(HuntWorld frame, FreeHuntStart center, CancellationToken token)
+    {
+        var point = frame.Position.Point;
+        if (center.MapId == frame.Position.MapId && (IsAtNavigationPoint(point, center.Point, FreeCenterReach) ||
+            _freeCenterLanding is { } landing && IsAtNavigationPoint(point, landing, FreeCenterReach)))
         {
-            logger.Warn("hunt.free.start_map_mismatch", new Dictionary<string, object?>
-                { ["currentMap"] = frame.Position.MapId, ["startMap"] = start.MapId });
-            return false;
+            WaitAtFreeCenter();
+            return;
         }
 
-        var route = FreeNavigation.PlanStart(frame.Position, start.Point, token);
+        SetState(HuntState.TravelToStart);
+        if (_clock.GetUtcNow() < _nextFreeCenterRetry) return;
+        _nextFreeCenterRetry = _clock.GetUtcNow() + ExplorationRetry;
+        if (center.MapId != frame.Position.MapId)
+        {
+            logger.Warn("hunt.free.start_map_mismatch", new Dictionary<string, object?>
+                { ["currentMap"] = frame.Position.MapId, ["startMap"] = center.MapId });
+            return;
+        }
+
+        var route = FreeNavigation.PlanStart(frame.Position, center.Point, token);
         if (route is null)
-            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = start.MapId });
+            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = center.MapId });
         var keepMoving = HuntTravelMovementGuard();
         var moved = route is null ? HuntMove.Blocked :
             await FollowFreeRouteAsync(frame, route, keepMoving, token).ConfigureAwait(false);
-        if (moved == HuntMove.Blocked) await RecoverStartAsync().ConfigureAwait(false);
-        if (moved != HuntMove.Arrived) return false;
+        if (moved == HuntMove.Blocked)
+            await TryRecoverNavigationAsync(frame, center.Point, keepMoving, token).ConfigureAwait(false);
+        if (moved != HuntMove.Arrived) return;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        var delta = current.Position.Point;
-        var arrival = route!.ProjectedGoal ?? start.Point;
-        var horizontal = RouteFollower.Distance(delta, arrival);
-        if (current.Session != frame.Session || current.Life != HuntLife.Alive) return false;
-        if (horizontal > 2.25 || Math.Abs(delta.Z - arrival.Z) > 2.5m)
+        if (current.Session != frame.Session || current.Life != HuntLife.Alive) return;
+        var arrival = route!.ProjectedGoal ?? center.Point;
+        if (!IsAtNavigationPoint(current.Position.Point, arrival, FreeCenterReach))
         {
-            await RecoverStartAsync().ConfigureAwait(false);
-            return false;
+            await TryRecoverNavigationAsync(frame, center.Point, keepMoving, token).ConfigureAwait(false);
+            return;
         }
-        _freeStarted = true;
-        _nextExploration = default;
-        logger.Info("hunt.free.start_reached", new Dictionary<string, object?> { ["mapId"] = start.MapId });
-        // Re-read the actor position at the top of the next tick before selecting a target.
-        return false;
 
-        async Task RecoverStartAsync()
-        {
-            var recovery = await TryRecoverNavigationAsync(frame, start.Point, keepMoving, token).ConfigureAwait(false);
-            if (recovery == HuntMove.Died || ++_failedStartRoutes < 3) return;
-            _freeStarted = true;
-            _nextExploration = default;
-            logger.Warn("hunt.free.start_skipped", new Dictionary<string, object?> { ["mapId"] = start.MapId });
-        }
+        _freeCenterLanding = route.ProjectedGoal;
+        WaitAtFreeCenter();
+        logger.Info("hunt.free.start_reached", new Dictionary<string, object?> { ["mapId"] = center.MapId });
+    }
+
+    private void WaitAtFreeCenter()
+    {
+        _freeStarted = true;
+        _nextFreeCenterRetry = default;
+        SetState(HuntState.Acquire);
     }
 
     private FreeCandidate? FindFreeTravelTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token) =>
@@ -115,7 +126,10 @@ internal sealed partial class HuntController
             SetState(HuntState.Acquire);
             return;
         }
-        await ExploreAsync(frame, token).ConfigureAwait(false);
+        if (settings.FreeHunt.Start is { } center)
+            await ReturnToFreeCenterAsync(frame, center, token).ConfigureAwait(false);
+        else
+            await ExploreAsync(frame, token).ConfigureAwait(false);
     }
 
     private void SkipStalledFreeTarget(HuntWorld frame)
@@ -143,6 +157,7 @@ internal sealed partial class HuntController
 
     private async Task StartFreeTargetAsync(HuntWorld frame, FreeCandidate choice, bool defense, long started, CancellationToken token)
     {
+        if (!defense) _nextFreeCenterRetry = default;
         if (_nominated != choice.Monster.Id)
         {
             _nominated = choice.Monster.Id;

@@ -393,10 +393,14 @@ internal static partial class HuntTests
     internal static async Task RecoveryRunsInHuntLoopAsync(HuntMode mode)
     {
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2] };
+        IReadOnlyList<HuntRoutePoint> returnPoints = mode == HuntMode.Free ? [] : route.Points;
+        var selectionPoint = returnPoints.Count == 0 ? Point3 : returnPoints[^1];
+        var expectedMoves = 1 + returnPoints.Count;
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead, PlayerLevel = 15 } };
-        var target = new NearbyMonster(Guid.NewGuid(), 1, "回程后的目标", Point2, Level: 15);
+        var target = new NearbyMonster(Guid.NewGuid(), 1, "复活后的目标", selectionPoint, Level: 15);
         game.MonsterRead = _ => Task.FromResult(new HuntMonsters(Scope,
-            game.Moves.Count >= 3 && game.World.Position.Point == Point2 ? [target] : []));
+            game.World.Life == HuntLife.Alive && game.Moves.Count >= expectedMoves &&
+            game.World.Position.Point == selectionPoint ? [target] : []));
         var navigation = new FakeHuntNavigation
         {
             Near = (start, goal, _) => game.World.Life == HuntLife.Ghost
@@ -422,12 +426,12 @@ internal static partial class HuntTests
         };
 
         await Cancelled(() => bot.RunAsync(() => true, stop.Token));
-        Check(game.Releases == 1 && navigation.StartCalls == 3 &&
+        Check(game.Releases == 1 && navigation.StartCalls == expectedMoves &&
             game.Inputs.SequenceEqual([HuntInput.ReleaseSpirit, HuntInput.ReclaimCorpse, HuntInput.SelectEnemy]) &&
-            game.Moves.Count == 3 && game.Moves.All(move => move.PreciseNavigation) &&
+            game.Moves.Count == expectedMoves && game.Moves.All(move => move.PreciseNavigation) &&
             game.Moves[0].Route.Points.SequenceEqual([Point2, Point3]) &&
-            game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2]),
-            "账号挂机循环完成释放、A* 跑尸和复活回程后继续选怪");
+            game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual(returnPoints),
+            "账号挂机循环完成释放、A* 跑尸，并在对应模式的复活落点恢复选怪");
     }
 
     internal static async Task AutomaticRevivalRestartsFromFirstPointAsync()

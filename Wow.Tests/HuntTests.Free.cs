@@ -159,10 +159,6 @@ internal static partial class HuntTests
                 ? nav.LocalCalls.Single().Destinations.SequenceEqual([local.Position!.Value]) && game.Moves.Single().PreciseNavigation
                 : game.FacedPoints.SequenceEqual([local.Position!.Value]) && game.Moves.Count == 0),
                 "启动时锁怪距离边界的合格怪优先从当前位置开打，可直达或局部绕行。");
-
-            game.Monsters = new(Scope, []);
-            await bot.TickAsync(default);
-            Check(nav.StartCalls == 0, "启动分支只执行一次，继续自由打怪时不折回雷达起点。");
         }
 
         var low = FreeMonster("低三级", 12, 2);
@@ -188,6 +184,120 @@ internal static partial class HuntTests
         await FreeBot(currentMap, new Clock(), otherMap, elsewhere).TickAsync(default);
         Check(otherMap.StartCalls == 0 && currentMap.FacedPoints.SequenceEqual([local.Position!.Value]),
             "保存的起点在另一张地图时，当前地图的合格近怪仍可直接开打。");
+    }
+
+    internal static async Task FreeHuntReturnsToCenterAfterFailedSelectionAsync()
+    {
+        var target = FreeMonster("Tab 选不中的怪", 15, 92.4m);
+        var center = new FreeHuntStart(Scope.Map, new(140, 0, 0));
+        var game = FreeGame(target);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, TargetAcquireDistance = 100, FreeHunt = new() { Start = center }
+        });
+
+        await bot.TickAsync(default);
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            Check(game.Inputs.Count == attempt && game.Moves.Count == 0, "选怪还有重试机会时先完成选怪。");
+            clock.Advance(500);
+            await bot.TickAsync(default);
+        }
+
+        Check(game.Inputs.All(input => input == HuntInput.SelectEnemy) && game.Inputs.Count == 3 && game.Spells.Count == 0,
+            "连续三次没有选中目标，结束此次选怪。");
+        Check(game.Moves.Count == 1 && game.Moves[0].PreciseNavigation &&
+            game.Moves[0].Route.Points[^1] == center.Point && game.World.Position.Point == center.Point,
+            "唯一候选三次选不中时，沿 A* 回配置中心。");
+    }
+
+    internal static async Task FreeHuntKeepsFightingWhileTargetsRemainAsync()
+    {
+        var first = FreeMonster("第一只怪", 15, 6);
+        var second = FreeMonster("剩下的怪", 15, 10);
+        var game = FreeGame(first, second);
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, new(90, 0, 0)) }
+        });
+
+        await bot.TickAsync(default);
+        ConfirmTarget(game, first);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = game.World.Target with { Health = 0 } };
+        game.Monsters = new(Scope, [second]);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
+            game.FacedPoints.Last() == second.Position, "第一只怪死亡后，原地选择剩下的可打目标。");
+        ConfirmTarget(game, second);
+        await bot.TickAsync(default);
+
+        Check(game.Moves.Count == 0 && game.Spells.Count == 2 && bot.State == HuntState.Fight,
+            "确认第二只怪后，在当地接着打。");
+    }
+
+    internal static async Task FreeHuntWaitsAndRescansAtCenterAsync()
+    {
+        var center = new FreeHuntStart(Scope.Map, new(90, 0, 0));
+        var game = FreeGame();
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, FreeHunt = new() { Start = center }
+        });
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.World.Position.Point == center.Point, "无怪时先到配置中心。");
+        for (var scan = 0; scan < 3; scan++)
+        {
+            clock.Advance(3500);
+            await bot.TickAsync(default);
+        }
+
+        Check(game.Moves.Count == 1 && game.World.Position.Point == center.Point && game.Inputs.Count == 0,
+            "到中心后仍没有怪，留在中心继续等候并遍历。");
+
+        var target = FreeMonster("中心附近新刷的怪", 15, 97);
+        game.Monsters = new(Scope, [target]);
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.Single() == target.Position,
+            "中心附近刷新合格怪后，按正常流程选怪。");
+        ConfirmTarget(game, target);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 1 && bot.State == HuntState.Fight,
+            "确认同一只怪后施放技能。");
+    }
+
+    internal static async Task FreeHuntReturnsAfterLeavingCenterAsync()
+    {
+        var center = new FreeHuntStart(Scope.Map, new(90, 0, 0));
+        var target = FreeMonster("在中心遇到的怪", 15, 97);
+        var game = FreeGame();
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = center }
+        });
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.World.Position.Point == center.Point, "本轮已经实际到达过中心。");
+        game.Monsters = new(Scope, [target]);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, target);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight && game.Spells.Count == 1, "到过中心后确认目标并开打。");
+
+        game.World = game.World with
+        {
+            Position = Position(new(105, 0, 0)), Target = game.World.Target with { Health = 0 }
+        };
+        game.Monsters = new(Scope, []);
+        clock.Advance(3500);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.Moves[^1].PreciseNavigation &&
+            game.Moves[^1].Route.Points[^1] == center.Point && game.World.Position.Point == center.Point,
+            "离开中心打怪后，没怪时仍回同一个配置中心。");
     }
 
     internal static async Task FreeHuntExplorationAsync()

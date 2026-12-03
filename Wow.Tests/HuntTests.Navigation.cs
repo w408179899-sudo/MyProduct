@@ -299,7 +299,8 @@ internal static partial class HuntTests
         Check(game.World.Position.Point == landing && nav.StartCalls == 2,
             "脱困后从新位置规划，接受原终点附近的可达替代点。");
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.Explore && game.Moves.Count == 3, "到替代终点后正常探索。");
+        Check(bot.State == HuntState.Acquire && game.Moves.Count == 2 && nav.StartCalls == 2 && game.World.Position.Point == landing,
+            "到达已验证的替代落脚点后停留搜怪，不重复走向原坐标。");
 
         game = FreeGame();
         clock = new Clock();
@@ -320,8 +321,14 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
         }
         await bot.TickAsync(default);
-        Check(nav.StartCalls == 3 && game.Moves.Count == 2 && bot.State == HuntState.Explore &&
-            game.World.Position.Point != Start, "原目标多次失败后改在当前位置附近挂机。");
+        Check(nav.StartCalls == 3 && game.Moves.Count == 1 && bot.State == HuntState.TravelToStart &&
+            game.World.Position.Point == Start, "中心暂时不可达时等待重试，避免改走探索路线。");
+
+        nav.Start = (position, target) => GroundRoute(position, target);
+        clock.Advance(3100);
+        await bot.TickAsync(default);
+        Check(nav.StartCalls == 4 && game.Moves.Count == 2 && game.World.Position.Point == goal,
+            "中心重新可达时，从当前位置继续回中心。");
     }
 
     internal static async Task GhostReachesCorpseFromProjectedGoalAsync()

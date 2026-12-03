@@ -123,26 +123,23 @@ internal sealed partial class HuntController
     private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
     {
         if (await TryFinishSelectionAsync(frame, token).ConfigureAwait(false)) return true;
-        if (IsFreeHunt)
-        {
-            SkipStalledFreeTarget(frame);
-            var started = _clock.GetTimestamp();
-            if (FindFreeTravelTarget(frame, nearby, token) is not { } target) return false;
-            await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
-        }
-        else
-        {
-            if (Nominate(frame, nearby) is not { } target) return false;
-            await ApproachCandidateAsync(frame, target, defense: false, token).ConfigureAwait(false);
-        }
+        if (Nominate(frame, nearby) is not { } target) return false;
+        await ApproachCandidateAsync(frame, target, defense: false, token).ConfigureAwait(false);
         return true;
     }
 
     private async Task ResumeAfterReviveAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
     {
+        if (IsFreeHunt)
+        {
+            _recoveryState = null;
+            SetState(HuntState.Acquire);
+            return;
+        }
+
         var route = settings.ReviveRoute;
         var onMap = (route.MapId ?? frame.Position.MapId) == frame.Position.MapId;
-        if (route.Points.Count > 0 && (!IsFreeHunt || onMap))
+        if (route.Points.Count > 0)
         {
             if (onMap && await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
             SetState(HuntState.ReviveReturn);
@@ -167,7 +164,7 @@ internal sealed partial class HuntController
         _pathPoint = null;
         _direction = 1;
         _patrolFinished = false;
-        if (!IsFreeHunt) SetHome(frame);
+        SetHome(frame);
         SetState(HuntState.Acquire);
     }
 

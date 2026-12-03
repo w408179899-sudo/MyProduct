@@ -132,7 +132,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _nextNavigationRecovery = default;
             ResetReviveWalk();
             _nextExploration = default;
-            _failedStartRoutes = 0;
+            _nextFreeCenterRetry = default;
+            _freeCenterLanding = null;
             _reportedPetCandidate = null;
             ResetPetRecovery();
             if (IsFreeHunt) _skipped.Clear();
