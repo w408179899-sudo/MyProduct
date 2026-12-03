@@ -17,13 +17,14 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     private string? _directory;
     private IWowNavigationArchive? _archive;
 
-    public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token)
-        => PlanRoute(start, destination, token, goalReach: 7);
+    public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
+        => PlanRoute(start, destination, token, goalReach: 7, monsterObstacles);
 
-    public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token)
-        => PlanRoute(start, destination, token, goalReach: Math.Max(0, reach - .85));
+    public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null) => PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
 
-    private CoordinateRoute? PlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach)
+    private CoordinateRoute? PlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,
+        HuntMonsterObstacles? monsterObstacles)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(HuntPlanBudget);
@@ -32,7 +33,8 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             var map = radar.Load(start.MapId);
             return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
                 doors: map.Doors, cache: cache, goalReach: goalReach,
-                acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z));
+                acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z),
+                monsterObstacles: monsterObstacles);
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
         {
@@ -47,14 +49,15 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     }
 
     public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
-        CancellationToken token)
+        CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
     {
         try
         {
             var map = radar.Load(start.MapId);
             var recoveryMap = map with { Walls = PlanningWalls(map, start.Point.Z) };
             return ClientGroundNavigation.PlanRecovery(GetArchive(token), start, goal, tried, recoveryMap,
-                point => !obstacles.Enabled || HandDrawnRadar.IsDirect(start.Point, point, map, obstacles), cache, token);
+                point => monsterObstacles?.Blocks(start.Point, point) != true &&
+                    (!obstacles.Enabled || HandDrawnRadar.IsDirect(start.Point, point, map, obstacles)), cache, token);
         }
         catch (Exception error) when (IsNavigationFailure(error))
         {
@@ -64,13 +67,13 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     }
 
     public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
-        bool projectGround, CancellationToken token)
+        bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
     {
         if (destinations.Count == 0) return [];
         try
         {
             var map = radar.Load(start.MapId);
-            return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token)
+            return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token, monsterObstacles)
                 .Select(route => route is null ? null : RespectWalls(route, map)).ToArray();
         }
         catch (Exception error) when (IsNavigationFailure(error))

@@ -4,6 +4,7 @@ using DotRecast.Detour;
 using DotRecast.Recast;
 using DotRecast.Recast.Geom;
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 
@@ -39,7 +40,8 @@ internal static partial class ClientGroundNavigation
     internal static CoordinateRoute Plan(IWowNavigationArchive archive, RoutePosition position, HuntRoutePoint goal,
         CancellationToken token, Action<IReadOnlyDictionary<string, object?>>? reportSearch = null,
         IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null, double goalReach = 0,
-        Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null)
+        Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null,
+        HuntMonsterObstacles? monsterObstacles = null)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
@@ -94,16 +96,26 @@ internal static partial class ClientGroundNavigation
             tileSource.Report(details);
             details["attemptMs"] = started.ElapsedMilliseconds;
             reportSearch?.Invoke(details);
+            var goalMesh = nav;
             if (outcome == SearchOutcome.Reached)
             {
-                var exact = new CoordinateRoute(position.MapId, position.Point, route.Select(ToWorld).ToArray(), Measure(start, route),
-                    details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
-                if (acceptRoute?.Invoke(exact) != false) return exact;
+                var exact = CreateRoute(position, start, route, details);
+                if (Accept(exact)) return exact;
+                if (monsterObstacles?.Blocks(exact) == true)
+                {
+                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles);
+                    details = [];
+                    if (FindPath(goalMesh, start, end, out route, details) == SearchOutcome.Reached)
+                    {
+                        var detour = CreateRoute(position, start, route, details);
+                        if (Accept(detour)) return detour;
+                    }
+                }
             }
             var hasNearbyGround = false;
             if (goalReach > 0 && outcome != SearchOutcome.StartOutside)
             {
-                var nearby = FindRouteNear(nav, position, start, end, (float)goalReach, acceptRoute, goalWalls ?? [], token,
+                var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, Accept, goalWalls ?? [], token,
                     out hasNearbyGround);
                 if (nearby is not null) return nearby;
             }
@@ -113,6 +125,8 @@ internal static partial class ClientGroundNavigation
                 throw new InvalidOperationException("目标坐标附近没有可走的地面，请检查 XYZ。");
         }
         throw new InvalidOperationException("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。");
+
+        bool Accept(CoordinateRoute route) => monsterObstacles?.Blocks(route) != true && acceptRoute?.Invoke(route) != false;
     }
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
@@ -169,25 +183,43 @@ internal static partial class ClientGroundNavigation
 
     internal static IReadOnlyList<CoordinateRoute?> PlanLocal(IWowNavigationArchive archive, RoutePosition position,
         IReadOnlyList<HuntRoutePoint> destinations, bool projectGround, IReadOnlyList<RadarDoor>? doors,
-        NavigationMeshCache? cache, CancellationToken token)
+        NavigationMeshCache? cache, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
     {
         var results = new CoordinateRoute?[destinations.Count];
         if (destinations.Count == 0) return results;
         var start = ToMesh(position.Point);
         var targets = destinations.Select(point => InMapBounds(point) ? ToMesh(point) : (RcVec3f?)null).ToArray();
         var mesh = LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token);
+        DtNavMesh? detourMesh = null;
+        var tolerance = projectGround ? 12f : 2.5f;
         for (var index = 0; index < targets.Length; index++)
         {
             token.ThrowIfCancellationRequested();
             if (targets[index] is not { } end) continue;
-            var details = new Dictionary<string, object?>();
-            if (FindPath(mesh, start, end, out var route, details, targetHeightTolerance: projectGround ? 12f : 2.5f) != SearchOutcome.Reached)
-                continue;
-            results[index] = new(position.MapId, position.Point, route.Select(ToWorld).ToArray(), Measure(start, route),
-                details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
+            var route = PlanOn(mesh, end);
+            if (route is not null && monsterObstacles?.Blocks(route) == true)
+            {
+                var landing = route.Waypoints.Count == 0 ? route.Start : route.Waypoints[^1];
+                if (monsterObstacles.Blocks(landing, landing)) continue;
+                detourMesh ??= LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token, monsterObstacles);
+                route = PlanOn(detourMesh, end);
+                if (route is not null && monsterObstacles.Blocks(route)) continue;
+            }
+            results[index] = route;
         }
         return results;
+
+        CoordinateRoute? PlanOn(DtNavMesh navigation, RcVec3f end)
+        {
+            var details = new Dictionary<string, object?>();
+            return FindPath(navigation, start, end, out var points, details, targetHeightTolerance: tolerance) == SearchOutcome.Reached
+                ? CreateRoute(position, start, points, details) : null;
+        }
     }
+
+    private static CoordinateRoute CreateRoute(RoutePosition position, RcVec3f start, RcVec3f[] points,
+        Dictionary<string, object?> details) => new(position.MapId, position.Point, points.Select(ToWorld).ToArray(), Measure(start, points),
+        details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
 
     internal static int FindDirect(IWowNavigationArchive archive, RoutePosition position, IReadOnlyList<HuntRoutePoint> destinations,
         NavigationMeshCache? cache, CancellationToken token)
@@ -214,10 +246,11 @@ internal static partial class ClientGroundNavigation
     }
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
-        float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token)
+        float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null)
     {
         var source = new WowMapGeometry(archive, map);
-        var tiles = new NavigationTiles(archive, source, map, cache, token);
+        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles);
         var mesh = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var covered = new HashSet<(int X, int Z)>();
@@ -249,7 +282,8 @@ internal static partial class ClientGroundNavigation
         return nav;
     }
 
-    private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token)
+    private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token,
+        IReadOnlyList<HuntRoutePoint>? monsterCenters = null)
     {
         const float pad = CellSize * Border;
         var minX = Origin + x * TileSize;
@@ -257,6 +291,7 @@ internal static partial class ClientGroundNavigation
         var geometry = source.Read(minX - pad, minZ - pad, minX + TileSize + pad, minZ + TileSize + pad, token);
         if (geometry.Triangles.Count == 0) return null;
         var input = new RcSampleInputGeomProvider(geometry.Vertices, geometry.Triangles);
+        if (monsterCenters is not null) AddMonsterVolumes(input, monsterCenters);
         var boundsMin = new RcVec3f(Origin, input.GetMeshBoundsMin().Y - 2, Origin);
         var boundsMax = new RcVec3f(-Origin, input.GetMeshBoundsMax().Y + 2, -Origin);
         var result = new RcBuilder().Build(input, new RcBuilderConfig(Config, boundsMin, boundsMax, x, z), false);

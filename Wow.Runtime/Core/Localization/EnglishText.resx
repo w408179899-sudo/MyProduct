@@ -2717,4 +2717,57 @@
   <data name="在全局设置中填写客户端目录" xml:space="preserve">
     <value>Set the client directory in Global Settings</value>
   </data>
+  <data name="维护" xml:space="preserve"><value>Upkeep</value></data>
+  <data name="脱战后坐地恢复" xml:space="preserve"><value>Sit to recover out of combat</value></data>
+  <data name="坐下 / 起身按键" xml:space="preserve"><value>Sit / stand key</value></data>
+  <data name="坐地恢复" xml:space="preserve"><value>Rest on the ground</value></data>
+  <data name="血量低于 %" xml:space="preserve"><value>Health below %</value></data>
+  <data name="蓝量低于 %" xml:space="preserve"><value>Mana below %</value></data>
+  <data name="宝宝血量低于 %" xml:space="preserve"><value>Pet health below %</value></data>
+  <data name="恢复至 %" xml:space="preserve"><value>Resume at %</value></data>
+  <data name="填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。" xml:space="preserve"><value>Enter 0 to disable that rest trigger. Bind the same key to sit and stand in the game.</value></data>
+  <data name="添加规则" xml:space="preserve"><value>Add rule</value></data>
+  <data name="血蓝、状态与消耗品" xml:space="preserve"><value>Health, mana, effects and consumables</value></data>
+  <data name="从上到下执行。战斗后可在脱战时使用，食品只在脱战时使用。" xml:space="preserve"><value>Rules run from top to bottom. After-combat rules and food apply when out of combat.</value></data>
+  <data name="填动作 ID 可匹配已绑定的快捷栏。手填按键可使用游戏内宏，例如给宝宝施法。" xml:space="preserve"><value>Enter an action ID to match a bound action slot. Enter a key to use a game macro, such as casting on your pet.</value></data>
+  <data name="状态规则在指定光环缺失时执行。光环 ID 与使用的技能或物品 ID 可不同。" xml:space="preserve"><value>Effect rules run when the selected aura is absent. Its ID can differ from the spell or item ID.</value></data>
+  <data name="启用" xml:space="preserve"><value>Enabled</value></data>
+  <data name="维护对象" xml:space="preserve"><value>Target</value></data>
+  <data name="角色血量" xml:space="preserve"><value>Player health</value></data>
+  <data name="角色蓝量" xml:space="preserve"><value>Player mana</value></data>
+  <data name="宝宝血量" xml:space="preserve"><value>Pet health</value></data>
+  <data name="宝宝蓝量" xml:space="preserve"><value>Pet mana</value></data>
+  <data name="角色状态" xml:space="preserve"><value>Player effect</value></data>
+  <data name="宝宝状态" xml:space="preserve"><value>Pet effect</value></data>
+  <data name="时机" xml:space="preserve"><value>Timing</value></data>
+  <data name="战斗中" xml:space="preserve"><value>In combat</value></data>
+  <data name="战斗后" xml:space="preserve"><value>After combat</value></data>
+  <data name="全时" xml:space="preserve"><value>Always</value></data>
+  <data name="使用方式" xml:space="preserve"><value>Method</value></data>
+  <data name="药水" xml:space="preserve"><value>Potion</value></data>
+  <data name="食品" xml:space="preserve"><value>Food</value></data>
+  <data name="低于 %" xml:space="preserve"><value>Below %</value></data>
+  <data name="光环 ID" xml:space="preserve"><value>Aura ID</value></data>
+  <data name="动作 ID" xml:space="preserve"><value>Action ID</value></data>
+  <data name="按键" xml:space="preserve"><value>Key</value></data>
+  <data name="间隔秒" xml:space="preserve"><value>Interval (s)</value></data>
+  <data name="维护规则的百分比、ID 和间隔请填写非负整数。" xml:space="preserve"><value>Enter non-negative whole numbers for percentages, IDs, and intervals.</value></data>
+  <data name="联通通过，正在读取当前角色…" xml:space="preserve"><value>Connection passed. Reading the active character…</value></data>
+  <data name="已读取角色「{0}」。保存配置后更新角色列。" xml:space="preserve"><value>Read character {0}. Save the configuration to update the account list.</value></data>
+  <data name="设备设置已更改，重新测试可读取角色。" xml:space="preserve"><value>Device settings changed. Test again to read the character.</value></data>
+  <data name="角色读取超时。请进入游戏后重新测试。" xml:space="preserve"><value>Character read timed out. Enter the game and test again.</value></data>
+  <data name="打怪模式" xml:space="preserve"><value>Hunt mode</value></data>
+  <data name="软件偏好" xml:space="preserve"><value>App preferences</value></data>
+  <data name="诊断日志" xml:space="preserve"><value>Diagnostic logs</value></data>
+  <data name="游戏和设备" xml:space="preserve"><value>Game and devices</value></data>
+  <data name="路线选择与录制" xml:space="preserve"><value>Choose or record a route</value></data>
+  <data name="编辑路线点与运行选项" xml:space="preserve"><value>Edit route points and run options</value></data>
+  <data name="查找要设置的怪物" xml:space="preserve"><value>Find monsters to configure</value></data>
+  <data name="技能设置" xml:space="preserve"><value>Skill settings</value></data>
+  <data name="选中技能，再点右侧列表的「添加」。" xml:space="preserve"><value>Select a skill, then click Add on the list to the right.</value></data>
+  <data name="清包、修理和补给" xml:space="preserve"><value>Cleanup, repairs and supplies</value></data>
+  <data name="背包处理名单" xml:space="preserve"><value>Bag item lists</value></data>
+  <data name="低于此值坐下（%）" xml:space="preserve"><value>Sit below (%)</value></data>
+  <data name="恢复到此值起身（%）" xml:space="preserve"><value>Stand at (%)</value></data>
+  <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>
 </root>

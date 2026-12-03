@@ -34,29 +34,24 @@ internal sealed partial class HuntController
             await _skills.TickAsync(combat with { Keys = combat.Keys.Clear() }, token, melee: true).ConfigureAwait(false);
         if (!_engagedDefense && !InsideHuntArea(frame, position)) return;
         SetState(HuntState.Approach);
-        var progress = frame.Position.Point;
-        await MoveToPlannedPointAsync(frame, position, HunterCombatDistance.MeleeReach,
+        var moved = await MoveToPlannedPointAsync(frame, position, (decimal)HunterCombatDistance.MeleeReach,
             KeepApproachingAsync, token).ConfigureAwait(false);
+        if (moved == HuntMove.Blocked)
+            await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
 
         Task<bool> KeepApproachingAsync(HuntWorld next, CancellationToken _)
         {
             if (!TryGetCombatTarget(next, combat, out var moving)) return Task.FromResult(false);
             var remaining = PathRecordingBuffer.Distance(next.Position.Point, moving);
-            if (remaining <= HunterCombatDistance.MeleeReach || remaining > HunterCombatDistance.ReturnToRanged ||
-                PathRecordingBuffer.Distance(position, moving) >= 1) return Task.FromResult(false);
-            if (PathRecordingBuffer.Distance(progress, next.Position.Point) >= .5)
-            {
-                progress = next.Position.Point;
-                _lastProgress = _clock.GetUtcNow();
-            }
-            return Task.FromResult(true);
+            return Task.FromResult(remaining > HunterCombatDistance.MeleeReach &&
+                remaining <= HunterCombatDistance.ReturnToRanged && PathRecordingBuffer.Distance(position, moving) < 1);
         }
     }
 
     private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (!TryGetCombatTarget(frame, combat, out var aim) ||
+        if (!TryGetCombatTarget(frame, combat, out var aim) || !frame.TargetWithinSkillReach ||
             !HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(frame.Position.Point, aim))) return false;
 
         var faced = await game.FaceAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
@@ -65,6 +60,7 @@ internal sealed partial class HuntController
         return faced == HuntMove.Arrived && StillFacingTarget(await game.ReadWorldAsync(token).ConfigureAwait(false));
 
         bool StillFacingTarget(HuntWorld next) => TryGetCombatTarget(next, combat, out var target) &&
+            next.TargetWithinSkillReach &&
             HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(next.Position.Point, target)) &&
             PathRecordingBuffer.Distance(aim, target) < (melee ? .5 : 3) &&
             (!melee || BearingStillValid(next.Position.Point, aim, target));

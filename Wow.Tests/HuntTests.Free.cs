@@ -24,9 +24,9 @@ internal static partial class HuntTests
 
         var low = FreeMonster("低两级", 13, 4);
         var high = FreeMonster("高两级", 17, 9, aggressive: true);
-        var outsideLow = FreeMonster("低三级主动怪", 12, 1, aggressive: true);
-        var outsideHigh = FreeMonster("高三级主动怪", 18, 2, aggressive: true);
-        var unknown = FreeMonster("无等级", null, 3, aggressive: true);
+        var outsideLow = FreeMonster("低三级主动怪", 12, -31, aggressive: true);
+        var outsideHigh = FreeMonster("高三级主动怪", 18, 100, aggressive: true);
+        var unknown = FreeMonster("无等级", null, 0, aggressive: true) with { Position = new(0, -40, 0) };
         var monsters = new[] { outsideLow, outsideHigh, unknown, low, high };
         var game = FreeGame(monsters);
         var nav = new FakeHuntNavigation();
@@ -41,13 +41,99 @@ internal static partial class HuntTests
         Check(game.FacedPoints.SequenceEqual([high.Position.Value]), "角色升级后使用新等级，原低两级目标出界");
     }
 
+    internal static async Task FreeHuntDangerRadiusFiltersBeforeNavigationAsync()
+    {
+        var danger = FreeMonster("高三级的危险主动怪", 20, 8, aggressive: true);
+        var inside = FreeMonster("危险怪 29 米内的主动怪", 19, 37, aggressive: true);
+        var boundary = FreeMonster("危险怪 30 米的被动怪", 19, -22);
+        var outside = FreeMonster("危险怪 31 米的被动怪", 19, -23);
+        var upperFloor = FreeMonster("危险怪正上方 31 米", 19, 8) with { Position = new(8, 0, 31) };
+        var game = FreeGame(danger, inside, boundary, outside, upperFloor);
+        game.World = game.World with { PlayerLevel = 17, Position = Position(new(0, 20, 0)) };
+        var navigation = new FakeHuntNavigation { Direct = (_, point) => point == outside.Position };
+        var bot = FreeBot(game, new Clock(), navigation, Settings with
+        {
+            Mode = HuntMode.Free, PreferAggressiveMonster = true, FreeHunt = new() { LevelsAbove = 5 }
+        });
+
+        await bot.TickAsync(default);
+
+        Check(navigation.DirectCalls.Single().Destinations.SequenceEqual([upperFloor.Position!.Value, outside.Position!.Value]) &&
+            navigation.LocalCalls.Count == 0 && game.FacedPoints.SequenceEqual([outside.Position.Value]),
+            "危险怪本身、29 米的主动怪和正好 30 米的被动怪都在算路前过滤，两只 31 米外的怪保留。");
+    }
+
+    internal static async Task FreeHuntDangerRadiusUsesOnlyHigherAggressiveMonstersAsync()
+    {
+        var target = FreeMonster("要打的合格怪", 19, 9);
+        var higherPassive = FreeMonster("高很多的被动怪", 28, 6);
+        var twoLevelsAbove = FreeMonster("高两级的主动怪", 19, 5, aggressive: true);
+        var game = FreeGame(target, higherPassive, twoLevelsAbove);
+        game.World = game.World with { PlayerLevel = 17 };
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, TargetNames = [target.Name]
+        });
+
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.SequenceEqual([target.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "高等级被动怪和高两级的主动怪都不阻止选怪。");
+    }
+
+    internal static async Task FreeHuntDangerRadiusRevalidatesSelectionAsync(bool afterInput)
+    {
+        var target = FreeMonster("选怪期间遇到危险的目标", 19, 9);
+        var danger = FreeMonster("选怪过程中出现的危险怪", 20, 15, aggressive: true);
+        var game = FreeGame(target);
+        game.World = game.World with { PlayerLevel = 17 };
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
+
+        if (!afterInput) game.OnFace = () => game.Monsters = new(Scope, [target, danger]);
+        await bot.TickAsync(default);
+        if (afterInput)
+        {
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "出现危险怪前已经发出选怪键。");
+            ConfirmTarget(game, target);
+            game.Monsters = new(Scope, [target, danger]);
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == 0, "锁定确认时发现目标进了危险区，不接战。");
+        }
+        else
+        {
+            Check(game.Faces == 1 && game.Inputs.Count == 0, "转向时危险怪进入范围，拦截选怪键。");
+        }
+
+        game.OnFace = null;
+        game.Monsters = new(Scope, [target]);
+        game.World = game.World with { Position = Position(Start) };
+        await bot.TickAsync(default);
+        ConfirmTarget(game, target);
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 1, "危险怪离开后，原目标重新可选并可接战。");
+    }
+
+    internal static async Task FreeHuntDangerRadiusKeepsDefenseAsync()
+    {
+        var danger = FreeMonster("危险主动怪", 20, 14, aggressive: true);
+        var attacker = FreeMonster("圈内攻击角色的怪", 19, 9) with { Target = Scope.Player };
+        var game = FreeGame(danger, attacker);
+        game.World = game.World with { PlayerLevel = 17 };
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
+
+        await bot.TickAsync(default);
+        ConfirmTarget(game, attacker);
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Spells.Count == 1,
+            "危险圈不拦截已经在攻击角色的防守目标。");
+    }
+
     internal static async Task FreeHuntPrioritiesAndReachabilityAsync()
     {
         var passive = FreeMonster("近处被动", 13, 3);
-        var active = FreeMonster("远处主动", 17, 12, aggressive: true);
-        var pathLong = FreeMonster("墙边主动", 15, 5, aggressive: true);
-        var taken = FreeMonster("有归属的主动怪", 15, 1, aggressive: true) with { Tapped = true };
-        var excluded = FreeMonster("全局排除", 15, 2, aggressive: true);
+        var active = FreeMonster("远处主动", 17, -31, aggressive: true);
+        var pathLong = FreeMonster("墙边主动", 15, 24, aggressive: true);
+        var taken = FreeMonster("有归属的主动怪", 15, 0, aggressive: true) with { Tapped = true, Position = new(0, 31, 0) };
+        var excluded = FreeMonster("全局排除", 15, 0, aggressive: true) with { Position = new(0, -32, 0) };
         var game = FreeGame(taken, excluded, passive, pathLong, active);
         var nav = new FakeHuntNavigation
         {
@@ -434,6 +520,41 @@ internal static partial class HuntTests
         Check(game.Moves.Count == 1 && game.Inputs.Count == 1, "下一轮直接转向锁定");
     }
 
+    internal static async Task FreeHuntReplansWhenCandidateMovesOverTwentyMetersAsync()
+    {
+        var target = FreeMonster("沿路移动的候选怪", 15, 55);
+        var original = target.Position!.Value;
+        var clock = new Clock();
+        var game = FreeGame(target);
+        var nav = new FakeHuntNavigation();
+        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 };
+        var bot = FreeBot(game, clock, nav, settings);
+        var movementDecisions = new List<bool>();
+
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            foreach (var drift in new[] { 3m, 19.9m, 20m, 20.1m })
+            {
+                clock.Advance(750);
+                target = target with { Position = original with { X = original.X + drift } };
+                game.Monsters = new(Scope, [target]);
+                var moving = await keepMoving(game.World, token);
+                movementDecisions.Add(moving);
+                if (!moving) break;
+            }
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(movementDecisions.SequenceEqual([true, true, true, false]),
+            $"目标累计位移为 3、19.9、20 米时继续走，20.1 米时停止。实际结果 {string.Join(", ", movementDecisions)}。");
+        Check(nav.LocalCalls.Count == 1, "本次接近期间使用同一条路线。");
+
+        game.FollowMovement = null;
+        await bot.TickAsync(default);
+        Check(nav.LocalCalls.Count == 2 && nav.LocalCalls[1].Destinations.SequenceEqual([target.Position!.Value]) &&
+            game.Moves.Count == 2 && game.Inputs.Count == 0, "下一轮按同一候选怪的最新位置重新规划接近路线。");
+    }
+
     internal static async Task FreeHuntSelectionRetriesAsync()
     {
         foreach (var missing in new[] { false, true })
@@ -724,7 +845,7 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 1 &&
             input.Events.Where(item => item is "w-down" or "w-up").SequenceEqual(["w-down", "w-up"]) &&
-            target.X - player.X == 35 && !input.Walking, "锁怪后一次按住 W，进入实际射程才松开并输出。");
+            target.X - player.X == 33 && !input.Walking, "锁怪后一次按住 W，进入 33 米才松开并输出。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }
@@ -751,16 +872,20 @@ internal static partial class HuntTests
             (position, target, _) => GroundRoute(position, target);
         internal readonly List<(RoutePosition Position, IReadOnlyList<HuntRoutePoint> Destinations, bool ProjectGround)> LocalCalls = [];
         internal readonly List<(RoutePosition Position, IReadOnlyList<HuntRoutePoint> Destinations)> DirectCalls = [];
+        internal readonly List<HuntMonsterObstacles?> NearObstacles = [];
 
-        public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token)
+        public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token,
+            HuntMonsterObstacles? monsterObstacles = null)
         {
             token.ThrowIfCancellationRequested();
             StartCalls++;
             return Start(start, destination);
         }
 
-        public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token)
+        public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+            HuntMonsterObstacles? monsterObstacles = null)
         {
+            NearObstacles.Add(monsterObstacles);
             if (Near is null) return PlanStart(start, destination, token);
             token.ThrowIfCancellationRequested();
             StartCalls++;
@@ -768,7 +893,7 @@ internal static partial class HuntTests
         }
 
         public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
-            CancellationToken token)
+            CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
         {
             token.ThrowIfCancellationRequested();
             RecoveryCalls++;
@@ -776,7 +901,7 @@ internal static partial class HuntTests
         }
 
         public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
-            bool projectGround, CancellationToken token)
+            bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
         {
             token.ThrowIfCancellationRequested();
             LocalCalls.Add((start, destinations.ToArray(), projectGround));

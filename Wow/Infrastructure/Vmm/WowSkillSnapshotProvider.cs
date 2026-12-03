@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
 using Wow.Core.Hunting;
@@ -19,6 +20,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal bool SelectKeyObserved { get; init; } = true;
     internal bool InteractKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
+    internal int RequiredCareActionCount { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
 
@@ -51,6 +53,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 {
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
+    private static readonly Channel<CharacterIdentity> Character = new("character",
+        (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token));
     private static readonly Channel<SkillCombatFrame> Combat = new("combat", (source, session, _, token) => source.ObserveCombat(session, token), MergeCombat);
     private static readonly Channel<HuntWorld> World = new("hunt.world",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntWorld(session, token), MergeWorld);
@@ -85,6 +89,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private long? _lastIssue;
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
+    internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token) => ReadAsync(World, token);
     internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token) => ReadAsync(RecoveryUi, token);
@@ -246,7 +251,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     return null;
             }
             if (value is HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null } or
-                MaintenanceSupplyFields { Snapshot: null })
+                MaintenanceSupplyFields { Snapshot: null } ||
+                value is HuntCareSnapshot { Life: HuntLife.Alive } care &&
+                (!HasCareVitals(care) || care.ReadyKeys.Count != observed.RequiredCareActionCount))
             {
                 _pending[key] = value;
                 return null;
@@ -286,8 +293,10 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private static bool MatchesScope<T>(T value, SkillGameSession session, Guid partition) where T : class => value switch
     {
         SkillCatalog catalog => catalog.Session is null || catalog.Session == session,
+        CharacterIdentity character => character.Session == session && !string.IsNullOrWhiteSpace(character.Name),
         SkillCombatFrame combat => combat.Session == session,
         HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
+        HuntCareSnapshot care => care.Session == session && care.Player.Id == session.Player,
         HuntMonsters monsters => monsters.Session == session,
         HuntLoot loot => loot.Session == session && loot.Position.MapId == session.Map && loot.Id == partition,
         HuntPoseObservation pose => pose.Session == session && pose.Fields.Position.MapId == session.Map,
@@ -406,8 +415,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         var world = observation.Value;
         var target = world.Target;
-        if (target.Id == prior.Target.Id && target is { Eligible: true, Health: > 0, Level: null })
-            target = target with { Level = prior.Target.Level };
+        if (target.Id == prior.Target.Id && target is { Eligible: true, Health: > 0 })
+            target = target with { Level = target.Level ?? prior.Target.Level, Name = target.Name ?? prior.Target.Name };
         return world with { PlayerLevel = world.PlayerLevel ?? prior.PlayerLevel, Target = target };
     }
 

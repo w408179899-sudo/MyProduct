@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Vmmsharp;
+using Wow.Core.Accounts;
 using Wow.Core.Skills;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
@@ -10,9 +11,10 @@ using NativeVmm = Vmmsharp.Vmm;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uint>? configuredSpells = null,
-    bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null)
+    bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null,
+    bool limitHuntSkillReach = false, HuntCareSettings? care = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
-        IWowMerchantObservationSource, IWowMerchantInteractionSource
+        IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -69,6 +71,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             _inventoryLayout = null;
             _durabilityLayout = null;
             _recoveryUi = null;
+            _characterName = null;
             _cooldownCategories.Clear();
             _session = session;
         }
@@ -142,7 +145,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
         var complete = true;
         var approachRange = 0f;
 
-        if (units.CanFight)
+        if (units.CanFight && (!limitHuntSkillReach || units.Distance <= HuntWorld.SkillReach))
         {
             var page = ReadPage();
             if (!page.Special)
@@ -178,14 +181,15 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             approachRange > 0 ? approachRange : null), complete);
     }
 
-    private string? FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token)
+    private string? FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token,
+        SkillBarActionKind kind = SkillBarActionKind.Spell)
     {
         var unresolved = false;
         // Use the active main bar before a duplicate on a side bar.
         foreach (var slot in WowActionBindings.PlayerButtonSlots(page))
         {
             var entry = slot - 1;
-            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (SkillBarActionKind.Spell, id) ||
+            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id) ||
                 requirements[entry] == 0 || resources[entry] != 0)
                 continue;
             var (keys, complete) = _bindings.ObserveKeys(slot, page, pet: false, token);

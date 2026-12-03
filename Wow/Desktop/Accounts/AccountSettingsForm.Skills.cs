@@ -24,34 +24,39 @@ internal sealed partial class AccountSettingsForm
     {
         var body = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(12)
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Padding = new Padding(12)
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var tools = Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills);
+        var tools = SettingsLayout.Section(UiText.Get("技能设置"), Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills),
+            Row(_skillReadStatus));
         body.Controls.Add(tools, 0, 0);
         body.SetColumnSpan(tools, 2);
-        var candidates = new GroupBox { Text = UiText.Get("角色与宝宝技能"), Dock = DockStyle.Fill, Padding = new Padding(8) };
-        candidates.Controls.Add(_skillCandidates);
-        body.Controls.Add(candidates, 0, 1);
+        var candidates = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        candidates.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        candidates.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        candidates.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        candidates.Controls.Add(SettingsLayout.Heading(UiText.Get("角色与宝宝技能")), 0, 0);
+        candidates.Controls.Add(Row(Caption(UiText.Get("选中技能，再点右侧列表的「添加」。"))), 0, 1);
+        candidates.Controls.Add(_skillCandidates, 0, 2);
+        body.Controls.Add(DesktopTheme.Card(candidates, SettingsPalette.Surface, new Padding(12, 10, 12, 8)), 0, 1);
 
         var editor = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(4) };
         editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
         editor.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         editor.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        var priority = SkillList(UiText.Get("技能执行顺序"), _skillPriority, "priority");
+        var priority = SkillList(UiText.Get("技能执行顺序"), _skillPriority, "priority", out var priorityHeading);
         editor.Controls.Add(priority, 0, 0);
         editor.Controls.Add(Row(_openingEnabled, _openingAll), 0, 1);
-        editor.Controls.Add(SkillList(UiText.Get("起手技能"), _skillOpening, "opening"), 0, 2);
-        var groups = new TabControl { Name = "skillGroups", Dock = DockStyle.Fill };
+        editor.Controls.Add(SkillList(UiText.Get("起手技能"), _skillOpening, "opening", out _), 0, 2);
+        var groups = new SkyTabs { Name = "skillGroups", Dock = DockStyle.Fill };
         var rangedTab = new TabPage(UiText.Get("技能执行顺序"));
         var meleeTab = new TabPage(UiText.Get("近战技能")) { Name = "hunterMeleeSkillsPage" };
         rangedTab.Controls.Add(editor);
-        meleeTab.Controls.Add(SkillList(UiText.Get("近战技能执行顺序"), _skillMelee, "melee"));
+        meleeTab.Controls.Add(SkillList(UiText.Get("近战技能执行顺序"), _skillMelee, "melee", out _));
         groups.TabPages.Add(rangedTab);
         _hunter.CheckedChanged += (_, _) => UpdateSkillGroups();
         groups.Disposed += (_, _) =>
@@ -60,9 +65,6 @@ internal sealed partial class AccountSettingsForm
         };
         UpdateSkillGroups();
         body.Controls.Add(groups, 1, 1);
-        _skillReadStatus.AutoSize = true;
-        body.Controls.Add(_skillReadStatus, 0, 2);
-        body.SetColumnSpan(_skillReadStatus, 2);
         page.Controls.Add(body);
 
         _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = _readSkills is not null;
@@ -78,19 +80,21 @@ internal sealed partial class AccountSettingsForm
         void UpdateSkillGroups()
         {
             rangedTab.Text = UiText.Get(_hunter.Checked ? "远程与起手" : "技能执行顺序");
-            priority.Text = UiText.Get(_hunter.Checked ? "远程技能执行顺序" : "技能执行顺序");
+            priorityHeading.Text = UiText.Get(_hunter.Checked ? "远程技能执行顺序" : "技能执行顺序");
             if (_hunter.Checked && !groups.TabPages.Contains(meleeTab)) groups.TabPages.Add(meleeTab);
             else if (!_hunter.Checked && groups.TabPages.Contains(meleeTab)) groups.TabPages.Remove(meleeTab);
         }
     }
 
-    private Control SkillList(string title, ListBox list, string prefix)
+    private Control SkillList(string title, ListBox list, string prefix, out Label heading)
     {
-        var group = new GroupBox { Text = title, Dock = DockStyle.Fill, Padding = new Padding(8) };
-        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        heading = SettingsLayout.Heading(title);
+        var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        content.Controls.Add(list, 0, 0);
+        content.Controls.Add(heading, 0, 0);
+        content.Controls.Add(list, 0, 1);
 
         Button Command(string text, string suffix, Action action)
         {
@@ -110,9 +114,8 @@ internal sealed partial class AccountSettingsForm
                 if (list.Items.Count == 0) return;
                 list.Items.Clear();
                 MarkDirty();
-            })), 0, 1);
-        group.Controls.Add(content);
-        return group;
+            })), 0, 2);
+        return DesktopTheme.Card(content, SettingsPalette.Surface, new Padding(10, 8, 10, 7));
     }
 
     private void AddSkill(ListBox list)

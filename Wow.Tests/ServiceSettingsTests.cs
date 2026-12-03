@@ -88,7 +88,7 @@ internal static class ServiceSettingsTests
             var worker = Guid.NewGuid();
             var accounts = new JsonAccountProfileStore(paths.Accounts);
             var settings = new JsonManagerSettingsStore(paths.Settings);
-            var policy = new WorkerLogSettings(paths, worker);
+            var policy = new WorkerLogSettings(paths);
             Directory.CreateDirectory(paths.Config);
             File.WriteAllText(paths.Accounts, $$"""{"version":1,"profiles":[{"id":"{{worker}}","name":"fixture","characterName":""}]}""");
             Require(policy.Read().EnableFileLogging, "Previous account files default to enabled.");
@@ -99,18 +99,15 @@ internal static class ServiceSettingsTests
             settings.Save(new ManagerSettings { EnableFileLogging = false, LogRetentionHours = 72 });
             Require(!policy.Read().EnableFileLogging && policy.Read().LogRetentionHours == 72,
                 "The global toggle applies to an existing worker, and shares retention settings.");
-            Require(new WorkerLogSettings(paths, worker, true).Read().EnableFileLogging,
+            Require(new WorkerLogSettings(paths, true).Read().EnableFileLogging,
                 "The environment may override the global toggle.");
             settings.Save(new ManagerSettings());
             accounts.Update(items => items.Select(item => item with { EnableFileLogging = false }).ToArray());
-            Require(!policy.Read().EnableFileLogging &&
-                !new WorkerLogSettings(paths, worker, true).Read().EnableFileLogging &&
-                new WorkerLogSettings(paths, Guid.NewGuid()).Read().EnableFileLogging,
-                "The per-worker opt-out wins, and other workers stay enabled.");
+            Require(policy.Read().EnableFileLogging && new WorkerLogSettings(paths, true).Read().EnableFileLogging,
+                "The global toggle applies even to accounts with an old opt-out.");
 
             File.WriteAllText(paths.Accounts, "{");
-            Require(!policy.Read().EnableFileLogging,
-                "Unreadable external edits preserve the last valid worker policy.");
+            Require(policy.Read().EnableFileLogging, "The logging policy does not depend on the account store.");
             File.Delete(paths.Accounts);
             accounts.Update(_ => [new AccountProfile(worker, "fixture", "", null)]);
             var directory = paths.WorkerLogs(worker);

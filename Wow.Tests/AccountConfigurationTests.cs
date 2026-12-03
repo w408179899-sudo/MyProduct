@@ -50,15 +50,13 @@ internal static class AccountConfigurationTests
             HuntRoute = new HuntRouteSettings { Name = "局部路线", Points = [new(1, 2, 3), new(4, 6, 3)] },
             Obstacle = new ObstacleSettings { Enabled = true, Segments = [new(1, 2, 3, 4)] }
         };
-        fixture.Setup.SaveConfiguration(account.Id, "  账号甲  ", account.GameLoginAccount, null,
-            false, "  ", settings, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, "  ", settings, fixture.Schemes);
         var afterBlank = fixture.Accounts.Load().Single();
-        Require(afterBlank.Name == "账号甲" && afterBlank.SchemeName == "" && !afterBlank.EnableFileLogging &&
+        Require(afterBlank.Name == account.Name && afterBlank.SchemeName == "" && afterBlank.EnableFileLogging &&
             SameJson(afterBlank.Automation, settings.Normalize()) && !File.Exists(fixture.Paths.AccountSchemes),
             "A blank name should save the account and its normalized settings without creating a scheme library.");
 
-        fixture.Setup.SaveConfiguration(account.Id, afterBlank.Name, account.GameLoginAccount, null,
-            false, "  Shared  ", settings, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, "  Shared  ", settings, fixture.Schemes);
         var initialScheme = fixture.Schemes.Load().Single();
         Require(initialScheme.Name == "Shared" && SameJson(initialScheme.Settings, settings.Normalize()),
             "A named save should publish a trimmed scheme with its routes and obstacles.");
@@ -70,23 +68,21 @@ internal static class AccountConfigurationTests
         };
         fixture.Accounts.Update(accounts => [.. accounts, other]);
         var revised = settings with { PathRadius = 81, TargetNames = ["Target C"] };
-        fixture.Setup.SaveConfiguration(other.Id, other.Name, other.GameLoginAccount, "",
-            true, "shared", revised, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(other.Id, "shared", revised, fixture.Schemes);
         var beforeLoad = File.ReadAllBytes(fixture.Paths.Accounts);
         var selected = fixture.Schemes.Load().Single();
         Require(AccountScheme.NameComparer.Equals(selected.Name, "Shared") && SameJson(selected.Settings, revised.Normalize()) &&
             selected.Revision != initialScheme.Revision && beforeLoad.SequenceEqual(File.ReadAllBytes(fixture.Paths.Accounts)),
             "A case-only name change should update one shared scheme and loading it should leave accounts alone.");
-        Require(fixture.Accounts.Load().Single(x => x.Id == other.Id).ProtectedGameLoginPassword == "",
-            "An explicit empty password should clear only the edited account's password.");
+        Require(fixture.Accounts.Load().Single(x => x.Id == other.Id).ProtectedGameLoginPassword == other.ProtectedGameLoginPassword,
+            "Saving a scheme leaves legacy credentials intact.");
 
-        fixture.Setup.SaveConfiguration(account.Id, afterBlank.Name, account.GameLoginAccount, null,
-            false, selected.Name, selected.Settings, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, selected.Name, selected.Settings, fixture.Schemes);
         var applied = fixture.Accounts.Load().Single(x => x.Id == account.Id);
         Require(applied.CharacterName == account.CharacterName && applied.HardwareProfileId == account.HardwareProfileId &&
             applied.GameLoginAccount == account.GameLoginAccount && applied.ProtectedGameLoginPassword == account.ProtectedGameLoginPassword &&
             fixture.Passwords.Unprotect(applied.ProtectedGameLoginPassword) == password && SameJson(applied.Schedule, account.Schedule) &&
-            !applied.EnableFileLogging && SameJson(applied.Automation, revised.Normalize()),
+            applied.EnableFileLogging && SameJson(applied.Automation, revised.Normalize()),
             "Applying a scheme should preserve account identity, credentials, logging and schedule.");
         var schemeJson = File.ReadAllText(fixture.Paths.AccountSchemes);
         Require(!schemeJson.Contains(account.GameLoginAccount, StringComparison.Ordinal) &&
@@ -95,8 +91,8 @@ internal static class AccountConfigurationTests
 
         var schemeBeforeBadName = File.ReadAllBytes(fixture.Paths.AccountSchemes);
         var savedSnapshot = File.ReadAllBytes(fixture.Paths.Accounts);
-        Expect<ArgumentException>(() => fixture.Setup.SaveConfiguration(account.Id, "无效", "", null,
-            true, new string('a', AccountScheme.MaximumNameLength + 1), settings, fixture.Schemes));
+        Expect<ArgumentException>(() => fixture.Setup.SaveConfiguration(account.Id,
+            new string('a', AccountScheme.MaximumNameLength + 1), settings, fixture.Schemes));
         Require(schemeBeforeBadName.SequenceEqual(File.ReadAllBytes(fixture.Paths.AccountSchemes)) &&
             savedSnapshot.SequenceEqual(File.ReadAllBytes(fixture.Paths.Accounts)),
             "An oversized name should leave both stores untouched.");
@@ -112,8 +108,8 @@ internal static class AccountConfigurationTests
         var account = new AccountProfile(Guid.NewGuid(), "测试账号", "", null);
         fixture.Accounts.Update(_ => [account]);
         var previous = new AccountAutomationSettings { TargetNames = ["Original"], HuntRoute = new() { Points = [new(1, 2, 3)] } };
-        fixture.Setup.SaveConfiguration(account.Id, account.Name, "", null, true, "保留方案", previous, fixture.Schemes);
-        fixture.Setup.SaveConfiguration(account.Id, account.Name, "", null, true, "现有方案", previous, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, "保留方案", previous, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, "现有方案", previous, fixture.Schemes);
         var savedAccount = File.ReadAllBytes(fixture.Paths.Accounts);
         var savedSchemes = Serialize(fixture.Schemes.Load());
         var changed = previous with { TargetNames = ["Changed"], HuntRoute = new() { Points = [new(7, 8, 9)] } };
@@ -121,8 +117,7 @@ internal static class AccountConfigurationTests
         foreach (var name in new[] { "现有方案", "新建方案" })
         {
             using (File.Open(fixture.Paths.Accounts, FileMode.Open, FileAccess.Read, FileShare.Read))
-                Expect<IOException>(() => fixture.Setup.SaveConfiguration(account.Id, "不应保存", "", null,
-                    false, name, changed, fixture.Schemes));
+                Expect<IOException>(() => fixture.Setup.SaveConfiguration(account.Id, name, changed, fixture.Schemes));
             Require(savedAccount.SequenceEqual(File.ReadAllBytes(fixture.Paths.Accounts)) &&
                 savedSchemes == Serialize(fixture.Schemes.Load()),
                 $"A locked account file should roll back the write of '{name}' and preserve all other schemes.");
@@ -140,7 +135,7 @@ internal static class AccountConfigurationTests
             AutoHuntEnabled = true, Mode = HuntMode.Free, PreferAggressiveMonster = true,
             FreeHunt = new() { LevelsBelow = -1, LevelsAbove = 3, Start = start, LegacyClientDirectory = @" C:\Game " }
         };
-        fixture.Setup.SaveConfiguration(account.Id, account.Name, "", null, true, "自由", settings, fixture.Schemes);
+        fixture.Setup.SaveConfiguration(account.Id, "自由", settings, fixture.Schemes);
         var current = fixture.Accounts.Load().Single().Automation;
         Require(current is { Mode: HuntMode.Free, PreferAggressiveMonster: true, FreeHunt.LevelsBelow: 0, FreeHunt.LevelsAbove: 3 } &&
             current.FreeHunt.Start == start && current.FreeHunt.LegacyClientDirectory is null &&
@@ -171,6 +166,36 @@ internal static class AccountConfigurationTests
         var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(Json)!;
         Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" },
             "云端方案读取出所选猎人键位。");
+    }
+
+    public static void CareRestKeyPersistence()
+    {
+        var strictJson = new JsonSerializerOptions(Json) { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
+        var previous = JsonSerializer.Deserialize<CareRestSettings>(
+            """{"enabled":true,"sitKey":" c ","standKey":"Space"}""", strictJson)!.Normalize();
+        var missing = JsonSerializer.Deserialize<CareRestSettings>(
+            """{"sitKey":" ","standKey":"Space"}""", strictJson)!.Normalize();
+        Require(previous is { Enabled: true, ToggleKey: "C" } && missing.ToggleKey == "X",
+            "旧配置沿用坐下键，没有坐下键时用 X。");
+        var saved = new CloudPlanSettings { Automation = new() { Care = new() { Rest = previous } } }.ToJson();
+        var settings = saved.GetProperty("automation").GetProperty("care").GetProperty("rest");
+        Require(settings.GetProperty("sitKey").GetString() == "C" && !settings.TryGetProperty("standKey", out _),
+            "方案继续保存兼容的坐下键字段，只保存一个键。");
+    }
+
+    public static void CarePetRestThresholdPersistence()
+    {
+        var oldRest = JsonSerializer.Deserialize<CareRestSettings>("""{"enabled":true,"belowHealth":60}""", Json)!.Normalize();
+        var oldFields = JsonSerializer.SerializeToElement(oldRest, Json);
+        Require(oldFields.GetProperty("belowPetHealth").GetInt32() == 0, "旧账号默认关闭宝宝血量触发。");
+
+        var rest = JsonSerializer.Deserialize<CareRestSettings>(
+            """{"enabled":true,"belowPetHealth":75,"resumePetHealth":45}""", Json)!.Normalize();
+        var saved = new CloudPlanSettings { Automation = new() { Care = new() { Rest = rest } } }.ToJson();
+        var recovered = saved.Deserialize<CloudPlanSettings>(Json)!.ToLocalAutomation().Care.Rest;
+        var fields = JsonSerializer.SerializeToElement(recovered, Json);
+        Require(fields.GetProperty("belowPetHealth").GetInt32() == 75 && fields.GetProperty("resumePetHealth").GetInt32() == 76,
+            "宝宝血量恢复线高于触发线，随方案保存与读取。");
     }
 
     public static void MaintenanceSettingsPersistence()

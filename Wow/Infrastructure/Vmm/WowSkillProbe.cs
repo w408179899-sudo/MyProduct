@@ -10,6 +10,7 @@ internal static class WowSkillProbe
 {
     internal const string Command = "--capture-skill-catalog";
     internal const string PreviewCommand = "--capture-skill-preview";
+    internal const string CharacterCommand = "--capture-character-name";
     internal const string CleanupNpcCommand = "--capture-cleanup-npc";
     internal const string BagInventoryCommand = "--capture-bag-inventory";
     internal const string QuiverArrowsCommand = "--capture-quiver-arrows";
@@ -25,6 +26,7 @@ internal static class WowSkillProbe
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             var output = command switch
             {
+                CharacterCommand => JsonSerializer.Serialize(provider.ReadCharacterAsync(deadline.Token).GetAwaiter().GetResult()),
                 CleanupNpcCommand => JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult()),
                 BagInventoryCommand => JsonSerializer.Serialize(provider.ReadBagInventoryAsync(deadline.Token).GetAwaiter().GetResult()),
                 QuiverArrowsCommand => JsonSerializer.Serialize(provider.ReadQuiverArrowStockAsync(deadline.Token).GetAwaiter().GetResult()),

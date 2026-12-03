@@ -50,6 +50,7 @@ internal static class Program
             && int.TryParse(port, out var portNumber))
             return VerifyLive(bindingKey, endpoint, new KmBoxAddress(ip, portNumber, mac));
         System.Windows.Forms.Application.EnableVisualStyles();
+        System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         (string Name, Action Test)[] tests =
         [
             ("雷达绕障运行请求、开缺口和跨楼层隔离", NavigationRadarTests.DetourAndGap),
@@ -61,7 +62,7 @@ internal static class Program
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
-            ("账号导航入口共享雷达，自由打怪可选起点并保存", AccountRadarFlow),
+            ("账号默认隐藏 A* 标签页，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
             ("设备离线与变更身份", VerifyBindingIdentity),
@@ -79,8 +80,11 @@ internal static class Program
             ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
             ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
             ("设备与角色修改、离线绑定、冲突和双文件回滚", AccountDeviceRoleSave),
+            ("角色名字特征码、同桶 GUID 和缓存数据校验", HuntTests.CharacterNameCacheLayoutAndIdentity),
+            ("角色名字快照首读等待及换角隔离", () => HuntTests.CharacterSnapshotUsesOnlyCurrentSessionAsync().GetAwaiter().GetResult()),
             ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
+            ("账号设置弹窗快速打开", AccountSettingsOpensQuickly),
             ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
@@ -89,6 +93,8 @@ internal static class Program
             ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
             ("怪物按阵营、声望、强制反应和攻击标志筛选", MonsterSnapshotTests.FactionAndAttackFlags),
             ("阵营索引 1692/1816 短读后复用已核实页并恢复缺页", MonsterSnapshotTests.FactionIndexPageRecovery),
+            ("阵营存储运行时字段变化时复用模板，索引切换时重新校验", MonsterSnapshotTests.FactionTemplateStorageChangesOnlyInRuntimeFields),
+            ("阵营存储运行时字段变化时仍保留已核实索引页", MonsterSnapshotTests.FactionIndexPageRecoveryWithChangingStorage),
             ("怪物阵营短读按身份保留已确认资格，更新其他有效字段", () => HuntTests.FactionContactsPublishAndResolveAsync().GetAwaiter().GetResult()),
             ("阵营待确认单位不阻止已核实选怪、自卫和寻路", () => HuntTests.FactionContactsDoNotStopHuntAsync().GetAwaiter().GetResult()),
             ("宝宝遭已确认怪物攻击时，阵营短读仍中断探索并协战", () => HuntTests.KnownPetThreatStopsExplorationDuringFactionFailureAsync().GetAwaiter().GetResult()),
@@ -106,6 +112,22 @@ internal static class Program
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
             ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
             ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
+            ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
+            ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
+            ("维护坐地按血蓝恢复线起身，进战和无恢复时退出", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
+            ("坐地宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
+            ("坐地宝宝血量保护死亡缺宠和换宠", () => HuntTests.CareRestSkipsMissingDeadOrReplacedPetsAsync().GetAwaiter().GetResult()),
+            ("坐地宝宝血量发键前复核同一宝宝", () => HuntTests.CareRestRechecksPetBeforeSittingAsync().GetAwaiter().GetResult()),
+            ("坐地宝宝血量无需另配维护规则即可读取和发键", () => HuntTests.CareRestReadsPetHealthWithoutActionRulesAsync().GetAwaiter().GetResult()),
+            ("维护坐下与起身发送同一个默认或自定义键", () => HuntTests.CareRestUsesOneKeyForBothDirectionsAsync().GetAwaiter().GetResult()),
+            ("维护坐地按键兼容旧设置并保存一个键", AccountConfigurationTests.CareRestKeyPersistence),
+            ("坐地宝宝血量阈值兼容旧配置并随方案保存", AccountConfigurationTests.CarePetRestThresholdPersistence),
+            ("按键选择器的字母和数字按标准键盘排布", KeyboardPickerUsesStandardLayout),
+            ("维护战斗中补宝宝，脱战后吃食品并确认恢复", () => HuntTests.CareFoodAndCombatSkillsUseTheRightPhaseAsync().GetAwaiter().GetResult()),
+            ("维护等待法力恢复并起身后复活宝宝", () => HuntTests.CareRecoversManaBeforePetReviveAsync().GetAwaiter().GetResult()),
+            ("维护读取真实角色与宝宝血蓝槽并排除集中值", HuntTests.CareReadsActualHealthAndManaSlots),
+            ("维护快照短读保持、宠物身份和发键确认", () => HuntTests.CareSnapshotFaultsAndDispatchAsync().GetAwaiter().GetResult()),
+            ("维护光环有效、到期、回绕和空状态", HuntTests.CareAuraRowsReadActiveAndExpired),
             ("整备配置兼容旧路径、服务能力和云端方案", AccountConfigurationTests.MaintenanceSettingsPersistence),
             ("背包与箭袋快照的会话、短读和合法空值", () => InventoryTests.SnapshotPublicationAsync().GetAwaiter().GetResult()),
             ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
@@ -123,7 +145,8 @@ internal static class Program
             ("挂机整备不可达、交互重试和交易取消处理", () => HuntTests.MaintenanceRetryAndCancelAsync().GetAwaiter().GetResult()),
             ("挂机整备受攻击时关闭商店并保护会话边界", () => HuntTests.MaintenanceDefenseAndSessionAsync().GetAwaiter().GetResult()),
             ("挂机整备在交易前遇敌时关窗，自卫结束后继续整备", () => HuntTests.MaintenanceResumesAfterSafeTradePauseAsync().GetAwaiter().GetResult()),
-            ("挂机整备长距离 A* 分段并确认往返到达", () => HuntTests.MaintenanceSegmentsLongAStarTripsAsync().GetAwaiter().GetResult()),
+            ("挂机整备三千码往返各执行一次完整 A*", () => HuntTests.MaintenanceWalksEntireAStarRouteAsync(false).GetAwaiter().GetResult()),
+            ("挂机整备途中遇战后从实际位置重算原目的地", () => HuntTests.MaintenanceWalksEntireAStarRouteAsync(true).GetAwaiter().GetResult()),
             ("挂机整备通过目标、距离、键位和窗口确认选择商人", () => MerchantSaleTests.AutomaticMerchantInteractionAsync().GetAwaiter().GetResult()),
             ("挂机已知空桶与损坏按键链不阻塞角色快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
             ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
@@ -178,8 +201,9 @@ internal static class Program
             ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
             ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),
             ("复活回程使用 A* 绕墙并按原顺序走", () => HuntTests.ReviveReturnUsesAStarForRouteAndHomeAsync().GetAwaiter().GetResult()),
-            ("复活回程长路跨轮续走已规划航点", () => HuntTests.ReviveReturnContinuesLongPlannedRouteAsync().GetAwaiter().GetResult()),
-            ("复活回程在全局超时前让出主循环并续走", () => HuntTests.ReviveReturnResumesAfterWalkingBudgetAsync().GetAwaiter().GetResult()),
+            ("复活回程三千码沿一次规划走完全部航点", () => HuntTests.ReviveReturnWalksEntirePlannedRouteAsync().GetAwaiter().GetResult()),
+            ("点对点 A* 走路跨过挂机单轮超时仍继续", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(false).GetAwaiter().GetResult()),
+            ("点对点 A* 走路跨过挂机单轮超时仍可主动停止", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(true).GetAwaiter().GetResult()),
             ("复活回程先短步脱困并有界跳过不可达点", () => HuntTests.ReviveReturnRecoversOrSkipsBlockedWaypointAsync().GetAwaiter().GetResult()),
             ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
             ("挂机巡逻用 A* 航点，遇怪停步并保留原路点", () => HuntTests.PatrolUsesPlannedWaypointsAsync().GetAwaiter().GetResult()),
@@ -201,6 +225,29 @@ internal static class Program
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("角色快照保留旧键位但更新坐标，发键只用当前确认绑定", () => HuntTests.StableCommandKeysAsync().GetAwaiter().GetResult()),
             ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径边界，先过滤再算路", () => HuntTests.FreeHuntDangerRadiusFiltersBeforeNavigationAsync().GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径只受高三级以上主动怪影响", () => HuntTests.FreeHuntDangerRadiusUsesOnlyHigherAggressiveMonstersAsync().GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径在发选怪键前复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(false).GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径在确认锁定时复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(true).GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径保留防守反击", () => HuntTests.FreeHuntDangerRadiusKeepsDefenseAsync().GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径过滤去起点途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(true).GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径过滤探索途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(false).GetAwaiter().GetResult()),
+            ("主动怪重叠 30 米严格边界", () => HuntTests.AggressiveGroupDistanceBoundaryAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 三只连成一组", () => HuntTests.AggressiveGroupChainAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 被动怪和不同楼层不参与", () => HuntTests.AggressiveGroupIgnoresPassiveMonstersAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 地面 A* 逐段绕圈", HuntTests.AggressiveGroupDetoursOnGroundMesh),
+            ("主动怪重叠 唯一通道被堵时换可达目标", HuntTests.AggressiveGroupBlockedRouteUsesAnotherTarget),
+            ("主动怪重叠 发选怪键前和开打前复核", () => HuntTests.AggressiveGroupRechecksSelectionAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 移动中停止、重算及障碍解除", () => HuntTests.AggressiveGroupRechecksMovingRouteAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 两组之间的圆外通道可通行", HuntTests.AggressiveGroupLeavesSafePassage),
+            ("主动怪重叠 短读保留且完整快照解除障碍", () => HuntTests.AggressiveGroupRetainsObstacleAcrossPartialReadAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 已走过的路段新增怪群仍继续走", () => HuntTests.AggressiveGroupBehindDoesNotStopTravelAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 被怪圈罩住后向外退出", HuntTests.AggressiveGroupCanLeaveFromInside),
+            ("主动怪重叠 探索路线绕圈", () => HuntTests.AggressiveGroupExplorationAndLootDetourAsync(looting: false).GetAwaiter().GetResult()),
+            ("主动怪重叠 接近尸体并继续拾取", () => HuntTests.AggressiveGroupExplorationAndLootDetourAsync(looting: true).GetAwaiter().GetResult()),
+            ("主动怪重叠 整备去回程绕圈", () => HuntTests.AggressiveGroupMaintenanceDetoursRoundTripAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 角色遇袭自卫后恢复路线", () => HuntTests.AggressiveGroupDefenseResumesTravel(attacksPet: false)),
+            ("主动怪重叠 宝宝遇袭自卫后恢复路线", () => HuntTests.AggressiveGroupDefenseResumesTravel(attacksPet: true)),
             ("自由打怪主动优先、路径距离、不可达回退与名称限制", () => HuntTests.FreeHuntPrioritiesAndReachabilityAsync().GetAwaiter().GetResult()),
             ("自由打怪起点跨图、中断、到达确认与角色隔离", () => HuntTests.FreeHuntStartGateAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 A* 受阻时短步脱困，接受落脚点或等待重试", () => HuntTests.HuntNavigationRecoversFromBlockedStartAsync().GetAwaiter().GetResult()),
@@ -210,6 +257,11 @@ internal static class Program
             ("自由打怪回中心 附近仍有可打的怪时先继续打", () => HuntTests.FreeHuntKeepsFightingWhileTargetsRemainAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 到中心没怪时停留，刷怪后开打", () => HuntTests.FreeHuntWaitsAndRescansAtCenterAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 到过中心后离开打怪，没怪仍回同一中心", () => HuntTests.FreeHuntReturnsAfterLeavingCenterAsync().GetAwaiter().GetResult()),
+            ("赶路遇宝宝目标漏扫，停步尝试选怪后恢复原路线", () => HuntTests.PetTargetMissingDuringTravelAsync(false).GetAwaiter().GetResult()),
+            ("赶路遇宝宝目标漏扫，迟到的同一锁定可接战", () => HuntTests.PetTargetMissingDuringTravelAsync(true).GetAwaiter().GetResult()),
+            ("赶路遇宝宝目标漏扫，共享过滤不影响其他怪", () => HuntTests.PetTargetMissingDuringTravelAsync(true, ["另一只怪"]).GetAwaiter().GetResult()),
+            ("赶路遇宝宝目标漏扫，锁定后仍排除过滤名单中的怪", () => HuntTests.PetTargetMissingDuringTravelAsync(true, ["宝宝的目标"]).GetAwaiter().GetResult()),
+            ("宝宝防守选怪发键后附近目标消失，保留同一迟到锁定", () => HuntTests.PetDefenseUsesLateLockAfterNearbyCandidateDisappearsAsync().GetAwaiter().GetResult()),
             ("复活回程前和途中先打合格怪，打完继续原路点", () => HuntTests.ReviveReturnSearchesBeforeAndDuringTravelAsync().GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无怪则回配置中心", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: true).GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无中心则就地探索", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: false).GetAwaiter().GetResult()),
@@ -217,17 +269,32 @@ internal static class Program
             ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离直达快选与分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
             ("自由打怪跟随移动目标与进入范围提前停走", () => HuntTests.FreeHuntMovingCandidateAsync().GetAwaiter().GetResult()),
+            ("自由打怪锁怪前候选移动超过 20 米才重算接近路线", () => HuntTests.FreeHuntReplansWhenCandidateMovesOverTwentyMetersAsync().GetAwaiter().GetResult()),
             ("自由打怪按技能射程停步，在近战边缘施放猛禽一击", () => HuntTests.FreeHuntStopsAtReadySkillRangeAsync().GetAwaiter().GetResult()),
+            ("锁怪后超过 33 米先用 A* 接近，停在边界再发技能", () => HuntTests.LockedTargetApproachesBeforeCastingAsync().GetAwaiter().GetResult()),
+            ("锁怪转向期间越过 33 米时禁止发技能", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
+            ("锁定活怪 A* 无路时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(false).GetAwaiter().GetResult()),
+            ("锁定活怪 A* 行走受阻时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(true).GetAwaiter().GetResult()),
+            ("锁定活怪接近受阻时保留锁定直到死亡", () => HuntTests.BlockedApproachKeepsLockedTargetUntilDeathAsync().GetAwaiter().GetResult()),
+            ("锁定活怪 A* 重算失败时直线接近最新位置", () => HuntTests.LockedTargetUsesLatestPositionWhenReplanFailsAsync().GetAwaiter().GetResult()),
+            ("锁定活怪时客户端换选仍保留原目标直到确认死亡", () => HuntTests.ChangedSelectionKeepsLivingEngagementAsync().GetAwaiter().GetResult()),
             ("锁怪连续接近静止怪，投影终点不截断 W", () => HuntTests.FreeHuntContinuousApproachAsync(moving: false).GetAwaiter().GetResult()),
             ("锁怪连续接近移动怪，更新路线不反复按 W", () => HuntTests.FreeHuntContinuousApproachAsync(moving: true).GetAwaiter().GetResult()),
             ("自由打怪锁错或无目标时限次重试并换怪", () => HuntTests.FreeHuntSelectionRetriesAsync().GetAwaiter().GetResult()),
             ("宝宝协战三种挂机模式优先本人宝宝并核对锁怪", () => HuntTests.AssistsLocalPetInEveryModeAsync().GetAwaiter().GetResult()),
+            ("宝宝协战怪物锁定待机宝宝即开始，无需受伤", () => HuntTests.HelpsPetAsSoonAsMonsterTargetsItAsync().GetAwaiter().GetResult()),
+            ("宝宝协战等角色的已锁定目标死亡", () => HuntTests.PetCombatWaitsForLockedTargetDeathAsync().GetAwaiter().GetResult()),
+            ("宝宝开打时仍接近已锁定的活怪", () => HuntTests.PetCombatKeepsApproachingLockedTargetAsync().GetAwaiter().GetResult()),
+            ("宝宝协战暂停去商人和正在进行的交易", () => HuntTests.PetCombatPausesMerchantTravelAndTradeAsync().GetAwaiter().GetResult()),
+            ("宝宝协战暂停剥皮并恢复同一尸体", () => HuntTests.PetCombatPausesSkinningAsync().GetAwaiter().GetResult()),
             ("宝宝协战防守、切换目标、离战及筛选规则", () => HuntTests.PetDefenseRevalidatesCombatAndFiltersAsync().GetAwaiter().GetResult()),
             ("清完攻击本人与宝宝的怪再恢复同一尸体拾取", () => HuntTests.ClearsLocalThreatsBeforeReturningToLootAsync().GetAwaiter().GetResult()),
             ("防守抢占雷达起点和未确认拾取并保留原请求", () => HuntTests.DefenseInterruptsTravelAndPendingLootAsync().GetAwaiter().GetResult()),
             ("宝宝协战快照短读、合法空目标及换角色隔离", () => HuntTests.PetCombatSnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("宝宝协战 71139 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
             ("宝宝协战发技能前短读及换目标复核", () => HuntTests.PetCombatDispatchRechecksOwnershipAsync().GetAwaiter().GetResult()),
+            ("宝宝协战赶路选怪发键前复核同一目标", () => HuntTests.PetTravelSelectRechecksEnemyAsync().GetAwaiter().GetResult()),
+            ("宝宝协战锁定怪物名称验证、短读保留与会话隔离", () => HuntTests.PetTargetNameIsPublishedForTheSameMonsterAsync().GetAwaiter().GetResult()),
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
             ("猎人召唤失败改按 0 复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
             ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
@@ -240,7 +307,7 @@ internal static class Program
             ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
             ("猎人各模式按实际技能射程接近和停步", () => HuntTests.HunterApproachesToActualSkillRangeAsync().GetAwaiter().GetResult()),
             ("猎人近战贴近停步、面对同一目标才释放及补发", () => HuntTests.HunterMeleeClosesAndFacesBeforeCastingAsync().GetAwaiter().GetResult()),
-            ("猎人近战距离边界、缓冲区和换怪隔离", () => HuntTests.HunterMeleeSwitchesWithDistanceAndTargetAsync().GetAwaiter().GetResult()),
+            ("猎人近战 10 米距离边界和换怪隔离", () => HuntTests.HunterMeleeSwitchesWithDistanceAndTargetAsync().GetAwaiter().GetResult()),
             ("猎人近战可用时不拦截远程接近", () => HuntTests.HunterRangedApproachIgnoresMeleeReadinessAsync().GetAwaiter().GetResult()),
             ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
@@ -268,7 +335,7 @@ internal static class Program
             ("空闲后台读取保留实际 DMA 租约与路径输入互斥", () => WorkerSnapshotTests.IdleWorkerReadRetainsPhysicalLeaseGuardAsync().GetAwaiter().GetResult()),
             ("后台重试和退出清理", () => RuntimeTests.PeriodicWorkAsync().GetAwaiter().GetResult()),
             ("后台进程启动、重复启动、接管和退出", () => RuntimeTests.WorkerProcessesAsync().GetAwaiter().GetResult()),
-            ("运行中后台即时应用全局和单账号日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),
+            ("所有后台即时应用全局日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),
             ("进程枚举、身份和资源占用", () => RuntimeTests.ProcessIdentityAsync().GetAwaiter().GetResult()),
             ("本机依赖并发暂存和损坏恢复", () => RuntimeTests.NativeCacheAsync().GetAwaiter().GetResult()),
             ("WinForms 键位选择器和三态表头", InputCapabilityTests.WinFormsSelectors)
@@ -717,12 +784,11 @@ internal static class Program
 
         using (File.Open(fixture.AccountsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            Expect<IOException>(() => accounts.SaveDeviceRole(id, "新账号备注", "新角色", "test-account", null,
-                next, fixture.Online));
+            Expect<IOException>(() => accounts.SaveDeviceRole(id, "新账号备注", "新角色", next, fixture.Online));
         }
         Require(SameAccount(accounts.Load().Single(), originalAccount) && fixture.Setup.Load().Single() == originalHardware);
 
-        accounts.SaveDeviceRole(id, "新账号备注", "新角色", "test-account", null, next, fixture.Online);
+        accounts.SaveDeviceRole(id, "新账号备注", "新角色", next, fixture.Online);
         var editedHardware = fixture.Setup.Load().Single();
         var editedAccount = accounts.Load().Single();
         Require(editedHardware.Id == originalHardware.Id && editedHardware.DmaBindingKey == next.DmaBindingKey
@@ -732,15 +798,51 @@ internal static class Program
         var spare = fixture.Setup.Save(Profile(3), fixture.Online).Single(x => x.Id != editedHardware.Id);
         var offline = fixture.Online with { Devices = [] };
         Expect<InvalidOperationException>(() => accounts.Add(spare, "", offline));
-        accounts.SaveDeviceRole(id, editedAccount.Name, "离线角色", editedAccount.GameLoginAccount, null, spare, offline);
-        Require(accounts.Load().Single().HardwareProfileId == spare.Id && fixture.Setup.Load().Contains(editedHardware));
+        accounts.SaveDeviceRole(id, editedAccount.Name, null, spare, offline);
+        Require(accounts.Load().Single() is { CharacterName: "新角色" } offlineAccount &&
+            offlineAccount.HardwareProfileId == spare.Id && fixture.Setup.Load().Contains(editedHardware));
         var other = accounts.Add(editedHardware with { Name = "另一个账号" }, "", fixture.Online);
-        Expect<InvalidOperationException>(() => accounts.SaveDeviceRole(id, editedAccount.Name, "", "", null,
-            editedHardware, fixture.Online));
+        Expect<InvalidOperationException>(() => accounts.SaveDeviceRole(id, editedAccount.Name, null, editedHardware, fixture.Online));
         Require(accounts.Load().Single(x => x.Id == other).HardwareProfileId == editedHardware.Id);
-        accounts.SaveDeviceRole(id, editedAccount.Name, "手填角色", editedAccount.GameLoginAccount, null, null, offline);
-        Require(accounts.Load().Single(x => x.Id == id) is { HardwareProfileId: null, CharacterName: "手填角色" }
+        accounts.SaveDeviceRole(id, editedAccount.Name, null, null, offline);
+        Require(accounts.Load().Single(x => x.Id == id) is { HardwareProfileId: null, CharacterName: "新角色" }
             && fixture.Setup.Load().Contains(spare));
+    }
+
+    private static void AccountSettingsOpensQuickly()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var account = accounts.Add(Profile(1), "角色甲", fixture.Online);
+        var paths = new WowDataPaths(fixture.Root);
+        accounts.SaveConfiguration(account, "", new() { Mode = HuntMode.Free, HunterEnabled = true },
+            new JsonAccountSchemeStore(paths.AccountSchemes));
+        var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), new FakeAccountRuntime());
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var manager = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
+        manager.Show();
+
+        var grid = Find<DataGridView>(manager, "accountList");
+        PumpUntil(() => grid.Rows.Count == 1);
+        var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var settingsCell = new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0);
+        var elapsed = new TimeSpan[4];
+        for (var attempt = 0; attempt < elapsed.Length; attempt++)
+        {
+            var clock = Stopwatch.StartNew();
+            DriveDialog(() => click.Invoke(grid, [settingsCell]), dialog => dialog is AccountSettingsForm, dialog =>
+            {
+                elapsed[attempt] = clock.Elapsed;
+                var mode = Find<ComboBox>(dialog, "hangupMode");
+                Require(mode is { Visible: true, Enabled: true, SelectedIndex: (int)HuntMode.Free });
+                Require(Find<TabPage>(dialog, "skillSettingsPage").Controls.Count == 0);
+            });
+        }
+
+        var reopenMedian = elapsed.Skip(1).Order().ElementAt(1);
+        Console.WriteLine($"Settings opened in {elapsed[0].TotalMilliseconds:F0} ms; reopen median {reopenMedian.TotalMilliseconds:F0} ms.");
+        if (elapsed[0] >= TimeSpan.FromMilliseconds(500) || reopenMedian >= TimeSpan.FromMilliseconds(250))
+            throw new InvalidOperationException("The account settings page took too long to show.");
     }
 
     private static void AccountSettingsFlow()
@@ -757,6 +859,15 @@ internal static class Program
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             var mode = Find<ComboBox>(dialog, "hangupMode");
+            var savedSchemes = Find<ComboBox>(dialog, "savedAccountSchemes");
+            var routeLink = Find<Button>(dialog, "openReviveRoute");
+            var basePage = Find<TabPage>(dialog, "basicHuntSettingsPage");
+            Require(basePage.PointToClient(savedSchemes.PointToScreen(Point.Empty)).X >= basePage.ClientSize.Width / 2 &&
+                savedSchemes.PointToScreen(Point.Empty).X > mode.PointToScreen(Point.Empty).X + mode.Width);
+            Require(routeLink.PointToScreen(new Point(0, routeLink.Height)).Y <
+                basePage.PointToScreen(new Point(0, basePage.ClientSize.Height)).Y);
+            var targetNames = Find<TextBox>(dialog, "targetNames");
+            Require(basePage.PointToClient(targetNames.PointToScreen(new Point(0, targetNames.Height))).Y < basePage.ClientSize.Height);
             var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
             var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
             Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪", "自由打怪"])
@@ -857,8 +968,8 @@ internal static class Program
             Require(Find<ComboBox>(dialog, "hangupMode").SelectedIndex == 1
                 && Find<CheckBox>(dialog, "autoHuntEnabled").Checked
                 && accounts.Load().Single(x => x.Id == destination).SchemeName == "");
-            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "identitySettingsPage");
-            Require(Find<TextBox>(dialog, "accountName").Text == "账号乙");
+            Require(!Find<TabControl>(dialog, "accountSettingsTabs").TabPages.ContainsKey("identitySettingsPage") &&
+                dialog.Text.Contains("账号乙"));
         });
         Require(accounts.Load().Single(x => x.Id == destination).Automation.Mode == HuntMode.Stationary);
         InSettings(destination, dialog =>
@@ -969,7 +1080,7 @@ internal static class Program
                 var alreadyThere = request.Destination == start;
                 progress.Report(new("已规划", new(1, start, alreadyThere ? [] : [destination], alreadyThere ? 0 : 7.1)));
                 return request.Walk ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask;
-            }, readNavigationDirectory: () => globalDirectory) { ShowInTaskbar = false, Opacity = 0 };
+            }, readNavigationDirectory: () => globalDirectory, showManualNavigation: true) { ShowInTaskbar = false, Opacity = 0 };
         dialog.Show();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
         tabs.SelectTab("pathSettingsPage");
@@ -1030,6 +1141,7 @@ internal static class Program
         store.SaveAsync(store.Load(1) with { Walls = [wall] }, default).GetAwaiter().GetResult();
         using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
             new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
+            navigate: (_, _, _) => Task.CompletedTask,
             inspectRadar: (directory, center, _, _, _, _) =>
             {
                 scannedDirectory = directory;
@@ -1038,8 +1150,7 @@ internal static class Program
             { ShowInTaskbar = false, Opacity = 0 };
         settings.Show();
         var tabs = Find<TabControl>(settings, "accountSettingsTabs");
-        tabs.SelectTab("coordinateNavigationPage");
-        CheckRadar(Find<Button>(settings, "navigationOpenRadar"));
+        Require(!tabs.TabPages.ContainsKey("coordinateNavigationPage"));
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(settings, "pathSettingsTabs").SelectTab("obstaclePage");
         CheckRadar(Find<Button>(settings, "obstacleOpenRadar"));
@@ -1572,14 +1683,120 @@ internal static class Program
             saved.BagFilter.Discard.SequenceEqual(["破布"]));
     }
 
+    private static void CareSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        using (var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes))
+        {
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                Find<TextBox>(dialog, "accountSchemeName").Text = "维护方案";
+                var page = Find<TabPage>(dialog, "careSettingsPage");
+                Require(page.Text == "维护" && !page.HasChildren);
+                Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = page;
+                Require(Find<TabPage>(dialog, "maintenanceSettingsPage").Text == "整备");
+                Find<CheckBox>(dialog, "careRestEnabled").Checked = true;
+                var restKey = Find<Button>(dialog, "careRestKey");
+                Require(restKey.Text == "X" && dialog.Controls.Find("careStandKey", true).Length == 0);
+                DriveDialog(restKey.PerformClick, picker => picker is KeyboardPickerDialog,
+                    picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
+                Require(restKey.Text == "X");
+                DriveDialog(restKey.PerformClick, picker => picker is KeyboardPickerDialog,
+                    picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
+                Require(restKey.Text == "C+6");
+                Find<NumericUpDown>(dialog, "careLowHealth").Value = 55;
+                Find<NumericUpDown>(dialog, "careLowMana").Value = 35;
+                Find<NumericUpDown>(dialog, "careResumeHealth").Value = 92;
+                Find<NumericUpDown>(dialog, "careResumeMana").Value = 89;
+                var lowPetHealth = Find<NumericUpDown>(dialog, "careLowPetHealth");
+                var resumePetHealth = Find<NumericUpDown>(dialog, "careResumePetHealth");
+                var lowHealth = Find<NumericUpDown>(dialog, "careLowHealth");
+                var resumeHealth = Find<NumericUpDown>(dialog, "careResumeHealth");
+                Require(lowPetHealth.Value == 0 && lowPetHealth.Top > lowHealth.Top && lowPetHealth.Left == lowHealth.Left &&
+                    resumePetHealth.Top == lowPetHealth.Top && resumePetHealth.Left == resumeHealth.Left);
+                lowPetHealth.Value = 50;
+                resumePetHealth.Value = 84;
+
+                var grid = Find<DataGridView>(dialog, "careRules");
+                var add = Find<Button>(dialog, "careAddRule");
+                add.PerformClick();
+                var rule = grid.Rows[0];
+                rule.Cells["subject"].Value = CareSubject.PetAura;
+                rule.Cells["timing"].Value = CareTiming.InCombat;
+                rule.Cells["method"].Value = CareMethod.Skill;
+                rule.Cells["aura"].Value = "136";
+                rule.Cells["actionId"].Value = "136";
+                rule.Cells["key"].Value = "Ctrl+D4";
+                rule.Cells["interval"].Value = "8";
+                add.PerformClick();
+                var remove = grid.Columns["remove"].Index;
+                var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                click.Invoke(grid, [new DataGridViewCellEventArgs(remove, 1)]);
+                Require(grid.Rows.Count == 1);
+                var save = Find<Button>(dialog, "saveAccountSettings");
+                save.PerformClick();
+                PumpUntil(() => form.HasSaved && save.Enabled);
+            });
+        }
+
+        var profile = accounts.Load().Single();
+        Verify(profile.Automation.Care);
+        Verify(schemes.Load().Single().Settings.Care);
+        using var reopened = new AccountSettingsForm(profile, accounts, schemes);
+        DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
+            var grid = Find<DataGridView>(dialog, "careRules");
+            Require(Find<Button>(dialog, "careRestKey").Text == "C+6" &&
+                Find<NumericUpDown>(dialog, "careResumeMana").Value == 89 && grid.Rows.Count == 1 &&
+                Find<NumericUpDown>(dialog, "careLowPetHealth").Value == 50 &&
+                Find<NumericUpDown>(dialog, "careResumePetHealth").Value == 84 &&
+                Equals(grid.Rows[0].Cells["subject"].Value, CareSubject.PetAura));
+        });
+
+        static void Verify(HuntCareSettings saved)
+        {
+            Require(saved.Rest is
+                { Enabled: true, ToggleKey: "Ctrl+D6", BelowHealth: 55, BelowMana: 35, ResumeHealth: 92, ResumeMana: 89 } &&
+                saved.Rules.Single() is { Subject: CareSubject.PetAura, Timing: CareTiming.InCombat, AuraId: 136, RepeatSeconds: 8,
+                    Action: { Method: CareMethod.Skill, ActionId: 136, Key: "Ctrl+D4" } });
+            var rest = JsonSerializer.SerializeToElement(saved.Rest);
+            Require(rest.GetProperty("BelowPetHealth").GetInt32() == 50 && rest.GetProperty("ResumePetHealth").GetInt32() == 84);
+        }
+    }
+
+    private static void KeyboardPickerUsesStandardLayout()
+    {
+        DriveDialog(() =>
+        {
+            using var picker = new KeyboardPickerDialog("X");
+            picker.ShowDialog();
+        }, dialog => dialog is KeyboardPickerDialog, picker =>
+        {
+            var keys = picker.Controls.OfType<Button>().Where(button => button.Tag is string).ToArray();
+            var letterRows = keys.Where(button => button.Tag is string { Length: 1 } key && key[0] is >= 'A' and <= 'Z')
+                .GroupBy(button => button.Top).OrderBy(row => row.Key)
+                .Select(row => string.Concat(row.OrderBy(button => button.Left).Select(button => button.Text)));
+            Require(letterRows.SequenceEqual(["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"]));
+            Require(Key("Q").Left < Key("A").Left && Key("A").Left < Key("Z").Left &&
+                Key("D1").Top == Key(((char)96).ToString()).Top && Key(((char)96).ToString()).Left < Key("D1").Left);
+            Require(keys.All(key => picker.ClientRectangle.Contains(key.Bounds)) &&
+                Find<Button>(picker, "cancelKeySelection").Top >= keys.Max(key => key.Bottom));
+
+            Button Key(string value) => keys.Single(button => Equals(button.Tag, value));
+        });
+    }
+
     private static void AccountPathExecutionFlow()
     {
         using var fixture = new Fixture();
         var paths = new WowDataPaths(fixture.Root);
         var accounts = fixture.NewAccounts();
         var accountId = accounts.Add(Profile(1), "", fixture.Online);
-        var account = accounts.Load().Single();
-        accounts.SaveConfiguration(accountId, account.Name, "", null, true, "",
+        accounts.SaveConfiguration(accountId, "",
             new AccountAutomationSettings { ReviveRoute = new() { Name = "复活样例", MapId = 1, Points = [new(0, 0, 0), new(25, 0, 0)] } },
             new JsonAccountSchemeStore(paths.AccountSchemes));
         var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), new FakeAccountRuntime());
@@ -1727,7 +1944,13 @@ internal static class Program
         var runtime = new FakeAccountRuntime();
         var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
         using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
-        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace)
+        var observedCharacter = "初始角色";
+        var characterReads = 0;
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace, readCharacter: (_, _) =>
+        {
+            characterReads++;
+            return Task.FromResult(observedCharacter);
+        })
         {
             ShowInTaskbar = false, Opacity = 0
         };
@@ -1748,10 +1971,13 @@ internal static class Program
         PumpUntil(() => Find<Label>(form, "accountStatus").Text.Contains("创建第一条配置"));
         Require(grid.Rows.Count == 0 && !start.Enabled && !stop.Enabled && !remove.Enabled
             && exit.Visible && global.Visible && add.Visible && exit.Right <= exit.Parent!.ClientSize.Width);
+        DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
+            Require(Find<CheckBox>(dialog, "enableGlobalFileLogging").Checked));
 
         DriveDialog(add.PerformClick, dialog => dialog.Name == "addAccountHardware", dialog =>
         {
             Require(Find<Button>(dialog, "checkHardware").Visible && Find<ComboBox>(dialog, "dmaDevice").Visible);
+            RequireIdentityFieldsRemoved(dialog);
             dialog.Close();
         });
         Require(accounts.Load().Count == 0 && fixture.Setup.Load().Count == 1);
@@ -1763,12 +1989,11 @@ internal static class Program
             Find<ComboBox>(dialog, "dmaDevice").SelectedIndex = 0;
             Require(Find<ComboBox>(dialog, "dmaReadEndpoint").Text == "fpga://devindex=1"
                 && Find<TextBox>(dialog, "kmBoxIp").Text == "127.0.0.1");
-            Find<TextBox>(dialog, "newCharacterName").Text = "初始角色";
-            Find<TextBox>(dialog, "newGameAccount").Text = "fixture-login";
-            Find<TextBox>(dialog, "newGamePassword").Text = "fixture-password";
             Find<Button>(dialog, "checkHardware").PerformClick();
-            PumpUntil(() => Find<Label>(dialog, "kmBoxStatus").Text == "模拟握手通过");
-            Require(Find<Label>(dialog, "dmaStatus").Text == "模拟读取编号通过");
+            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains("初始角色"));
+            Require(Find<Label>(dialog, "dmaStatus").Text == "模拟读取编号通过" &&
+                Find<Label>(dialog, "kmBoxStatus").Text == "模拟握手通过" && characterReads == 1 &&
+                accounts.Load().Count == 0);
             Find<Button>(dialog, "saveProfile").PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
@@ -1785,28 +2010,30 @@ internal static class Program
 
         DriveDialog(() => RowClick("settings"), dialog => dialog.Name == "accountConfigurationDialog", dialog =>
         {
+            Require(dialog.Size == form.Size && dialog.ClientSize == form.ClientSize);
+            Require(dialog.FormBorderStyle == FormBorderStyle.FixedSingle && !dialog.MaximizeBox);
+            Require(dialog.MinimumSize == form.Size && dialog.MaximumSize == form.Size);
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
-            tabs.SelectedTab = tabs.TabPages["identitySettingsPage"];
-            Find<TextBox>(dialog, "accountName").Text = "修改账号";
-            Find<CheckBox>(dialog, "enableAccountFileLogging").Checked = false;
-            Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved);
+            Require(!tabs.TabPages.ContainsKey("identitySettingsPage") &&
+                dialog.Controls.Find("enableAccountFileLogging", true).Length == 0);
+            var save = Find<Button>(dialog, "saveAccountSettings");
+            save.PerformClick();
+            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved && save.Enabled);
         });
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "账号设置已保存。");
         var savedAccount = accounts.Load().Single();
         var savedHardware = accounts.ListHardware().Single();
-        Require(!savedAccount.EnableFileLogging && savedAccount.ProtectedGameLoginPassword.Length > 0);
+        Require(savedAccount is { GameLoginAccount.Length: 0, ProtectedGameLoginPassword.Length: 0 });
+        observedCharacter = "角色甲";
         fixture.Devices.Occupied = [new DmaOccupation("port:3", "fpga://devindex=3", "instance:3")];
         DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
         {
             var usb = Find<ComboBox>(dialog, "dmaDevice");
             var endpoint = Find<ComboBox>(dialog, "dmaReadEndpoint");
-            var role = Find<TextBox>(dialog, "newCharacterName");
             var ip = Find<TextBox>(dialog, "kmBoxIp");
+            RequireIdentityFieldsRemoved(dialog);
             PumpUntil(() => Find<Button>(dialog, "refreshDma").Enabled && usb.Items.Count > 0);
-            Require(Find<TextBox>(dialog, "profileName").Text == "修改账号" && role.Text == "初始角色"
-                && Find<TextBox>(dialog, "newGameAccount").Text == "fixture-login"
-                && Find<TextBox>(dialog, "newGamePassword").TextLength == 0
+            Require(Find<TextBox>(dialog, "profileName").Text == "主界面实测"
                 && usb.Text.Contains("USB 1") && endpoint.Text == "fpga://devindex=1" && ip.Text == "127.0.0.1"
                 && Find<TextBox>(dialog, "kmBoxPort").Text == "50272" && Find<TextBox>(dialog, "kmBoxMac").Text == "00000001");
             Require(!usb.Items.Cast<object>().Any(item => item.ToString()!.Contains("USB 3"))
@@ -1827,7 +2054,7 @@ internal static class Program
             Require(endpoint.Text == "6");
             usb.SelectedItem = usb.Items.Cast<object>().Single(item => item.ToString()!.Contains("USB 1"));
 
-            role.Text = "角色甲";
+            Find<TextBox>(dialog, "profileName").Text = "修改账号";
             endpoint.Text = "4";
             ip.Text = "127.0.0.41";
             fixture.Devices.FailDma = true;
@@ -1836,14 +2063,14 @@ internal static class Program
             var kmStatus = Find<Label>(dialog, "kmBoxStatus");
             PumpUntil(() => kmStatus.Text == "模拟握手通过");
             Require(dmaStatus.Text == "模拟打开读取编号失败" && fixture.Devices.LastDmaEndpoint == "fpga://devindex=4"
-                && fixture.Devices.LastKmBoxAddress?.IpAddress == ip.Text);
+                && fixture.Devices.LastKmBoxAddress?.IpAddress == ip.Text && characterReads == 1);
             Require(SameAccount(accounts.Load().Single(), savedAccount) && accounts.ListHardware().Single() == savedHardware);
 
             endpoint.Text = "5";
             Require(dmaStatus.Text == "未测试" && kmStatus.Text == "模拟握手通过");
             fixture.Devices.FailDma = false;
             Find<Button>(dialog, "checkHardware").PerformClick();
-            PumpUntil(() => dmaStatus.Text == "模拟读取编号通过");
+            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains("角色甲"));
             Find<Button>(dialog, "saveProfile").PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
@@ -1852,16 +2079,30 @@ internal static class Program
             && grid.Rows[0].Cells["role"].Value is "角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
         var editedAccount = accounts.Load().Single();
         var editedHardware = accounts.ListHardware().Single();
-        Require(SameAccount(editedAccount, savedAccount with { CharacterName = "角色甲" })
+        Require(SameAccount(editedAccount, savedAccount with { Name = "修改账号", CharacterName = "角色甲" })
             && editedHardware.Id == savedHardware.Id && editedHardware.KmBox.IpAddress == "127.0.0.41");
+        var accountStatus = Find<Label>(form, "accountStatus");
+        accountStatus.Text = "";
         DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
         {
             PumpUntil(() => Find<Button>(dialog, "refreshDma").Enabled);
-            Find<TextBox>(dialog, "newCharacterName").Text = "取消的角色";
             Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "6";
-            dialog.Close();
+            observedCharacter = "修改编号前读取的角色";
+            Find<Button>(dialog, "checkHardware").PerformClick();
+            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains(observedCharacter));
+            Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "5";
+            Require(Find<Label>(dialog, "hardwareMessage").Text.Contains("重新测试"));
+            Find<Button>(dialog, "saveProfile").PerformClick();
+            PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
+        PumpUntil(() => accountStatus.Text == "设备与角色配置已保存。");
         Require(SameAccount(accounts.Load().Single(), editedAccount) && accounts.ListHardware().Single() == editedHardware);
+
+        static void RequireIdentityFieldsRemoved(Form dialog)
+        {
+            foreach (var field in new[] { "newCharacterName", "newGameAccount", "newGamePassword" })
+                Require(dialog.Controls.Find(field, true).Length == 0);
+        }
 
         typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(Find<CheckBox>(form, "selectAllAccounts"), [EventArgs.Empty]);
@@ -1971,6 +2212,11 @@ internal static class Program
             DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
             {
                 var picker = Find<ComboBox>(dialog, "uiLanguage");
+                var saveButton = Find<Button>(dialog, "saveGlobalSettings");
+                var cancelButton = Find<Button>(dialog, "cancelGlobalSettings");
+                Require(saveButton.PointToScreen(Point.Empty).X > cancelButton.PointToScreen(Point.Empty).X &&
+                    saveButton.PointToScreen(new Point(0, saveButton.Height)).Y <=
+                        dialog.PointToScreen(new Point(0, dialog.ClientSize.Height)).Y);
                 Require(picker.DropDownStyle == ComboBoxStyle.DropDownList && picker.SelectedIndex == expected &&
                     picker.GetItemText(picker.Items[0]) == "中文" && picker.GetItemText(picker.Items[1]) == "English");
                 picker.SelectedIndex = select;

@@ -1,4 +1,8 @@
 using DotRecast.Detour;
+using DotRecast.Recast;
+using DotRecast.Recast.Geom;
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Paths;
@@ -50,7 +54,7 @@ internal static partial class ClientGroundNavigation
     }
 
     private sealed class NavigationTiles(IWowNavigationArchive archive, WowMapGeometry source, uint map,
-        NavigationMeshCache? cache, CancellationToken token)
+        NavigationMeshCache? cache, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
     {
         private readonly string? _identity = cache is null ? null : NavigationMeshCache.Identity(archive);
         private int _built;
@@ -60,6 +64,17 @@ internal static partial class ClientGroundNavigation
         public DtNavMeshCreateParams? Get(int x, int z)
         {
             token.ThrowIfCancellationRequested();
+            if (monsterObstacles is { Centers.Count: > 0 })
+            {
+                var minX = Origin + x * TileSize;
+                var minY = Origin + z * TileSize;
+                const float padding = MonsterVolumeRadius + Border * CellSize;
+                var centers = monsterObstacles.Centers.Where(center =>
+                    (float)center.X >= minX - padding && (float)center.X <= minX + TileSize + padding &&
+                    (float)center.Y >= minY - padding && (float)center.Y <= minY + TileSize + padding).ToArray();
+                // Runtime exclusions belong to this query. Cache only the original ground tiles.
+                if (centers.Length != 0) return BuildTile(source, x, z, token, centers);
+            }
             if (cache is null) return BuildTile(source, x, z, token);
             var result = cache.Get(_identity!, map, x, z, () => BuildTile(source, x, z, token), token);
             switch (result.Source)
@@ -85,6 +100,28 @@ internal static partial class ClientGroundNavigation
             details["builtNavTiles"] = _built;
             details["cachedNavTilesDisk"] = _disk;
             details["cachedNavTilesMemory"] = _memory;
+        }
+    }
+
+    // The extra clearance covers rasterization, contour simplification and corner arrival tolerance.
+    private const float MonsterVolumeRadius = (float)HuntMonsterObstacles.Radius + 1.25f;
+
+    private static void AddMonsterVolumes(RcSampleInputGeomProvider input, IReadOnlyList<HuntRoutePoint> centers)
+    {
+        const int sides = 32;
+        foreach (var center in centers)
+        {
+            var vertices = new float[sides * 3];
+            for (var i = 0; i < sides; i++)
+            {
+                var angle = 2 * MathF.PI * i / sides;
+                vertices[i * 3] = (float)center.X + MonsterVolumeRadius * MathF.Cos(angle);
+                vertices[i * 3 + 1] = (float)center.Z;
+                vertices[i * 3 + 2] = (float)center.Y + MonsterVolumeRadius * MathF.Sin(angle);
+            }
+
+            input.AddConvexVolume(vertices, (float)(center.Z - HuntMonsterObstacles.FloorTolerance),
+                (float)(center.Z + HuntMonsterObstacles.FloorTolerance), new RcAreaModification(0));
         }
     }
 }

@@ -14,7 +14,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
-    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession
+    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
@@ -39,12 +39,21 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
         => snapshots.TryCastAsync(expected, spellId, token);
 
-    public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token) =>
+    public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token);
+
+    public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
+        snapshots.TryCareActionAsync(expected, rule, token);
+
+    public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
+        snapshots.TryCarePostureAsync(expected, rest, sit, token);
+
+    public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default) =>
         action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse ? ClickResurrectionPopupAsync(expected, action, token) :
         snapshots.TryHuntInputAsync(expected, async (now, cancellation) => action switch
         {
             HuntInput.SelectEnemy when now is { Life: HuntLife.Alive, SelectKey: { } key } &&
-                key == expected.SelectKey && now.Target.Id == expected.Target.Id =>
+                key == expected.SelectKey && now.Target.Id == expected.Target.Id &&
+                (petEnemy == Guid.Empty || now.IsPetAttacking(petEnemy)) =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
             HuntInput.ClearDeadTarget when now.Life == HuntLife.Alive && now.Target.Id != Guid.Empty &&
                 now.Target.Id == expected.Target.Id && now.Target.Health == 0 =>

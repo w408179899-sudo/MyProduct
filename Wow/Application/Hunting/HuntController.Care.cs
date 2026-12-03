@@ -1,0 +1,140 @@
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
+
+namespace Wow.Application.Hunting;
+
+internal sealed partial class HuntController
+{
+    private static readonly TimeSpan CareConfirmWait = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan RecoveryProgressWait = TimeSpan.FromSeconds(7);
+    private static readonly TimeSpan FoodAuraWait = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan RecoveryLimit = TimeSpan.FromSeconds(45);
+    private readonly Dictionary<CareAction, DateTimeOffset> _nextCareAction = [];
+    private readonly bool _hasCombatCare = settings.Care.Rules.Any(rule => rule.IsConfigured &&
+        rule.Timing != CareTiming.AfterCombat && rule.Action.Method != CareMethod.Food);
+    private CareAttempt? _careAttempt;
+    private CareRecovery? _careRecovery;
+    private DateTimeOffset _nextCareRest;
+    private DateTimeOffset _nextMovementCare;
+
+    private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token)
+    {
+        if (!settings.Care.HasWork || game is not IHuntCareSession care) return false;
+        var snapshot = await care.ReadCareAsync(token).ConfigureAwait(false);
+        if (snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
+        var now = _clock.GetUtcNow();
+        if (_careRecovery is { } recovery)
+        {
+            var target = recovery.Pet ? snapshot.Pet : snapshot.Player;
+            var health = target?.Health;
+            var mana = target?.Mana;
+            var restingPet = recovery.RestingPet;
+            var petHealth = restingPet is not null && snapshot.Pet?.Id == restingPet.Id ? snapshot.LivePetHealth : null;
+            var improved = (restingPet is null || recovery.ResumeHealth > 0) && health?.Current > recovery.Health?.Current ||
+                (restingPet is null || recovery.ResumeMana > 0) && mana?.Current > recovery.Mana?.Current ||
+                petHealth?.Current > restingPet?.Health.Current;
+            if (improved || restingPet is not null && petHealth is null)
+                recovery = _careRecovery = recovery with
+                {
+                    Health = health, Mana = mana,
+                    RestingPet = restingPet is not null && petHealth is { } observed ? restingPet with { Health = observed } : null,
+                    LastProgress = improved ? now : recovery.LastProgress
+                };
+            var stillRecovering = recovery.AuraId != 0
+                ? target?.Auras?.Contains(recovery.AuraId) == false && now - recovery.Started < FoodAuraWait
+                : (health?.Below(recovery.ResumeHealth) == true || mana?.Below(recovery.ResumeMana) == true ||
+                    restingPet is not null && petHealth?.Below(restingPet.ResumeHealth) == true) &&
+                    now - recovery.LastProgress < RecoveryProgressWait && now - recovery.Started < RecoveryLimit;
+            if (allowRecovery && !snapshot.InCombat && target?.Id == recovery.Recipient && stillRecovering)
+            {
+                SetState(HuntState.Care);
+                return true;
+            }
+
+            _careRecovery = null;
+            _nextCareRest = now + RecoveryProgressWait;
+            await care.TryCarePostureAsync(snapshot, settings.Care.Rest, sit: false, token).ConfigureAwait(false);
+            return true;
+        }
+
+        if (_careAttempt is { } attempt)
+        {
+            var target = snapshot.Recipient(attempt.Rule);
+            if (target?.Id != attempt.Recipient)
+                _careAttempt = null;
+            else if (attempt.Rule.UsesAura ? target.Auras?.Contains(attempt.Rule.AuraId) == true :
+                target.Resource(attempt.Rule.Subject)?.Current > attempt.Before)
+            {
+                _careAttempt = null;
+                logger.Info("hunt.care.confirmed", new Dictionary<string, object?>
+                    { ["subject"] = attempt.Rule.Subject.ToString(), ["actionId"] = attempt.Rule.Action.ActionId });
+            }
+            else if (now >= attempt.Deadline)
+                _careAttempt = null;
+        }
+
+        if (_careAttempt is null && NextCareRule(snapshot, now, allowRecovery) is { } rule)
+        {
+            var recipient = snapshot.Recipient(rule)!;
+            _nextCareAction[rule.Action] = now + TimeSpan.FromSeconds(rule.RepeatSeconds);
+            if (!await care.TryCareActionAsync(snapshot, rule, token).ConfigureAwait(false)) return false;
+            _careAttempt = new(rule, recipient.Id, recipient.Resource(rule.Subject)?.Current, now + CareConfirmWait);
+            logger.Info("hunt.care.requested", new Dictionary<string, object?>
+                { ["subject"] = rule.Subject.ToString(), ["method"] = rule.Action.Method.ToString(), ["actionId"] = rule.Action.ActionId });
+            if (rule.Action.Method == CareMethod.Food)
+            {
+                var mana = rule.Subject is CareSubject.PlayerMana or CareSubject.PetMana;
+                var goal = Math.Max(rule.BelowPercent, mana ? settings.Care.Rest.ResumeMana : settings.Care.Rest.ResumeHealth);
+                _careRecovery = new(recipient.Id, rule.TargetsPet, recipient.Health, recipient.Mana,
+                    mana ? 0 : goal, mana ? goal : 0, rule.UsesAura ? rule.AuraId : 0, now, now);
+                _careAttempt = _careAttempt with { Deadline = now + (rule.UsesAura ? FoodAuraWait : RecoveryProgressWait) };
+                SetState(HuntState.Care);
+            }
+            _lastProgress = now;
+            return true;
+        }
+
+        var rest = settings.Care.Rest;
+        if (_careAttempt is not null || !allowRecovery || now < _nextCareRest || !rest.IsConfigured ||
+            !snapshot.ShouldSit(rest)) return false;
+        _nextCareRest = now + RecoveryProgressWait;
+        if (!await care.TryCarePostureAsync(snapshot, rest, sit: true, token).ConfigureAwait(false)) return false;
+        var player = snapshot.Player;
+        var resting = snapshot.LivePetHealth is { } petVital && petVital.Below(rest.BelowPetHealth)
+            ? new PetRest(snapshot.Pet!.Id, petVital, rest.ResumePetHealth) : null;
+        _careRecovery = new(player.Id, false, player.Health, player.Mana,
+            player.Health?.Below(rest.BelowHealth) == true ? rest.ResumeHealth : 0,
+            player.Mana?.Below(rest.BelowMana) == true ? rest.ResumeMana : 0, 0, now, now, resting);
+        SetState(HuntState.Care);
+        return true;
+    }
+
+    private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery) =>
+        settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
+            (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
+            snapshot.ReadyKey(rule) is not null);
+
+    private async Task<bool> ShouldPauseApproachForCareAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (_careAttempt is not null || game is not IHuntCareSession care)
+            return false;
+        var now = _clock.GetUtcNow();
+        if (now < _nextMovementCare) return false;
+        _nextMovementCare = now + MovingScanInterval;
+        var snapshot = await care.ReadCareAsync(token).ConfigureAwait(false);
+        return snapshot.Session == frame.Session && NextCareRule(snapshot, now, allowRecovery: false) is not null;
+    }
+
+    private void ResetCare()
+    {
+        _nextCareAction.Clear();
+        _careAttempt = null;
+        _careRecovery = null;
+        _nextCareRest = _nextMovementCare = default;
+    }
+
+    private sealed record CareAttempt(CareRule Rule, Guid Recipient, long? Before, DateTimeOffset Deadline);
+    private sealed record PetRest(Guid Id, CareResource Health, int ResumeHealth);
+    private sealed record CareRecovery(Guid Recipient, bool Pet, CareResource? Health, CareResource? Mana,
+        int ResumeHealth, int ResumeMana, uint AuraId, DateTimeOffset Started, DateTimeOffset LastProgress, PetRest? RestingPet = null);
+}

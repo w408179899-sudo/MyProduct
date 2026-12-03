@@ -34,8 +34,8 @@ internal sealed partial class WowSkillReader
     {
         var observation = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat, checkPetSummon);
         var world = observation.Value;
-        var complete = !freeHunt || world.Life != HuntLife.Alive ||
-            world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null };
+        var complete = observation.Complete && (!freeHunt || world.Life != HuntLife.Alive ||
+            world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null });
         return observation with { Complete = complete };
     }
 

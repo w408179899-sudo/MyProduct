@@ -33,7 +33,7 @@ internal sealed partial class AccountSettingsForm
         var threshold = Row(Caption(UiText.Get("弓箭补给阈值")), _maintenanceArrowThreshold);
         UpdateHunterSettings();
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
-        Section(body, UiText.Get("整备 NPC"), cleanup, repair, arrows, threshold);
+        Section(body, UiText.Get("清包、修理和补给"), cleanup, repair, arrows, threshold);
 
         var rules = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Height = 150 };
         for (var index = 0; index < rules.ColumnCount; index++) rules.ColumnStyles.Add(new(SizeType.Percent, 100f / 3));
@@ -53,7 +53,7 @@ internal sealed partial class AccountSettingsForm
         rules.Controls.Add(Row(Caption(UiText.Get("出售")), addSaleEntry), 1, 0);
         rules.Controls.Add(Caption(UiText.Get("丢弃")), 2, 0);
         rules.Controls.Add(_bagKeep, 0, 1);
-        rules.Controls.Add(_bagSell, 1, 1);
+        rules.Controls.Add(DesktopTheme.Card(_bagSell, SettingsPalette.Input, new Padding(2)), 1, 1);
         rules.Controls.Add(_bagDiscard, 2, 1);
         _bagSell.CellContentClick += (_, e) =>
         {
@@ -63,7 +63,7 @@ internal sealed partial class AccountSettingsForm
         _bagSell.RowsAdded += (_, _) => MarkDirty();
         _bagSell.RowsRemoved += (_, _) => MarkDirty();
         _bagSell.CellValueChanged += (_, _) => MarkDirty();
-        Section(body, UiText.Get("背包过滤"), Row(Caption(UiText.Get("每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。"))), rules);
+        Section(body, UiText.Get("背包处理名单"), Row(Caption(UiText.Get("每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。"))), rules);
         TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold);
         AddInventoryList(body, readInventory, sellInventory);
         _maintenancePage.Controls.Add(body);
@@ -121,7 +121,7 @@ internal sealed partial class AccountSettingsForm
         return Row(caption, display, bind, clear);
     }
 
-    private void AddInventoryList(Panel body, Func<CancellationToken, Task<BagInventory>>? readInventory,
+    private void AddInventoryList(TableLayoutPanel body, Func<CancellationToken, Task<BagInventory>>? readInventory,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
     {
         var refresh = Button(UiText.Get("刷新背包"), "maintenanceRefreshInventory");

@@ -1,3 +1,4 @@
+using Wow.Core.Hunting;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
@@ -34,6 +35,13 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
 
     internal int Read(ulong player, WowSkillMemory memory)
     {
+        var mana = ReadPlayerMana(player, memory);
+        Require(mana.Maximum > 0, "该职业没有可用的蓝量。");
+        return (int)mana.Current;
+    }
+
+    internal CareResource ReadPlayerMana(ulong player, WowSkillMemory memory)
+    {
         const int manaPowerType = 0;
         const int maxClassId = 13;
         const int powerSlots = 7;
@@ -42,11 +50,25 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
         var table = Pointer(memory.Relative(IndexTable, sizeof(ulong)));
         var entry = (uint)((classId - 1) * TypesPerClass + manaPowerType);
         var index = ReadInt32LittleEndian(memory.Read(table + entry * sizeof(int), sizeof(int)));
+        if (index == -1) return default;
         Require(index is >= 0 and < powerSlots, "该职业没有有效的蓝量索引。");
         var slot = (uint)index * sizeof(int);
-        var maximum = ReadInt32LittleEndian(memory.Read(player + MaximumOffset + slot, sizeof(int)));
-        var current = ReadInt32LittleEndian(memory.Read(player + CurrentOffset + slot, sizeof(int)));
-        Require(maximum > 0 && current >= 0 && current <= maximum, "角色当前与最大蓝量不一致。");
-        return current;
+        return ReadSlot(player, memory, slot);
+    }
+
+    internal CareResource ReadPetMana(ulong pet, WowSkillMemory memory)
+    {
+        // 70862 UnitPowerType and the non-player slot mapping. The array bases are resolved from 71139 code.
+        var powerType = memory.Read(pet + ClassOffset + 4, 1)[0];
+        Require(powerType < TypesPerClass, "宠物资源类型无效。");
+        return powerType == 0 ? ReadSlot(pet, memory, 0) : default;
+    }
+
+    private CareResource ReadSlot(ulong unit, WowSkillMemory memory, uint slot)
+    {
+        var maximum = ReadInt32LittleEndian(memory.Read(unit + MaximumOffset + slot, sizeof(int)));
+        var current = ReadInt32LittleEndian(memory.Read(unit + CurrentOffset + slot, sizeof(int)));
+        Require(maximum >= 0 && current >= 0 && current <= maximum, "当前与最大蓝量不一致。");
+        return new(current, maximum);
     }
 }

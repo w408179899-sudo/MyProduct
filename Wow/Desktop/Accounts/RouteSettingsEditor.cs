@@ -100,11 +100,13 @@ internal sealed partial class RouteSettingsEditor : UserControl
         };
         layout.SuspendLayout();
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        if (_routes is not null) AddRow(CreateLibraryRow(name), 36);
-        AddRow(NameRow(), 28);
-        if (cleanup) AddRow(CreateCleanupNpcRow(name), 36);
-        AddRow(CreateExecutionRow(), 38);
-        var table = DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5));
+        var routeFields = new List<Control>();
+        if (_routes is not null) routeFields.Add(AtHeight(CreateLibraryRow(name), 36));
+        routeFields.Add(AtHeight(NameRow(), 30));
+        if (cleanup) routeFields.Add(AtHeight(CreateCleanupNpcRow(name), 36));
+        routeFields.Add(AtHeight(CreateExecutionRow(), 38));
+        AddSection(UiText.Get("路线选择与录制"), routeFields.ToArray());
+        var table = DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(12, 3, 12, 5));
         table.Margin = new Padding(0, 3, 0, 0);
         layout.Controls.Add(table, 0, layout.RowCount++);
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -117,11 +119,12 @@ internal sealed partial class RouteSettingsEditor : UserControl
         information.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         information.Controls.Add(_summary, 0, 0);
         information.Controls.Add(_status, 1, 0);
-        AddRow(information, 24);
-        AddRow(Toolbar(FieldLabel("X"), _x, FieldLabel("Y"), _y, FieldLabel("Z"), _z, _readCurrent), 36);
-        AddRow(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 36);
+        layout.Controls.Add(AtHeight(information, 24), 0, layout.RowCount++);
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+        var coordinates = AtHeight(Toolbar(FieldLabel("X"), _x, FieldLabel("Y"), _y, FieldLabel("Z"), _z, _readCurrent), 36);
+        var edits = AtHeight(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 36);
         _loop.Visible = _reverseAtEnd.Visible = !cleanup;
-        AddRow(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 25);
+        var options = AtHeight(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 27);
         var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel(UiText.Get("米")));
         if (revive)
         {
@@ -134,15 +137,23 @@ internal sealed partial class RouteSettingsEditor : UserControl
             radiusOptions.Controls.Add(_clearThreatRadius);
         }
         radiusOptions.Visible = !cleanup;
-        AddRow(radiusOptions, cleanup ? 0 : 28);
+        AddSection(UiText.Get("编辑路线点与运行选项"), coordinates, edits, options, AtHeight(radiusOptions, 29));
         layout.ResumeLayout(false);
         Controls.Add(layout);
         RefreshPoints(-1);
 
-        void AddRow(Control control, int height)
+        void AddSection(string title, params Control[] fields)
         {
-            layout.Controls.Add(control, 0, layout.RowCount++);
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            var section = SettingsLayout.Section(title, fields);
+            section.Margin = new Padding(0, 0, 0, 5);
+            layout.Controls.Add(section, 0, layout.RowCount++);
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+
+        static Control AtHeight(Control control, int height)
+        {
+            control.Height = height;
+            return control;
         }
     }
 

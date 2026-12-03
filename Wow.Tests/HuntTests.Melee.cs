@@ -14,6 +14,7 @@ internal static partial class HuntTests
     internal static async Task HunterMeleeClosesAndFacesBeforeCastingAsync()
     {
         foreach (var mode in Enum.GetValues<HuntMode>())
+        foreach (var pathBlocked in new[] { false, true })
         {
             var clock = new Clock();
             var game = FreeGame();
@@ -23,20 +24,21 @@ internal static partial class HuntTests
             {
                 Near = (start, goal, reach) =>
                 {
-                    Check(goal == target && reach == 1, "近战只为当前锁定目标规划到一米内的路线。");
-                    return GroundRoute(start, goal) with { Waypoints = [corner, goal] };
+                    Check(goal == target && reach == 2.5, "近战只为当前锁定目标规划到 2.5 米内的路线。");
+                    return pathBlocked ? null : GroundRoute(start, goal) with { Waypoints = [corner, goal] };
                 }
             };
             var bot = FreeBot(game, clock, nav, HunterMeleeSettings(mode));
             SetMeleeTestTarget(game, Guid.NewGuid(), target);
             game.FollowMovement = async (walk, keepMoving, token) =>
             {
-                Check(walk.PreciseNavigation && walk.Route.Points.SequenceEqual([corner, target]),
-                    $"{mode} 用 A* 贴近，按原航点过弯。");
-                game.World = game.World with { Position = Position(new(4.5m, 0, 0)) };
-                Check(await keepMoving(game.World, token), "即使近战技能快照已经可用，距怪一米半时仍接近。");
-                game.World = game.World with { Position = Position(new(5, 0, 0)) };
-                Check(!await keepMoving(game.World, token), "达到一米时先停止接近。");
+                HuntRoutePoint[] expected = pathBlocked ? [target] : [corner, target];
+                Check(walk.PreciseNavigation && walk.Route.Points.SequenceEqual(expected),
+                    $"{mode} 有 A* 路线时沿航点贴近，无路时直线贴近同一目标。");
+                game.World = game.World with { Position = Position(new(3.4m, 0, 0)) };
+                Check(await keepMoving(game.World, token), "即使近战技能快照已经可用，距怪 2.6 米时仍接近。");
+                game.World = game.World with { Position = Position(new(3.5m, 0, 0)) };
+                Check(!await keepMoving(game.World, token), "达到 2.5 米时先停止接近。");
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
@@ -51,16 +53,16 @@ internal static partial class HuntTests
             game.FaceOutcome = HuntMove.Arrived;
             game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(6.3m, 0, 0) } };
             await bot.TickAsync(default);
-            Check(game.Faces == 2 && game.Spells.Count == 0, "转向期间怪走出一米时不发键。");
-            game.World = game.World with { Target = game.World.Target with { Position = new(5.2m, 0, 0) } };
-            game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(4.8m, 0, 0) } };
+            Check(game.Faces == 2 && game.Spells.Count == 0, "转向期间怪走出 2.5 米时不发键。");
+            game.World = game.World with { Target = game.World.Target with { Position = new(3.7m, 0, 0) } };
+            game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(3.3m, 0, 0) } };
             await bot.TickAsync(default);
             Check(game.Faces == 3 && game.Spells.Count == 0, "贴脸目标绕到背后，即使位移不到半米也要重新转向。");
             game.World = game.World with { Target = game.World.Target with { Position = target } };
             game.OnFace = null;
             await bot.TickAsync(default);
             Check(game.Moves.Count == 1 && game.Faces == 4 && game.Spells.SequenceEqual([RaptorStrike]),
-                "一米内朝向确认后只释放近战组，远程起手不抢占。");
+                "2.5 米内朝向确认后只释放近战组，远程起手不抢占。");
 
             clock.Advance(100);
             game.FaceOutcome = HuntMove.Blocked;
@@ -80,25 +82,29 @@ internal static partial class HuntTests
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
         var target = Guid.NewGuid();
-        await FightAtAsync(9);
-        await FightAtAsync(8);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "首次距离在缓冲区时用远程，恰好八米维持远程。");
-
-        await FightAtAsync(7.9m);
-        await FightAtAsync(8);
         await FightAtAsync(10);
-        Check(game.Moves.Count == 3 && game.Moves.All(walk => walk.PreciseNavigation) &&
-            game.Spells.SequenceEqual([Opening.SpellId]), "小于八米开始接近，八到十米保留已选的近战模式。");
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "新目标恰好十米时使用远程。");
+
+        await FightAtAsync(9.9m);
+        Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
+            "目标进入 9.9 米时切换近战并接近，暂停远程技能。");
+        await FightAtAsync(10);
+        Check(game.Moves.Count == 2 && game.Moves.All(walk => walk.PreciseNavigation) &&
+            game.Spells.SequenceEqual([Opening.SpellId]), "已进入近战的同一目标拉开至十米时继续接近。");
 
         await FightAtAsync(10.1m);
-        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]) && game.Moves.Count == 3,
+        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]) && game.Moves.Count == 2,
             "超过十米回远程，近战列表里的技能在旧优先列表里重复配置也不发。");
 
-        await FightAtAsync(7.9m);
+        await FightAtAsync(9.9m);
         target = Guid.NewGuid();
-        await FightAtAsync(9);
-        Check(game.Moves.Count == 4 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
+        await FightAtAsync(10);
+        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
             "换锁定目标后重新判断，旧目标近战模式不带到新目标。");
+        target = Guid.NewGuid();
+        await FightAtAsync(9.9m);
+        Check(game.Moves.Count == 4 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
+            "首次锁定九点九米的新目标时直接接近，跳过远程起手。");
 
         async Task FightAtAsync(decimal distance)
         {
@@ -113,20 +119,23 @@ internal static partial class HuntTests
         var game = FreeGame();
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
-        SetMeleeTestTarget(game, Guid.NewGuid(), new(42, 0, 0));
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(32, 0, 0));
         game.Combat = game.Combat with
         {
             Keys = ImmutableDictionary<uint, string?>.Empty.Add(RaptorStrike, "D4"),
-            ApproachRange = 35
+            ApproachRange = 25
         };
+        var movingBeforeCrossing = false;
+        var movingInsideMeleeDistance = true;
         game.FollowMovement = async (_, keepMoving, token) =>
         {
-            Check(await keepMoving(game.World, token), "远程接近期间仍按远程技能判断。");
-            game.World = game.World with { Position = Position(new(35, 0, 0)) };
-            Check(!await keepMoving(game.World, token), "目标已进八米时结束远程接近，下一轮切近战。");
+            movingBeforeCrossing = await keepMoving(game.World, token);
+            game.World = game.World with { Position = Position(new(22.1m, 0, 0)) };
+            movingInsideMeleeDistance = await keepMoving(game.World, token);
             return HuntMove.Interrupted;
         };
         await bot.TickAsync(default);
+        Check(movingBeforeCrossing && !movingInsideMeleeDistance, "远程接近到距离目标 9.9 米时停步，下一轮切近战。");
         Check(game.Moves.Count == 1 && game.Spells.Count == 0 && nav.LocalCalls.Count == 1,
             "远程组需要接近时，其他技能的就绪状态不会挡住移动。");
     }

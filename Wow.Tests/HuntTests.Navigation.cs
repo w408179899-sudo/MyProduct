@@ -136,18 +136,18 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task ReviveReturnContinuesLongPlannedRouteAsync()
+    internal static async Task ReviveReturnWalksEntirePlannedRouteAsync()
     {
         var game = new Fake();
         var clock = new Clock();
         var corner = new HuntRoutePoint(0, 30, 0);
-        var farCorner = new HuntRoutePoint(160, 30, 0);
-        var first = new HuntRoutePoint(305, 0, 0);
-        var next = new HuntRoutePoint(320, 0, 0);
+        var farCorner = new HuntRoutePoint(1600, 30, 0);
+        var first = new HuntRoutePoint(3050, 0, 0);
+        var next = new HuntRoutePoint(3200, 0, 0);
         var nav = new FakeHuntNavigation
         {
             Near = (position, goal, _) => goal == first
-                ? GroundRoute(position, goal, 340) with { Waypoints = [corner, farCorner, goal] }
+                ? GroundRoute(position, goal, 3080) with { Waypoints = [corner, farCorner, goal] }
                 : GroundRoute(position, goal)
         };
         var bot = FreeBot(game, clock, nav, Settings with
@@ -156,16 +156,19 @@ internal static partial class HuntTests
             ReviveRoute = new() { MapId = Scope.Map, Points = [first, next] }
         });
         await ObserveRevivalAsync(bot, game, Start);
-        for (var leg = 0; leg < 3; leg++)
+        game.FollowMovement = async (request, keepMoving, token) =>
         {
-            await bot.TickAsync(default);
-            clock.Advance(24_000);
-        }
+            clock.Advance(90_000);
+            Check(await keepMoving(game.World, token), "连续走向同一个回程点时，经过原先的 25 秒也继续走。");
+            game.World = game.World with { Position = Position(request.Route.Points[^1]) };
+            return HuntMove.Arrived;
+        };
+        await bot.TickAsync(default);
 
-        Check(nav.StartCalls == 1 && game.Moves.Count == 3 && game.Moves.All(move => move.PreciseNavigation) &&
-            game.Moves[0].Route.Points[0] == corner && game.Moves[1].Route.Points.Contains(farCorner) &&
+        Check(nav.StartCalls == 1 && game.Moves.Count == 1 && game.Moves[0].PreciseNavigation &&
+            game.Moves[0].Route.Points.SequenceEqual([corner, farCorner, first]) &&
             game.World.Position.Point == first && bot.State == HuntState.ReviveReturn,
-            "跨多轮沿原 A* 航点续走，经过绕墙点，走到首个录制点前不推进路线。");
+            "超过三千码的回程首点只规划一次，完整走过全部绕墙航点。");
         await bot.TickAsync(default);
         Check(nav.StartCalls == 2 && game.World.Position.Point == next && bot.State == HuntState.Acquire,
             "确认首点到达后才计算下一路点。");
@@ -226,42 +229,81 @@ internal static partial class HuntTests
             "首点有界重试后试下一可达点，避免重复顶墙。");
     }
 
-    internal static async Task ReviveReturnResumesAfterWalkingBudgetAsync()
+    internal static async Task PointTravelSurvivesStepDeadlineAsync(bool stopDuringTravel)
     {
-        var game = new Fake();
-        var clock = new Clock();
-        var first = new HuntRoutePoint(95, 0, 0);
-        var movedTo = new HuntRoutePoint(12, 0, 0);
-        var plannedFrom = new List<HuntRoutePoint>();
-        var nav = new FakeHuntNavigation
+        var game = FreeGame();
+        var clock = new NavigationDeadlineClock();
+        var goal = new HuntRoutePoint(3200, 0, 0);
+        var nav = new FakeHuntNavigation();
+        var bot = new HuntController(Settings with
         {
-            Near = (position, goal, _) =>
-            {
-                plannedFrom.Add(position.Point);
-                return GroundRoute(position, goal);
-            }
-        };
-        var bot = FreeBot(game, clock, nav, Settings with
-        {
-            Mode = HuntMode.Stationary,
-            ReviveRoute = new() { MapId = Scope.Map, Points = [first] }
-        });
-        await ObserveRevivalAsync(bot, game, Start);
+            Mode = HuntMode.Free,
+            FreeHunt = new() { Start = new(Scope.Map, goal) }
+        }, game, NoOpAppLogger.Instance, [], [], clock, nav);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        game.MonsterRead = _ => game.World.Position.Point == goal
+            ? Task.FromCanceled<HuntMonsters>(Stop())
+            : Task.FromResult(game.Monsters);
         game.FollowMovement = async (_, keepMoving, token) =>
         {
-            clock.Advance(24_000);
-            Check(await keepMoving(game.World, token), "段内预算尚未用完时可以继续。");
-            game.World = game.World with { Position = Position(movedTo) };
-            clock.Advance(2000);
-            Check(!await keepMoving(game.World, token), "长段应在挂机全局超时之前主动让出主循环。");
-            return HuntMove.Interrupted;
+            clock.PassStepDeadline();
+            Check(!token.IsCancellationRequested && await keepMoving(game.World, token),
+                "点对点走路跨过 45 秒仍继续。");
+            if (stopDuringTravel)
+            {
+                stop.Cancel();
+                token.ThrowIfCancellationRequested();
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
         };
-        await bot.TickAsync(default);
-        Check(bot.State == HuntState.ReviveReturn && nav.RecoveryCalls == 0, "仍然有实际进展时保留原路点。");
-        game.FollowMovement = null;
-        await bot.TickAsync(default);
-        Check(plannedFrom.SequenceEqual([Start, movedTo]) && game.World.Position.Point == first && bot.State == HuntState.Acquire,
-            "下一轮从实际落脚点接回原目标。");
+        await Cancelled(() => bot.RunAsync(() => true, stop.Token));
+        Check(nav.StartCalls == 1 && game.Moves.Count == 1 && game.Moves[0].Route.Points.SequenceEqual([goal]) &&
+            game.World.Position.Point == (stopDuringTravel ? Start : goal),
+            "长路在真实挂机循环只执行一次，主动停止仍能取消正在走的路线。");
+
+        CancellationToken Stop()
+        {
+            stop.Cancel();
+            return stop.Token;
+        }
+    }
+
+    private sealed class NavigationDeadlineClock : TimeProvider
+    {
+        private StepTimer? _step;
+        private long _elapsed;
+
+        public override DateTimeOffset GetUtcNow() => Now.AddMilliseconds(_elapsed);
+        public override long GetTimestamp() => _elapsed;
+        public override long TimestampFrequency => 1000;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            dueTime == TimeSpan.FromSeconds(45) ? _step = new(callback, state) : base.CreateTimer(callback, state, dueTime, period);
+
+        internal void PassStepDeadline()
+        {
+            _elapsed += 90_000;
+            (_step ?? throw new InvalidOperationException("挂机循环应启动 45 秒预算。")).Expire();
+        }
+
+        private sealed class StepTimer(TimerCallback callback, object? state) : ITimer
+        {
+            private bool _armed = true;
+
+            internal void Expire()
+            {
+                if (_armed) callback(state);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => _armed = dueTime != Timeout.InfiniteTimeSpan;
+            public void Dispose() => _armed = false;
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private static async Task ObserveRevivalAsync(HuntController bot, Fake game, HuntRoutePoint position)

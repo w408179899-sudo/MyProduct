@@ -52,16 +52,13 @@ internal sealed partial class AccountSettingsForm
     private TabPage CreateBasicPage()
     {
         var page = Page(UiText.Get("基本设置"), "basicHuntSettingsPage");
-        var body = Stack();
-        body.SuspendLayout();
 
         _schemeName.MaxLength = AccountScheme.MaximumNameLength;
         _schemeName.PlaceholderText = UiText.Get("留空仅保存本账号");
         _savedSchemes.SelectedIndexChanged += (_, _) => UpdateSchemeActions();
         _loadScheme.Click += async (_, _) => await EditSettingsAsync(LoadSchemeAsync);
         _deleteScheme.Click += async (_, _) => await EditSettingsAsync(DeleteSchemeAsync);
-        BuildSchemeSection(body);
-        var schemeControls = body.Controls.Cast<Control>().ToHashSet();
+        var scheme = CreateSchemeSection();
 
         _mode.Items.AddRange([UiText.Get("原地打怪"), UiText.Get("路径打怪"), UiText.Get("自由打怪")]);
         var radius = Row(Caption(UiText.Get("打怪半径")), _stationaryRadius, _pathRadius, Caption(UiText.Get("米")));
@@ -69,17 +66,22 @@ internal sealed partial class AccountSettingsForm
         var start = Row(_pickFreeStart, _clearFreeStart, _freeStartCaption);
         var petSummonLabel = ConfigurePetKey(_pickPetSummonKey, UiText.Get("召唤宠物"), () => _petSummonKey, ApplyPetSummonKey);
         var petAttackLabel = ConfigurePetKey(_pickPetAttackKey, UiText.Get("宠物攻击"), () => _petAttackKey, ApplyPetAttackKey);
-        Section(body, UiText.Get("挂机方式"), Row(_autoHunt, _hunter, petSummonLabel, _pickPetSummonKey, petAttackLabel, _pickPetAttackKey),
-            Row(_mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米"))),
-            radius, levelRange, start);
+        var petKeys = Row(petSummonLabel, _pickPetSummonKey, petAttackLabel, _pickPetAttackKey);
+        petKeys.Visible = _hunter.Checked;
+        _hunter.CheckedChanged += (_, _) => petKeys.Visible = _hunter.Checked;
+        var hunt = SettingsLayout.Section(UiText.Get("挂机方式"), Row(_autoHunt, _hunter),
+            Row(Caption(UiText.Get("打怪模式")), _mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米"))),
+            radius, levelRange, start, petKeys);
 
-        var stationary = Row(_idleReturn, _idleSit, _combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
+        var stationary = Row(_idleReturn, _idleSit);
+        var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
         var reach = Row(Caption(UiText.Get("到点判定距离")), _reachDistance, Caption(UiText.Get("米")));
-        Section(body, UiText.Get("战斗行为"), Row(_loot, _contest, _counter, _preferAggressive, _jump), stationary, stalled, reach);
+        var combat = SettingsLayout.Section(UiText.Get("战斗行为"), Row(_loot, _preferAggressive, _counter),
+            Row(_contest, _jump), stationary, returnAfterCombat, stalled, reach);
         _targetNames.Height = 62;
-        _targetNames.Dock = DockStyle.Top;
-        Section(body, UiText.Get("账号怪物名称限制"), Row(Caption(UiText.Get("每行一个名称，留空表示不限名称。"))), _targetNames);
+        var targets = SettingsLayout.Section(UiText.Get("账号怪物名称限制"),
+            Row(Caption(UiText.Get("每行一个名称，留空表示不限名称。"))), _targetNames);
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
         _mode.SelectedIndexChanged += (_, _) =>
@@ -87,7 +89,7 @@ internal sealed partial class AccountSettingsForm
             var path = _mode.SelectedIndex == (int)HuntMode.Path;
             var free = _mode.SelectedIndex == (int)HuntMode.Free;
             radius.Visible = !free;
-            _stationaryRadius.Visible = stationary.Visible = !path && !free;
+            _stationaryRadius.Visible = stationary.Visible = returnAfterCombat.Visible = !path && !free;
             stalled.Visible = !path;
             _pathRadius.Visible = reach.Visible = path;
             levelRange.Visible = start.Visible = free;
@@ -98,23 +100,55 @@ internal sealed partial class AccountSettingsForm
         _reviveLink.Click += (_, _) => OpenRoute("reviveRoutePage");
         _huntLink.Click += (_, _) => OpenRoute("huntRoutePage");
         _cleanupLink.Click += (_, _) => OpenRoute("cleanupRoutePage");
-        Section(body, UiText.Get("当前路线"), Row(_reviveLink, _huntLink, _cleanupLink));
+        var routeLinks = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, Height = 76, Margin = Padding.Empty };
+        routeLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        routeLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        routeLinks.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        routeLinks.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        foreach (var link in new[] { _reviveLink, _huntLink, _cleanupLink })
+        {
+            link.AutoSize = false;
+            link.Dock = DockStyle.Fill;
+        }
+        routeLinks.Controls.Add(_reviveLink, 0, 0);
+        routeLinks.SetColumnSpan(_reviveLink, 2);
+        routeLinks.Controls.Add(_huntLink, 0, 1);
+        routeLinks.Controls.Add(_cleanupLink, 1, 1);
+        var routes = SettingsLayout.Section(UiText.Get("当前路线"), routeLinks);
 
         if (_cloudDraft is null)
         {
             var schedule = _account.Schedule;
             var window = schedule is { OnlineEnabled: true } ? $"{schedule.OnlineStart}–{schedule.OnlineEnd}" : UiText.Get("未开启");
             var restart = schedule is { RestartEnabled: true } ? string.Join(UiText.Get("、"), schedule.RestartTimes ?? []) : UiText.Get("未开启");
-            Section(body, UiText.Get("定时计划 · 当前账号"), Row(Caption(UiText.Format("每日运行窗口  {0}", window)), Caption(UiText.Format("每日重启  {0}", restart))));
-            _localSections = body.Controls.Cast<Control>().Where(control => !schemeControls.Contains(control)).ToArray();
+            var timing = SettingsLayout.Section(UiText.Get("定时计划 · 当前账号"), Row(Caption(UiText.Format("每日运行窗口  {0}", window))),
+                Row(Caption(UiText.Format("每日重启  {0}", restart))));
+            _localSections = [hunt, combat, targets, routes, timing];
+            var columns = new TableLayoutPanel
+            {
+                ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoScroll = true,
+                Padding = new Padding(12, 8, 12, 8)
+            };
+            columns.SuspendLayout();
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
+            columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
+            columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), hunt, combat, targets), 0, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, scheme, timing), 1, 0);
+            page.Controls.Add(columns);
+            columns.ResumeLayout(false);
+        }
+        else
+        {
+            var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 8, 12, 8) };
+            body.Controls.Add(SettingsLayout.Column(Padding.Empty, hunt, combat, targets, routes, scheme));
+            page.Controls.Add(body);
         }
 
         TrackChanges(_autoHunt, _hunter, _pickPetSummonKey, _pickPetAttackKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
             _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
             _freeLevelsBelow, _freeLevelsAbove);
-        body.ResumeLayout(false);
-        page.Controls.Add(body);
         return page;
     }
 

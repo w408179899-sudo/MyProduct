@@ -265,11 +265,9 @@ internal static class RuntimeTests
                 "An existing worker sees the global toggle without a restart.");
 
             await Invoke("--worker-start", second);
-            Require(!Directory.Exists(paths.WorkerLogs(second)), "Per-worker disabled logging creates no worker log directory.");
-            accounts.Update(items => items.Select(x => x.Id == second ? x with { EnableFileLogging = true } : x).ToArray());
             await Invoke("--worker-stop", second);
             Require(File.ReadAllLines(Log(second)).Select(FileLogCodec.Parse).Any(x => x.EventName == "worker.loop.exit"),
-                "An existing worker sees its own option without a restart.");
+                "The global preference also applies to a worker with a legacy per-account opt-out.");
 
             await Invoke("--worker-start", first);
             var before = File.ReadAllText(Log(first));

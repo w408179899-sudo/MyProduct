@@ -137,38 +137,14 @@ internal static class NavigationBundleTests
 
     public static void FreeHuntLocalNavigation()
     {
-        var building = new byte[64];
-        Put(building, 0, 104);
-        building[56] = 8;
-        (float Left, float Right, float Bottom, float Top, float Height)[] platforms =
-        [
+        WithHuntPlatforms([
             (0, 40, 0, 40, 7), (60, 100, 0, 40, 7), (40, 60, 30, 40, 7),
             (120, 160, 0, 40, 7), (9, 20, 15, 26, 14)
-        ];
-        var vertices = platforms.SelectMany(p => new[] { p.Left, p.Bottom, p.Height, p.Right, p.Bottom, p.Height,
-            p.Left, p.Top, p.Height, p.Right, p.Top, p.Height }).ToArray();
-        var points = new byte[vertices.Length * 4];
-        for (var index = 0; index < vertices.Length; index++)
-            Put(points, index * 4, BitConverter.SingleToUInt32Bits(vertices[index]));
-        var indices = Enumerable.Range(0, platforms.Length).SelectMany(index =>
-            new[] { 0, 1, 2, 2, 1, 3 }.SelectMany(vertex => new byte[] { (byte)(index * 4 + vertex), 0 })).ToArray();
-        var materials = Enumerable.Range(0, platforms.Length * 2).SelectMany(_ => new byte[] { 8, 0 }).ToArray();
-        var files = new Dictionary<uint, byte[]>
+        ], (directory, cache) =>
         {
-            [791060] = Chunk("MODF", building),
-            [104] = [.. Chunk("MOHD", [0, 0, 0, 0, 1, 0, 0, 0]), .. Chunk("GFID", [105, 0, 0, 0])],
-            [105] = Chunk("MOGP", [.. new byte[68], .. Chunk("MOVT", points),
-                .. Chunk("MOVI", indices), .. Chunk("MOPY", materials)])
-        };
-        var folder = Directory.CreateTempSubdirectory("wow-free-hunt-nav-");
-        try
-        {
-            using var source = new FixtureArchive(files);
-            NavigationDataExporter.Export(source, folder.FullName, null, default, [WowNavigationMaps.Get(34)]);
             var start = new RoutePosition(34, new(-10, -20, 7), DateTimeOffset.UnixEpoch);
             HuntRoutePoint[] goals = [new(-25, -20, 7), new(-135, -20, 7), new(-25, -24, 14), new(100_000, 0, 0)];
-            var cache = new NavigationMeshCache(Path.Combine(folder.FullName, "mesh-cache"));
-            using (var archive = BundledNavigationArchive.Open(folder.FullName))
+            using (var archive = BundledNavigationArchive.Open(directory))
             {
                 var routes = ClientGroundNavigation.PlanLocal(archive, start, goals, false, [], cache, default);
                 Check(routes.Count == 4 && routes[0] is { Waypoints.Count: > 0, Length: > 10 } &&
@@ -206,10 +182,10 @@ internal static class NavigationBundleTests
 
             var wall = new RadarWall(new(-20, -23, 7), new(-20, -17, 7));
             var radar = new CloudNavigationRadarStore(71139, [new(34, 71139, [wall], [])]);
-            var directory = folder.FullName;
+            var selectedDirectory = directory;
             var sameSide = new HuntRoutePoint(-14, -15, 7);
-            var package = Path.Combine(folder.FullName, BundledNavigationArchive.FileName);
-            using (var navigation = new DmaHuntNavigation(() => directory, radar, new() { Enabled = true }, cache, NoOpAppLogger.Instance))
+            var package = Path.Combine(directory, BundledNavigationArchive.FileName);
+            using (var navigation = new DmaHuntNavigation(() => selectedDirectory, radar, new() { Enabled = true }, cache, NoOpAppLogger.Instance))
             {
                 Check(navigation.FindDirect(start, [goals[0], sameSide], default) == 1 &&
                     navigation.PlanStart(start, sameSide, default) is not null &&
@@ -219,10 +195,10 @@ internal static class NavigationBundleTests
                 Check(wallBlocked is { ProjectedGoal: { } safeGoal } && safeGoal != goals[0] &&
                     HandDrawnRadar.IsDirect(start.Point, safeGoal, radar.Load(34), new() { Enabled = true }),
                     "导航网格路径被手绘墙截断时，自动选墙外可走的替代终点。");
-                directory = "";
+                selectedDirectory = "";
                 Check(navigation.FindDirect(start, [sameSide], default) < 0, "清空目录后停止使用先前的地图档案。");
                 using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
-                directory = folder.FullName;
+                selectedDirectory = directory;
                 Check(navigation.FindDirect(start, [sameSide], default) == 0, "目录恢复后重新打开地图档案。");
             }
             using (File.Open(package, FileMode.Open, FileAccess.Read, FileShare.None)) { }
@@ -230,12 +206,42 @@ internal static class NavigationBundleTests
             HuntRoutePoint[] corners = [new(-27, -22, 7), new(-23, -22, 7), new(-23, -18, 7), new(-27, -18, 7)];
             var polygon = corners.Select((point, index) => new RadarWall(point, corners[(index + 1) % corners.Length])).ToArray();
             var enclosed = new CloudNavigationRadarStore(71139, [new(34, 71139, polygon, [])]);
-            using var enclosureNavigation = new DmaHuntNavigation(() => folder.FullName, enclosed, new() { Enabled = true },
+            using var enclosureNavigation = new DmaHuntNavigation(() => directory, enclosed, new() { Enabled = true },
                 cache, NoOpAppLogger.Instance);
             var enclosureRoute = enclosureNavigation.PlanNear(start, goals[0], reach: 5, default);
             Check(enclosureRoute is { ProjectedGoal: { } outsideGoal } && outsideGoal.X > -23 &&
                 Math.Abs(outsideGoal.Y - goals[0].Y) < .5m && PathRecordingBuffer.Distance(outsideGoal, goals[0]) <= 4.15,
                 $"目标位于封闭的手绘多边形内时，沿靠近角色这一边的垂线投影，并保留尸体交互距离。落脚点 {enclosureRoute?.ProjectedGoal}");
+        });
+    }
+
+    internal static void WithHuntPlatforms((float Left, float Right, float Bottom, float Top, float Height)[] platforms,
+        Action<string, NavigationMeshCache> test)
+    {
+        var building = new byte[64];
+        Put(building, 0, 104);
+        building[56] = 8;
+        var vertices = platforms.SelectMany(p => new[] { p.Left, p.Bottom, p.Height, p.Right, p.Bottom, p.Height,
+            p.Left, p.Top, p.Height, p.Right, p.Top, p.Height }).ToArray();
+        var points = new byte[vertices.Length * 4];
+        for (var index = 0; index < vertices.Length; index++)
+            Put(points, index * 4, BitConverter.SingleToUInt32Bits(vertices[index]));
+        var indices = Enumerable.Range(0, platforms.Length).SelectMany(index =>
+            new[] { 0, 1, 2, 2, 1, 3 }.SelectMany(vertex => new byte[] { (byte)(index * 4 + vertex), 0 })).ToArray();
+        var materials = Enumerable.Range(0, platforms.Length * 2).SelectMany(_ => new byte[] { 8, 0 }).ToArray();
+        var files = new Dictionary<uint, byte[]>
+        {
+            [791060] = Chunk("MODF", building),
+            [104] = [.. Chunk("MOHD", [0, 0, 0, 0, 1, 0, 0, 0]), .. Chunk("GFID", [105, 0, 0, 0])],
+            [105] = Chunk("MOGP", [.. new byte[68], .. Chunk("MOVT", points),
+                .. Chunk("MOVI", indices), .. Chunk("MOPY", materials)])
+        };
+        var folder = Directory.CreateTempSubdirectory("wow-free-hunt-nav-");
+        try
+        {
+            using var source = new FixtureArchive(files);
+            NavigationDataExporter.Export(source, folder.FullName, null, default, [WowNavigationMaps.Get(34)]);
+            test(folder.FullName, new NavigationMeshCache(Path.Combine(folder.FullName, "mesh-cache")));
         }
         finally { folder.Delete(recursive: true); }
     }

@@ -9,6 +9,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 {
+    private static readonly WowOffsetSection Entities = WowClientOffsets.Current.FindSection("entities")!;
     private UnitRef? _player;
     private UnitRef? _target;
     private UnitRef? _lootCorpse;
@@ -78,8 +79,10 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
              ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0);
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new HuntTarget(Guid.Empty, 0, false, false);
+        var nameObserved = true;
         var id = new Guid(selector.AsSpan(0, 16));
-        var type = ReadUInt64LittleEndian(selector.AsSpan(8)) >> 58;
+        var guidHigh = ReadUInt64LittleEndian(selector.AsSpan(8));
+        var type = guidHigh >> 58;
         if (life == HuntLife.Alive && type is (8 or 10) && ReadUInt32LittleEndian(selector.AsSpan(16)) != 4 &&
             Find(ref _target, manager, 0x88, id, token) is { } unit)
         {
@@ -92,12 +95,17 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
             var attackable = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout);
             var defending = hp.Alive && attackable && IsDefending(session, unit, petCombat, pets);
-            var eligible = attackable && (contest || (flags & layout.TapDeniedMask) == 0 ||
-                defending || hp.Alive && HuntPetCombat.Priority(pets, id, Guid.Empty) > 0);
+            var petAttacking = hp.Alive && HuntPetCombat.Priority(pets, id, Guid.Empty) > 0;
+            var eligible = attackable && (contest || (flags & layout.TapDeniedMask) == 0 || defending || petAttacking);
             var lootable = hp.Current == 0 && HasLoot(flags, layout);
             target = new(id, hp.Alive ? hp.Current : 0, eligible, lootable,
                 eligible || lootable ? ToPoint(Position(unit)) : null,
                 eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null, defending);
+            if (eligible && petAttacking && !defending)
+            {
+                try { target = target with { Name = ReadMonsterName(unit.Object, guidHigh) }; }
+                catch (Exception error) when (IsReadIssue(error)) { nameObserved = false; }
+            }
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
@@ -117,7 +125,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
         ConfirmDefenseLock(session, target is { Eligible: true, Health: > 0 } ? target.Id : Guid.Empty, target.Defending);
-        return new(result, true) { SelectKeyObserved = select.Observed, InteractKeyObserved = interact.Observed };
+        return new(result, nameObserved) { SelectKeyObserved = select.Observed, InteractKeyObserved = interact.Observed };
     }
 
     internal SkillObservation<HuntLoot> ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,
@@ -134,28 +142,30 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var channel = SpellAt(memory.Layout.ChannelSpellOffset);
         var (windowOpen, ownSource) = loot.ReadWindow(memory, id);
         var unit = Find(ref _lootCorpse, manager, 0x88, id, token);
+        var health = unit is null ? default : Health(unit.Object);
         HuntLootCorpse? corpse = null;
-        if (unit is not null && Health(unit.Object).Current == 0)
+        if (unit is not null && health.Current == 0)
         {
             var flags = memory.Read(unit.Object + loot.DynamicFlags, 1)[0];
             var skin = (flags & (hunt.TapDeniedMask | loot.SkinReadyFlag)) == loot.SkinReadyFlag &&
                 (ReadUInt32LittleEndian(memory.Read(unit.Object + loot.UnitFlags, 4)) & loot.SkinFlag) != 0 &&
                 (ReadUInt32LittleEndian(memory.Read(unit.Object + loot.UnitFlags3, 4)) & loot.SkinBlockedFlag) == 0;
             corpse = new(ToPoint(Position(unit)), HasLoot(flags, hunt), skin);
-            Require(Valid(unit) && memory.Read(unit.Object + loot.DynamicFlags, 1)[0] == flags,
+            Require(memory.Read(unit.Object + loot.DynamicFlags, 1)[0] == flags,
                 "拾取目标在读取期间变化。");
         }
         var position = new RoutePosition(session.Map, ToPoint(Position(player)), DateTimeOffset.UtcNow);
         var key = life == HuntLife.Alive && corpse is { } candidate && (candidate.Lootable || candidate.Skinnable)
             ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
-        Require(Valid(player) && Life(player, hunt) == life &&
+        Require(Valid(player) && (unit is null || Valid(unit)) && Life(player, hunt) == life &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
             memory.Relative(loot.SoftInteract, soft.Length).AsSpan().SequenceEqual(soft) &&
             Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager &&
             SpellAt(memory.Layout.CastSpellOffset) == cast && SpellAt(memory.Layout.ChannelSpellOffset) == channel,
             "拾取角色、目标或读条在读取期间变化。");
-        return new(new(session, position, life, id, selected, softId, corpse, key.Key, windowOpen, ownSource,
-            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)), true) { InteractKeyObserved = key.Observed };
+        var result = new HuntLoot(session, position, life, id, selected, softId, corpse, key.Key, windowOpen, ownSource,
+            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)) { TargetAlive = health.Alive };
+        return new(result, true) { InteractKeyObserved = key.Observed };
 
         uint SpellAt(uint offset) => ReadUInt32LittleEndian(memory.Read(player.Object + offset, 4));
         static bool IsSkinning(uint spell) => spell is 8613 or 1240952;
@@ -163,6 +173,22 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     private static bool HasLoot(byte flags, WowHuntLayout hunt) =>
         (flags & (hunt.TapDeniedMask | hunt.LootableMask)) == hunt.LootableMask;
+
+    private string ReadMonsterName(ulong unit, ulong guidHigh)
+    {
+        var entry = ReadUInt32LittleEndian(memory.Read(unit + Offset("UnitNpcEntryOffset"), sizeof(uint)));
+        var template = Pointer(memory.Read(unit + Offset("TemplateRecordPointerOffset"), sizeof(ulong)));
+        var guidEntry = (guidHigh >> (int)Offset("NpcEntryGuidShift")) & Offset("NpcEntryGuidMask");
+        Require(entry != 0 && entry == guidEntry &&
+            entry == ReadUInt32LittleEndian(memory.Read(template + Offset("TemplateNpcEntryOffset"), sizeof(uint))),
+            "锁定怪物模板编号与 GUID 不一致。");
+        var namePointer = Pointer(memory.Read(template + Offset("TemplateBaseNamePointerOffset"), sizeof(ulong)));
+        var name = memory.String(namePointer, 128).Trim();
+        Require(name.Length != 0 && !name.Any(char.IsControl), "锁定怪物名称没有通过校验。");
+        return name;
+
+        static ulong Offset(string field) => Entities.RequireObserved(field).Value;
+    }
 
     private HuntLife Life(UnitRef player, WowHuntLayout hunt) => IsGhost(player.Object, hunt)
         ? HuntLife.Ghost : Health(player.Object).Alive ? HuntLife.Alive : HuntLife.Dead;
@@ -248,7 +274,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         return value;
     }
 
-    private (long Current, bool Alive) Health(ulong obj)
+    private (long Current, long Maximum, bool Alive) Health(ulong obj)
     {
         var layout = memory.Layout.World;
         var data = memory.Read(obj + layout.HealthOffset, 16);
@@ -256,7 +282,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var max = ReadInt64LittleEndian(data.AsSpan(8));
         Require(hp >= 0 && max > 0 && hp <= max, "战斗单位血量无效。");
         var dead = ReadUInt32LittleEndian(memory.Read(obj + layout.DeathFlagsOffset, 4));
-        return (hp, hp > 0 && (dead & layout.DeadMask) == 0);
+        return (hp, max, hp > 0 && (dead & layout.DeadMask) == 0);
     }
 
     private float CombatReach(ulong obj)

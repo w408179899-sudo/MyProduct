@@ -39,35 +39,38 @@ internal sealed partial class AccountSettingsForm
     private Control[] _localSchemeRows = [];
     private Control[] _cloudSchemeRows = [];
 
-    private void BuildSchemeSection(Panel body)
+    private Control CreateSchemeSection()
     {
+        _currentScheme.AutoSize = false;
+        _currentScheme.AutoEllipsis = true;
+        _currentScheme.Height = 22;
         if (_cloudDraft is not null)
         {
             var draft = Button(UiText.Get("保存草稿到本机"), "saveCloudDraftLocally");
             draft.Click += async (_, _) => await EditSettingsAsync(SaveCloudDraftLocallyAsync);
-            Section(body, UiText.Get("云端方案"), Row(_currentScheme), Row(Caption(UiText.Get("方案名称")), _schemeName, draft));
-            return;
+            return SettingsLayout.Section(UiText.Get("云端方案"), _currentScheme,
+                Row(Caption(UiText.Get("方案名称")), _schemeName, draft));
         }
 
-        var localList = Row(Caption(UiText.Get("已保存方案")), _savedSchemes, _loadScheme, _deleteScheme, _uploadCloud);
+        var localList = Row(Caption(UiText.Get("已保存方案")), _savedSchemes, _loadScheme);
+        var localActions = Row(_deleteScheme, _uploadCloud);
         var localName = Row(Caption(UiText.Get("保存为")), _schemeName);
         if (_cloud is null)
         {
             _uploadCloud.Visible = false;
-            Section(body, UiText.Get("方案"), Row(_currentScheme), localList, localName);
-            return;
+            return SettingsLayout.Section(UiText.Get("方案"), _currentScheme, localList, localActions, localName);
         }
 
-        _localSchemeRows = [localList, localName];
+        _localSchemeRows = [localList, localActions, localName];
         _cloudSchemeRows = [
-            Row(Caption(UiText.Get("云端方案")), _cloudSchemes, _refreshCloud, _editCloud),
-            Row(_historyCloud, _copyCloud, _applyCloudPreferences),
+            Row(Caption(UiText.Get("云端方案")), _cloudSchemes, _refreshCloud),
+            Row(_editCloud, _historyCloud, _copyCloud),
+            Row(_applyCloudPreferences),
             Row(_cloudStatus)
         ];
         _cloudSource.Enabled = _cloud.IsConfigured || _account.CloudPlan is not null;
-        var source = Row(Caption(UiText.Get("配置来源")), _localSource, _cloudSource, _currentScheme);
+        var source = Row(Caption(UiText.Get("配置来源")), _localSource, _cloudSource);
         if (!_cloud.IsConfigured) source.Controls.Add(Caption(UiText.Get("云端未配置")));
-        Section(body, UiText.Get("方案"), [source, localList, localName, .. _cloudSchemeRows]);
 
         _localSource.CheckedChanged += (_, _) =>
         {
@@ -91,6 +94,7 @@ internal sealed partial class AccountSettingsForm
         _editCloud.Click += async (_, _) => await EditSettingsAsync(EditCloudSchemeAsync);
         _copyCloud.Click += async (_, _) => await EditSettingsAsync(CopyCloudSchemeLocallyAsync);
         _historyCloud.Click += async (_, _) => await EditSettingsAsync(RestoreCloudRevisionAsync);
+        return SettingsLayout.Section(UiText.Get("方案"), [source, _currentScheme, .. _localSchemeRows, .. _cloudSchemeRows]);
     }
 
     private CloudPlanInfo? SelectedCloud => _cloudSchemes.SelectedItem as CloudPlanInfo;
@@ -117,17 +121,20 @@ internal sealed partial class AccountSettingsForm
     {
         var fallback = selected is Guid id && _cloud!.IsConfigured ? _cloud.Bind(id) : _account.CloudPlan;
         var (plans, cached) = await _cloud!.ListForSelectionAsync(fallback);
-        _cloudSchemes.BeginUpdate();
-        try
+        UpdateSettingsUi(() =>
         {
-            _cloudSchemes.Items.Clear();
-            _cloudSchemes.Items.AddRange(plans.Cast<object>().ToArray());
-            _cloudSchemes.SelectedItem = plans.FirstOrDefault(plan => plan.Id == selected);
-        }
-        finally { _cloudSchemes.EndUpdate(); }
-        UpdateCloudSelection();
-        if (cached && SelectedCloud is { } info)
-            _cloudStatus.Text = UiText.Format("离线 · 本机缓存第 {0} 版", info.Revision);
+            _cloudSchemes.BeginUpdate();
+            try
+            {
+                _cloudSchemes.Items.Clear();
+                _cloudSchemes.Items.AddRange(plans.Cast<object>().ToArray());
+                _cloudSchemes.SelectedItem = plans.FirstOrDefault(plan => plan.Id == selected);
+            }
+            finally { _cloudSchemes.EndUpdate(); }
+            UpdateCloudSelection();
+            if (cached && SelectedCloud is { } info)
+                _cloudStatus.Text = UiText.Format("离线 · 本机缓存第 {0} 版", info.Revision);
+        });
     }
 
     private async Task SaveCloudBindingAsync()
@@ -138,22 +145,14 @@ internal sealed partial class AccountSettingsForm
         var binding = _cloud!.Bind(choice.Id);
         var loaded = await _cloud.LoadAsync(binding, allowCache: true);
         var preferences = _applyCloudPreferences.Checked ? loaded.Settings : null;
-        var password = _clearPassword.Checked ? "" : _password.TextLength > 0 ? _password.Text : null;
-        var accountName = _name.Text;
-        var login = _login.Text;
-        var logging = _logging.Checked;
-        await Task.Run(() => _accounts.SaveCloudPlan(_account.Id, accountName, login, password, logging, binding, preferences));
+        await Task.Run(() => _accounts.SaveCloudPlan(_account.Id, binding, preferences));
         HasSaved = true;
         if (preferences?.ManagerDefaults is { } defaults && _workspace is { } workspace)
-            await Task.Run(() => workspace.SaveSettings(defaults));
+            await Task.Run(() => workspace.SaveSettings(defaults with
+                { EnableFileLogging = workspace.CurrentSettings.EnableFileLogging }));
         _loading = true;
         try
         {
-            _accountName = accountName.Trim();
-            Text = UiText.Format("账号设置 - {0}", _accountName);
-            if (password is not null) _clearPassword.Enabled = password.Length > 0;
-            _clearPassword.Checked = false;
-            _password.Clear();
             _applyCloudPreferences.Checked = false;
         }
         finally { _loading = false; }
@@ -183,7 +182,6 @@ internal sealed partial class AccountSettingsForm
                 ExcludedMonsters = local.ExcludedMonsters,
                 RevivePriorities = local.RevivePriorities,
                 Schedule = _account.Schedule,
-                EnableFileLogging = _account.EnableFileLogging,
                 ManagerDefaults = _workspace?.CurrentSettings,
                 RadarMaps = local.RadarMaps ?? (_localRadar is null ? [] : maps.Select(_localRadar.Load)
                     .Where(map => map.Walls.Length > 0 || map.Doors.Length > 0).ToArray())
@@ -293,8 +291,6 @@ internal sealed partial class AccountSettingsForm
 
     private readonly TextBox _cloudExcluded = CloudRuleList("cloudExcludedMonsters");
     private readonly TextBox _cloudPriorities = CloudRuleList("cloudRevivePriorities");
-    private readonly CheckBox _cloudAccountLogging = Check(UiText.Get("保存此后台的诊断日志"), "cloudAccountLogging");
-    private readonly CheckBox _cloudGlobalLogging = Check(UiText.Get("保存诊断日志"), "cloudGlobalLogging");
     private readonly CheckBox _cloudTray = Check(UiText.Get("关闭窗口时最小化到系统托盘"), "cloudCloseToTray");
     private readonly NumericUpDown _cloudLogHours = Number("cloudLogRetentionHours", 1, (int)TimeSpan.MaxValue.TotalHours);
     private readonly NumericUpDown _cloudLogMiB = Number("cloudLogDirectoryMiB", 1, int.MaxValue);
@@ -313,8 +309,6 @@ internal sealed partial class AccountSettingsForm
         var body = Stack();
         _cloudExcluded.Lines = draft.ExcludedMonsters;
         _cloudPriorities.Lines = draft.RevivePriorities;
-        _cloudAccountLogging.Checked = draft.EnableFileLogging ?? true;
-        _cloudGlobalLogging.Checked = global.EnableFileLogging;
         _cloudTray.Checked = global.CloseToTray;
         _cloudLogHours.Value = global.LogRetentionHours;
         _cloudLogMiB.Value = global.LogDirectoryMiB;
@@ -330,10 +324,10 @@ internal sealed partial class AccountSettingsForm
             MarkDirty();
         });
         Section(body, UiText.Get("定时计划"), Row(schedule, scheduleStatus));
-        Section(body, UiText.Get("日志和全局设置"), Row(_cloudAccountLogging, _cloudGlobalLogging), Row(_cloudTray),
+        Section(body, UiText.Get("日志和全局设置"), Row(_cloudTray),
             Row(Caption(UiText.Get("保留小时数")), _cloudLogHours, Caption(UiText.Get("日志上限 MiB")), _cloudLogMiB));
         page.Controls.Add(body);
-        TrackChanges(_cloudExcluded, _cloudPriorities, _cloudAccountLogging, _cloudGlobalLogging, _cloudTray, _cloudLogHours, _cloudLogMiB);
+        TrackChanges(_cloudExcluded, _cloudPriorities, _cloudTray, _cloudLogHours, _cloudLogMiB);
         _cloudRulesOpened = true;
 
         void SetScheduleStatus() => scheduleStatus.Text = _cloudDraft?.Schedule is { Enabled: true }
@@ -352,11 +346,9 @@ internal sealed partial class AccountSettingsForm
         {
             ExcludedMonsters = _cloudExcluded.Lines,
             RevivePriorities = _cloudPriorities.Lines,
-            EnableFileLogging = _cloudAccountLogging.Checked,
             ManagerDefaults = (current.ManagerDefaults ?? new ManagerSettings()) with
             {
                 CloseToTray = _cloudTray.Checked,
-                EnableFileLogging = _cloudGlobalLogging.Checked,
                 LogRetentionHours = (int)_cloudLogHours.Value,
                 LogDirectoryMiB = (int)_cloudLogMiB.Value
             }

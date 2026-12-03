@@ -24,9 +24,7 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly TabControl _tabs = new SkyTabs { Name = "accountSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabControl _pathTabs = new SkyTabs { Name = "pathSettingsTabs", Dock = DockStyle.Fill };
     private readonly TabPage _pathPage = Page(UiText.Get("路径"), "pathSettingsPage");
-    private readonly TabPage _navigationPage = Page(UiText.Get("A* 寻路"), "coordinateNavigationPage");
     private readonly TabPage _skillPage = Page(UiText.Get("技能"), "skillSettingsPage");
-    private readonly TabPage _identityPage = Page(UiText.Get("账号"), "identitySettingsPage");
     private RouteSettingsEditor? _reviveRoute;
     private RouteSettingsEditor? _huntRoute;
     private RouteSettingsEditor? _cleanupRoute;
@@ -42,18 +40,13 @@ internal sealed partial class AccountSettingsForm : Form
         Name = "targetNames", Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
         BackColor = SettingsPalette.Input
     };
-    private readonly TextBox _name = TextField("accountName");
-    private readonly TextBox _login = TextField("gameLoginAccount");
-    private readonly TextBox _password = TextField("gameLoginPassword");
-    private readonly CheckBox _clearPassword = Check(UiText.Get("清除已保存密码"), "clearSavedPassword");
-    private readonly CheckBox _logging = Check(UiText.Get("保存此后台的诊断日志"), "enableAccountFileLogging");
     private bool _loading;
     private bool _editingSettings;
     private bool _closeAfterEdit;
     private bool _closeAfterExecution;
     private bool _draftCloseConfirmed;
     private int _schemeLoadVersion;
-    private string _accountName;
+    private readonly string _accountName;
 
     public bool HasSaved { get; private set; }
 
@@ -68,7 +61,8 @@ internal sealed partial class AccountSettingsForm : Form
         ValidateRadarDoor? validateRadarDoor = null, CloudPlanClient? cloud = null,
         ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null,
         Func<CancellationToken, Task<BagInventory>>? readInventory = null,
-        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null)
+        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
+        bool showManualNavigation = false)
     {
         _account = account;
         _accounts = accounts;
@@ -95,7 +89,7 @@ internal sealed partial class AccountSettingsForm : Form
                 runRoute: runRoute, readSkills: readSkills, readCleanupNpc: readCleanupNpc, navigate: navigate,
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
                 validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory,
-                readInventory: readInventory);
+                readInventory: readInventory, showManualNavigation: showManualNavigation);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -105,22 +99,32 @@ internal sealed partial class AccountSettingsForm : Form
         ShowInTaskbar = MinimizeBox = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        ClientSize = new Size(946, 670);
-        MinimumSize = new Size(770, 560);
+        if (_cloudDocument is null)
+        {
+            AccountWindowLayout.ApplyFixedSize(this);
+        }
+        else
+        {
+            ClientSize = new Size(946, 670);
+            MinimumSize = new Size(770, 560);
+        }
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(8) };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12, 8, 12, 10) };
         root.SuspendLayout();
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = SettingsPalette.Input };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Controls.Add(_status, 0, 0);
         header.Controls.Add(_save, 1, 0);
-        root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Input, new Padding(8, 3, 6, 4)), 0, 0);
+        _save.MinimumSize = new Size(140, 34);
+        root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Surface, new Padding(12, 4, 8, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
-        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage, _navigationPage, _maintenancePage, _skillPage]);
-        if (_cloudDraft is null) _tabs.TabPages.Add(_identityPage);
+        var navigationPage = showManualNavigation ? Page(UiText.Get("A* 寻路"), "coordinateNavigationPage") : null;
+        _tabs.TabPages.AddRange([CreateHuntPage(), _pathPage]);
+        if (navigationPage is not null) _tabs.TabPages.Add(navigationPage);
+        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage]);
         root.ResumeLayout(false);
         Controls.Add(root);
 
@@ -129,10 +133,6 @@ internal sealed partial class AccountSettingsForm : Form
         {
             DesktopTheme.Apply(this, () =>
             {
-                _name.Text = account.Name;
-                _login.Text = account.GameLoginAccount;
-                _clearPassword.Enabled = account.ProtectedGameLoginPassword.Length > 0;
-                _logging.Checked = account.EnableFileLogging;
                 var schemeName = _cloudDocument?.Info.Name ?? account.SchemeName ?? "";
                 _schemeName.Text = schemeName;
                 _currentScheme.Text = SchemeCaption(schemeName);
@@ -165,7 +165,9 @@ internal sealed partial class AccountSettingsForm : Form
         _save.Click += async (_, _) => await EditSettingsAsync(SaveAsync);
         _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing ||
             (_cloudDraft is null && _cloudSource.Checked &&
-                (args.TabPage == _pathPage || args.TabPage == _skillPage || args.TabPage == _navigationPage || args.TabPage == _maintenancePage));
+                (args.TabPage == _pathPage || args.TabPage == _skillPage ||
+                    (navigationPage is not null && args.TabPage == navigationPage) ||
+                    args.TabPage == _maintenancePage || args.TabPage == _carePage));
         var radarPosition = readNavigationPosition ?? readRoutePosition;
         var canOpenRadar = radarPosition is not null && radarMaps is not null;
         _pickFreeStart.Enabled = canOpenRadar;
@@ -180,23 +182,26 @@ internal sealed partial class AccountSettingsForm : Form
         BuildOnSelection(_tabs, _pathPage, () => PopulatePathPage(readRoutePosition, sharedRoutes, routesFolder, runRoute,
             cleanupRoutes, readCleanupNpc, canOpenRadar ? () =>
                 OpenRadar(RadarPreviewKind.HandDrawn) : null));
-        BuildOnSelection(_tabs, _navigationPage, () =>
+        if (navigationPage is not null)
         {
-            _navigation = new(navigate is null ? null : (request, progress, token) => navigate(request.Walk
-                    ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token),
-                radarPosition, canOpenRadar ? (target, setTarget) =>
-                OpenRadar(RadarPreviewKind.ClientMesh, target, setTarget) : null,
-                workspace is null ? null : position => workspace.WarmNavigation(position), ReadNavigationDirectory);
-            _navigation.ExecutionFinished += CloseAfterRouteExecution;
-            _navigationPage.Controls.Add(_navigation);
-        });
+            BuildOnSelection(_tabs, navigationPage, () =>
+            {
+                _navigation = new(navigate is null ? null : (request, progress, token) => navigate(request.Walk
+                        ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token),
+                    radarPosition, canOpenRadar ? (target, setTarget) =>
+                        OpenRadar(RadarPreviewKind.ClientMesh, target, setTarget) : null,
+                    workspace is null ? null : position => workspace.WarmNavigation(position), ReadNavigationDirectory);
+                _navigation.ExecutionFinished += CloseAfterRouteExecution;
+                navigationPage.Controls.Add(_navigation);
+            });
+        }
         BuildOnSelection(_tabs, _skillPage, () =>
         {
             PopulateSkillPage(_skillPage);
             ApplySkillSettings(_settings.Skills);
         });
         BuildOnSelection(_tabs, _maintenancePage, () => PopulateMaintenancePage(readCleanupNpc, readInventory, sellInventory));
-        BuildOnSelection(_tabs, _identityPage, PopulateIdentityPage);
+        BuildOnSelection(_tabs, _carePage, PopulateCarePage);
         _tabs.Selected += (_, _) => RefreshRouteLibraries();
         _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
         FormClosing += async (_, args) =>
@@ -238,7 +243,7 @@ internal sealed partial class AccountSettingsForm : Form
             _monsterRefresh?.Cancel();
             _skillRefresh?.Cancel();
         };
-        TrackChanges(_pointSpacing, _cameraYaw, _cameraPitch, _targetNames, _name, _login, _password, _clearPassword, _logging);
+        TrackChanges(_pointSpacing, _cameraYaw, _cameraPitch, _targetNames);
 
         string ReadNavigationDirectory() =>
             readNavigationDirectory?.Invoke() ?? workspace?.ReadNavigationDirectory() ?? WowClientDirectory.Find() ?? "";
@@ -384,21 +389,6 @@ internal sealed partial class AccountSettingsForm : Form
         }
     }
 
-    private void PopulateIdentityPage()
-    {
-        _name.Width = _login.Width = _password.Width = 300;
-        _password.UseSystemPasswordChar = true;
-        _password.PlaceholderText = UiText.Get("留空保留已保存的密码");
-        _clearPassword.CheckedChanged += (_, _) => _password.Enabled = !_clearPassword.Checked;
-        var body = Stack();
-        body.SuspendLayout();
-        Section(body, UiText.Get("账号信息"),
-            Row(Caption(UiText.Get("账号名称")), _name), Row(Caption(UiText.Get("游戏账号")), _login), Row(Caption(UiText.Get("游戏密码")), _password),
-            Row(_clearPassword), Row(_logging));
-        body.ResumeLayout(false);
-        _identityPage.Controls.Add(body);
-    }
-
     private void ApplySettings(AccountAutomationSettings settings)
     {
         var normalized = settings.Normalize();
@@ -411,6 +401,7 @@ internal sealed partial class AccountSettingsForm : Form
         }
         ApplyHuntSettings(normalized);
         ApplyMaintenanceSettings(normalized.Maintenance);
+        ApplyCareSettings(normalized.Care);
         _pointSpacing.Value = normalized.PathPointSpacing;
         _cameraYaw.Text = normalized.CameraCalibration.YawPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
         _cameraPitch.Text = normalized.CameraCalibration.PitchPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
@@ -432,6 +423,7 @@ internal sealed partial class AccountSettingsForm : Form
         HuntRoute = CurrentHuntRoute,
         CleanupRoute = CurrentCleanupRoute,
         Maintenance = ReadMaintenanceSettings(),
+        Care = ReadCareSettings(),
         Obstacle = _obstacle?.ReadSettings() ?? _settings.Obstacle,
         Skills = _skillPage.HasChildren ? ReadSkillSettings() : _settings.Skills,
         PortableRules = _settings.PortableRules is { } portable && _localPortableRadar is { } radar
@@ -460,16 +452,12 @@ internal sealed partial class AccountSettingsForm : Form
         }
         var name = AccountScheme.NormalizeName(_schemeName.Text);
         var settings = ReadAutomationSettings();
-        var password = _clearPassword.Checked ? "" : _password.TextLength > 0 ? _password.Text : null;
-        var accountName = _name.Text;
-        var login = _login.Text;
-        var logging = _logging.Checked;
         _status.Text = UiText.Get("正在保存账号设置…");
         await Task.Run(() =>
         {
             if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
                 _workspace?.NavigationClient.ReadConfiguredDirectory();
-            _accounts.SaveConfiguration(_account.Id, accountName, login, password, logging, name, settings, _schemes);
+            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes);
         });
 
         HasSaved = true;
@@ -477,12 +465,6 @@ internal sealed partial class AccountSettingsForm : Form
         _loading = true;
         try
         {
-            _accountName = accountName.Trim();
-            Text = UiText.Format("账号设置 - {0}", _accountName);
-            if (password is not null)
-                _clearPassword.Enabled = password.Length > 0;
-            _clearPassword.Checked = false;
-            _password.Clear();
             _schemeName.Text = name;
             _currentScheme.Text = SchemeCaption(name);
             _status.Text = name.Length == 0 ? UiText.Get("账号设置已保存。") : UiText.Format("账号设置和方案「{0}」已保存。", name);
@@ -581,16 +563,26 @@ internal sealed partial class AccountSettingsForm : Form
         _editingSettings = true;
         _save.Enabled = _tabs.Enabled = false;
         try { await action(); }
-        catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { _status.Text = UiText.Get(error.Message); }
+        catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+        {
+            UpdateSettingsUi(() => _status.Text = UiText.Get(error.Message));
+        }
         finally
         {
-            _editingSettings = false;
-            if (!IsDisposed)
+            UpdateSettingsUi(() =>
             {
+                _editingSettings = false;
                 _save.Enabled = _tabs.Enabled = true;
                 if (_closeAfterEdit) BeginInvoke(Close);
-            }
+            });
         }
+    }
+
+    private void UpdateSettingsUi(Action update)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired) Invoke(update);
+        else update();
     }
 
     private void MarkDirty()
@@ -639,28 +631,16 @@ internal sealed partial class AccountSettingsForm : Form
         return row;
     }
 
-    private static Panel Stack() => new()
+    private static TableLayoutPanel Stack()
     {
-        Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 8, 12, 8)
-    };
-
-    private static void Section(Panel page, string title, params Control[] rows)
-    {
-        var heading = Caption(title);
-        heading.Dock = DockStyle.Top;
-        heading.Padding = new Padding(7, 3, 0, 3);
-        heading.BackColor = SettingsPalette.Input;
-        AddRow(heading);
-        foreach (var row in rows) AddRow(row);
-
-        void AddRow(Control control)
+        var stack = new TableLayoutPanel
         {
-            if (control is FlowLayoutPanel row)
-                row.Padding = new Padding(0, row.Margin.Top, 0, row.Margin.Bottom);
-            control.Dock = DockStyle.Top;
-            page.Controls.Add(control);
-            // Dock layout visits siblings from the back of the z-order.
-            page.Controls.SetChildIndex(control, 0);
-        }
+            Dock = DockStyle.Fill, AutoScroll = true, ColumnCount = 1, Padding = new Padding(12, 8, 12, 8)
+        };
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        return stack;
     }
+
+    private static void Section(TableLayoutPanel page, string title, params Control[] rows) =>
+        page.Controls.Add(SettingsLayout.Section(title, rows));
 }

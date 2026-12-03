@@ -14,6 +14,8 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
     private const int RowStride = 7;
     private const int FieldStride = 24;
     private const int MemberListSize = 8 * sizeof(uint);
+    private const int StorageActivityStart = 0x68;
+    private const int StorageActivityEnd = StorageActivityStart + 3 * sizeof(uint);
     private readonly ulong _table = module + TemplatesRva;
     private Table? _current;
 
@@ -166,7 +168,7 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
     private void Confirm(Table table)
     {
         Require(Read(_table, table.Header.Length).AsSpan().SequenceEqual(table.Header) &&
-            Read(Pointer(table.Header.AsSpan(0x160)), table.Storage.Length).AsSpan().SequenceEqual(table.Storage),
+            table.MatchesStorage(Read(Pointer(table.Header.AsSpan(0x160)), table.Storage.Length)),
             "阵营模板表在读取期间变化。");
     }
 
@@ -190,7 +192,12 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
         internal bool IndexComplete { get; set; }
 
         internal bool Matches(byte[] header, byte[] storage) =>
-            Header.AsSpan().SequenceEqual(header) && Storage.AsSpan().SequenceEqual(storage);
+            Header.AsSpan().SequenceEqual(header) && MatchesStorage(storage);
+
+        // On 71139 these words change during reads while the template layout and rows stay stable.
+        internal bool MatchesStorage(ReadOnlySpan<byte> storage) =>
+            Storage.AsSpan(0, StorageActivityStart).SequenceEqual(storage[..StorageActivityStart]) &&
+            Storage.AsSpan(StorageActivityEnd).SequenceEqual(storage[StorageActivityEnd..]);
     }
 
     private readonly record struct Field(int Offset, int Width, uint DataBytes);

@@ -17,11 +17,9 @@ internal sealed class HardwareForm : Form
     private readonly AccountProfile? _account;
     private readonly Guid? _initialProfile;
     private readonly Func<IWin32Window, CancellationToken, Task<bool>>? _prepare;
+    private readonly Func<HardwareProfile, CancellationToken, Task<string>>? _readCharacter;
     private readonly ListBox _profiles = new() { Dock = DockStyle.Fill, DisplayMember = nameof(HardwareProfile.Name) };
     private readonly TextBox _profileName = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _characterName = new() { Name = "newCharacterName", Dock = DockStyle.Fill, PlaceholderText = UiText.Get("可稍后填写") };
-    private readonly TextBox _loginName = new() { Name = "newGameAccount", Dock = DockStyle.Fill, PlaceholderText = UiText.Get("可稍后填写") };
-    private readonly TextBox _loginPassword = new() { Name = "newGamePassword", Dock = DockStyle.Fill, UseSystemPasswordChar = true };
     private readonly ComboBox _dma = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 600 };
     private readonly ComboBox _endpoint = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown };
     private readonly TextBox _ip = new() { Dock = DockStyle.Fill };
@@ -46,36 +44,41 @@ internal sealed class HardwareForm : Form
     private bool _ready;
     private bool _committing;
     private bool _closeAfterCommit;
+    private (HardwareProfile Hardware, string Name)? _checkedCharacter;
 
     public Guid? CreatedAccountId { get; private set; }
 
-    public HardwareForm(HardwareSetup setup, Guid? initialProfile = null, AccountSetup? addAccount = null)
-        : this(setup, initialProfile, addAccount, null, null)
+    public HardwareForm(HardwareSetup setup, Guid? initialProfile = null, AccountSetup? addAccount = null,
+        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null)
+        : this(setup, initialProfile, addAccount, null, null, readCharacter)
     {
     }
 
     public HardwareForm(HardwareSetup setup, AccountSetup accounts, AccountProfile account,
-        Func<IWin32Window, CancellationToken, Task<bool>>? prepare = null)
-        : this(setup, account.HardwareProfileId, accounts, account, prepare)
+        Func<IWin32Window, CancellationToken, Task<bool>>? prepare = null,
+        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null)
+        : this(setup, account.HardwareProfileId, accounts, account, prepare, readCharacter)
     {
     }
 
     private HardwareForm(HardwareSetup setup, Guid? initialProfile, AccountSetup? accounts, AccountProfile? account,
-        Func<IWin32Window, CancellationToken, Task<bool>>? prepare)
+        Func<IWin32Window, CancellationToken, Task<bool>>? prepare,
+        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter)
     {
         _setup = setup;
         _accounts = accounts;
         _account = account;
         _initialProfile = initialProfile;
         _prepare = prepare;
+        _readCharacter = readCharacter;
         Name = account is not null ? "deviceRoleDialog" : accounts is null ? "hardwareForm" : "addAccountHardware";
         var title = account is not null ? UiText.Get("设备/角色") : accounts is null ? UiText.Get("硬件配置") : UiText.Get("添加账号");
         Text = $"WOWwow · {title}";
         StartPosition = accounts is null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        ClientSize = accounts is null ? new Size(940, 594) : new Size(704, 710);
-        MinimumSize = accounts is null ? new Size(790, 570) : new Size(620, 605);
+        ClientSize = accounts is null ? new Size(940, 594) : new Size(704, 605);
+        MinimumSize = accounts is null ? new Size(790, 570) : new Size(620, 535);
         if (accounts is not null)
             ShowInTaskbar = MinimizeBox = false;
         BuildLayout(title);
@@ -104,16 +107,16 @@ internal sealed class HardwareForm : Form
             ShowDeviceLocation();
             if (!_hydrating)
             {
-                ResetResult(_dmaStatus);
+                ResetCheck(_dmaStatus);
                 _selectedDevice = (_dma.SelectedItem as DeviceOption)?.Device;
                 if (_accounts is not null && _selectedDevice is not null)
                     UseSavedDeviceDetails(_selectedDevice);
             }
         };
-        _endpoint.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_dmaStatus); };
-        _ip.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
-        _port.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
-        _mac.TextChanged += (_, _) => { if (!_hydrating) ResetResult(_kmStatus); };
+        _endpoint.TextChanged += (_, _) => { if (!_hydrating) ResetCheck(_dmaStatus); };
+        _ip.TextChanged += (_, _) => { if (!_hydrating) ResetCheck(_kmStatus); };
+        _port.TextChanged += (_, _) => { if (!_hydrating) ResetCheck(_kmStatus); };
+        _mac.TextChanged += (_, _) => { if (!_hydrating) ResetCheck(_kmStatus); };
         Shown += async (_, _) => await RunAsync(InitializeAsync);
         FormClosing += (_, args) =>
         {
@@ -131,10 +134,6 @@ internal sealed class HardwareForm : Form
     {
         if (_account is null) return;
         _profileName.Text = _account.Name;
-        _characterName.Text = _account.CharacterName;
-        _loginName.Text = _account.GameLoginAccount;
-        if (_account.ProtectedGameLoginPassword.Length > 0)
-            _loginPassword.PlaceholderText = UiText.Get("留空保留已保存的密码");
     }
 
     private async Task InitializeAsync(CancellationToken token)
@@ -176,17 +175,25 @@ internal sealed class HardwareForm : Form
             ColumnCount = 1,
             RowCount = 4
         };
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 72));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
         root.SuspendLayout();
-        var title = new Label
+        var intro = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        intro.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+        intro.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        intro.Controls.Add(new Label
         {
             Text = heading, Font = new Font(Font.FontFamily, 19, FontStyle.Bold),
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
-        };
-        root.Controls.Add(title, 0, 0);
+        }, 0, 0);
+        intro.Controls.Add(new Label
+        {
+            Text = UiText.Get("填好设备信息后，先点「联通测试」，通过后再保存。"),
+            Dock = DockStyle.Fill, ForeColor = SettingsPalette.Muted, Margin = Padding.Empty
+        }, 0, 1);
+        root.Controls.Add(intro, 0, 0);
 
         var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = _accounts is null ? 2 : 1, Margin = Padding.Empty };
         if (_accounts is null)
@@ -235,12 +242,6 @@ internal sealed class HardwareForm : Form
         _mac.PlaceholderText = UiText.Get("8 位十六进制");
 
         AddRow(_accounts is null ? UiText.Get("配置名称") : UiText.Get("账号备注"), _profileName, 38);
-        if (_accounts is not null)
-        {
-            AddRow(UiText.Get("角色名称"), _characterName, 35);
-            AddRow(UiText.Get("游戏账号"), _loginName, 35);
-            AddRow(UiText.Get("游戏密码"), _loginPassword, 35);
-        }
         AddSection(UiText.Get("DMA 设备"));
         AddRow(UiText.Get("USB 设备"), _dma, 36);
         AddRow("", _deviceNote, 34);
@@ -284,8 +285,11 @@ internal sealed class HardwareForm : Form
         {
             var row = fields.RowCount++;
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
-            var section = Caption(label);
-            section.ForeColor = SettingsPalette.Border;
+            var section = SettingsLayout.Heading(label);
+            section.Dock = DockStyle.Fill;
+            section.TextAlign = ContentAlignment.MiddleLeft;
+            section.BackColor = SettingsPalette.Input;
+            section.Padding = new Padding(6, 0, 0, 0);
             fields.Controls.Add(section, 0, row);
             fields.SetColumnSpan(section, 2);
         }
@@ -387,7 +391,7 @@ internal sealed class HardwareForm : Form
         {
             _hydrating = false;
         }
-        ResetResult(_dmaStatus);
+        ResetCheck(_dmaStatus);
         ResetResult(_kmStatus);
         SetBusy(_operation is not null);
     }
@@ -502,7 +506,7 @@ internal sealed class HardwareForm : Form
         {
             _hydrating = false;
         }
-        ResetResult(_dmaStatus);
+        ResetCheck(_dmaStatus);
         var available = discovered.Devices.Count(device => !discovered.IsDeviceOccupied(device));
         _message.Text = available == 0 && discovered.Devices.Count > 0
             ? UiText.Get("暂无空闲 DMA 设备，请先停止占用设备的账号，再刷新。")
@@ -513,6 +517,7 @@ internal sealed class HardwareForm : Form
 
     private async Task CheckAsync(CancellationToken token)
     {
+        _checkedCharacter = null;
         _message.Text = UiText.Get("正在测试所选读取编号和 KMBox 地址…");
         _dmaStatus.Text = _kmStatus.Text = UiText.Get("测试中");
         _dmaStatus.ForeColor = _kmStatus.ForeColor = SettingsPalette.Muted;
@@ -526,6 +531,14 @@ internal sealed class HardwareForm : Form
             ShowResult(_dmaStatus, result.Dma);
             ShowResult(_kmStatus, result.KmBox);
             _message.Text = UiText.Get("联通测试完成。请根据实际接线核对 USB 设备与读取编号。");
+            if (_accounts is null || _readCharacter is null || !result.Dma.Passed || !result.KmBox.Passed)
+                return;
+            _message.Text = UiText.Get("联通通过，正在读取当前角色…");
+            var character = await _readCharacter(draft, token);
+            token.ThrowIfCancellationRequested();
+            if (IsDisposed || !IsSameCheckedHardware(draft, Draft()) || string.IsNullOrWhiteSpace(character)) return;
+            _checkedCharacter = (draft, character);
+            _message.Text = UiText.Format("已读取角色「{0}」。保存配置后更新角色列。", character);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -549,17 +562,14 @@ internal sealed class HardwareForm : Form
             return;
         if (_accounts is not null)
         {
-            var character = _characterName.Text;
-            var login = _loginName.Text;
-            var password = _loginPassword.Text;
+            var character = !unbound && _checkedCharacter is { } check && IsSameCheckedHardware(check.Hardware, draft)
+                ? check.Name : null;
             CreatedAccountId = await CommitAsync<Guid?>(() =>
             {
-                if (_account is null) return _accounts.Add(draft, character, discovery, login, password);
-                _accounts.SaveDeviceRole(_account.Id, draft.Name, character, login,
-                    password.Length > 0 ? password : null, unbound ? null : draft, discovery);
+                if (_account is null) return _accounts.Add(draft, character ?? "", discovery);
+                _accounts.SaveDeviceRole(_account.Id, draft.Name, character, unbound ? null : draft, discovery);
                 return null;
             });
-            _loginPassword.Clear();
             DialogResult = DialogResult.OK;
             return;
         }
@@ -626,8 +636,7 @@ internal sealed class HardwareForm : Form
     private void SetBusy(bool busy)
     {
         var canEdit = _ready && !busy;
-        _profiles.Enabled = _profileName.Enabled = _characterName.Enabled = _dma.Enabled = _endpoint.Enabled = canEdit;
-        _loginName.Enabled = _loginPassword.Enabled = canEdit;
+        _profiles.Enabled = _profileName.Enabled = _dma.Enabled = _endpoint.Enabled = canEdit;
         _ip.Enabled = _port.Enabled = _mac.Enabled = canEdit;
         _new.Enabled = _save.Enabled = _check.Enabled = canEdit;
         _refresh.Enabled = !busy;
@@ -637,6 +646,17 @@ internal sealed class HardwareForm : Form
 
     private static bool IsExpected(Exception error) => error is ArgumentException or InvalidOperationException
         or IOException or InvalidDataException or UnauthorizedAccessException or TimeoutException;
+
+    private void ResetCheck(Label status)
+    {
+        if (_checkedCharacter is not null)
+            _message.Text = UiText.Get("设备设置已更改，重新测试可读取角色。");
+        _checkedCharacter = null;
+        ResetResult(status);
+    }
+
+    private static bool IsSameCheckedHardware(HardwareProfile original, HardwareProfile current) =>
+        original with { Name = current.Name } == current;
 
     private static void ResetResult(Label status)
     {

@@ -656,8 +656,14 @@ internal static partial class HuntTests
         Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, default), "切换尸体分区后拦截旧的请求");
         reader.Loot = new(loot with { Id = otherId, Corpse = null }, true);
         Check((await game.ReadLootAsync(otherId, default)).Corpse is null, "新分区允许正式发布尸体不存在");
+        var living = loot with { Id = otherId, Corpse = null, TargetAlive = true };
+        reader.Loot = new(living, true);
+        Check((await game.ReadLootAsync(otherId, default)).TargetAlive, "按原目标 GUID 发布存活状态。");
+        reader.Fail = true;
+        Check((await game.ReadLootAsync(otherId, default)).TargetAlive, "同会话短读时保留该目标最近发布的存活状态。");
+        reader.Fail = false;
         reader.Loot = new(loot, true);
-        await game.ReadLootAsync(id, default);
+        Check(!(await game.ReadLootAsync(id, default)).TargetAlive, "切换目标后使用新分区的生死状态。");
 
         foreach (var blocked in new[]
         {
@@ -704,7 +710,7 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "Catalog", "CleanupNpc", "Combat", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "Care", "Catalog", "Character", "CleanupNpc", "Combat", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantServices", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryUi", "RepairItems", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -717,7 +723,7 @@ internal static partial class HuntTests
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
             Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name == "Loot"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "Catalog", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
+            var partialChannels = new[] { "Care", "Catalog", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
         }
@@ -729,7 +735,8 @@ internal static partial class HuntTests
         var rawReaders = new HashSet<string>(StringComparer.Ordinal) { "WowMonsterProbe.cs", "WowRoutePositionProbe.cs", "WowSkillReader.cs" };
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
-            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs"
+            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs",
+            "WowSkillSnapshotProvider.Care.cs"
         };
         var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "WowSkillProbe.cs", "WowHuntProbe.cs" };
         var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater",
@@ -747,7 +754,7 @@ internal static partial class HuntTests
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.Observe(?:Hunt\w+|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|QuiverArrowStock|MaintenanceSupplies|RecoveryUi)\s*\("),
+                    @"\.Observe(?:Hunt\w+|Care|Character|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|QuiverArrowStock|MaintenanceSupplies|RecoveryUi)\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -882,7 +889,7 @@ internal static partial class HuntTests
         internal void Advance(long milliseconds) => _elapsed += milliseconds;
     }
 
-    private sealed class Fake : IHuntSession
+    private sealed class Fake : IHuntSession, IHuntCareSession
     {
         internal HuntWorld World = FrameWorld();
         internal HuntMonsters Monsters = new(Scope, []);
@@ -908,15 +915,31 @@ internal static partial class HuntTests
         internal Action<HuntInput>? OnInput;
         internal int Faces;
         internal int Releases;
+        internal HuntCareSnapshot Care = null!;
+        internal readonly List<CareRule> CareActions = [];
+        internal readonly List<bool> CarePosture = [];
+
+        public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => Task.FromResult(Care);
+        public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
+        {
+            CareActions.Add(rule);
+            return Task.FromResult(true);
+        }
+        public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
+        {
+            CarePosture.Add(sit);
+            return Task.FromResult(true);
+        }
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
         public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {
+            if (Loot is { } snapshot && snapshot.Id == id) return Task.FromResult(snapshot);
             var corpse = Corpses.GetValueOrDefault(id) ?? (World.Target is { Health: 0, Position: { } point } target && target.Id == id
                 ? new HuntLootCorpse(point, World.Target.Lootable, false) : null);
-            return Task.FromResult(Loot ?? LootFrame(id, World.Position.Point, corpse) with
+            return Task.FromResult(LootFrame(id, World.Position.Point, corpse) with
             {
                 Session = World.Session, Life = World.Life, Selected = World.Target.Id, InteractKey = World.InteractKey,
                 SoftInteract = Corpses.ContainsKey(id) && World.Target.Id == Guid.Empty ? id : Guid.Empty
@@ -934,8 +957,9 @@ internal static partial class HuntTests
             Spells.Add(spellId);
             return Task.FromResult<SkillCombatFrame?>(Combat);
         }
-        public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token)
+        public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default)
         {
+            if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return Task.FromResult(false);
             Inputs.Add(action);
             OnInput?.Invoke(action);
             return Task.FromResult(true);
@@ -983,7 +1007,8 @@ internal static partial class HuntTests
         }
     }
 
-    private sealed class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource
+    private sealed class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource, IWowHuntCareObservationSource,
+        IWowCharacterObservationSource
     {
         internal bool Fail;
         internal bool WorldComplete = true;
@@ -998,6 +1023,12 @@ internal static partial class HuntTests
         internal Func<SkillObservation<HuntWorld>>? WorldRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
+        internal Func<SkillObservation<HuntCareSnapshot>>? CareRead;
+        internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
+        public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token) =>
+            Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
+        public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
+            Observe(CareRead?.Invoke() ?? throw new NotSupportedException());
         public SkillGameSession? GetSession() => Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>

@@ -35,6 +35,7 @@ internal sealed partial class RouteFollower(
             ValidatePose(pose, map);
             var index = request.FromStart ? 0 :
                 Enumerable.Range(0, points.Length).MinBy(candidate => Distance(pose.Position.Point, points[candidate]));
+            request.WaypointChanged?.Invoke(points, index);
             var direction = 1;
             var loop = request.Route.Loop && points.Length > 1;
             var precise = request.PreciseNavigation;
@@ -164,6 +165,7 @@ internal sealed partial class RouteFollower(
                     points = replacement.Waypoints.ToArray();
                     cornerReach = replacement.ToWalkRequest().CornerReachDistance ?? request.ReachDistance;
                     index = 0;
+                    request.WaypointChanged?.Invoke(points, index);
                     continue;
                 }
 
@@ -181,6 +183,7 @@ internal sealed partial class RouteFollower(
                 }
 
                 index = next;
+                request.WaypointChanged?.Invoke(points, index);
                 token.ThrowIfCancellationRequested();
                 if (loop) await Delay(PollInterval, token).ConfigureAwait(false);
                 if (refreshRoute is null) pose = await read(token).ConfigureAwait(false);

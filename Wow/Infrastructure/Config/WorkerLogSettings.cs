@@ -1,20 +1,18 @@
 using Wow.Core.Diagnostics;
-using Wow.Infrastructure.Accounts;
 
 namespace Wow.Infrastructure.Config;
 
-internal sealed class WorkerLogSettings(WowDataPaths paths, Guid workerId, bool? globalOverride = null)
+internal sealed class WorkerLogSettings(WowDataPaths paths, bool? globalOverride = null)
 {
     private readonly JsonManagerSettingsStore _settings = new(paths.Settings);
-    private readonly JsonAccountProfileStore _accounts = new(paths.Accounts);
-    private FileLogSettings _lastGood = new() { EnableFileLogging = false };
+    private FileLogSettings _lastGood = new();
 
     public FileLogSettings Read()
     {
         try
         {
             var settings = _settings.ReadPublished();
-            var enabled = (globalOverride ?? settings.EnableFileLogging) && _accounts.FileLoggingEnabledFor(workerId);
+            var enabled = globalOverride ?? settings.EnableFileLogging;
             _lastGood = settings with { EnableFileLogging = enabled };
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)

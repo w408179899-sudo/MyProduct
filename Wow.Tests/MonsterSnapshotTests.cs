@@ -113,7 +113,13 @@ internal static class MonsterSnapshotTests
 
     internal static void FactionIndexPageRecovery() => CheckFactionData(missingTailPage: true);
 
-    private static void CheckFactionData(bool missingTailPage)
+    internal static void FactionTemplateStorageChangesOnlyInRuntimeFields() =>
+        CheckFactionData(missingTailPage: false, changingStorage: true);
+
+    internal static void FactionIndexPageRecoveryWithChangingStorage() =>
+        CheckFactionData(missingTailPage: true, changingStorage: true);
+
+    private static void CheckFactionData(bool missingTailPage, bool changingStorage = false)
     {
         const ulong module = 0x140000000;
         const ulong table = module + 0x7F54A40;
@@ -130,6 +136,7 @@ internal static class MonsterSnapshotTests
         const int readableIndexBytes = 1692;
         var indexPrefixReads = 0;
         var indexTailReads = 0;
+        uint storageReads = 0;
         var tailUnavailable = missingTailPage;
         const ulong friendMasks = 0x100A00;
         const ulong enemyMembers = 0x100B00;
@@ -281,6 +288,39 @@ internal static class MonsterSnapshotTests
             return;
         }
 
+        if (changingStorage)
+        {
+            var cache = new WowMonsterFactionTemplates(module, Read);
+            var before = new WowMonsterFactionTable(module, Read, cache);
+            Check(before.AllowsTarget(player, 14) && before.IsHostileToPlayer(player, 14));
+            Check(before.AllowsTarget(player, 189) && !before.IsHostileToPlayer(player, 189));
+            Check(!before.AllowsTarget(player, 35));
+            before.Confirm();
+
+            var next = new WowMonsterFactionTable(module, Read, cache);
+            Check(next.AllowsTarget(player, 14) && next.IsHostileToPlayer(player, 14));
+            next.Confirm();
+            Check(indexPrefixReads == 1);
+
+            const ulong replacementIds = 0x100950;
+            var replacementIndex = Add(replacementIds, index.Length);
+            index.CopyTo(replacementIndex);
+            WriteUInt16LittleEndian(replacementIndex[(2 * 4 + 2)..], 3);
+            WriteUInt64LittleEndian(store[0xB0..], replacementIds);
+            try
+            {
+                next.Confirm();
+                throw new InvalidOperationException("阵营模板索引指针变化应拦截当前快照。");
+            }
+            catch (InvalidDataException) { }
+
+            var replaced = new WowMonsterFactionTable(module, Read, cache);
+            Check(replaced.AllowsTarget(player, 14) && !replaced.IsHostileToPlayer(player, 14));
+            replaced.Confirm();
+            Check(cache.Template(14).Faction == 7);
+            return;
+        }
+
         var first = new WowMonsterFactionTable(module, Read);
         Check(!first.AllowsTarget(player, 35));
         Check(first.AllowsTarget(player, 14));
@@ -329,7 +369,7 @@ internal static class MonsterSnapshotTests
 
         byte[] Read(ulong address, int count)
         {
-            if (missingTailPage && address == ids && count == readableIndexBytes) indexPrefixReads++;
+            if (address == ids && count == Math.Min(readableIndexBytes, indexCount * 4)) indexPrefixReads++;
             if (missingTailPage && address == ids + readableIndexBytes)
             {
                 indexTailReads++;
@@ -340,7 +380,17 @@ internal static class MonsterSnapshotTests
             foreach (var (start, bytes) in memory)
             {
                 if (address >= start && address - start + (uint)count <= (ulong)bytes.Length)
-                    return bytes.AsSpan((int)(address - start), count).ToArray();
+                {
+                    var result = bytes.AsSpan((int)(address - start), count).ToArray();
+                    if (changingStorage && address == storage && count == 0xC0)
+                    {
+                        storageReads++;
+                        WriteUInt32LittleEndian(result.AsSpan(0x68), 0x00FFFF00 + storageReads * 257);
+                        WriteUInt32LittleEndian(result.AsSpan(0x6C), 0x01FFFF00 + storageReads * 513);
+                        WriteUInt32LittleEndian(result.AsSpan(0x70), 0x02FFFF00 + storageReads * 769);
+                    }
+                    return result;
+                }
             }
             throw new IOException($"模拟阵营读取未命中 · 0x{address:X}。");
         }

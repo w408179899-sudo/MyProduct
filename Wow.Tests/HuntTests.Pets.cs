@@ -463,9 +463,9 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             Select(normal);
             await bot.TickAsync(default);
-            game.Monsters = new(Scope, [normal, foreign, petAttacker, selfAttacker]);
+            game.Monsters = new(Scope, [normal, foreign]);
             await bot.TickAsync(default);
-            Check(game.FacedPoints.Last() == normal.Position, "已有战斗先打完当前目标。");
+            Check(game.FacedPoints.Last() == normal.Position, "只有第三方战斗时继续已锁定的目标。");
 
             Kill(normal, [foreign, petAttacker, selfAttacker]);
             await bot.TickAsync(default);
@@ -618,8 +618,11 @@ internal static partial class HuntTests
         Check(!memory.AllowsAttacking() && memory.World() is { HasActivePet: false, LocalPets.Count: 0 },
             "宠物列表中不属于当前角色的对象不算在场宠物，也不参与协战。");
         memory.SetOwner(Scope.Player);
+        memory.SetPetHealth(100);
         memory.SetPetCombat(false);
-        Check(memory.AllowsAttacking() && !memory.World().LocalPets.Single().InCombat, "怪物指向待机宝宝也属于防守。");
+        var lockedPet = memory.World();
+        Check(memory.AllowsAttacking() && lockedPet.Target.Defending && !lockedPet.LocalPets.Single().InCombat,
+            "怪物锁定满血待机宝宝时，即使宠物还没有交战标志也放行防守。");
         memory.ResetSelectedLock();
         memory.SetPetCombat(true);
         memory.SetPetHealth(0);
@@ -710,6 +713,52 @@ internal static partial class HuntTests
             "该怪物仍在攻击本方宝宝时，允许角色实际发出技能键。");
     }
 
+    internal static async Task PetTravelSelectRechecksEnemyAsync()
+    {
+        var pet = Guid.NewGuid();
+        var enemy = Guid.NewGuid();
+        var reader = new FakeReader { World = FrameWorld() with { SelectKey = "Tab", LocalPets = [new(pet, enemy)] } };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input);
+        var expected = await game.ReadWorldAsync(default);
+
+        reader.Fail = true;
+        Check(!await game.TryInputAsync(expected, HuntInput.SelectEnemy, default, enemy) && input.Keys.Count == 0,
+            "发键前短读不得沿用旧的宝宝目标。");
+        reader.Fail = false;
+        reader.World = expected with { LocalPets = [new(pet, Guid.NewGuid())] };
+        Check(!await game.TryInputAsync(expected, HuntInput.SelectEnemy, default, enemy) && input.Keys.Count == 0,
+            "宝宝换目标后，拦截原目标的选怪请求。");
+        reader.World = expected;
+        Check(await game.TryInputAsync(expected, HuntInput.SelectEnemy, default, enemy) && input.Keys.SequenceEqual(["Tab"]),
+            "同会话仍确认宝宝攻击原目标时才允许发选怪键。");
+    }
+
+    internal static async Task PetTargetNameIsPublishedForTheSameMonsterAsync()
+    {
+        const string name = "锁定怪物名称";
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.SetMonsterTemplate(42, name);
+        var reader = new FakeReader { WorldRead = () => memory.ObserveWorld() };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var known = await provider.ReadWorldAsync(default);
+        Check(known.Target.Id == memory.Monster && known.Target.Name == name,
+            "同一份正式锁定快照发布通过模板及 GUID 校验的完整怪物名称。");
+
+        memory.SetMonsterTemplate(99, "其他怪物的名称");
+        var observation = memory.ObserveWorld();
+        var held = await provider.ReadWorldAsync(default);
+        Check(!observation.Complete && observation.Value.Target.Name is null && held.Target.Name == name,
+            "模板身份不一致时忽略本轮名称，同一怪物保留已确认的名称。");
+
+        var nextSession = Scope with { World = Scope.World + 1 };
+        reader.Scope = nextSession;
+        reader.WorldRead = () => observation with { Value = observation.Value with { Session = nextSession, PlayerLevel = 15 } };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Check((await provider.ReadWorldAsync(timeout.Token)).Target.Name is null, "切换会话后同 GUID 也不能沿用旧名称。");
+    }
+
     internal static void EmptyReverseBindingBucketsDoNotBlockHunting()
     {
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
@@ -795,6 +844,16 @@ internal static partial class HuntTests
         internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false) =>
             _units.ReadHunt(Scope, Hunt, _bindings, contest, default, petCombat: _petLayout, checkPetSummon: checkPetSummon);
 
+        internal HuntCareSnapshot ReadCareVitals(CareRestSettings rest, params CareRule[] rules) =>
+            _units.ReadCare(Scope, Hunt, _petLayout, rules, rest, clock: 0, token: default);
+
+        internal void SetPetPower(byte kind, int current, int maximum)
+        {
+            At(PetObject + 0x1E21, 1)[0] = kind;
+            WriteInt32LittleEndian(At(PetObject + 0x1BC0, 4), current);
+            WriteInt32LittleEndian(At(PetObject + 0x20F0, 4), maximum);
+        }
+
         internal void SetReverseBindingBucket(int link, ulong head)
         {
             WriteInt32LittleEndian(At(0x27000, 4), link);
@@ -818,6 +877,17 @@ internal static partial class HuntTests
         }
         internal void SetPetTarget(Guid id) => id.TryWriteBytes(At(PetObject + _petLayout.TargetOffset, 16));
         internal void SetMonsterTarget(Guid id) => id.TryWriteBytes(At(MonsterObject + _petLayout.TargetOffset, 16));
+        internal void SetMonsterTemplate(uint entry, string name)
+        {
+            const ulong template = 0x32000;
+            const ulong nameAddress = 0x33000;
+            WriteUInt64LittleEndian(At(MonsterObject + 0x120, 8), template);
+            WriteUInt32LittleEndian(At(template + 0x2B0, 4), entry);
+            WriteUInt64LittleEndian(At(template + 0x170, 8), nameAddress);
+            var bytes = At(nameAddress, 128);
+            bytes.Clear();
+            System.Text.Encoding.UTF8.GetBytes(name, bytes);
+        }
         internal void SetPetCombat(bool active) => WriteUInt32LittleEndian(At(PetObject + _petLayout.CombatFlagsOffset, 4),
             active ? _petLayout.InCombatMask : 0);
         internal void SetPetHealth(long health) => WriteInt64LittleEndian(At(PetObject + 0x1E28, 8), health);

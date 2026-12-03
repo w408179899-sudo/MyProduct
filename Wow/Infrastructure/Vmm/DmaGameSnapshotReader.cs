@@ -38,6 +38,19 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
     public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(AccountProfile account, CancellationToken token) =>
         ReadAsync<QuiverArrowStock>(account, WorkerSnapshotAccess.QuiverArrows, WowSkillProbe.QuiverArrowsCommand, "箭袋弓箭", token);
 
+    public async Task<string> ReadCharacterAsync(HardwareProfile binding, CancellationToken token)
+    {
+        try
+        {
+            return (await CaptureAsync<CharacterIdentity>(binding, WowSkillProbe.CharacterCommand, "角色名称", token)
+                .ConfigureAwait(false)).Name;
+        }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException(UiText.Get("角色读取超时。请进入游戏后重新测试。"), error);
+        }
+    }
+
     private async Task<T> ReadAsync<T>(AccountProfile account, string method, string command, string label, CancellationToken token)
         where T : class
     {
@@ -50,14 +63,19 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
         }
         // A worker without a DMA session can be marked running in the UI. The physical lease still protects the probe.
         var binding = await GetAvailableHardwareAsync(account, token, includeLocalOccupancy: reply is null).ConfigureAwait(false);
-        return await guard.ReadDmaExclusiveAsync(binding, async cancellation =>
+        return await CaptureAsync<T>(binding, command, label, token, skillPreview ? account.Id : null).ConfigureAwait(false);
+    }
+
+    private Task<T> CaptureAsync<T>(HardwareProfile binding, string command, string label, CancellationToken token,
+        Guid? skillAccount = null) where T : class =>
+        guard.ReadDmaExclusiveAsync(binding, async cancellation =>
         {
             var launch = ChildProcess.StartInfo(executable, command, binding.DmaReadEndpoint);
             launch.StandardOutputEncoding = launch.StandardErrorEncoding = Encoding.UTF8;
-            var previous = skillPreview && _skillPreviews.TryGetValue(account.Id, out var remembered) &&
+            var previous = skillAccount is { } id && _skillPreviews.TryGetValue(id, out var remembered) &&
                 remembered.Hardware == binding ? remembered.Catalog : null;
             var result = await ChildProcess.RunCapturedAsync(launch, TimeSpan.FromSeconds(8), cancellation,
-                standardInput: skillPreview ? JsonSerializer.Serialize(previous) : null).ConfigureAwait(false);
+                standardInput: skillAccount.HasValue ? JsonSerializer.Serialize(previous) : null).ConfigureAwait(false);
             if (result.ExitCode == 2) throw new OperationCanceledException(UiText.Format("等待{0}超时。", UiText.Get(label)), cancellation);
             if (result.ExitCode != 0)
                 throw new InvalidOperationException(result.StandardError.Trim().Length > 0
@@ -66,13 +84,12 @@ internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeG
             {
                 var value = JsonSerializer.Deserialize<T>(result.StandardOutput)
                     ?? throw new InvalidDataException(UiText.Format("读取进程没有返回{0}。", UiText.Get(label)));
-                if (skillPreview && value is SkillCatalog { Session: not null } catalog)
-                    _skillPreviews[account.Id] = (binding, catalog);
+                if (skillAccount is { } accountId && value is SkillCatalog { Session: not null } catalog)
+                    _skillPreviews[accountId] = (binding, catalog);
                 return value;
             }
             catch (JsonException error) { throw new InvalidDataException(UiText.Format("{0}读取进程返回的数据无效。", UiText.Get(label)), error); }
-        }, token).ConfigureAwait(false);
-    }
+        }, token);
 
     internal async Task<HardwareProfile> GetAvailableHardwareAsync(AccountProfile account, CancellationToken token,
         bool includeLocalOccupancy = true)

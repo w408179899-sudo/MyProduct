@@ -37,14 +37,7 @@ internal sealed partial class AccountSettingsForm
         content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         var header = Row(Caption(UiText.Get("当前怪物")), _currentMonsters, _refreshMonsters, _addMonsterFilter, _addMonsterPriority);
-        var top = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 1, RowCount = 2, AutoSize = true,
-            BackColor = SettingsPalette.Input, Padding = new Padding(6) };
-        top.Controls.Add(header, 0, 0);
-        top.Controls.Add(_monsterStatus, 0, 1);
-        var topCard = DesktopTheme.Card(top, SettingsPalette.Input, new Padding(4, 3, 4, 5));
-        topCard.AutoSize = true;
-        topCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        content.Controls.Add(topCard, 0, 0);
+        content.Controls.Add(SettingsLayout.Section(UiText.Get("查找要设置的怪物"), header, _monsterStatus), 0, 0);
 
         _filterActions =
         [
@@ -84,20 +77,22 @@ internal sealed partial class AccountSettingsForm
 
     private static Control MonsterListPanel(string title, ListBox list, Button[] actions, params Label[] captions)
     {
-        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(0, 0, 8, 0) };
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        panel.Controls.Add(Row([Caption(title), .. actions]), 0, 0);
-        var description = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = captions.Length };
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.Controls.Add(SettingsLayout.Heading(title), 0, 0);
+        var description = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = captions.Length };
         for (var i = 0; i < captions.Length; i++)
         {
             description.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             description.Controls.Add(captions[i], 0, i);
         }
         panel.Controls.Add(description, 0, 1);
-        panel.Controls.Add(DesktopTheme.Card(list, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 2);
-        return panel;
+        panel.Controls.Add(list, 0, 2);
+        panel.Controls.Add(Row(actions), 0, 3);
+        return DesktopTheme.Card(panel, SettingsPalette.Surface, new Padding(12, 10, 12, 8));
     }
 
     private async Task LoadMonsterRulesAsync()

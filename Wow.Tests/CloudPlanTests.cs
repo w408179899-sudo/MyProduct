@@ -46,12 +46,12 @@ internal static class CloudPlanTests
             Check(before.Automation.ReviveRoute.StationaryRadius == 44 && before.RevivePriorities.SequenceEqual(["本地优先"]),
                 "Legacy local rules did not reach runtime.");
             var binding = cloud.Bind(Guid.NewGuid());
-            setup.SaveCloudPlan(id, "旧账号", "", null, true, binding, null);
+            setup.SaveCloudPlan(id, binding, null);
             var stored = profiles.Load().Single();
             Check(stored.CloudPlan == binding && stored.Automation.ReviveRoute.Points[0].X == 1,
                 "Cloud toggle overwrote local settings.");
             Check(schemes.Load().Count == 0, "Cloud binding wrote into the local scheme library.");
-            setup.SaveConfiguration(id, "旧账号", "", null, true, "", stored.Automation, schemes);
+            setup.SaveConfiguration(id, "", stored.Automation, schemes);
             stored = profiles.Load().Single();
             Check(stored.CloudPlan is null && stored.Automation.ReviveRoute.Points[0].X == 1, "Switch to local did not restore local values.");
             Check(!File.ReadAllText(paths.Accounts).Contains("CloudPlan", StringComparison.OrdinalIgnoreCase), "Local save retained a cloud binding.");

@@ -32,7 +32,7 @@ internal static class Program
         }
         if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or
             WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand or
-            WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand,
+            WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand,
             var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
@@ -42,7 +42,7 @@ internal static class Program
             {
                 WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
                 WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowSkillProbe.CleanupNpcCommand or
-                    WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand =>
+                    WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand =>
                     WowSkillProbe.Run(probeEndpoint, args[0]),
                 WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
                 _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
@@ -227,7 +227,8 @@ internal static class Program
                 inspectRadar: (directory, center, floor, destination, doors, token) =>
                     Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token, workspace.NavigationCache), token),
                 validateRadarDoor: (directory, mapId, door, token) =>
-                    Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token));
+                    Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token),
+                readCharacter: snapshots.ReadCharacterAsync);
         manager.Shown += (_, _) => workspace.WarmNavigation();
         return manager;
     }
@@ -240,7 +241,7 @@ internal static class Program
         if (!string.Equals(Path.GetDirectoryName(folder), paths.Workers, StringComparison.OrdinalIgnoreCase) ||
             !Guid.TryParseExact(Path.GetFileName(folder), "N", out var workerId) || Path.GetFileName(file) != "launch.json")
             throw new InvalidDataException(UiText.Get("后台启动配置不在当前数据目录。"));
-        var settings = new WorkerLogSettings(paths, workerId, environment.FileLoggingOverride);
+        var settings = new WorkerLogSettings(paths, environment.FileLoggingOverride);
         using var logger = new FileAppLogger(paths.WorkerLogs(workerId), globalSettings: settings.Read);
         try
         {

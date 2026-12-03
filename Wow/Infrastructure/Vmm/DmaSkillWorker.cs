@@ -36,7 +36,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                     freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
                     checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
-                    hunterMeleeSpells: melee), logger, keyboard);
+                    hunterMeleeSpells: melee, limitHuntSkillReach: automation.AutoHuntEnabled, care: automation.Care), logger, keyboard);
                 return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
                 async Task<bool> RunAutomationAsync()

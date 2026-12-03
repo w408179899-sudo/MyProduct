@@ -57,7 +57,7 @@ internal sealed class ObstacleSettingsEditor : UserControl
             radar.Click += (_, _) => openRadar();
             options.Controls.Add(radar);
         }
-        layout.Controls.Add(options, 0, 0);
+        layout.Controls.Add(SettingsLayout.Section(UiText.Get("绕障设置"), options), 0, 0);
 
         _segments.Columns.AddRange(
             CoordinateColumn("obstacleStartX", UiText.Get("起点 X")), CoordinateColumn("obstacleStartY", UiText.Get("起点 Y")),

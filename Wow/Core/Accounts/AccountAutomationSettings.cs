@@ -46,6 +46,7 @@ internal sealed record AccountAutomationSettings
     public MaintenanceSettings Maintenance { get; init; } = new();
     public ObstacleSettings Obstacle { get; init; } = new();
     public AccountSkillSettings Skills { get; init; } = new();
+    public HuntCareSettings Care { get; init; } = new();
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PortablePlanRules? PortableRules { get; init; }
 
@@ -74,7 +75,8 @@ internal sealed record AccountAutomationSettings
         CleanupRoute = (CleanupRoute ?? new()).Normalize() with { Loop = false, ReverseAtEnd = false },
         Maintenance = (Maintenance ?? new()).Normalize(),
         Obstacle = (Obstacle ?? new()).Normalize(),
-        Skills = (Skills ?? new()).Normalize()
+        Skills = (Skills ?? new()).Normalize(),
+        Care = (Care ?? new()).Normalize()
     };
 }
 

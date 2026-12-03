@@ -51,11 +51,9 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public void SaveSettings(Guid id, string name, string loginAccount, string? newPassword, bool? enableFileLogging = null) =>
         Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging));
 
-    public void SaveCloudPlan(Guid id, string name, string loginAccount, string? newPassword, bool enableFileLogging,
-        CloudPlanBinding binding, CloudPlanSettings? applyPreferences)
+    public void SaveCloudPlan(Guid id, CloudPlanBinding binding, CloudPlanSettings? applyPreferences)
     {
-        Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword,
-            applyPreferences?.EnableFileLogging ?? enableFileLogging) with
+        Edit(id, (account, _) => account with
         {
             CloudPlan = binding,
             Schedule = applyPreferences is null ? account.Schedule :
@@ -63,8 +61,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         });
     }
 
-    public void SaveConfiguration(Guid id, string name, string loginAccount, string? newPassword, bool enableFileLogging,
-        string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes)
+    public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes)
     {
         var normalizedName = AccountScheme.NormalizeName(schemeName);
         var automation = settings.Normalize();
@@ -75,9 +72,9 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         AccountScheme? previous = null;
         var schemeWritten = false;
 
-        Edit(id, (account, current) =>
+        Edit(id, (account, _) =>
         {
-            var updated = ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging) with
+            var updated = account with
             {
                 SchemeName = normalizedName,
                 Automation = automation,
@@ -109,7 +106,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         bool HasCandidateName(AccountScheme scheme) => AccountScheme.NameComparer.Equals(scheme.Name, normalizedName);
     }
 
-    public void SaveDeviceRole(Guid id, string name, string characterName, string loginAccount, string? newPassword,
+    public void SaveDeviceRole(Guid id, string name, string? characterName,
         HardwareProfile? draft, DmaDeviceList discovery)
     {
         HardwareSetup.HardwareChange? change = null;
@@ -118,9 +115,8 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             var updated = account with
             {
                 Name = ValidateName(name, current, id),
-                CharacterName = characterName.Trim(),
-                GameLoginAccount = loginAccount.Trim(),
-                ProtectedGameLoginPassword = newPassword is null ? account.ProtectedGameLoginPassword : secrets.Protect(newPassword)
+                CharacterName = draft is not null && !string.IsNullOrWhiteSpace(characterName)
+                    ? characterName.Trim() : account.CharacterName
             };
             if (draft is not null)
             {

@@ -2,6 +2,7 @@ using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
+using Wow.Core.Hardware;
 using Wow.Core.Localization;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
@@ -18,6 +19,7 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountManagerForm : Form
 {
     private readonly Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? _readSkills;
+    private readonly Func<HardwareProfile, CancellationToken, Task<string>>? _readCharacter;
     private readonly Func<AccountProfile, CancellationToken, Task<CleanupNpcBinding?>>? _readCleanupNpc;
     private readonly Func<AccountProfile, CancellationToken, Task<BagInventory>>? _readInventory;
     private readonly Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? _sellInventory;
@@ -75,7 +77,8 @@ internal sealed partial class AccountManagerForm : Form
         Func<AccountProfile, CancellationToken, Task<RoutePosition>>? readNavigationPosition = null,
         INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
         ValidateRadarDoor? validateRadarDoor = null, Func<AccountProfile, CancellationToken, Task<BagInventory>>? readInventory = null,
-        Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null)
+        Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
+        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null)
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -93,13 +96,12 @@ internal sealed partial class AccountManagerForm : Form
         _readCleanupNpc = readCleanupNpc;
         _readInventory = readInventory;
         _sellInventory = sellInventory;
+        _readCharacter = readCharacter;
         Name = "accountManager";
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Microsoft YaHei UI", 10);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        Size = MinimumSize = MaximumSize = new Size(1363, 784);
+        AccountWindowLayout.ApplyFixedSize(this);
         BuildLayout();
         ConfigureGrid();
         ApplyLanguage();
@@ -148,7 +150,7 @@ internal sealed partial class AccountManagerForm : Form
 
         _add.Click += async (_, _) => await ConfigureAndReportAsync(async token =>
         {
-            using var form = new HardwareForm(_hardware, addAccount: _accounts)
+            using var form = new HardwareForm(_hardware, addAccount: _accounts, readCharacter: _readCharacter)
             { Text = _workspace.Product.ProductName + UiText.Get(" · 添加账号") };
             if (OwnedDialogs.Show(form, this) != DialogResult.OK || form.CreatedAccountId is not Guid created)
                 return null;
@@ -329,7 +331,7 @@ internal sealed partial class AccountManagerForm : Form
         _hardwareEditorAccountId = account.Id;
         try
         {
-            using var form = new HardwareForm(_hardware, _accounts, account, PrepareAsync)
+            using var form = new HardwareForm(_hardware, _accounts, account, PrepareAsync, _readCharacter)
             {
                 Text = UiText.Format("{0} · 设备/角色", _workspace.Product.ProductName)
             };

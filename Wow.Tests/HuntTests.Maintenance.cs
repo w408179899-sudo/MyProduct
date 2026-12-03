@@ -241,26 +241,65 @@ internal static partial class HuntTests
             "威胁解除后重新读库存整备，在同一行程完成返程。");
     }
 
-    internal static async Task MaintenanceSegmentsLongAStarTripsAsync()
+    internal static async Task MaintenanceWalksEntireAStarRouteAsync(bool interruptedByCombat)
     {
         var game = new Fake();
         var clock = new Clock();
-        var vendor = Merchant(3488, 945);
+        var vendor = Merchant(3488, 3045);
+        var destination = vendor.Position!.Value;
+        var corner = new HuntRoutePoint(500, 30, 0);
+        var interruptedAt = new HuntRoutePoint(400, 24, 0);
+        var attacker = new NearbyMonster(Guid.NewGuid(), 111, "威胁", interruptedAt with { X = 401 }, Target: Scope.Player);
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
         service.OnService = (_, _, _) =>
         {
             service.Supplies = Supplies(free: 5, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
-        var nav = new FakeHuntNavigation();
-        var bot = new HuntController(Settings with { Maintenance = new() { CleanupNpc = vendor } },
+        List<(HuntRoutePoint Start, HuntRoutePoint Goal)> plans = [];
+        var nav = new FakeHuntNavigation
+        {
+            Near = (position, goal, _) =>
+            {
+                plans.Add((position.Point, goal));
+                return GroundRoute(position, goal) with { Waypoints = [corner, goal] };
+            }
+        };
+        var bot = new HuntController(Settings with { EnableLoot = false, Maintenance = new() { CleanupNpc = vendor } },
             game, NoOpAppLogger.Instance, [], [], clock, nav, service);
+        if (interruptedByCombat)
+        {
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                game.World = game.World with
+                {
+                    Position = Position(interruptedAt), Target = new(attacker.Id, 40, true, false, attacker.Position, Defending: true)
+                };
+                game.Monsters = new(Scope, [attacker]);
+                game.Combat = Frame(attacker.Id);
+                Check(!await keepMoving(game.World, token), "去商人途中遇到威胁就停止这次路线。");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            game.FollowMovement = null;
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight && plans.SequenceEqual([(Start, destination)]) && service.Events.Count == 0,
+                "未到商人时先停下自卫，保留原目的地。");
+            game.World = game.World with { Target = NoTarget };
+            game.Monsters = new(Scope, []);
+        }
+
         await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488") && game.World.Position.Point == Start);
-        var endPoints = game.Moves.Select(move => move.Route.Points[^1]).Prepend(Start).ToArray();
-        Check(game.Moves.Count == 16 && nav.StartCalls == game.Moves.Count &&
-            endPoints.Zip(endPoints.Skip(1)).All(leg => PathRecordingBuffer.Distance(leg.First, leg.Second) <= 120.00001),
-            "约千米的整备往返分段执行，每段从实际位置规划，避免整个路程挤进一个后台节拍。");
-        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "分段移动不提前或重复触发交易。");
+        (HuntRoutePoint Start, HuntRoutePoint Goal)[] expectedPlans = interruptedByCombat
+            ? [(Start, destination), (interruptedAt, destination), (destination, Start)]
+            : [(Start, destination), (destination, Start)];
+        Check(plans.SequenceEqual(expectedPlans) && game.Moves.Count == expectedPlans.Length &&
+            game.Moves.All(move => move.PreciseNavigation) &&
+            game.Moves[0].Route.Points.SequenceEqual([corner, destination]) &&
+            game.Moves[^2].Route.Points.SequenceEqual([corner, destination]) &&
+            game.Moves[^1].Route.Points.SequenceEqual([corner, Start]),
+            "三千码整备去程和回程各一次完整 A*，遇战后仅从实际停下的位置重算原目的地。");
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "实际到达后商人交互只执行一次。");
     }
 
     private static async Task TickUntilAsync(HuntController bot, Clock clock, Func<bool> finished)
@@ -286,6 +325,7 @@ internal static partial class HuntTests
         internal List<MerchantServices> Work { get; } = [];
         internal bool CanOpen = true;
         internal bool WindowOpen;
+        internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
 
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
@@ -304,6 +344,7 @@ internal static partial class HuntTests
             Check(WindowOpen && await keepTrading(token), "交易前确认商人窗口和战斗状态。");
             Events.Add($"service:{npc.EntryId}");
             Work.Add(services);
+            if (DuringService is { } duringService) await duringService(keepTrading, token);
             return OnService is { } service ? await service(npc, services, token) : new(0, [], [], null);
         }
         public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)

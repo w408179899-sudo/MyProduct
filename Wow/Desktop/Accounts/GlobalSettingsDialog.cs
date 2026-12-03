@@ -13,7 +13,7 @@ internal sealed class GlobalSettingsDialog : Form
     ];
     private readonly CheckBox _closeToTray = new()
     {
-        Name = "closeToTray", Text = UiText.Get("关闭窗口时最小化到系统托盘"), AutoSize = true, Margin = new Padding(0, 8, 0, 12)
+        Name = "closeToTray", Text = UiText.Get("关闭窗口时最小化到系统托盘"), AutoSize = true, Margin = new Padding(3, 5, 3, 4)
     };
     private readonly Label _message = new() { AutoSize = true, ForeColor = SettingsPalette.Danger, Margin = new Padding(0, 6, 0, 0) };
 
@@ -28,14 +28,24 @@ internal sealed class GlobalSettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
-        ClientSize = new Size(600, 378);
+        ClientSize = new Size(680, 510);
         _closeToTray.Checked = settings.CloseToTray;
 
-        var root = new FlowLayoutPanel
+        var root = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(20, 16, 16, 16),
-            FlowDirection = FlowDirection.TopDown, WrapContents = false
+            Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 12), ColumnCount = 1, RowCount = 3
         };
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+        var sections = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+        };
+        sections.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        viewport.Controls.Add(sections);
+        root.Controls.Add(viewport, 0, 0);
         Controls.Add(root);
         var language = new ComboBox
         {
@@ -49,10 +59,11 @@ internal sealed class GlobalSettingsDialog : Form
         {
             Text = UiText.Get("语言"), AutoSize = true, Anchor = AnchorStyles.Left
         }, language]);
-        root.Controls.Add(languageRow);
-        root.Controls.Add(_closeToTray);
-        var fileLogging = new CheckBox { Text = UiText.Get("保存诊断日志"), AutoSize = true, Checked = settings.EnableFileLogging };
-        root.Controls.Add(fileLogging);
+        sections.Controls.Add(SettingsLayout.Section(UiText.Get("软件偏好"), languageRow, _closeToTray), 0, 0);
+        var fileLogging = new CheckBox
+        {
+            Name = "enableGlobalFileLogging", Text = UiText.Get("保存诊断日志"), AutoSize = true, Checked = settings.EnableFileLogging
+        };
         var limits = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         var retention = new NumericUpDown { Minimum = 1, Maximum = (int)TimeSpan.MaxValue.TotalHours,
             Value = settings.LogRetentionHours, Width = 90, Name = "logRetentionHours" };
@@ -60,13 +71,12 @@ internal sealed class GlobalSettingsDialog : Form
             Value = settings.LogDirectoryMiB, Width = 90, Name = "logDirectoryMiB" };
         limits.Controls.AddRange([new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
             new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize]);
-        root.Controls.Add(limits);
         var dmaCache = new NumericUpDown { Minimum = ManagerSettings.DmaTickPeriodMs, Maximum = int.MaxValue,
             Increment = ManagerSettings.DmaTickPeriodMs, Value = settings.ReadCacheMs, Width = 90, Name = "readCacheMs" };
         var dmaCacheRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 6, 0, 0), WrapContents = false };
         dmaCacheRow.Controls.AddRange([new Label { Text = UiText.Get("DMA 读取缓存（毫秒）"), AutoSize = true,
             Anchor = AnchorStyles.Left }, dmaCache]);
-        root.Controls.Add(dmaCacheRow);
+        sections.Controls.Add(SettingsLayout.Section(UiText.Get("诊断日志"), fileLogging, limits), 0, 1);
         var clientDirectory = new TextBox
         {
             Name = "globalNavigationClientDirectory", Text = navigationDirectory, Width = 355,
@@ -82,7 +92,6 @@ internal sealed class GlobalSettingsDialog : Form
                 };
                 if (folder.ShowDialog(this) == DialogResult.OK) clientDirectory.Text = folder.SelectedPath;
             })]);
-        root.Controls.Add(directoryRow);
         var links = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         links.Controls.AddRange([
             Button(UiText.Get("硬件配置"), "openHardware", () => hardware(this)),
@@ -90,15 +99,20 @@ internal sealed class GlobalSettingsDialog : Form
             Button(UiText.Get("管理日志"), "openManagerLogs", logsDirectory),
             Button(UiText.Get("授权状态"), "authorizationStatus", () => authorization(this))
         ]);
-        root.Controls.Add(links);
-        var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 12, 0, 0), WrapContents = false };
+        sections.Controls.Add(SettingsLayout.Section(UiText.Get("游戏和设备"), directoryRow, dmaCacheRow, links), 0, 2);
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 6, 0, 0), WrapContents = false,
+            FlowDirection = FlowDirection.RightToLeft
+        };
         var saveButton = DesktopTheme.Button(UiText.Get("保存设置"), "saveGlobalSettings", primary: true);
         saveButton.Margin = new Padding(0, 2, 9, 2);
+        saveButton.MinimumSize = new Size(104, 34);
         var cancel = DesktopTheme.Button(UiText.Get("取消"), "cancelGlobalSettings");
         cancel.DialogResult = DialogResult.Cancel;
         buttons.Controls.AddRange([saveButton, cancel]);
-        root.Controls.Add(buttons);
-        root.Controls.Add(_message);
+        root.Controls.Add(_message, 0, 1);
+        root.Controls.Add(buttons, 0, 2);
         AcceptButton = saveButton;
         CancelButton = cancel;
         DesktopTheme.Apply(this);
