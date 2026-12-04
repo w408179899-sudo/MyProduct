@@ -204,7 +204,7 @@ internal sealed partial class HuntController
     private FreeCandidate? FindFreeTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> units, CancellationToken token,
         HuntMonsterObstacles monsterObstacles, bool excludeUnreachable = true)
     {
-        var groups = units.Where(unit => !_skipped.ContainsKey(unit.Id))
+        var groups = units.Where(unit => frame.IsDefenseTarget(unit) || !_skipped.ContainsKey(unit.Id))
             .OrderBy(unit => Distance(frame, unit.Position!.Value)).ThenBy(unit => unit.Id)
             .GroupBy(unit => (Priority: frame.CombatPriority(unit), Aggressive: settings.PreferAggressiveMonster && unit.Aggressive))
             .OrderByDescending(group => group.Key.Priority).ThenByDescending(group => group.Key.Aggressive);
@@ -473,7 +473,7 @@ internal sealed partial class HuntController
         {
             null => id == Guid.Empty ? "no_target" : "not_in_nearby_units",
             _ when target.Position is null => "position_unavailable",
-            _ when frame.IsDefenseTarget(target) => _skipped.ContainsKey(target.Id) ? "temporarily_excluded" : "defense",
+            _ when frame.IsDefenseTarget(target) => "defense",
             _ when IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, target.Level) => "level_out_of_range",
             _ when !MatchesTargetNames(target) => "name_filtered",
             _ when _skipped.ContainsKey(target.Id) => "temporarily_excluded",

@@ -32,7 +32,14 @@ internal sealed partial class WowSkillReader
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
-        var observation = _units.ReadHunt(session, HuntLayout(session), _bindings, contest, token, _huntLevels, _petCombat, checkPetSummon);
+        var layout = HuntLayout(session);
+        if (_huntLevels is null)
+        {
+            try { _huntLevels = WowUnitLevelLayout.Resolve(_memory.Relative); }
+            catch (Exception error) when (IsReadIssue(error)) { }
+        }
+        var observation = _units.ReadHunt(session, layout, _bindings, contest, token, _huntLevels, _petCombat,
+            checkPetSummon, readTargetLevel: freeHunt);
         var world = observation.Value;
         var complete = observation.Complete && (!freeHunt || world.Life != HuntLife.Alive ||
             world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null });

@@ -3,6 +3,7 @@ using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
@@ -10,7 +11,8 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
-    IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null)
+    IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
+    IHuntBagExpansionSession? bagExpansion = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -156,7 +158,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (IsFreeHunt) _skipped.Clear();
             ResetEngagement();
             ClearLoot();
+            ResetBagExpansion();
             ResetMaintenance();
+            _nextAutoEquip = default;
             ResetCare();
             _returnAfterFight = false;
         }
@@ -172,9 +176,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _recoveryState = HuntState.ReviveReturn;
             logger.Info("hunt.revive.confirmed");
         }
-        if (settings.HunterEnabled && !frame.HasActivePet && _careRecovery?.RestingPet is not null &&
-            await TickCareAsync(frame, allowRecovery: !frame.Target.Defending, token).ConfigureAwait(false)) return;
-        if (await RestorePetIfMissingAsync(frame, token).ConfigureAwait(false)) return;
+        var missingPet = settings.HunterEnabled && !frame.HasActivePet;
+        var defendBeforePetRecovery = missingPet && frame.MeetsPetLevelRequirement &&
+            await ShouldDefendAsync(frame, Guid.Empty, token).ConfigureAwait(false);
+        if (missingPet && _careRecovery?.RestingPet is not null &&
+            await TickCareAsync(frame, allowRecovery: !defendBeforePetRecovery && !frame.Target.Defending, token).ConfigureAwait(false)) return;
+        if (!defendBeforePetRecovery && await RestorePetIfMissingAsync(frame, token).ConfigureAwait(false)) return;
 
         var route = settings.Mode == HuntMode.Path ? settings.HuntRoute : settings.ReviveRoute;
         var onRouteMap = route.Points.Count == 0 || route.MapId is null || route.MapId == frame.Position.MapId;
@@ -197,6 +204,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await ResumeAfterReviveAsync(frame, nearby, token).ConfigureAwait(false);
             return;
         }
+        if (ShouldFinishCorpseBeforeBagExpansion() && await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
+        if (await TickBagExpansionAsync(frame, token).ConfigureAwait(false)) return;
+        if (await TickEquipmentAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickMaintenanceAsync(frame, token).ConfigureAwait(false)) return;
         if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickCareAsync(frame, allowRecovery: true, token).ConfigureAwait(false)) return;
@@ -282,6 +292,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (!settings.HunterEnabled) return false;
         var now = _clock.GetUtcNow();
+        if (!frame.MeetsPetLevelRequirement)
+        {
+            if (_petAttempt != PetAttempt.None || State == HuntState.SummonPet) FinishPetWait(now);
+            return false;
+        }
         if (_petAttempt == PetAttempt.None && State == HuntState.SummonPet) SetState(HuntState.Acquire);
         if (frame.HasActivePet)
         {
@@ -453,7 +468,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var corpsePosition = dead ? frame.Target.Position : null;
         if (!selected)
         {
-            if (frame.Target is { Defending: true, Eligible: true, Health: > 0 })
+            if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
             {
                 ResetEngagement();
                 return false;
@@ -472,6 +487,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (settings.EnableLoot) QueueLoot(_engaged, confirmedDead: true, corpsePosition);
             ResetEngagement();
             _returnAfterFight |= settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
+            return false;
+        }
+
+        if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
+        {
+            ResetEngagement();
             return false;
         }
 
@@ -582,8 +603,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     }
 
     private bool IsSelectable(HuntWorld frame, NearbyMonster unit, bool allowBelowLevel = false) => unit.Position is { } position &&
-        !_skipped.ContainsKey(unit.Id) && (frame.IsDefenseTarget(unit) ||
-            ((!unit.Tapped || settings.ContestMonster || frame.PetCombatPriority(unit) > 0) && InsideHuntArea(frame, position) &&
+        (frame.IsDefenseTarget(unit) ||
+            (!_skipped.ContainsKey(unit.Id) && (!unit.Tapped || settings.ContestMonster || frame.PetCombatPriority(unit) > 0) && InsideHuntArea(frame, position) &&
              (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) && MatchesTargetNames(unit))));
 
     private bool MatchesTargetNames(NearbyMonster unit) => MatchesTargetName(unit.Name);
@@ -594,7 +615,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private bool HasHigherCombatPriority(HuntWorld frame, NearbyMonster current, IReadOnlyList<NearbyMonster> units)
     {
         var priority = frame.CombatPriority(current);
-        return units.Any(unit => frame.CombatPriority(unit) > priority && IsSelectable(frame, unit) &&
+        return units.Any(unit => unit.Id != _stalledAttacker && frame.CombatPriority(unit) > priority && IsSelectable(frame, unit) &&
             (frame.IsDefenseTarget(unit) || MatchesTargetNames(unit)));
     }
 
@@ -652,11 +673,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         // A fixed route has its own walking budget in addition to the lifecycle cancellation.
         var deadline = request.PreciseNavigation && request.RefreshRoute is null ? _stepDeadline : null;
         deadline?.CancelAfter(FixedRouteTimeout);
+        var combatMovement = _engaged != Guid.Empty && State == HuntState.Approach;
         HuntMove result;
         try
         {
-            result = await game.MoveAsync(frame, request, _hasCombatCare && _engaged != Guid.Empty && State == HuntState.Approach
-                ? KeepMovingForCombatAsync : keepMoving, token).ConfigureAwait(false);
+            result = await game.MoveAsync(frame, request, combatMovement ? KeepMovingForCombatAsync : keepMoving, token)
+                .ConfigureAwait(false);
         }
         catch (RouteWalkBlockedException error) when (!token.IsCancellationRequested)
         {
@@ -668,8 +690,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         return result;
 
         async Task<bool> KeepMovingForCombatAsync(HuntWorld next, CancellationToken cancellation) =>
+            !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false) &&
             await keepMoving(next, cancellation).ConfigureAwait(false) &&
-            !await ShouldPauseApproachForCareAsync(next, cancellation).ConfigureAwait(false);
+            (!_hasCombatCare || !await ShouldPauseApproachForCareAsync(next, cancellation).ConfigureAwait(false));
     }
 
     private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>
@@ -697,6 +720,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _engagedClearingAggressor = false;
         _hunterMeleeCombat = false;
         _nominatedDefense = _engagedDefense = false;
+        _nextUrgentDefenseScan = default;
         _selectedAt = null;
         _freeSelectAttempts = 0;
         _skills.Reset();

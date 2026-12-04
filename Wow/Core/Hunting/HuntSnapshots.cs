@@ -54,12 +54,14 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
 {
     internal const double CorpseReach = 5;
     internal const int SkillReach = 33;
+    internal const int PetMinimumLevel = 10;
     internal const int PetReviveManaCost = 400;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     public int? PlayerMana { get; init; }
-    internal bool CanSummonPet => Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
+    internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;
+    internal bool CanSummonPet => MeetsPetLevelRequirement && Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
     internal bool CanRevivePet => CanSummonPet && PlayerMana is >= PetReviveManaCost;
     internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
         Target is { Eligible: true, Health: > 0 };

@@ -1,0 +1,104 @@
+using Wow.Application.Input;
+using Wow.Core.Hunting;
+using Wow.Core.Inventory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed partial class DmaHuntSession
+{
+    private readonly HashSet<(Guid Player, uint EntryId)> _attemptedBagKinds = [];
+    private BagExpansionAttempt? _pendingBagExpansion;
+
+    public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
+    {
+        if (_pendingBagExpansion is { } previous && previous.Before.Session != world.Session)
+            _pendingBagExpansion = null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        var scan = budget.Token;
+        string? openedBags = null;
+        var sent = false;
+        try
+        {
+            var inventory = await snapshots.TryReadBagExpansionAsync(scan).ConfigureAwait(false);
+            if (inventory is not { CanEquip: true } || inventory.Session != world.Session) return BagExpansionResult.Deferred;
+            if (_pendingBagExpansion is { } pending)
+            {
+                if (!pending.ConfirmedBy(inventory)) return BagExpansionResult.Deferred;
+                _pendingBagExpansion = null;
+                Report("hunt.bag_expansion.confirmed", pending);
+            }
+            if (!inventory.HasOpenSlot) return BagExpansionResult.Finished;
+            var candidates = inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray();
+            if (candidates.Length == 0) return BagExpansionResult.Finished;
+
+            var ui = await snapshots.TryReadEquipmentUiAsync(scan).ConfigureAwait(false);
+            if (ui is not { Blocked: false } || ui.Session != world.Session) return BagExpansionResult.Deferred;
+            await ReleaseCameraAsync().ConfigureAwait(false);
+            if (ui.Bags.Length == 0)
+            {
+                if (ui.BagKey is not { } key || !await Toggle(open: true, key, scan).ConfigureAwait(false))
+                    return BagExpansionResult.Deferred;
+                openedBags = key;
+                ui = await WaitForUiAsync(world.Session, view => view.Bags.Length != 0, scan).ConfigureAwait(false);
+                if (ui is null) return BagExpansionResult.Deferred;
+            }
+
+            var incomplete = false;
+            foreach (var candidate in candidates)
+            {
+                if (ui.Find(candidate.Bag, candidate.Slot) is not { } slot)
+                {
+                    incomplete = true;
+                    continue;
+                }
+                await MoveToInventoryControlAsync(world.Session, slot.Bounds, scan).ConfigureAwait(false);
+                var hovered = await WaitForUiAsync(world.Session, view =>
+                    view.Find(candidate.Bag, candidate.Slot) == slot && slot.Bounds.Contains(view.Cursor.Position) &&
+                    view.Tooltip.Length != 0 &&
+                    AutoEquipRules.CleanTooltipText(view.Tooltip[0].Left) == candidate.Name, scan).ConfigureAwait(false);
+                if (hovered is null) return BagExpansionResult.Deferred;
+                ui = hovered;
+                if (BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is null) continue;
+                if (!await snapshots.TryInstallBagAsync(world.Session, candidate, slot.Bounds, async (attempt, cancellation) =>
+                    {
+                        _attemptedBagKinds.Add((world.Session.Player, attempt.Candidate.EntryId));
+                        _pendingBagExpansion = attempt;
+                        sent = true;
+                        Report("hunt.bag_expansion.sent", attempt);
+                        await RightClickBagAsync(cancellation).ConfigureAwait(false);
+                    }, scan).ConfigureAwait(false)) return BagExpansionResult.Deferred;
+                return BagExpansionResult.Sent;
+            }
+            return incomplete ? BagExpansionResult.Deferred : BagExpansionResult.Finished;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && scan.IsCancellationRequested)
+        {
+            return sent ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
+        }
+        catch (MouseMovementTimeoutException)
+        {
+            return BagExpansionResult.Deferred;
+        }
+        finally
+        {
+            if (openedBags is not null)
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await Toggle(open: false, openedBags, cleanup.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cleanup.IsCancellationRequested) { }
+            }
+        }
+
+        Task<bool> Toggle(bool open, string key, CancellationToken cancellation) =>
+            snapshots.TryToggleBagExpansionWindowAsync(world.Session, open, key, async (command, current) =>
+            {
+                await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
+            }, cancellation);
+
+        void Report(string name, BagExpansionAttempt attempt) => logger?.Info(name, new Dictionary<string, object?>
+        {
+            ["item"] = attempt.Candidate.Name, ["entryId"] = attempt.Candidate.EntryId, ["bagSlotsAdded"] = attempt.Slots
+        });
+    }
+}

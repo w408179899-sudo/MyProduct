@@ -48,19 +48,7 @@ internal sealed partial class WowRecoveryUi
             Require(high >> 58 is 8 or 10, "商人窗口缺少有效的交互 NPC。");
             merchant = new Guid(firstMerchant);
             if (readSlots && shown.Length == 0)
-            {
-                var merged = Get(globals, "ContainerFrameCombinedBags");
-                if (!FrameHit(merged).IsEmpty) AddSlots(merged);
-                else
-                {
-                    for (var i = 1; i <= 13; i++)
-                    {
-                        var frame = Get(globals, $"ContainerFrame{i}");
-                        if (!FrameHit(frame).IsEmpty) AddSlots(frame);
-                    }
-                }
-                Require(slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() == slots.Count, "可见背包格位重复。");
-            }
+                slots.AddRange(ReadBagSlots(globals, viewport, vendorHit, token));
             if (inventoryLayout is not null && shown.Length == 0)
                 controls = ReadControls(inventoryLayout);
         }
@@ -75,37 +63,7 @@ internal sealed partial class WowRecoveryUi
             Held = mode switch { 0 => MerchantCursorItem.Empty, 1 or 8 => MerchantCursorItem.Item, _ => MerchantCursorItem.Other }
         };
 
-        Rectangle FrameHit((byte Kind, ulong Address) value) => value.Kind == TableType
-            ? NativeHit(Native(Table(value))) : Rectangle.Empty;
-
-        Rectangle NativeHit(ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0
-            ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
-
-        void AddSlots((byte Kind, ulong Address) frame)
-        {
-            var items = Get(Table(frame), "Items");
-            if (items.Kind != TableType) return;
-            var list = memory.Read(Table(items), 0x48);
-            var count = BoundedCount(ReadUInt32LittleEndian(list.AsSpan(0x40)), 512);
-            if (count == 0) return;
-            var buttons = memory.Read(Pointer(list.AsSpan(0x20)), count * ValueSize);
-            for (var i = 0; i < count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var value = buttons.AsSpan(i * ValueSize, ValueSize);
-                if (value[8] != TableType) continue;
-                var button = Table((value[8], ReadUInt64LittleEndian(value)));
-                var hasItem = HasItem(Get(button, "hasItem"));
-                var bag = Integer(Get(button, "bagID"), 0, 5);
-                var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
-                if (bag is null || quantity is null) continue;
-                var native = Native(button);
-                var hit = NativeHit(native);
-                if (hit.IsEmpty || hit.IntersectsWith(vendorHit)) continue;
-                var slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
-                if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
-            }
-        }
+        Rectangle FrameHit((byte Kind, ulong Address) value) => VisibleFrame(viewport, value);
 
         MerchantControls ReadControls(WowInventoryLayout layout)
         {
@@ -154,10 +112,59 @@ internal sealed partial class WowRecoveryUi
                 var field = Get(globals, key);
                 if (field.Kind != TableType) return Rectangle.Empty;
                 var native = Native(Table(field));
-                var bounds = NativeHit(native);
+                var bounds = VisibleFrame(viewport, native);
                 return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
                     (memory.Read(native + merchantLayout.EnabledOffset, 1)[0] & merchantLayout.EnabledMask) != 0
                     ? bounds : Rectangle.Empty;
+            }
+        }
+    }
+
+    private Rectangle VisibleFrame(UiViewport viewport, (byte Kind, ulong Address) value) => value.Kind == TableType
+        ? VisibleFrame(viewport, Native(Table(value))) : Rectangle.Empty;
+
+    private Rectangle VisibleFrame(UiViewport viewport, ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0
+        ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
+
+    private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token)
+    {
+        var slots = new List<MerchantBagSlot>();
+        var merged = Get(globals, "ContainerFrameCombinedBags");
+        if (!VisibleFrame(viewport, merged).IsEmpty) AddSlots(merged);
+        else
+        {
+            for (var i = 1; i <= 13; i++)
+            {
+                var frame = Get(globals, $"ContainerFrame{i}");
+                if (!VisibleFrame(viewport, frame).IsEmpty) AddSlots(frame);
+            }
+        }
+        Require(slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() == slots.Count, "可见背包格位重复。");
+        return slots.ToArray();
+
+        void AddSlots((byte Kind, ulong Address) frame)
+        {
+            var items = Get(Table(frame), "Items");
+            if (items.Kind != TableType) return;
+            var list = memory.Read(Table(items), 0x48);
+            var count = BoundedCount(ReadUInt32LittleEndian(list.AsSpan(0x40)), 512);
+            if (count == 0) return;
+            var buttons = memory.Read(Pointer(list.AsSpan(0x20)), count * ValueSize);
+            for (var i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var value = buttons.AsSpan(i * ValueSize, ValueSize);
+                if (value[8] != TableType) continue;
+                var button = Table((value[8], ReadUInt64LittleEndian(value)));
+                var hasItem = HasItem(Get(button, "hasItem"));
+                var bag = Integer(Get(button, "bagID"), 0, 5);
+                var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
+                if (bag is null || quantity is null) continue;
+                var native = Native(button);
+                var hit = VisibleFrame(viewport, native);
+                if (hit.IsEmpty || hit.IntersectsWith(excluded)) continue;
+                var slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
+                if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
             }
         }
     }

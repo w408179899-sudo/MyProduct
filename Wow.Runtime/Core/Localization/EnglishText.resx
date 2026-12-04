@@ -1347,6 +1347,12 @@
   <data name="拾取物品" xml:space="preserve">
     <value>Loot Items</value>
   </data>
+  <data name="自动穿装（猎人）" xml:space="preserve">
+    <value>Auto-equip (Hunter)</value>
+  </data>
+  <data name="低于等级" xml:space="preserve">
+    <value>Below level</value>
+  </data>
   <data name="拾取目标 GUID 不能为空。" xml:space="preserve">
     <value>The loot target GUID cannot be empty.</value>
   </data>

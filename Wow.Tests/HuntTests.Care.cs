@@ -146,7 +146,7 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.CarePosture.SequenceEqual([true, false]), "更换宝宝后结束为原宝宝启动的坐地恢复。");
 
-        var hunter = new Fake { Care = initial, World = FrameWorld() with { HasActivePet = true } };
+        var hunter = new Fake { Care = initial, World = FrameWorld() with { PlayerLevel = 15, HasActivePet = true } };
         var hunting = NewBot(hunter, new Clock(), Settings with { HunterEnabled = true, Care = new() { Rest = rest } });
         await hunting.TickAsync(default);
         hunter.World = hunter.World with { HasActivePet = false };
@@ -230,7 +230,7 @@ internal static partial class HuntTests
 
     internal static async Task CareRecoversManaBeforePetReviveAsync()
     {
-        var game = new Fake { World = FrameWorld() with { PlayerMana = 150 }, Care = CareFrame(inCombat: false) };
+        var game = new Fake { World = FrameWorld() with { PlayerLevel = 15, PlayerMana = 150 }, Care = CareFrame(inCombat: false) };
         var clock = new Clock();
         var controller = NewBot(game, clock, Settings with
         {

@@ -35,6 +35,8 @@ internal sealed partial class AccountSettingsForm
     private FreeHuntStart? _freeStart;
     private readonly NumericUpDown _lockDistance = Number("targetAcquireDistance", 1, 500, 1);
     private readonly CheckBox _loot = Check(UiText.Get("拾取物品"), "enableLoot");
+    private readonly CheckBox _autoEquip = Check(UiText.Get("自动穿装（猎人）"), "autoEquipEnabled");
+    private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
     private readonly CheckBox _counter = Check(UiText.Get("反击敌对种族"), "counterEnemyRace");
     private readonly CheckBox _preferAggressive = Check(UiText.Get("优先攻击主动怪"), "preferAggressiveMonster");
@@ -77,7 +79,11 @@ internal sealed partial class AccountSettingsForm
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
         var reach = Row(Caption(UiText.Get("到点判定距离")), _reachDistance, Caption(UiText.Get("米")));
+        var equipmentLevel = Caption(UiText.Get("低于等级"));
+        _autoEquip.CheckedChanged += (_, _) => equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
+        equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
         var combat = SettingsLayout.Section(UiText.Get("战斗行为"), Row(_loot, _preferAggressive, _counter),
+            Row(_autoEquip, equipmentLevel, _autoEquipLevel),
             Row(_contest, _jump), stationary, returnAfterCombat, stalled, reach);
         _targetNames.Height = 62;
         var targets = SettingsLayout.Section(UiText.Get("账号怪物名称限制"),
@@ -196,6 +202,8 @@ internal sealed partial class AccountSettingsForm
         _pathRadius.Value = settings.PathRadius;
         _lockDistance.Value = settings.TargetAcquireDistance;
         _loot.Checked = settings.EnableLoot;
+        _autoEquip.Checked = settings.AutoEquip.Enabled;
+        _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
         _contest.Checked = settings.ContestMonster;
         _counter.Checked = settings.CounterEnemyRace;
         _preferAggressive.Checked = settings.PreferAggressiveMonster;
@@ -250,6 +258,7 @@ internal sealed partial class AccountSettingsForm
         PathRadius = _pathRadius.Value,
         TargetAcquireDistance = _lockDistance.Value,
         EnableLoot = _loot.Checked,
+        AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
         ContestMonster = _contest.Checked,
         CounterEnemyRace = _counter.Checked,
         PreferAggressiveMonster = _preferAggressive.Checked,

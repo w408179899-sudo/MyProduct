@@ -347,6 +347,10 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         HuntRecoveryUi recovery => recovery.Session == session,
         MerchantSellUi merchant => merchant.Session == session,
         MerchantInteraction interaction => interaction.Session == session,
+        EquipmentInventory equipment => equipment.Session == session,
+        BagExpansionInventory expansion => expansion.Session == session,
+        EquipmentUi equipmentUi => equipmentUi.Session == session,
+        EquipmentPointer equipmentPointer => equipmentPointer.Session == session,
         MaintenanceSupplyFields supplies => supplies.Session == session,
         SelectedCleanupNpc cleanup => cleanup.Npc is null || cleanup.Npc.MapId == session.Map,
         _ => true // Inventory and durability lack embedded session fields; capture validates their live session before and after the read.

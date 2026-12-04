@@ -181,10 +181,10 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
         return length <= 256 ? Utf8.GetString(memory.Read(value.Address + 0x20, (int)length)) : "";
     }
 
-    internal static string ReadLabel(WowSkillMemory memory, ulong font)
+    internal static string ReadLabel(WowSkillMemory memory, ulong font, int maximum = 96)
     {
         var text = memory.UInt64(font + 0x1E8);
-        return text == 0 ? "" : memory.String(text, 96);
+        return text == 0 ? "" : memory.String(text, maximum);
     }
 
     private UiRect ReadRect(ulong frame)

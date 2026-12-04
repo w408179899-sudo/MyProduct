@@ -50,7 +50,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             var game = new DmaHuntSession(session, keyboard, keyboard,
                                 radarMaps, automation.Obstacle, logger, automation.CameraCalibration);
                             await new HuntController(automation, game, logger, excludedNames, priorities,
-                                    navigation: huntNavigation, maintenance: game)
+                                    navigation: huntNavigation, maintenance: game, bagExpansion: game)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);
                         }
                         else

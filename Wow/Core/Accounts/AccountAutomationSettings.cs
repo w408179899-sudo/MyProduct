@@ -25,6 +25,7 @@ internal sealed record AccountAutomationSettings
     public decimal PathRadius { get; init; } = 30;
     public decimal TargetAcquireDistance { get; init; } = 29;
     public bool EnableLoot { get; init; } = true;
+    public AutoEquipSettings AutoEquip { get; init; } = new();
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
     public bool PreferAggressiveMonster { get; init; }
@@ -61,6 +62,7 @@ internal sealed record AccountAutomationSettings
         PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
+        AutoEquip = (AutoEquip ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         PathRadius = Math.Clamp(PathRadius, 1, 500),
         TargetAcquireDistance = Math.Clamp(TargetAcquireDistance, 1, 500),
@@ -78,6 +80,16 @@ internal sealed record AccountAutomationSettings
         Skills = (Skills ?? new()).Normalize(),
         Care = (Care ?? new()).Normalize()
     };
+}
+
+internal sealed record AutoEquipSettings
+{
+    internal const int MaximumLevelLimit = 255;
+    public bool Enabled { get; init; }
+    public int LevelLimit { get; init; } = 30;
+
+    internal AutoEquipSettings Normalize() => this with { LevelLimit = Math.Clamp(LevelLimit, 1, MaximumLevelLimit) };
+    internal bool Allows(int? level) => Enabled && level is > 0 && level < LevelLimit;
 }
 
 internal readonly record struct CameraTurnCalibration(decimal? YawPixelsPerDegree, decimal? PitchPixelsPerDegree)

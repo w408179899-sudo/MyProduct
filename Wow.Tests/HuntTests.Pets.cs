@@ -155,6 +155,60 @@ internal static partial class HuntTests
             "切换角色后拦截旧角色的宠物攻击请求。");
     }
 
+    internal static async Task HunterPetRecoveryUnlocksAtLevelTenAsync()
+    {
+        var enemy = FreeMonster("附近怪物", 9, 8);
+        foreach (var mode in Enum.GetValues<HuntMode>())
+        {
+            var clock = new Clock();
+            var game = FreeGame(enemy);
+            game.World = game.World with { PlayerLevel = 9 };
+            var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = mode, HunterEnabled = true });
+
+            await bot.TickAsync(default);
+            clock.Advance(2100);
+            await bot.TickAsync(default);
+            Check(game.PetSummonKeys.Count == 0 && game.Inputs.Contains(HuntInput.SelectEnemy),
+                $"{mode} 的 9 级猎人缺宠时继续选怪，不召唤或复活宠物。");
+
+            game.World = game.World with { PlayerLevel = 10 };
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus"]),
+                $"{mode} 升到 10 级后，同一挂机流程可立即召唤宠物。");
+
+            game.World = game.World with { PlayerLevel = 9 };
+            await bot.TickAsync(default);
+            Check(bot.State != HuntState.SummonPet && game.PetSummonKeys.Count == 1,
+                $"{mode} 复核到 9 级时，立即结束已开始的等宠状态。");
+        }
+    }
+
+    internal static async Task HunterPetRecoveryDispatchRechecksLevelAsync()
+    {
+        var expected = FrameWorld() with { PlayerLevel = 10 };
+        var reader = new FakeReader { World = expected };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+        foreach (int? level in new int?[] { 9, null })
+        {
+            reader.World = expected;
+            reader.WorldComplete = true;
+            Check((await game.ReadWorldAsync(default)).PlayerLevel == 10, "先发布已确认的 10 级快照。");
+            reader.World = expected with { PlayerLevel = level };
+            reader.WorldComplete = level is not null;
+            Check(!await game.TrySummonPetAsync(expected, "OemPlus", default) &&
+                !await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
+                $"本轮等级为 {level?.ToString() ?? "未知"} 时不使用之前的 10 级快照发宠物键。");
+        }
+
+        reader.World = expected;
+        reader.WorldComplete = true;
+        Check(await game.TrySummonPetAsync(expected, "OemPlus", default) &&
+            await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+            "当前等级确认达到 10 级后，召唤和复活入口都能发键。");
+    }
+
     internal static async Task HunterSummonsPetInEveryModeAsync()
     {
         var enemy = FreeMonster("可选怪", 15, 8);
@@ -186,7 +240,7 @@ internal static partial class HuntTests
     internal static async Task HunterSummonWaitAndRecoveryAsync()
     {
         var clock = new Clock();
-        var game = new Fake { World = FrameWorld() with { PlayerCastingOrChanneling = true } };
+        var game = new Fake { World = FrameWorld() with { PlayerLevel = 15, PlayerCastingOrChanneling = true } };
         var bot = NewBot(game, clock, Settings with { HunterEnabled = true, ReturnHomeWhenIdle = true });
         await bot.TickAsync(default);
         Check(game.PetSummonKeys.Count == 0, "角色读条中不抢发召唤。");
@@ -223,7 +277,7 @@ internal static partial class HuntTests
             "确认角色复活并仍缺宠时重新召唤。");
         clock.Advance(2000);
         await bot.TickAsync(default);
-        game.World = FrameWorld() with { Session = Scope with { Player = Guid.NewGuid() } };
+        game.World = FrameWorld() with { Session = Scope with { Player = Guid.NewGuid() }, PlayerLevel = 15 };
         await bot.TickAsync(default);
         Check(game.PetSummonKeys.TakeLast(2).SequenceEqual(["D0", "OemPlus"]),
             "复活等待期间换角色，由新角色重新召唤。");
@@ -332,7 +386,7 @@ internal static partial class HuntTests
 
     internal static async Task HunterSummonDispatchAsync()
     {
-        var expected = FrameWorld();
+        var expected = FrameWorld() with { PlayerLevel = 15 };
         var input = new RecordingInput();
         var reader = new FakeReader { World = expected };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
@@ -667,8 +721,13 @@ internal static partial class HuntTests
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
         memory.SetPetCount(0);
         memory.SetMana(2, 399, 500);
+        memory.SetPlayerLevel(9);
+        Check(memory.ObserveWorld(checkPetSummon: true) is
+            { Complete: true, Value: { PlayerLevel: 9, CanSummonPet: false, PlayerMana: null } },
+            "本地角色等级字段为 9 时照常发布挂机快照，并跳过宠物蓝量读取。");
+        memory.SetPlayerLevel(10);
         memory.InvalidManaSignature = true;
-        Check(memory.World(checkPetSummon: true) is { CanSummonPet: true, PlayerMana: null },
+        Check(memory.World(checkPetSummon: true) is { PlayerLevel: 10, CanSummonPet: true, PlayerMana: null },
             "蓝量特征码不匹配时照常发布缺宠状态，并禁止复活。");
 
         memory.InvalidManaSignature = false;
@@ -792,6 +851,7 @@ internal static partial class HuntTests
         private readonly WowActionBindings _bindings;
         private readonly WowPetCombatLayout _petLayout;
         private static readonly WowHuntLayout Hunt = new(0x26D8, 0x10, 0x1E58, 0x94, 0x10, 4, 0, 0, 0);
+        private static readonly WowUnitLevelLayout Levels = new(0x1E38, 0x1E3C);
 
         internal Guid Pet { get; } = MakeGuid(type: 10, entry: 21);
         internal Guid Monster { get; } = MakeGuid(type: 8, entry: 42);
@@ -831,6 +891,7 @@ internal static partial class HuntTests
             SetPetTarget(Monster);
             SetPetCombat(true);
             SetDynamicFlags(0x10);
+            SetPlayerLevel(15);
             At(PlayerObject + 0x1E1D, 1)[0] = 3;
             // Plant a decoy in slot 0 so the fixture detects any shortcut past the class table.
             WriteInt32LittleEndian(At(PlayerObject + 0x1BC0, 4), 500);
@@ -841,7 +902,10 @@ internal static partial class HuntTests
             ObserveWorld(contest, checkPetSummon).Value;
 
         internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false) =>
-            _units.ReadHunt(Scope, Hunt, _bindings, contest, default, petCombat: _petLayout, checkPetSummon: checkPetSummon);
+            _units.ReadHunt(Scope, Hunt, _bindings, contest, default, checkPetSummon ? Levels : null, _petLayout,
+                checkPetSummon, readTargetLevel: false);
+
+        internal void SetPlayerLevel(int level) => WriteInt32LittleEndian(At(PlayerObject + Levels.BaseOffset, 4), level);
 
         internal HuntCareSnapshot ReadCareVitals(CareRestSettings rest, params CareRule[] rules) =>
             _units.ReadCare(Scope, Hunt, _petLayout, rules, rest, clock: 0, token: default);

@@ -7,6 +7,8 @@ internal sealed partial class HuntController
 {
     private Guid _travelPetEnemy;
     private PetDefenseSelection? _petDefenseSelection;
+    private Guid _stalledAttacker;
+    private DateTimeOffset _nextUrgentDefenseScan;
 
     private async Task<bool> TickDefenseAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token,
         HuntMonsterObstacles monsterObstacles)
@@ -15,10 +17,15 @@ internal sealed partial class HuntController
         if (_petDefenseSelection is { } selection && !frame.IsPetAttacking(selection.Enemy))
             _petDefenseSelection = null;
 
-        var threats = nearby.Where(unit => IsPriorityCombatTarget(frame, unit, monsterObstacles)).ToArray();
         var selected = frame.Target;
-        var selectedThreat = selected is { Eligible: true, Health: > 0 } &&
-            (selected.Defending || threats.Any(unit => unit.Id == selected.Id) ||
+        var attackers = nearby.Where(frame.IsDefenseTarget).ToArray();
+        if (_stalledAttacker != Guid.Empty && !attackers.Any(unit => unit.Id != _stalledAttacker && IsSelectable(frame, unit)))
+            _stalledAttacker = Guid.Empty;
+        var threats = attackers.Length > 0
+            ? attackers.Where(unit => unit.Id != _stalledAttacker).ToArray()
+            : nearby.Where(unit => IsPriorityCombatTarget(frame, unit, monsterObstacles)).ToArray();
+        var selectedThreat = selected is { Eligible: true, Health: > 0 } && selected.Id != _stalledAttacker &&
+            (selected.Defending || threats.Any(unit => unit.Id == selected.Id) || attackers.Length == 0 &&
                 !monsterObstacles.Contains(selected.Id) && IsConfirmedPetEnemy(frame));
         if (threats.Length == 0 && !selectedThreat)
         {
@@ -31,8 +38,9 @@ internal sealed partial class HuntController
             (_petDefenseSelection is { } tab && tab.Enemy == selected.Id ? tab.SentAt : null);
         PauseLoot();
         if (!_nominatedDefense) ResetEngagement();
-        if (selectedThreat && !_skipped.ContainsKey(selected.Id))
+        if (selectedThreat)
         {
+            _stalledAttacker = Guid.Empty;
             await EngageAsync(frame, pressedAt, defense: true, token).ConfigureAwait(false);
             return true;
         }
@@ -52,6 +60,7 @@ internal sealed partial class HuntController
             await ApproachCandidateAsync(frame, candidate, defense: true, token).ConfigureAwait(false);
         else
             SetState(HuntState.Acquire);
+        if (_nominated == Guid.Empty) _stalledAttacker = Guid.Empty;
         return true;
     }
 
@@ -101,6 +110,7 @@ internal sealed partial class HuntController
     {
         _travelPetEnemy = Guid.Empty;
         _petDefenseSelection = null;
+        _stalledAttacker = Guid.Empty;
     }
 
     private sealed record PetDefenseSelection(Guid Enemy, DateTimeOffset? SentAt);
@@ -110,6 +120,24 @@ internal sealed partial class HuntController
 
     private bool IsPriorityCombatTarget(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles? monsterObstacles = null) =>
         frame.IsDefenseTarget(unit) || monsterObstacles?.Contains(unit.Id) != true && CanAssistPet(frame, unit);
+
+    private async Task<bool> ShouldDefendAsync(HuntWorld frame, Guid currentEngagement, CancellationToken token)
+    {
+        if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return frame.Target.Id != currentEngagement;
+
+        var now = _clock.GetUtcNow();
+        if (now < _nextUrgentDefenseScan) return false;
+        _nextUrgentDefenseScan = now + MovingScanInterval;
+        var snapshot = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
+        if (snapshot?.Session != frame.Session) return false;
+        var attackers = snapshot.VerifiedUnits.Where(frame.IsDefenseTarget).ToArray();
+        if (attackers.Any(unit => unit.Id == currentEngagement) || !attackers.Any(unit =>
+            (currentEngagement == Guid.Empty || unit.Target == frame.Session.Player) && IsSelectable(frame, unit))) return false;
+
+        // Walking can stop on this observation. Let the next tick check again before choosing the attacker.
+        _nextUrgentDefenseScan = default;
+        return true;
+    }
 
     private bool HasPriorityCombatTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles? monsterObstacles = null)

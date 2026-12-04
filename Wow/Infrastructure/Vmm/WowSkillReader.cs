@@ -14,7 +14,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null,
     bool limitHuntSkillReach = false, HuntCareSettings? care = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
-        IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource
+        IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
+        IWowEquipmentObservationSource, IWowBagExpansionObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -71,6 +72,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             _inventoryLayout = null;
             _durabilityLayout = null;
             _recoveryUi = null;
+            _equipmentMemory = null;
             _characterName = null;
             _cooldownCategories.Clear();
             _session = session;

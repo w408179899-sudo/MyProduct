@@ -191,7 +191,11 @@ internal sealed partial class HuntController
 
         logger.Warn("hunt.combat.stall_released", new Dictionary<string, object?>
             { ["targetId"] = _engaged, ["defending"] = defending });
-        if (defending && !alternativeThreat) ResetEngagement();
+        if (defending)
+        {
+            _stalledAttacker = alternativeThreat ? _engaged : Guid.Empty;
+            ResetEngagement();
+        }
         else Exclude(_engaged);
         return true;
     }

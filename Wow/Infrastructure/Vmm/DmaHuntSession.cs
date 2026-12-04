@@ -5,6 +5,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
+using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Core.Skills;
@@ -14,7 +15,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
-    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession
+    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
+    IHuntEquipmentSession, IHuntBagExpansionSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);

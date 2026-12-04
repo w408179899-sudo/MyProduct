@@ -249,6 +249,15 @@ internal static class Program
             ("自由打怪危险怪半径在发选怪键前复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(false).GetAwaiter().GetResult()),
             ("自由打怪危险怪半径在确认锁定时复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(true).GetAwaiter().GetResult()),
             ("自由打怪危险怪半径保留防守反击", () => HuntTests.FreeHuntDangerRadiusKeepsDefenseAsync().GetAwaiter().GetResult()),
+            ("卡怪排除期间反击角色的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: false).GetAwaiter().GetResult()),
+            ("卡怪排除期间反击已经锁定的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: true).GetAwaiter().GetResult()),
+            ("卡怪排除期间反击宝宝的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: false, attacksPet: true).GetAwaiter().GetResult()),
+            ("卡怪排除期间定点打怪仍自卫", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Stationary, alreadySelected: false).GetAwaiter().GetResult()),
+            ("卡怪排除期间路径打怪仍自卫", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Path, alreadySelected: false).GetAwaiter().GetResult()),
+            ("卡怪排除期间遇袭抢占普通交战", () => HuntTests.ExcludedAttackerInterruptsOrdinaryCombatAsync(duringApproach: false).GetAwaiter().GetResult()),
+            ("卡怪排除期间遇袭中止接近已锁定的普通目标", () => HuntTests.ExcludedAttackerInterruptsOrdinaryCombatAsync(duringApproach: true).GetAwaiter().GetResult()),
+            ("卡怪排除期间遇袭打断召唤等待", () => HuntTests.ExcludedAttackerInterruptsPetWaitAsync().GetAwaiter().GetResult()),
+            ("反击停滞换目标后可重接仍在攻击的原目标", () => HuntTests.StalledDefenseCanReturnToOnlyAttackerAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径过滤去起点途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(true).GetAwaiter().GetResult()),
             ("自由打怪危险怪半径过滤探索途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(false).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 圈内优先攻击", () => HuntTests.FreeHuntClearsLowAggressorAsync(18, true, true).GetAwaiter().GetResult()),
@@ -324,6 +333,8 @@ internal static class Program
             ("宝宝协战发技能前短读及换目标复核", () => HuntTests.PetCombatDispatchRechecksOwnershipAsync().GetAwaiter().GetResult()),
             ("宝宝协战赶路选怪发键前复核同一目标", () => HuntTests.PetTravelSelectRechecksEnemyAsync().GetAwaiter().GetResult()),
             ("宝宝协战锁定怪物名称验证、短读保留与会话隔离", () => HuntTests.PetTargetNameIsPublishedForTheSameMonsterAsync().GetAwaiter().GetResult()),
+            ("宠物等级 猎人三种挂机模式 9 级照常选怪，10 级可召唤", () => HuntTests.HunterPetRecoveryUnlocksAtLevelTenAsync().GetAwaiter().GetResult()),
+            ("宠物等级 猎人召唤和复活发键前重新确认达到 10 级", () => HuntTests.HunterPetRecoveryDispatchRechecksLevelAsync().GetAwaiter().GetResult()),
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
             ("猎人召唤失败改按 0 复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
             ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
@@ -345,6 +356,18 @@ internal static class Program
             ("自由打怪单位等级特征码及原始与覆盖等级", HuntTests.FreeUnitLevelSignatures),
             ("自由打怪等级短读合并与换角隔离", () => HuntTests.FreeHuntPartialLevelsAsync().GetAwaiter().GetResult()),
             ("自由打怪账号、方案与旧配置兼容", AccountConfigurationTests.FreeHuntSettingsPersistence),
+            ("自动穿装设置、等级边界和旧配置兼容", AutoEquipTests.SettingsRoundTrip),
+            ("自动穿装猎人类型和单次伤害选择", AutoEquipTests.SingleHitUpgrade),
+            ("自动穿装防具输出持平时按护甲比较和选取", AutoEquipTests.ArmorBreaksOutputTies),
+            ("自动穿装点击前复核槽位、等级、弹窗和会话", () => AutoEquipTests.DispatchRequiresFreshData().GetAwaiter().GetResult()),
+            ("自动穿装已发出但未确认时不重放或点弹窗", () => AutoEquipTests.DoesNotReplayUnconfirmedInput().GetAwaiter().GetResult()),
+            ("自动扩容 识别普通背包中英文容量行", BagExpansionTests.RecognizesOrdinaryBagCapacity),
+            ("自动扩容 同种只尝试一次，不同编号各尝试一次", () => BagExpansionTests.ExpandsOneOfEachKindAsync().GetAwaiter().GetResult()),
+            ("自动扩容 先确认实例和容量，再判断剩余空槽", () => BagExpansionTests.WaitsForActualExpansionAsync().GetAwaiter().GetResult()),
+            ("自动扩容 进战、挡窗、短读和移格后的发键复核", () => BagExpansionTests.GuardsClickAndRetriesMovedBagAsync().GetAwaiter().GetResult()),
+            ("自动扩容 拾取最后一格时优先扩容再判断清包", () => HuntTests.ExpandsAfterLootBeforeFullBagMaintenanceAsync().GetAwaiter().GetResult()),
+            ("自动扩容 先确认同一具尸体剥皮再检查扩容", () => HuntTests.SkinsBeforeCheckingBagExpansionAsync(skinWindowStalls: false).GetAwaiter().GetResult()),
+            ("自动扩容 剥皮窗口持续无结果后仍能检查扩容和清包", () => HuntTests.SkinsBeforeCheckingBagExpansionAsync(skinWindowStalls: true).GetAwaiter().GetResult()),
             ("全局客户端目录跨实例共享、旧配置迁移和清空", AccountConfigurationTests.SharedNavigationClientDirectory),
             ("自由打怪实际地面寻路、不可达隔离和探索投影", NavigationBundleTests.FreeHuntLocalNavigation),
             ("自由打怪 A* 走到尸体后拾取、剥皮和继续选怪", () => HuntTests.FreeHuntLootAndSkinAsync().GetAwaiter().GetResult()),
@@ -903,6 +926,12 @@ internal static class Program
                 && stationaryRadius.Visible && !pathRadius.Visible);
             Require(!Find<CheckBox>(dialog, "autoHuntEnabled").Checked);
             Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
+            var equip = Find<CheckBox>(dialog, "autoEquipEnabled");
+            var equipLevel = Find<NumericUpDown>(dialog, "autoEquipLevelLimit");
+            Require(equip is { Checked: false, Visible: true } && equipLevel is { Enabled: false, Value: 30 });
+            equip.Checked = true;
+            Require(equipLevel.Enabled);
+            equipLevel.Value = 23;
             var hunter = Find<CheckBox>(dialog, "hunterEnabled");
             var petKey = Find<Button>(dialog, "petSummonKey");
             var petKeyLabel = Find<Label>(dialog, "petSummonKeyLabel");
@@ -978,6 +1007,7 @@ internal static class Program
         });
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
+        Require(sourceSettings.AutoEquip is { Enabled: true, LevelLimit: 23 });
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.TargetNames.SequenceEqual(["测试目标"]) && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
         Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" });
@@ -1017,6 +1047,8 @@ internal static class Program
             Require(Find<CheckBox>(dialog, "hunterEnabled").Checked &&
                 Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" } &&
                 Find<Button>(dialog, "petAttackKey") is { Visible: true, Text: "C+7" });
+            Require(Find<CheckBox>(dialog, "autoEquipEnabled").Checked &&
+                Find<NumericUpDown>(dialog, "autoEquipLevelLimit") is { Enabled: true, Value: 23 });
             Find<Button>(dialog, "openHuntRoute").PerformClick();
             Require(Find<TextBox>(dialog, "huntRouteName").Text == "巡逻样例"
                 && Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);

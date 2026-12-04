@@ -127,6 +127,157 @@ internal static partial class HuntTests
             "危险圈不拦截已经在攻击角色的防守目标。");
     }
 
+    internal static async Task ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode mode, bool alreadySelected, bool attacksPet = false)
+    {
+        var scorpion = FreeMonster("硬甲蝎", 15, 30);
+        var pet = new HuntPetCombat(Guid.NewGuid(), Guid.Empty, InCombat: false);
+        var game = FreeGame();
+        game.World = game.World with { LocalPets = [pet] };
+        game.FollowMovement = (_, _, _) => throw new RouteWalkBlockedException("角色与航点高度不符，寻路已停止。");
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = mode, TargetAcquireDistance = 12, StalledTargetExclusionSeconds = 60,
+            FreeHunt = new() { Start = new(Scope.Map, Start) }
+        });
+
+        await bot.TickAsync(default);
+        game.Monsters = new(Scope, [scorpion]);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Inputs.Count == 0, "样本必须因接近路线受阻而进入排除期。");
+        game.FollowMovement = null;
+        scorpion = scorpion with { Position = new(6, 0, 0) };
+        game.Monsters = new(Scope, [scorpion]);
+        clock.Advance(1_000);
+        await bot.TickAsync(default);
+        Check(game.Faces == 0 && game.Inputs.Count == 0, "排除期内仍然跳过未发起攻击的硬甲蝎。");
+
+        scorpion = scorpion with { Target = attacksPet ? pet.Pet : Scope.Player };
+        game.Monsters = new(Scope, alreadySelected ? [] : [scorpion]);
+        if (alreadySelected)
+        {
+            ConfirmTarget(game, scorpion);
+            game.World = game.World with { Target = game.World.Target with { Defending = true } };
+        }
+
+        await bot.TickAsync(default);
+        if (!alreadySelected)
+        {
+            Check(game.FacedPoints.SequenceEqual([scorpion.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+                "排除期内，硬甲蝎一旦攻击本方，下一轮就要转向并发键锁定它。");
+            ConfirmTarget(game, scorpion);
+            await bot.TickAsync(default);
+        }
+
+        Check(game.FacedPoints.LastOrDefault() == scorpion.Position && game.Spells.SequenceEqual([Opening.SpellId]) &&
+            bot.State == HuntState.Fight, "同一只硬甲蝎在排除期内也要转向并实际出招反击。");
+        if (alreadySelected) Check(game.Inputs.Count == 0, "已锁定攻击者时直接反击。");
+    }
+
+    internal static async Task ExcludedAttackerInterruptsOrdinaryCombatAsync(bool duringApproach)
+    {
+        var scorpion = FreeMonster("硬甲蝎", 15, 60);
+        var attackingScorpion = scorpion with { Position = new(6, 0, 0), Target = Scope.Player };
+        var boar = FreeMonster("野猪", 15, duringApproach ? 40 : 5);
+        var game = FreeGame(scorpion);
+        game.MoveOutcome = HuntMove.Blocked;
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, TargetAcquireDistance = 45, StalledTargetExclusionSeconds = 60
+        });
+
+        await bot.TickAsync(default);
+        game.Monsters = new(Scope, [boar]);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, boar);
+        if (duringApproach)
+        {
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                clock.Advance(1_000);
+                game.Monsters = new(Scope, [boar, attackingScorpion]);
+                Check(!await keepMoving(game.World, token), "朝原目标走动途中遇袭时要停步。");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            game.FollowMovement = null;
+            Check(game.Moves.Count == 2 && game.Spells.Count == 0, "样本在接近已锁定的普通目标时遇袭。");
+        }
+        else
+        {
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == 1, "样本先攻击普通目标。");
+            clock.Advance(1_000);
+            game.Monsters = new(Scope, [boar, attackingScorpion]);
+        }
+
+        var previousCasts = game.Spells.Count;
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Last() == attackingScorpion.Position && game.Inputs.Count == 2 && game.Spells.Count == previousCasts,
+            "普通交战中看到排除期内的攻击者，要暂停原目标并发键锁定攻击者。");
+
+        ConfirmTarget(game, attackingScorpion);
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == previousCasts + 1 && game.Spells.Last() == Opening.SpellId, "锁定硬甲蝎后接战反击。");
+    }
+
+    internal static async Task ExcludedAttackerInterruptsPetWaitAsync()
+    {
+        var scorpion = FreeMonster("硬甲蝎", 15, 30);
+        var game = FreeGame(scorpion);
+        game.World = game.World with { HasActivePet = true };
+        game.MoveOutcome = HuntMove.Blocked;
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, HunterEnabled = true, PetSummonKey = "D8", TargetAcquireDistance = 12,
+            StalledTargetExclusionSeconds = 60
+        });
+
+        await bot.TickAsync(default);
+        game.World = game.World with { HasActivePet = false };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.PetSummonKeys.SequenceEqual(["D8"]) && bot.State == HuntState.SummonPet,
+            "样本必须在排除硬甲蝎后进入召唤等待。");
+
+        scorpion = scorpion with { Position = new(6, 0, 0), Target = Scope.Player };
+        game.Monsters = new(Scope, [scorpion]);
+        clock.Advance(1_000);
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.SequenceEqual([scorpion.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "等待召唤确认时，排除期内的攻击者仍然可以打断等待并触发自卫选怪。");
+        ConfirmTarget(game, scorpion);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.PetSummonKeys.Count == 1,
+            "锁到攻击者后立即反击，期间不会重复发召唤键。");
+    }
+
+    internal static async Task StalledDefenseCanReturnToOnlyAttackerAsync()
+    {
+        var original = FreeMonster("还在攻击角色的原目标", 15, 6) with { Target = Scope.Player };
+        var alternate = FreeMonster("另一个攻击者", 15, 8) with { Target = Scope.Player };
+        var game = FreeGame(original, alternate);
+        ConfirmTarget(game, original);
+        game.World = game.World with { Target = game.World.Target with { Defending = true } };
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation());
+
+        await bot.TickAsync(default);
+        clock.Advance(12_000);
+        await bot.TickAsync(default);
+        clock.Advance(12_000);
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Last() == alternate.Position && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "反击原目标停滞且存在另一个攻击者时，改选另一个攻击者。");
+
+        game.Monsters = new(Scope, [original]);
+        var previousCasts = game.Spells.Count;
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Last() == original.Position && game.Spells.Count == previousCasts + 1,
+            "另一个攻击者离开后，立刻恢复反击仍在攻击的原目标。");
+    }
+
     internal static async Task FreeHuntPrioritiesAndReachabilityAsync()
     {
         var passive = FreeMonster("近处被动", 13, 3);

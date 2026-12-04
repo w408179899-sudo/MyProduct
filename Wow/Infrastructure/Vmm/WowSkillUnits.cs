@@ -66,7 +66,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
         bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null,
-        bool checkPetSummon = false)
+        bool checkPetSummon = false, bool readTargetLevel = true)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -74,7 +74,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var hasActivePet = false;
         var pets = life == HuntLife.Alive && petCombat is not null
             ? ReadLocalPets(session, manager, petCombat, token, out hasActivePet) : [];
-        var busy = checkPetSummon && life == HuntLife.Alive && !hasActivePet &&
+        var playerLevel = life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null;
+        var checkPetRecovery = checkPetSummon && !hasActivePet && playerLevel is >= HuntWorld.PetMinimumLevel;
+        var busy = checkPetRecovery &&
             (ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
              ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0);
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
@@ -100,7 +102,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var lootable = hp.Current == 0 && HasLoot(flags, layout);
             target = new(id, hp.Alive ? hp.Current : 0, eligible, lootable,
                 eligible || lootable ? ToPoint(Position(unit)) : null,
-                eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null, defending);
+                readTargetLevel && eligible && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null, defending);
             if (eligible && petAttacking && !defending)
             {
                 try { target = target with { Name = ReadMonsterName(unit.Object, guidHigh) }; }
@@ -115,12 +117,10 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             CommandKeyObservation.Unbound;
         var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
-            select.Key, interact.Key,
-            life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null)
+            select.Key, interact.Key, playerLevel)
         {
             LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
-            PlayerMana = checkPetSummon && life == HuntLife.Alive && !hasActivePet && !busy
-                ? ObservePlayerMana(player.Object) : null
+            PlayerMana = checkPetRecovery && !busy ? ObservePlayerMana(player.Object) : null
         };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");

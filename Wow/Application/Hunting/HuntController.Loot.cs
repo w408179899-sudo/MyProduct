@@ -108,6 +108,7 @@ internal sealed partial class HuntController
         _lootTarget = Guid.Empty;
         _lootKillConfirmed = false;
         _lootSince = _skinResultAt = _lootPausedAt = null;
+        _bagExpansionLootDeadline = null;
         _nextLootClear = _nextLootApproach = default;
         _lootPhase = LootPhase.Find;
         _lootWindowSeen = _skinCastSeen = _lootFaced = false;
@@ -119,6 +120,7 @@ internal sealed partial class HuntController
         SetState(HuntState.Loot);
         var now = _clock.GetUtcNow();
         var elapsed = now - (_lootSince ??= now);
+        var ownWindowJustOpened = loot.OwnWindow && !_lootWindowSeen;
         _lootWindowSeen |= loot.OwnWindow;
 
         if (_lootPhase == LootPhase.WaitSkin)
@@ -131,8 +133,12 @@ internal sealed partial class HuntController
             }
             if (loot.OwnWindow)
             {
-                _lootSince = now;
-                return true;
+                if (!_bagExpansionPending || ownWindowJustOpened)
+                {
+                    _lootSince = now;
+                    return true;
+                }
+                return WaitForLoot(elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             }
             if (loot.WindowOpen || loot.Busy)
                 return WaitForLoot(elapsed, SkinTimeout, "hunt.skin.unconfirmed");
@@ -173,6 +179,8 @@ internal sealed partial class HuntController
                 return WaitForLoot(elapsed, LootTimeout, "hunt.loot.unconfirmed");
 
             LogLoot("hunt.loot.confirmed");
+            _nextAutoEquip = default;
+            _bagExpansionPending = bagExpansion is not null;
             SetLootPhase(LootPhase.CheckSkin, now);
             elapsed = TimeSpan.Zero;
         }

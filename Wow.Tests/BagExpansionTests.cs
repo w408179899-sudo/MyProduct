@@ -1,0 +1,186 @@
+using System.Drawing;
+using Wow.Core.Common;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Input;
+using Wow.Core.Inventory;
+using Wow.Core.Skills;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class BagExpansionTests
+{
+    internal static void RecognizesOrdinaryBagCapacity()
+    {
+        Check(Read("绿色小包", new("绿色小包"), new("6格容器")) == 6, "识别绿色小包的 6 格提示。");
+        Check(Read("其他背包", new("其他背包"), new("10 格容器")) == 10 &&
+            Read("Small Green Pouch", new("Small Green Pouch"), new("6 Slot Bag")) == 6, "支持其他普通背包和英文容量。");
+        Check(Read("描述", new("描述"), new("奖励是一个 6 格容器")) is null &&
+            Read("箭袋", new("箭袋"), new("6格箭袋")) is null &&
+            Read("小包", new("另一个物品"), new("6格容器")) is null, "忽略描述、专用袋和不属于当前物品的提示。");
+
+        static int? Read(string name, params GearTooltipLine[] lines) => BagExpansionRules.ReadCapacity(name, lines);
+    }
+
+    internal static async Task ExpandsOneOfEachKindAsync()
+    {
+        var green = Bag(5572, "绿色小包", 0, 1, 6);
+        var copy = Bag(5572, "绿色小包", 0, 2, 6);
+        var blue = Bag(5571, "同样是 6 格的小包", 2, 3, 6);
+        var source = new Source([green, copy, blue]) { Open = false };
+        var input = new Input(source);
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(snapshots, input, input);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<BagExpansionResult> Expand() => game.TryExpandBagsAsync(source.World, budget.Token);
+
+        Check(await Expand() == BagExpansionResult.Sent && source.Inventory.Capacity == 26 &&
+            source.Inventory.EquippedBags.Contains(green.Item.Id) && source.Inventory.Candidates.All(bag => bag.Id != green.Item.Id),
+            "绿色小包装进空槽，增加 6 格并释放原格。");
+        Check(await Expand() == BagExpansionResult.Sent && source.Inventory.Capacity == 32 &&
+            input.Clicked.SequenceEqual([green.Item, blue.Item]) && input.Keys.SequenceEqual(["B", "B", "B", "B"]),
+            "同为 6 格的不同编号各点一次，自动打开的背包会关回去。");
+
+        var moved = copy with { Item = copy.Item with { Bag = 1, Slot = 4 } };
+        source.Bags = [moved, Bag(5572, "绿色小包", 0, 5, 6)];
+        Check(await Expand() == BagExpansionResult.Finished && input.Clicked.Count == 2 &&
+            source.Inventory.HasOpenSlot && !source.Open, "挪格或再次拾取同种包也不会再尝试。");
+    }
+
+    internal static async Task WaitsForActualExpansionAsync()
+    {
+        var bag = Bag(5572, "绿色小包", 0, 1, 6);
+        var copy = Bag(5572, "绿色小包", 0, 2, 6);
+        var other = Bag(4238, "其他 8 格背包", 0, 3, 8);
+        var source = new Source([bag, copy, other])
+        {
+            Equipped = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.Empty],
+            ApplyClick = false
+        };
+        var input = new Input(source);
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(snapshots, input, input);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<BagExpansionResult> Expand() => game.TryExpandBagsAsync(source.World, budget.Token);
+
+        Check(await Expand() == BagExpansionResult.Sent && input.Clicked.SequenceEqual([bag.Item]), "只送出第一下右键。");
+        Check(await Expand() == BagExpansionResult.Deferred && input.Clicked.Count == 1, "结果暂未确认时不重放。");
+        source.Bags = [copy, other];
+        Check(await Expand() == BagExpansionResult.Deferred && input.Clicked.Count == 1,
+            "单凭物品离开原格不能确认扩容，也不能误点第二只。");
+        source.Equipped[3] = bag.Item.Id;
+        Check(await Expand() == BagExpansionResult.Deferred && input.Clicked.Count == 1, "包槽更新后仍等待对应容量。");
+        source.Capacity += 6;
+        Check(await Expand() == BagExpansionResult.Finished && source.Bags.Length == 2 && input.Clicked.Count == 1,
+            "确认占用最后一个包槽后，同种与不同种的剩余背包均留在原处。");
+    }
+
+    internal static async Task GuardsClickAndRetriesMovedBagAsync()
+    {
+        var newBag = Bag(5572, "绿色小包", 0, 1, 6);
+        var source = new Source([newBag]);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var count = 0;
+        var original = Source.Bounds(newBag.Item);
+        source.Cursor = original.Location + new Size(16, 16);
+        Task<bool> Click() => provider.TryInstallBagAsync(source.Scope, newBag.Item, original,
+            (_, _) => { count++; return Task.CompletedTask; }, default);
+
+        source.Busy = true;
+        Check(!await Click(), "进战时不点击。");
+        source.Busy = false;
+        source.Blocked = true;
+        Check(!await Click(), "出现商人窗口或弹窗时不点击。");
+        source.Blocked = false;
+        source.Complete = false;
+        Check(!await Click(), "短读不使用旧物品坐标。");
+        source.Complete = true;
+        var moved = newBag with { Item = newBag.Item with { Bag = 2, Slot = 2 } };
+        source.Bags = [moved];
+        Check(!await Click() && count == 0, "小包换包或换格后，原格禁止右键。");
+        var input = new Input(source);
+        var game = new DmaHuntSession(provider, input, input);
+        Check(await game.TryExpandBagsAsync(source.World, default) == BagExpansionResult.Sent &&
+            input.Clicked.SequenceEqual([moved.Item]), "还没实际出键的同种包，可以重新定位并尝试。");
+    }
+
+    private sealed record BagFixture(BagExpansionCandidate Item, int Slots);
+    private static BagFixture Bag(uint entryId, string name, int bag, int slot, int slots) =>
+        new(new(Guid.NewGuid(), entryId, name, bag, slot), slots);
+
+    private sealed class Source(BagFixture[] bags) : IWowSkillObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+    {
+        internal SkillGameSession Scope = new(6, 0x10000, 0x34000, Guid.NewGuid(), 1);
+        internal BagFixture[] Bags = bags;
+        internal Guid[] Equipped = new Guid[4];
+        internal Point Cursor = new(50, 50);
+        internal int Capacity = 20;
+        internal bool Open = true;
+        internal bool Busy;
+        internal bool Blocked;
+        internal bool Complete = true;
+        internal bool ApplyClick = true;
+        internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, null, null, 2);
+        internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped], Bags.Select(bag => bag.Item).ToArray());
+        public SkillGameSession? GetSession() => Scope;
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) => new(Inventory, Complete);
+        public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
+            new(new(Scope, new(Cursor, new(0, 0, 800, 600))), true);
+        public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        {
+            var hovered = Open ? Bags.SingleOrDefault(bag => Bounds(bag.Item).Contains(Cursor)) : null;
+            var slots = Open ? Bags.Select(bag => new MerchantBagSlot(bag.Item.Bag, bag.Item.Slot, 1, Bounds(bag.Item))).ToArray() : [];
+            return new(new(Scope, new(Cursor, new(0, 0, 800, 600)), Blocked, slots, false,
+                new Dictionary<HunterGearSlot, Rectangle>(), hovered is null ? [] :
+                [new(hovered.Item.Name), new($"{hovered.Slots}格容器")], BagKey: "B"), true);
+        }
+        internal static Rectangle Bounds(BagExpansionCandidate item) => new(40 * item.Slot, 36 + 40 * item.Bag, 32, 32);
+    }
+
+    private sealed class Input(Source source) : IKeyboardInput, IInputStateReset
+    {
+        internal List<BagExpansionCandidate> Clicked { get; } = [];
+        internal List<string> Keys { get; } = [];
+        public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken token)
+        {
+            Keys.Add(key);
+            if (key == "B") source.Open = !source.Open;
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken token)
+        {
+            source.Cursor.Offset(deltaX, deltaY);
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken token)
+        {
+            Check(button == InputMouseButton.Right, "扩容使用鼠标右键。");
+            var bag = source.Bags.Single(item => Source.Bounds(item.Item).Contains(source.Cursor));
+            Clicked.Add(bag.Item);
+            if (source.ApplyClick)
+            {
+                var index = Array.IndexOf(source.Equipped, Guid.Empty);
+                Check(index >= 0, "点击时必须有空的背包装备槽。");
+                source.Equipped[index] = bag.Item.Id;
+                source.Capacity += bag.Slots;
+                source.Bags = source.Bags.Where(item => item != bag).ToArray();
+            }
+            return Task.FromResult(OperationResult.Ok());
+        }
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token) => Task.FromResult(OperationResult.Ok());
+        public Task<OperationResult> ReleaseAllAsync(CancellationToken token) => Task.FromResult(OperationResult.Ok());
+        public Task<OperationResult> KeyDownAsync(string key, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> KeyUpAsync(string key, CancellationToken token) => throw new NotSupportedException();
+        public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

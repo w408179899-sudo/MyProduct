@@ -1,0 +1,53 @@
+using System.Drawing;
+using Wow.Core.Inventory;
+using Wow.Core.Skills;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal interface IWowBagExpansionObservationSource
+{
+    SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token);
+}
+
+internal sealed partial class WowSkillReader
+{
+    public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token)
+    {
+        var memory = EquipmentMemory(session);
+        var hunt = HuntLayout(session);
+        var layout = _bagExpansionLayout ??= _equipmentLayout ?? WowInventoryLayout.Resolve(memory.Relative);
+        return new(_equipmentUnits.ReadBagExpansionInventory(session, layout, hunt, _petCombat!, token), true);
+    }
+}
+
+internal sealed partial class WowSkillSnapshotProvider
+{
+    private static readonly Channel<BagExpansionInventory> BagExpansion = new("inventory.bag_expansion",
+        (source, session, _, token) => ((IWowBagExpansionObservationSource)source).ObserveBagExpansion(session, token));
+
+    internal Task<BagExpansionInventory?> TryReadBagExpansionAsync(CancellationToken token) => TryCaptureAsync(BagExpansion, token);
+
+    internal Task<bool> TryToggleBagExpansionWindowAsync(SkillGameSession session, bool open, string key,
+        Func<string, CancellationToken, Task> press, CancellationToken token) =>
+        TryToggleInventoryWindowAsync(session, character: false, open, key, current =>
+            Capture(BagExpansion, current) is { CanEquip: true, HasOpenSlot: true } inventory &&
+            inventory.Session == session && inventory.Candidates.Length != 0, press, token);
+
+    internal async Task<bool> TryInstallBagAsync(SkillGameSession session, BagExpansionCandidate candidate, Rectangle bounds,
+        Func<BagExpansionAttempt, CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Capture(BagExpansion, token) is not { CanEquip: true, HasOpenSlot: true } now || now.Session != session ||
+                !now.Candidates.Contains(candidate)) return false;
+            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != session ||
+                ui.Find(candidate.Bag, candidate.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
+                BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is not int capacity) return false;
+            token.ThrowIfCancellationRequested();
+            await dispatch(new(now, candidate, capacity), token).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+}
