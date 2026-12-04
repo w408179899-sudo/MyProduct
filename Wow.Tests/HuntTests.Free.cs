@@ -284,18 +284,24 @@ internal static partial class HuntTests
         });
 
         await bot.TickAsync(default);
-        for (var attempt = 1; attempt <= 3; attempt++)
+        for (var attempt = 2; attempt <= 4; attempt++)
         {
-            Check(game.Inputs.Count == attempt && game.Moves.Count == 0, "选怪还有重试机会时先完成选怪。");
             clock.Advance(500);
             await bot.TickAsync(default);
+            Check(game.Inputs.Count == attempt && game.Moves.Count == 0, "满 60 秒前继续尝试原候选，包括第四次选怪。");
         }
 
-        Check(game.Inputs.All(input => input == HuntInput.SelectEnemy) && game.Inputs.Count == 3 && game.Spells.Count == 0,
-            "连续三次没有选中目标，结束此次选怪。");
+        clock.Advance(58_499);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 5 && game.Moves.Count == 0, "第 59,999 毫秒仍可重试原候选。");
+
+        clock.Advance(1);
+        await bot.TickAsync(default);
+        Check(game.Inputs.All(input => input == HuntInput.SelectEnemy) && game.Inputs.Count == 5 && game.Spells.Count == 0,
+            "满 60 秒时结束原候选的选怪，即使上一次按键仍在等待回执。");
         Check(game.Moves.Count == 1 && game.Moves[0].PreciseNavigation &&
             game.Moves[0].Route.Points[^1] == center.Point && game.World.Position.Point == center.Point,
-            "唯一候选三次选不中时，沿 A* 回配置中心。");
+            "唯一候选选怪超时后，沿 A* 回配置中心。");
     }
 
     internal static async Task FreeHuntKeepsFightingWhileTargetsRemainAsync()
@@ -580,13 +586,26 @@ internal static partial class HuntTests
                 await bot.TickAsync(default);
             }
             Check(game.Inputs.Count == 4 && game.Spells.Count == 0 && nav.LocalCalls.Count == 0 &&
-                game.FacedPoints.SequenceEqual([first.Position!.Value, first.Position.Value, first.Position.Value, fallback.Position!.Value]),
-                "同一目标连续三次未锁准就换怪，中途不重新为其他候选寻路");
+                game.FacedPoints.SequenceEqual(Enumerable.Repeat(first.Position!.Value, 4)),
+                "前三次没锁准后第四次仍面向原候选，期间不对误锁的怪出手。");
 
-            game.World = game.World with { Target = new(fallback.Id, 100, true, false, fallback.Position, 15) };
-            game.Combat = Frame(fallback.Id);
+            clock.Advance(9_000);
+            game.Monsters = new(Scope, [first, fallback])
+            {
+                Complete = false, UnverifiedIds = ImmutableHashSet.Create(first.Id)
+            };
             await bot.TickAsync(default);
-            Check(game.Spells.SequenceEqual([Opening.SpellId]), "核对备选怪 GUID 和等级后开始战斗");
+            Check(game.Inputs.Count == 4 && game.FacedPoints.Last() == first.Position,
+                "60 秒内原候选短读时暂缓选怪，保留原候选等复核。");
+
+            game.Monsters = new(Scope, [first, fallback]);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 5 && game.FacedPoints.Last() == first.Position && game.Spells.Count == 0,
+                "原候选选怪已超过 9 秒但仍在 60 秒内，继续锁同一只怪。");
+
+            ConfirmTarget(game, first);
+            await bot.TickAsync(default);
+            Check(game.Spells.SequenceEqual([Opening.SpellId]), "后续尝试核对到原怪 GUID 后开始战斗。");
         }
 
         var selected = FreeMonster("已锁定的合格怪", 15, 7);

@@ -143,10 +143,11 @@ internal sealed partial class HuntController
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
             var monsterObstacles = IsFreeHunt ? HuntMonsterObstacles.From(survey.Units) : HuntMonsterObstacles.Empty;
-            if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, survey.Units, monsterObstacles)) return false;
-            if (!IsFreeHunt) return Nominate(frame, survey.Units) is null;
+            var verified = survey.VerifiedUnits;
+            if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles)) return false;
+            if (!IsFreeHunt) return Nominate(frame, verified) is null;
             return routeClear?.Invoke(frame, monsterObstacles) != false &&
-                FindFreeTravelTarget(frame, survey.Units, monsterObstacles, token) is null;
+                FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null;
         };
     }
 
@@ -154,6 +155,6 @@ internal sealed partial class HuntController
     {
         if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return true;
         var snapshot = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-        return snapshot.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.Units);
+        return snapshot.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.VerifiedUnits);
     }
 }

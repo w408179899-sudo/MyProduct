@@ -196,10 +196,11 @@ internal static class WowMonsterProbe
         {
             targetObserved = true;
             factionIssue = null;
-            if (memory.Read(entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) return null;
+            Require(memory.Read(entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] == 0,
+                "怪物实体尚未激活。");
             var archetype = ReadPointer(memory, entity + Offset(World, "TypeTablePointerOffset"));
             var descriptor = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
-            if (descriptor == -1) return null;
+            Require(descriptor != -1, "怪物对象组件尚未就绪。");
             var slotAddress = ObjectSlot(memory, entity, archetype, descriptor);
             // Some Unit allocations are four-byte aligned. Confirm identity through GUID and entity backlink.
             var obj = ReadPointer(memory, slotAddress, aligned: false);
@@ -255,7 +256,7 @@ internal static class WowMonsterProbe
 
             var positionDescriptor = ReadInt32LittleEndian(memory.Read(
                 archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
-            if (positionDescriptor == -1) return Confirm(null);
+            Require(positionDescriptor != -1, "怪物坐标组件尚未就绪。");
             var position = ObjectSlot(memory, entity, archetype, positionDescriptor);
             var bytes = memory.Read(position, 0x88);
             Require((ReadUInt32LittleEndian(bytes.AsSpan(0x20)) & 0x40) == 0,

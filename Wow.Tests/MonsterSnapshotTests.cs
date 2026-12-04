@@ -6,6 +6,28 @@ namespace Wow.Tests;
 
 internal static class MonsterSnapshotTests
 {
+    internal static void TargetContinuityTreatsInactiveEntityAsUnverified()
+    {
+        var readMonster = typeof(WowMonsterProbe.Capture).GetMethod("ReadMonster",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var read = readMonster.CreateDelegate<ReadMonsterForTest>();
+        var memory = new WowMonsterProbe.MonsterMemory((_, length, _) => length == 1 ? [1] : throw new IOException());
+        try
+        {
+            read(memory, 0, 0x10000, new byte[16], Guid.NewGuid(), 0, null!, null!, null!, true, null, null, out _, out _);
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+        throw new InvalidOperationException("实体暂时不活跃时须保留为读取未核实，不能生成删除记录。");
+    }
+
+    private delegate NearbyMonster? ReadMonsterForTest(WowMonsterProbe.MonsterMemory memory, ulong module, ulong entity,
+        ReadOnlySpan<byte> guid, Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
+        WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
+        out bool targetObserved, out string? factionIssue);
+
     internal static async Task LifecycleAsync()
     {
         var process = new RouteProcess(101, 0x140000000);

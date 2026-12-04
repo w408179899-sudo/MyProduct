@@ -183,8 +183,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
         if (survey.Session != frame.Session) return;
-        var nearby = survey.Units;
-        var monsterObstacles = IsFreeHunt ? HuntMonsterObstacles.From(nearby) : HuntMonsterObstacles.Empty;
+        var nearby = survey.VerifiedUnits;
+        var monsterObstacles = IsFreeHunt ? HuntMonsterObstacles.From(survey.Units) : HuntMonsterObstacles.Empty;
         if (_careRecovery is not null && HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return;
         if (_maintenanceTrip is { Phase: MaintenancePhase.Trade or MaintenancePhase.Close } &&
@@ -213,6 +213,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (IsFreeHunt)
         {
+            if (survey.UnverifiedIds.Contains(_nominated) && HasFreeTargetProgressTime) return;
             await TickFreeTargetAsync(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray(),
                 defense: false, token, monsterObstacles, allUnits: nearby)
                 .ConfigureAwait(false);
@@ -238,6 +239,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private async Task<bool> TryFinishSelectionAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
     {
+        if (IsFreeHunt && SkipExpiredFreeSelection(frame)) return false;
         if (_selectedAt is not { } pressed) return false;
         if (frame.Target.Id == _nominated && frame.Target is { Eligible: true, Health: > 0 })
         {
@@ -435,11 +437,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             }
             if (!checkNow && now < nextScan) return true;
             nextScan = now + MovingScanInterval;
-            var snapshot = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
-            var unit = snapshot.Session == current.Session ? snapshot.Units.FirstOrDefault(value => value.Id == candidate) : null;
+            var snapshot = await game.TryReadCurrentMonstersAsync(cancellation).ConfigureAwait(false);
+            if (snapshot is null || snapshot.Session != current.Session || snapshot.UnverifiedIds.Contains(candidate)) return false;
+            var unit = snapshot.Units.FirstOrDefault(value => value.Id == candidate);
             return unit is not null && IsSelectable(current, unit) && RouteFollower.Distance(unit.Position!.Value, position) < 3 &&
                 (!_nominatedDefense || IsPriorityCombatTarget(current, unit)) &&
-                !HasHigherCombatPriority(current, unit, snapshot.Units);
+                !HasHigherCombatPriority(current, unit, snapshot.VerifiedUnits);
         }
     }
 
@@ -455,25 +458,27 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 ResetEngagement();
                 return false;
             }
-            var original = await game.ReadLootAsync(_engaged, token).ConfigureAwait(false);
-            if (original.Session != frame.Session || original.Id != _engaged) return true;
-            if (original.TargetAlive) return !await RecoverStalledEngagementAsync(frame, selected, token).ConfigureAwait(false);
-            dead = original.Corpse is not null;
-            corpsePosition = original.Corpse?.Position;
+            HuntLoot? original;
+            try { original = await game.ReadLootAsync(_engaged, token).ConfigureAwait(false); }
+            catch (HuntSnapshotTimeoutException) when (!token.IsCancellationRequested) { original = null; }
+            if (original?.Session != frame.Session || original.Id != _engaged) original = null;
+            dead = original?.Corpse is not null;
+            corpsePosition = original?.Corpse?.Position;
+            if (!dead) return await RecoverLostEngagementAsync(frame, original, token).ConfigureAwait(false);
         }
-        if (!selected || dead)
+        if (dead)
         {
-            if (dead && _engagedClearingAggressor) _clearedLowAggressor = _engaged;
-            if (settings.EnableLoot) QueueLoot(_engaged, dead, corpsePosition);
+            if (_engagedClearingAggressor) _clearedLowAggressor = _engaged;
+            if (settings.EnableLoot) QueueLoot(_engaged, confirmedDead: true, corpsePosition);
             ResetEngagement();
-            _returnAfterFight |= dead && settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
+            _returnAfterFight |= settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
             return false;
         }
 
         _engagedDefense |= frame.Target.Defending;
         ObserveEngagementProgress(frame);
         if (await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return true;
-        if (await RecoverStalledEngagementAsync(frame, selected, token).ConfigureAwait(false)) return false;
+        if (await RecoverStalledEngagementAsync(frame, token).ConfigureAwait(false)) return false;
         if (!frame.Target.Eligible ||
             !_engagedDefense && !_engagedClearingAggressor && IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, frame.Target.Level)) return true;
 

@@ -906,6 +906,8 @@ internal static partial class HuntTests
         internal readonly List<uint> Spells = [];
         internal Func<CancellationToken, Task<HuntWorld>>? WorldRead;
         internal Func<CancellationToken, Task<HuntMonsters>>? MonsterRead;
+        internal Func<CancellationToken, Task<HuntMonsters?>>? CurrentMonsterRead;
+        internal Func<Guid, CancellationToken, Task<HuntLoot>>? LootRead;
         internal Func<CancellationToken, Task>? ReleaseInput;
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
@@ -936,8 +938,11 @@ internal static partial class HuntTests
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => WorldRead?.Invoke(token) ?? Task.FromResult(World);
         public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
+        public async Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) =>
+            CurrentMonsterRead is { } read ? await read(token) : await ReadMonstersAsync(token);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {
+            if (LootRead is { } read) return read(id, token);
             if (Loot is { } snapshot && snapshot.Id == id) return Task.FromResult(snapshot);
             var corpse = Corpses.GetValueOrDefault(id) ?? (World.Target is { Health: 0, Position: { } point } target && target.Id == id
                 ? new HuntLootCorpse(point, World.Target.Lootable, false) : null);

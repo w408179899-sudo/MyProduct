@@ -34,6 +34,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return world;
     }
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
+    public Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) => snapshots.TryReadCurrentMonstersAsync(token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)

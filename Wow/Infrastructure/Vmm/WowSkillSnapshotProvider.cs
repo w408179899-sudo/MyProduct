@@ -102,6 +102,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         forHunt ? ReadForHuntAsync(RecoveryUi, token) : ReadAsync(RecoveryUi, token);
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
     internal Task<HuntMonsters> ReadHuntMonstersAsync(CancellationToken token) => ReadForHuntAsync(Nearby, token, requireCurrent: false);
+    internal async Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var snapshot = Capture(Nearby, token);
+            if (snapshot is not null) _lastHuntRead[Nearby.Name] = DateTimeOffset.UtcNow;
+            return snapshot;
+        }
+        finally { _gate.Release(); }
+    }
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => ReadAsync(Inventory, token);
     public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => ReadAsync(QuiverArrows, token);
@@ -418,13 +429,16 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         var units = prior.Units.ToDictionary(unit => unit.Id);
         var contacts = prior.Contacts.ToDictionary(contact => contact.Id);
+        var unverified = units.Keys.ToImmutableHashSet().ToBuilder();
         foreach (var id in observation.Removed)
         {
             units.Remove(id);
             contacts.Remove(id);
+            unverified.Remove(id);
         }
         foreach (var unit in observation.Value.Units)
         {
+            unverified.Remove(unit.Id);
             var previous = units.TryGetValue(unit.Id, out var old) && old.EntryId == unit.EntryId ? old : null;
             var contact = contacts.GetValueOrDefault(unit.Id);
             var factionObserved = !observation.UnobservedMonsterFactions.Contains(unit.Id);
@@ -441,7 +455,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             contacts.Remove(unit.Id);
             units[unit.Id] = merged;
         }
-        return observation.Value with { Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray() };
+        return observation.Value with
+        {
+            Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray(),
+            UnverifiedIds = unverified.ToImmutable(), Complete = false
+        };
     }
 
     private static HuntWorld MergeWorld(SkillObservation<HuntWorld> observation, HuntWorld prior)

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -80,6 +81,10 @@ internal sealed record HuntContact(Guid Id, HuntRoutePoint Position, Guid? Targe
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units)
 {
     public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
+    internal ImmutableHashSet<Guid> UnverifiedIds { get; init; } = ImmutableHashSet<Guid>.Empty;
+    internal bool Complete { get; init; } = true;
+    internal IReadOnlyList<NearbyMonster> VerifiedUnits => UnverifiedIds.Count == 0
+        ? Units : Units.Where(unit => !UnverifiedIds.Contains(unit.Id)).ToArray();
 }
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
@@ -100,6 +105,7 @@ internal interface IHuntSession : ISkillCombatSession
 {
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
+    Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token);
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default);
