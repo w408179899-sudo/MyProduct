@@ -14,6 +14,46 @@ namespace Wow.Tests;
 
 internal static class MerchantSaleTests
 {
+    internal static async Task WhiteEquipmentSaleAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var white = Item("白色皮靴", ItemQuality.Common, 1) with { IsEquipment = true };
+        var cloth = Item("白色布甲", ItemQuality.Common, 2) with { IsEquipment = true };
+        var material = Item("普通材料", ItemQuality.Common, 3) with { IsEquipment = false };
+        var green = Item("绿色装备", ItemQuality.Uncommon, 4) with { IsEquipment = true };
+        var unknown = Item("类型未知", ItemQuality.Common, 5);
+        var keep = white with { Id = Guid.NewGuid(), Name = "保留装备", Slot = 6 };
+        var discard = white with { Id = Guid.NewGuid(), Name = "丢弃装备", Slot = 7 };
+        var noValue = white with { Id = Guid.NewGuid(), Name = "无商人售价", Slot = 8, HasNoVendorValue = true };
+        var rules = new BagFilterSettings
+        {
+            SellWhiteEquipment = true, Keep = [keep.Name!], Discard = [discard.Name!]
+        };
+        var off = new BagFilterSettings();
+        Check(!off.CanSell(white), "默认关闭白色装备出售。");
+        var source = new Source(npc, [white, cloth, material, green, unknown, keep, discard, noValue]);
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc, BagFilter = rules }, provider, input,
+            NoOpAppLogger.Instance, timeout.Token, services: MerchantServices.Sale);
+        Check(result.Sold.SequenceEqual([white, cloth]) && result.NoVendorValue.SequenceEqual([noValue]) &&
+            source.Bags.SequenceEqual([material, green, unknown, keep, discard, noValue]) && input.Clicks == 2,
+            "开启时只出售确认属于装备的白色物品，并尊重名单和商人售价。");
+
+        source.Bags = [white];
+        source.Cursor = new(20, 20);
+        await provider.ReadBagInventoryAsync(timeout.Token);
+        var ui = await provider.ReadMerchantAsync(timeout.Token);
+        source.Bags = [white with { IsEquipment = null }];
+        var clicks = 0;
+        Task Click(CancellationToken _) { clicks++; return Task.CompletedTask; }
+        Check(!await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules, Click, timeout.Token) && clicks == 0,
+            "白装自动出售前需要重新确认分类。");
+        Check(await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules with { Sell = [white.Name!] }, Click, timeout.Token)
+            && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
+    }
+
     internal static async Task SellAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -162,6 +202,54 @@ internal static class MerchantSaleTests
         Task<MerchantSaleResult> Execute() => DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, token);
     }
 
+    internal static async Task ArrowPurchaseBudgetAsync(ulong balance, int price, int expectedPurchases)
+    {
+        var npc = new CleanupNpcBinding(3158, "多克纳", 1);
+        var initialStock = Stock(3, 2, [new(2512, QuiverArrowStock.StackSize)]);
+        var source = new Source(npc, [])
+        {
+            ArrowOffers = [(1, new(2512, price, -1))],
+            Quiver = initialStock,
+            WalletCopper = balance
+        };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance,
+            deadline.Token, MerchantServices.Arrows);
+
+        Check(input.Actions.Count(action => action == "buy:2512") == expectedPurchases,
+            $"余额 {balance} 铜、每组 {price} 铜时，应只点购买 {expectedPurchases} 次。");
+        Check(result.ArrowPurchases == expectedPurchases &&
+            result.Quiver?.Quantity == initialStock.Quantity + expectedPurchases * QuiverArrowStock.StackSize &&
+            source.WalletCopper == balance - (ulong)(expectedPurchases * price) && result.LowestArrowPriceCopper == price,
+            "购买次数、箭量、剩余铜币和商人报价一致。");
+        Check(result.Arrows == (expectedPurchases == 2 ? ArrowSupplyOutcome.Full : ArrowSupplyOutcome.InsufficientFunds),
+            "余额不足与买满分别报告。");
+    }
+
+    internal static async Task ArrowPurchaseUsesAffordableOfferAsync()
+    {
+        var npc = new CleanupNpcBinding(3158, "多克纳", 1);
+        var source = new Source(npc, [])
+        {
+            ArrowOffers = [(1, new(2512, 45, -1)), (1, new(2515, 7, -1))],
+            Quiver = Stock(3, 2, [new(2512, QuiverArrowStock.StackSize)]),
+            WalletCopper = 7
+        };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance,
+            deadline.Token, MerchantServices.Arrows);
+
+        Check(input.Actions.SequenceEqual(["buy:2515"]) && result.ArrowPurchases == 1 &&
+            result.Quiver?.QuantityOf(2515) == QuiverArrowStock.StackSize && source.WalletCopper == 0 && result.LowestArrowPriceCopper == 7,
+            "旧箭同款的报价超过余额时，只购买当前买得起的箭。");
+    }
+
     internal static async Task MaintenanceClickGuardsAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -194,6 +282,11 @@ internal static class MerchantSaleTests
         source.Quiver = Stock(1, 0, [new(2512, 170)]);
         Check(await Buy() is null, "点击前发现箭袋只剩不足一组的空间时阻止购买。");
         source.Quiver = Stock(1, 1, []);
+        Check(await provider.TryBuyArrowsAsync(before, button, _ => Task.CompletedTask, token) is { Dispatched: true },
+            "成功读取钱包后可通过点击前校验。");
+        source.FailWallet = true;
+        Check(await Buy() is null, "钱包短读时不能沿用上次的余额发出购买。");
+        source.FailWallet = false;
         source.Cursor = new(before.Controls.RepairAll.Left + 4, before.Controls.RepairAll.Top + 4);
         source.FailRepair = true;
         Check(await Repair() is null, "耐久短读阻止修理。");
@@ -205,7 +298,7 @@ internal static class MerchantSaleTests
         Check(await Repair() is null && clicks == 0, "会话改变时阻止旧窗口上的修理。");
 
         Task<RepairInventory?> Repair() => provider.TryRepairAllAsync(before, before.Controls.RepairAll, Dispatch, token);
-        Task<QuiverArrowStock?> Buy() => provider.TryBuyArrowsAsync(before, button, Dispatch, token);
+        Task<ArrowPurchaseAttempt?> Buy() => provider.TryBuyArrowsAsync(before, button, Dispatch, token);
         Task Dispatch(CancellationToken _)
         {
             clicks++;
@@ -263,6 +356,42 @@ internal static class MerchantSaleTests
             "已确认窗口关闭后才允许离开。");
         source.Session = source.Session with { ProcessId = source.Session.ProcessId + 1 };
         Check(!await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.Count == 3, "旧会话不能发送商人输入。");
+    }
+
+    internal static async Task StarterArrowStockLimitAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(3158, "弓箭商人", 1) { Position = point };
+        var cases = new (int Level, uint InQuiver, uint InBackpack, int Purchases)[]
+        {
+            (3, 0, 0, 3), (4, 400, 0, 1), (5, 500, 0, 0), (6, 600, 0, 0),
+            (6, 200, 200, 1), (6, 400, 200, 0), (6, 800, 0, 0),
+            (7, 600, 0, 3), (7, 400, 200, 4), (10, 0, 0, 6)
+        };
+        foreach (var (level, inQuiver, inBackpack, purchases) in cases)
+        {
+            var stacks = FullStacks(2512, (int)(inQuiver / QuiverArrowStock.StackSize)).ToList();
+            if (inQuiver % QuiverArrowStock.StackSize is var partial and > 0) stacks.Add(new(2512, partial));
+            var arrowsInBackpack = Item("劣质箭", ItemQuality.Common, 1) with { EntryId = 2512, Quantity = inBackpack };
+            var source = new Source(npc, inBackpack == 0 ? [] : [arrowsInBackpack])
+            {
+                Quiver = Stock(6, 6 - stacks.Count, stacks.ToArray()), ArrowOffers = [(1, new(2512, 7, -1))], WalletCopper = 100
+            };
+            source.OpenMerchant();
+            var input = new Input(source);
+            using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            var game = new DmaHuntSession(snapshots, input, input);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var frame = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
+                new(Guid.Empty, 0, false, false), null, "Tab", null, level);
+            Check(await game.TryOpenMerchantAsync(frame, npc, deadline.Token), "确认当前商人窗口。");
+            var result = await game.ServiceMerchantAsync(frame, npc, new(), MerchantServices.Arrows,
+                _ => Task.FromResult(true), deadline.Token);
+            Check(result.ArrowPurchases == purchases && input.Actions.Count == purchases &&
+                result.Quiver?.Quantity == inQuiver + purchases * QuiverArrowStock.StackSize &&
+                source.Bags.Sum(item => (long)item.Quantity) == inBackpack,
+                $"{level} 级，箭袋 {inQuiver} 支，普通包 {inBackpack} 支时，应买 {purchases} 组并保留已有箭。");
+        }
     }
 
     internal static async Task RepairOnlyMerchantAsync()
@@ -359,7 +488,8 @@ internal static class MerchantSaleTests
     }
 
     private sealed class Source(CleanupNpcBinding npc, BagItem[] bags) : IWowSkillObservationSource,
-        IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMerchantObservationSource, IWowMerchantInteractionSource
+        IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMerchantObservationSource, IWowMerchantInteractionSource,
+        IWowWalletObservationSource, IWowCarriedArrowObservationSource
     {
         internal SkillGameSession Session = new(123, 0x10000, 0x20000, Guid.NewGuid(), 1);
         internal Guid Merchant;
@@ -367,12 +497,14 @@ internal static class MerchantSaleTests
         internal bool FailBag;
         internal bool FailServices;
         internal bool FailQuiver;
+        internal bool FailWallet;
         internal bool FailRepair;
         internal bool HasRepair;
         internal MerchantInteraction? Interaction;
         internal int Page = 1;
         internal ItemDurability[] Gear = [];
         internal QuiverArrowStock Quiver = new(0);
+        internal ulong WalletCopper = 10_000;
         internal bool BuyIntoBags;
         internal bool BagsOpen = true;
         internal (int Page, MerchantArrowOffer Offer)[] ArrowOffers = [];
@@ -386,6 +518,10 @@ internal static class MerchantSaleTests
             !FailBag ? new(new(Bags), true) : throw new IOException("背包短读");
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
             !FailQuiver ? new(Quiver, true) : throw new IOException("箭袋短读");
+        public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
+            !FailWallet ? new(new(session, WalletCopper), true) : throw new IOException("钱包短读");
+        public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
+            new(new(session, Quiver, Bags.Where(item => item.EntryId is 2512 or 2515).Sum(item => (long)item.Quantity)), true);
         public SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token) =>
             !FailRepair ? new(new(Gear), true) : throw new IOException("耐久短读");
         public SkillObservation<MerchantInteraction> ObserveMerchantInteraction(SkillGameSession session, CancellationToken token) =>
@@ -411,6 +547,9 @@ internal static class MerchantSaleTests
 
         internal void Buy(MerchantArrowOffer offer)
         {
+            var price = (ulong)offer.Copper;
+            if (WalletCopper < price) return;
+            WalletCopper -= price;
             if (BuyIntoBags || Quiver.FreeSlots == 0 && Quiver.SpaceFor(offer.EntryId) < QuiverArrowStock.StackSize)
             {
                 Bags = [.. Bags, new(Guid.NewGuid(), offer.EntryId, "箭", 0, null, 22, QuiverArrowStock.StackSize)

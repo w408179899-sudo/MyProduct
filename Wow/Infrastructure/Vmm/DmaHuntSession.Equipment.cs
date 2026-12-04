@@ -102,12 +102,12 @@ internal sealed partial class DmaHuntSession
                     {
                         _equipmentRequests.Add(upgrade.Item.Id);
                         sent = upgrade;
-                        await RightClickBagAsync(cancellation).ConfigureAwait(false);
+                        await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);
                     }, scanToken).ConfigureAwait(false);
                     if (sent is null) await Task.Delay(75, scanToken).ConfigureAwait(false);
                 }
                 if (sent is null) return false;
-                var confirmed = await ConfirmEquipAsync(world.Session, upgrade, scanToken).ConfigureAwait(false);
+                var confirmed = await ConfirmEquipAsync(world.Session, upgrade, settings, scanToken).ConfigureAwait(false);
                 logger?.Info(confirmed ? "hunt.equipment.confirmed" : "hunt.equipment.unconfirmed",
                     new Dictionary<string, object?> { ["item"] = upgrade.Item.Name, ["slot"] = upgrade.Stats.Slot });
                 return true;
@@ -189,30 +189,40 @@ internal sealed partial class DmaHuntSession
         return null;
     }
 
-    private async Task<bool> ConfirmEquipAsync(SkillGameSession session, EquipmentUpgrade upgrade, CancellationToken token)
+    private async Task<bool> ConfirmEquipAsync(SkillGameSession session, EquipmentUpgrade upgrade, AutoEquipSettings settings,
+        CancellationToken token)
     {
+        var bindSent = false;
         for (var attempt = 0; attempt < 8; attempt++)
         {
             await Task.Delay(120, token).ConfigureAwait(false);
             var now = await snapshots.TryReadEquipmentAsync(token).ConfigureAwait(false);
-            if (now is not null && now.Session != session) return false;
+            if (now is not null && (now.Session != session || !now.CanEquip)) return false;
             if (now?.Equipped.Any(item => item.Id == upgrade.Item.Id && item.Slot == upgrade.Stats.Slot) == true) return true;
-            if (await snapshots.TryReadEquipmentUiAsync(token).ConfigureAwait(false) is { Blocked: true }) return false;
+            var ui = await snapshots.TryReadEquipmentUiAsync(token).ConfigureAwait(false);
+            if (ui is not null && ui.Session != session) return false;
+            if (ui is not { Blocked: true } || bindSent) continue;
+            if (!AutoEquipRules.RequiresBindConfirmation(upgrade.Item, upgrade.Stats) ||
+                ui.BindConfirmation is not { } popup || !popup.Matches(upgrade)) return false;
+            await MoveToInventoryControlAsync(session, popup.Bounds, token).ConfigureAwait(false);
+            if (!await snapshots.TryConfirmEquipmentBindAsync(session, upgrade, popup, settings,
+                    cancellation => ClickInventoryAsync(InputMouseButton.Left, cancellation), token).ConfigureAwait(false)) return false;
+            bindSent = true;
         }
         return false;
     }
 
-    private async Task RightClickBagAsync(CancellationToken token)
+    private async Task ClickInventoryAsync(InputMouseButton button, CancellationToken token)
     {
         try
         {
-            await input.MouseDownAsync(InputMouseButton.Right, token).ConfigureAwait(false);
+            await input.MouseDownAsync(button, token).ConfigureAwait(false);
             await Task.Delay(Tap, token).ConfigureAwait(false);
         }
         finally
         {
             using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            if (!(await input.MouseUpAsync(InputMouseButton.Right, release.Token).ConfigureAwait(false)).Success)
+            if (!(await input.MouseUpAsync(button, release.Token).ConfigureAwait(false)).Success)
                 await ReleaseAsync(release.Token).ConfigureAwait(false);
         }
     }

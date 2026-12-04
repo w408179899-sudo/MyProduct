@@ -202,7 +202,8 @@ internal static class AccountConfigurationTests
     {
         var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"cleanupRoute":{"cleanupNpc":{"entryId":55,"name":"旧商人","mapId":0}}}""", Json)!.Normalize();
         Require(legacy.CleanupRoute.CleanupNpc is { EntryId: 55, Position: null, SellsGoods: true } &&
-            legacy.Maintenance is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null, ArrowRestockThreshold: 200 },
+            legacy.Maintenance is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null, ArrowRestockThreshold: 200,
+                BagFilter.SellWhiteEquipment: false },
             "旧路线继续有效，整备默认没有绑定且按一组箭设置阈值。");
 
         var merchant = new CleanupNpcBinding(56, "材料商", 0) { Position = new(1.25m, 2, 3) };
@@ -216,7 +217,10 @@ internal static class AccountConfigurationTests
                 RepairNpc = repairOnly,
                 ArrowNpc = merchant with { EntryId = 58, Position = new(20, 21, 22) },
                 ArrowRestockThreshold = 450,
-                BagFilter = new() { Keep = [" 布料 "], Sell = ["零件", "布料", "冲突"], Discard = ["垃圾", "冲突", "垃圾"] }
+                BagFilter = new()
+                {
+                    SellWhiteEquipment = true, Keep = [" 布料 "], Sell = ["零件", "布料", "冲突"], Discard = ["垃圾", "冲突", "垃圾"]
+                }
             }
         };
         var plan = new CloudPlanSettings { Automation = config };
@@ -224,7 +228,8 @@ internal static class AccountConfigurationTests
         Require(saved.CleanupNpc == merchant && saved.RepairNpc == repairOnly && saved.ArrowNpc == config.Maintenance.ArrowNpc &&
             saved.ArrowRestockThreshold == 450,
             "云端方案保留每个服务的 NPC、地图、坐标和能力。");
-        Require(saved.BagFilter.Keep.SequenceEqual(["布料", "冲突"]) && saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
+        Require(saved.BagFilter.SellWhiteEquipment && saved.BagFilter.Keep.SequenceEqual(["布料", "冲突"]) &&
+            saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
             saved.BagFilter.Discard.SequenceEqual(["垃圾"]), "同名冲突归为保留，三类规则互斥。");
         Require((saved with { CleanupNpc = repairOnly, RepairNpc = merchant, ArrowNpc = merchant with { Position = null } })
             .Normalize() is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null }, "无坐标或能力不匹配的 NPC 无法成为整备目的地。");

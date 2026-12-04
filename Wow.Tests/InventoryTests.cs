@@ -56,7 +56,8 @@ internal static class InventoryTests
         U32(0x16040, 1);
         U32(0x16044, 20000);
         U32(0x16048, 1);
-        (uint Id, uint Class, byte Subclass)[] kinds = [(4496, 1, 0), (11362, 11, 2), (2512, 6, 2), (2515, 6, 2), (5123, 15, 0)];
+        (uint Id, uint Class, byte Subclass)[] kinds =
+            [(4496, 1, 0), (11362, 11, 2), (2512, 6, 2), (2515, 6, 2), (5123, 15, 0), (2318, 7, 0), (2589, 7, 0)];
         U64(0x160D0, 0x17200);
         U64(0x160D8, (ulong)kinds.Length);
         for (var i = 0; i < kinds.Length; i++)
@@ -91,6 +92,7 @@ internal static class InventoryTests
             "普通背包读行囊和棕色小包。");
         Check(ordinary.Select(item => item.Quality).SequenceEqual(new ItemQuality?[] { ItemQuality.Common, ItemQuality.Uncommon }),
             "基础品质能按物品记录读取，实例品质覆盖基础品质。");
+        Check(ordinary[0].IsEquipment == false, "同为白色的材料由 Item 表确认属于非装备。");
         Check(ordinary[0].HasNoVendorValue == false && ordinary[1].HasNoVendorValue == true,
             "固定商人价为零时标记不可售；正价保持可售。");
         U64(0x46000 + 0x1D0, 0);
@@ -110,6 +112,13 @@ internal static class InventoryTests
             "箭袋空格独立于弓箭数量。");
 
         ignoredReads.Clear();
+        ids[5].TryWriteBytes(At(0x3A000, 16));
+        At(0x3B000 + 16, 16).Clear();
+        Check(units.ReadCarriedArrows(scope, layout, default) is { Quiver.Quantity: 200, BackpackQuantity: 12 },
+            "低级补箭按箭袋与普通背包中的实际箭量计算，普通材料不计入。");
+        At(0x3A000, 16).Clear();
+        ids[5].TryWriteBytes(At(0x3B000 + 16, 16));
+
         ignoredReads.UnionWith([0x43000 + 0x90, 0x46000 + 0x90]);
         var supplies = units.ReadMaintenanceSupplies(scope, layout, default);
         Check(supplies is { BagSlots: 3, FreeBagSlots: 1, BagsFull: false, Arrows.Quantity: 212, Arrows.FreeSlots: 1 },
@@ -140,6 +149,27 @@ internal static class InventoryTests
         U32(0x43000 + 0x19C, 8);
         ignoredReads.UnionWith([player + 0x7D04, quiver + 0xAC0, normalBag + 0xAC0]);
         Check(units.EquippedBelowRepairThreshold(scope, layout, default), "独立耐久扫描不依赖背包和箭袋，低于 30% 时触发。");
+        ignoredReads.Clear();
+        ids[6].TryWriteBytes(At(0x3A000, 16));
+        var candidateRow = 0x17300UL + 4 * 16;
+        U32(candidateRow, 4);
+        At(candidateRow + 4, 1)[0] = 1;
+        AddName(3, 5123, "测试布甲");
+        U64(0x19088, 4);
+        At(0x19900 + 0x17C, 1)[0] = (byte)ItemQuality.Common;
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
+            is { Quality: ItemQuality.Common, IsEquipment: true }, "白色护甲在普通背包正式读取入口被确认为装备。");
+        U32(candidateRow, 1);
+        At(candidateRow + 4, 1)[0] = 0;
+        AddName(3, 5123, "测试普通包");
+        var expansion = units.ReadBagExpansionContents(scope, layout, default);
+        Check(expansion.Capacity == 3 &&
+            expansion.EquippedBags.SequenceEqual([ids[1], ids[2], Guid.Empty, Guid.Empty]) &&
+            expansion.Candidates.SequenceEqual([new(ids[6], 5123, "测试普通包", 1, 1)]),
+            "扩容快照按同一实例定位分包内的普通容器，箭袋的槽数不计入普通容量。");
+        U32(candidateRow, 11);
+        At(candidateRow + 4, 1)[0] = 2;
+        Check(units.ReadBagExpansionContents(scope, layout, default).Candidates.Length == 0, "箭袋类型不能成为扩容候选。");
 
         Span<byte> At(ulong address, int count) => bytes.AsSpan(checked((int)(address - module)), count);
         void U64(ulong address, ulong value) => WriteUInt64LittleEndian(At(address, 8), value);
@@ -181,7 +211,7 @@ internal static class InventoryTests
     internal static async Task SnapshotPublicationAsync()
     {
         var item = new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)
-            { Quality = ItemQuality.Common, HasNoVendorValue = false };
+            { Quality = ItemQuality.Common, IsEquipment = false, HasNoVendorValue = false };
         var source = new Source(new([item]));
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -190,13 +220,14 @@ internal static class InventoryTests
         var initial = await provider.ReadBagInventoryAsync(token);
         Check(initial.Items.SequenceEqual([item]), "冷启动短读后等待有效快照。");
 
-        var changed = item with { Name = null, Slot = 4, Quantity = 9, Quality = null, HasNoVendorValue = null };
+        var changed = item with { Name = null, Slot = 4, Quantity = 9, Quality = null, IsEquipment = null, HasNoVendorValue = null };
         var replacement = changed with { Id = Guid.NewGuid(), Slot = 7 };
         source.Bags = new([changed, replacement]);
         source.NamesComplete = false;
         source.UnobservedDetails = true;
         var partial = await provider.ReadBagInventoryAsync(token);
-        Check(partial.Items.SequenceEqual([changed with { Name = item.Name, Quality = item.Quality, HasNoVendorValue = false }, replacement]),
+        Check(partial.Items.SequenceEqual([changed with
+            { Name = item.Name, Quality = item.Quality, IsEquipment = false, HasNoVendorValue = false }, replacement]),
             "新槽位和数量照常发布，帮助识别的字段仅按同一物品实例补齐。");
         source.FailNext = true;
         Check(ReferenceEquals(partial, await provider.ReadBagInventoryAsync(token)), "失败保留原背包快照。");

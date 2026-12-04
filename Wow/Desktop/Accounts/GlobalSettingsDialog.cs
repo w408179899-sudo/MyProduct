@@ -74,7 +74,7 @@ internal sealed class GlobalSettingsDialog : Form
         var dmaCache = new NumericUpDown { Minimum = ManagerSettings.DmaTickPeriodMs, Maximum = int.MaxValue,
             Increment = ManagerSettings.DmaTickPeriodMs, Value = settings.ReadCacheMs, Width = 90, Name = "readCacheMs" };
         var dmaCacheRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 6, 0, 0), WrapContents = false };
-        dmaCacheRow.Controls.AddRange([new Label { Text = UiText.Get("DMA 读取缓存（毫秒）"), AutoSize = true,
+        dmaCacheRow.Controls.AddRange([new Label { Text = "HC", AutoSize = true,
             Anchor = AnchorStyles.Left }, dmaCache]);
         sections.Controls.Add(SettingsLayout.Section(UiText.Get("诊断日志"), fileLogging, limits), 0, 1);
         var clientDirectory = new TextBox

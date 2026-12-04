@@ -15,6 +15,13 @@ internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int Bag
         CanRefillArrows && Arrows.Quantity <= threshold;
 }
 
+internal sealed record CarriedArrowStock(SkillGameSession Session, QuiverArrowStock Quiver, long BackpackQuantity)
+{
+    internal const int StarterLimit = 3 * QuiverArrowStock.StackSize;
+    internal static bool HasStarterLimit(int? playerLevel) => playerLevel is >= 3 and <= 6;
+    internal bool CanBuyStarterBundle => Quiver.Quantity + BackpackQuantity <= StarterLimit - QuiverArrowStock.StackSize;
+}
+
 [Flags]
 internal enum MerchantServices { Sale = 1, Arrows = 2, Repair = 4 }
 
@@ -23,6 +30,8 @@ internal sealed class MerchantTradingPausedException() : Exception("角色状态
 internal interface IHuntMaintenanceSession
 {
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false);
+    Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
+    Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token);
     Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token);
     Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
         MerchantServices services, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token);

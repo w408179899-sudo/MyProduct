@@ -225,7 +225,8 @@ internal sealed partial class AccountManagerForm : Form
 
     private void ApplyLanguage()
     {
-        Text = _workspace.Product.ProductName + UiText.Get(" · 账号管理");
+        var productName = _workspace.Product.ProductName;
+        Text = (productName == "WOWwow" ? "WOW" : productName) + UiText.Get(" · 账号管理");
         _heading.Text = UiText.Get("账号管理");
         _globalSettings.Text = UiText.Get("全局设置");
         _exit.Text = UiText.Get("退出程序");

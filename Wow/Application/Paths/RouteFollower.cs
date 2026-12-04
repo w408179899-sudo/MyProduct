@@ -19,6 +19,7 @@ internal sealed partial class RouteFollower(
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private bool _forward;
+    internal bool HasForwardInput => _forward && _cameraInput.RightDown;
 
     public async Task ExecuteAsync(RouteExecutionRequest request, CancellationToken token)
     {

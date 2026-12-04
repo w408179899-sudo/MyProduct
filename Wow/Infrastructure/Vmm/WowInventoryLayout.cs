@@ -51,4 +51,15 @@ internal sealed record WowInventoryLayout(uint EquippedBags, uint ItemTable, uin
         Require(code.AsSpan().SequenceEqual(field), "当前客户端未通过装备耐久特征码校验。");
         return this with { DurabilityOffset = ReadUInt32LittleEndian(code.AsSpan(2)) };
     }
+
+    internal static uint ResolveWalletCopperOffset(Func<uint, int, byte[]> read)
+    {
+        const uint load = 0x193BCA1;
+        ReadOnlySpan<byte> readCopper = [0x48, 0x8B, 0x88];
+        ReadOnlySpan<byte> convertToNumber = [0x48, 0x85, 0xC9, 0x78, 0x07, 0xF2, 0x48, 0x0F, 0x2A, 0xC1];
+        var code = read(load, 7 + convertToNumber.Length).AsSpan();
+        Require(code.Length == 7 + convertToNumber.Length && code[..3].SequenceEqual(readCopper) &&
+            code[7..].SequenceEqual(convertToNumber), "当前客户端未通过角色铜币特征码校验。");
+        return ReadUInt32LittleEndian(code[3..]);
+    }
 }

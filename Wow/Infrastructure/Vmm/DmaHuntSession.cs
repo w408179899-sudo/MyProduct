@@ -162,9 +162,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private async Task<HuntMove> RunMovementAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
     {
+        RouteFollower? follower = null;
         try
         {
-            var follower = new RouteFollower(ReadMovementPoseAsync, input, dragOptions: _dragOptions,
+            follower = new RouteFollower(ReadMovementPoseAsync, input, dragOptions: _dragOptions,
                 cameraInput: _cameraInput, logger: logger);
             return await move(follower, token).ConfigureAwait(false);
         }
@@ -192,7 +193,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 expected.Life == HuntLife.Alive && world.Life != HuntLife.Alive)
                 throw new MoveStopped(HuntMove.Died);
             if (world.Session != expected.Session) throw new MoveStopped(HuntMove.Interrupted);
-            if (world.Life != expected.Life || !await keepMoving(world, cancellation).ConfigureAwait(false))
+            var walking = follower is { HasForwardInput: true };
+            if (world.Life != expected.Life || !walking && !await keepMoving(world, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
 
             var (scope, pose) = await snapshots.ReadPoseAsync(cancellation, forHunt: true).ConfigureAwait(false);
@@ -202,6 +204,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 throw new MoveStopped(HuntMove.Interrupted);
             }
             if (pose.IsDead && expected.Life == HuntLife.Alive) throw new MoveStopped(HuntMove.Died);
+            if (walking && !await keepMoving(world with { ForwardYaw = pose.Camera.Yaw }, cancellation).ConfigureAwait(false))
+                throw new MoveStopped(HuntMove.Interrupted);
             // Ghost movement is allowed only while the official world state matches the original ghost.
             return expected.Life == HuntLife.Ghost ? pose with { IsDead = false } : pose;
         }

@@ -20,13 +20,19 @@ internal static partial class HuntTests
             var first = GroupMonster("第一只", new(24, 0, 0));
             var second = GroupMonster("第二只", new(24 + distance, 0, 0));
             var game = FreeGame(first, second);
-            var nav = new FakeHuntNavigation();
+            var nav = new FakeHuntNavigation
+            {
+                Direct = (_, point) => point != first.Position,
+                Local = (start, point, _) => point == first.Position ? null : GroundRoute(start, point)
+            };
             var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 };
 
             await FreeBot(game, new Clock(), nav, settings).TickAsync(default);
 
             Check(grouped ? game.Inputs.Count == 0 && nav.DirectCalls.Count == 0 :
-                game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && nav.DirectCalls.Single().Destinations.Count == 2,
+                game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
+                nav.LocalCalls.Single().Destinations.SequenceEqual([first.Position!.Value, second.Position!.Value]) &&
+                game.FacedPoints.Single() == second.Position,
                 $"相距 {distance} 米时，只有严格小于 30 米才同时过滤两只主动怪。");
         }
     }

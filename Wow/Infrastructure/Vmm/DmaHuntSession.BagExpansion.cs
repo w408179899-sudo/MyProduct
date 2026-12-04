@@ -1,5 +1,6 @@
 using Wow.Application.Input;
 using Wow.Core.Hunting;
+using Wow.Core.Input;
 using Wow.Core.Inventory;
 
 namespace Wow.Infrastructure.Vmm;
@@ -66,7 +67,7 @@ internal sealed partial class DmaHuntSession
                         _pendingBagExpansion = attempt;
                         sent = true;
                         Report("hunt.bag_expansion.sent", attempt);
-                        await RightClickBagAsync(cancellation).ConfigureAwait(false);
+                        await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);
                     }, scan).ConfigureAwait(false)) return BagExpansionResult.Deferred;
                 return BagExpansionResult.Sent;
             }

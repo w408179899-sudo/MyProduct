@@ -13,6 +13,10 @@ internal sealed partial class DmaHuntSession
     public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) =>
         snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true, requireCurrent: requireCurrent);
 
+    public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => snapshots.ReadCarriedArrowsAsync(token);
+
+    public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => snapshots.ReadCurrentWalletAsync(token);
+
     public async Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
     {
         await ReleaseCameraAsync().ConfigureAwait(false);
@@ -44,7 +48,8 @@ internal sealed partial class DmaHuntSession
             throw new InvalidOperationException("没有可验证的整备商人窗口。");
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await DmaMerchantSale.SellAsync(settings with { CleanupNpc = npc }, snapshots, input,
-            logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading).ConfigureAwait(false);
+            logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading,
+            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel)).ConfigureAwait(false);
     }
 
     public async Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)

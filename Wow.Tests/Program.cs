@@ -140,21 +140,36 @@ internal static class Program
             ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
             ("普通背包与箭袋独立遍历，补给只统计弓箭堆叠", InventoryTests.ReadsSeparateBagKinds),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
+            ("商人出售白色装备勾选、名单优先级及分类复核", () => MerchantSaleTests.WhiteEquipmentSaleAsync().GetAwaiter().GetResult()),
             ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
+            ("补箭余额 新角色 0 铜时不发送购买", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(0, 10, 0).GetAwaiter().GetResult()),
+            ("补箭余额 9 铜买不起 10 铜商品", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(9, 10, 0).GetAwaiter().GetResult()),
+            ("补箭余额 刚好 10 铜只买一组", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(10, 10, 1).GetAwaiter().GetResult()),
+            ("补箭余额 19 铜买一组后拦住第二笔", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(19, 10, 1).GetAwaiter().GetResult()),
+            ("补箭余额 20 铜能确认两组购买", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(20, 10, 2).GetAwaiter().GetResult()),
+            ("补箭余额 按当前商人商品实际售价判断", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(10, 45, 0).GetAwaiter().GetResult()),
+            ("补箭余额 0 铜可领取售价为 0 的商品", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(0, 0, 2).GetAwaiter().GetResult()),
+            ("补箭余额 优先箭种买不起时尝试买得起的报价", () => MerchantSaleTests.ArrowPurchaseUsesAffordableOfferAsync().GetAwaiter().GetResult()),
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
+            ("挂机整备 满 3 级才能出发，低级继续打怪", () => HuntTests.MaintenanceWaitsForLevelThreeAsync().GetAwaiter().GetResult()),
+            ("挂机整备 升到 7 级恢复箭袋容量补给", () => HuntTests.MaintenanceResumesArrowSupplyAtLevelSevenAsync().GetAwaiter().GetResult()),
             ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
             ("挂机整备按旧清包路点顺序分别拜访两个商人", () => HuntTests.MaintenanceRoutesAndDestinationsAsync().GetAwaiter().GetResult()),
             ("挂机整备低耐久独立触发，并补满高于缺箭阈值的箭袋", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: true).GetAwaiter().GetResult()),
             ("挂机整备仅缺箭也先修理再补满", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: false).GetAwaiter().GetResult()),
             ("挂机整备尝试补箭，确认无商品且箭量足够时返回", () => HuntTests.MaintenanceReturnsWhenOptionalArrowsUnavailableAsync().GetAwaiter().GetResult()),
+            ("补箭余额 不够时使用剩余 200 支箭继续打怪", () => HuntTests.MaintenanceWithUnaffordableArrowsAsync(true).GetAwaiter().GetResult()),
+            ("补箭余额 不够且箭袋空时等待关键补给", () => HuntTests.MaintenanceWithUnaffordableArrowsAsync(false).GetAwaiter().GetResult()),
+            ("补箭余额 一组报价10铜时，余额够才再次出发", () => HuntTests.ArrowRestockWaitsForQuotedPriceAsync().GetAwaiter().GetResult()),
             ("挂机整备不可达、交互重试和交易取消处理", () => HuntTests.MaintenanceRetryAndCancelAsync().GetAwaiter().GetResult()),
             ("挂机整备受攻击时关闭商店并保护会话边界", () => HuntTests.MaintenanceDefenseAndSessionAsync().GetAwaiter().GetResult()),
             ("挂机整备在交易前遇敌时关窗，自卫结束后继续整备", () => HuntTests.MaintenanceResumesAfterSafeTradePauseAsync().GetAwaiter().GetResult()),
             ("挂机整备三千码往返各执行一次完整 A*", () => HuntTests.MaintenanceWalksEntireAStarRouteAsync(false).GetAwaiter().GetResult()),
             ("挂机整备途中遇战后从实际位置重算原目的地", () => HuntTests.MaintenanceWalksEntireAStarRouteAsync(true).GetAwaiter().GetResult()),
             ("挂机整备通过目标、距离、键位和窗口确认选择商人", () => MerchantSaleTests.AutomaticMerchantInteractionAsync().GetAwaiter().GetResult()),
+            ("低级补箭 3～6 级上限三组，7 级起按箭袋容量补给", () => MerchantSaleTests.StarterArrowStockLimitAsync().GetAwaiter().GetResult()),
             ("挂机已知空桶与损坏按键链不阻塞角色快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
             ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
             ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
@@ -289,8 +304,9 @@ internal static class Program
             ("自由打怪主动优先、路径距离、不可达回退与名称限制", () => HuntTests.FreeHuntPrioritiesAndReachabilityAsync().GetAwaiter().GetResult()),
             ("自由打怪起点跨图、中断、到达确认与角色隔离", () => HuntTests.FreeHuntStartGateAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 A* 受阻时短步脱困，接受落脚点或等待重试", () => HuntTests.HuntNavigationRecoversFromBlockedStartAsync().GetAwaiter().GetResult()),
-            ("自由打怪回中心 启动先打合格近怪，无合格近怪时回中心", () => HuntTests.FreeHuntStartsWhereEligibleMonstersAreAsync().GetAwaiter().GetResult()),
-            ("自由打怪回中心 途中遇怪停步开打，打完没怪继续回中心", () => HuntTests.FreeHuntFindsTargetDuringStartupTravelAsync().GetAwaiter().GetResult()),
+            ("自由打怪回中心 启动先搜合格可达怪，无目标才回中心", () => HuntTests.FreeHuntStartsWhereEligibleMonstersAreAsync().GetAwaiter().GetResult()),
+            ("自由打怪回中心 启动回程发现锁距外目标后改走打怪", () => HuntTests.FreeHuntFindsTargetDuringCenterTravelAsync(afterCombat: false).GetAwaiter().GetResult()),
+            ("自由打怪回中心 战后回程发现锁距外目标后改走打怪", () => HuntTests.FreeHuntFindsTargetDuringCenterTravelAsync(afterCombat: true).GetAwaiter().GetResult()),
             ("自由打怪回中心 唯一候选锁怪满 60 秒后回中心", () => HuntTests.FreeHuntReturnsToCenterAfterFailedSelectionAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 附近仍有可打的怪时先继续打", () => HuntTests.FreeHuntKeepsFightingWhileTargetsRemainAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 到中心没怪时停留，刷怪后开打", () => HuntTests.FreeHuntWaitsAndRescansAtCenterAsync().GetAwaiter().GetResult()),
@@ -305,15 +321,21 @@ internal static class Program
             ("自由挂机复活后跳过录制路径，无中心则就地探索", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: false).GetAwaiter().GetResult()),
             ("自由打怪走出去探索、遇怪中止与战后续扫", () => HuntTests.FreeHuntExplorationAsync().GetAwaiter().GetResult()),
             ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
-            ("自由打怪锁怪距离直达快选与分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
+            ("自由打怪锁怪距离与候选独立，保留分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
+            ("自由打怪锁怪距离 按配置边界锁定同一候选", () => HuntTests.FreeHuntLocksChosenTargetAtConfiguredDistanceAsync().GetAwaiter().GetResult()),
             ("自由打怪跟随移动目标与进入范围提前停走", () => HuntTests.FreeHuntMovingCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪前候选移动超过 20 米才重算接近路线", () => HuntTests.FreeHuntReplansWhenCandidateMovesOverTwentyMetersAsync().GetAwaiter().GetResult()),
             ("自由打怪按技能射程停步，在近战边缘施放猛禽一击", () => HuntTests.FreeHuntStopsAtReadySkillRangeAsync().GetAwaiter().GetResult()),
-            ("锁怪后超过 33 米先用 A* 接近，停在边界再发技能", () => HuntTests.LockedTargetApproachesBeforeCastingAsync().GetAwaiter().GetResult()),
-            ("锁怪转向期间越过 33 米时禁止发技能", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 35 码边界不发键，32 码停步", () => HuntTests.LockedTargetApproachesBeforeCastingAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 转向期间达到 35 码时禁止发技能", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 35 码内移动施放起手与第一技能", () => HuntTests.LockedTargetCastsTheFirstTwoSkillsWhileMovingAsync(shorterRange: false).GetAwaiter().GetResult()),
+            ("锁怪追击 移动施法仍按实际 33 码射程", () => HuntTests.LockedTargetCastsTheFirstTwoSkillsWhileMovingAsync(shorterRange: true).GetAwaiter().GetResult()),
+            ("锁怪追击 32 码停步后怪退到 34 码仍站着打", () => HuntTests.LockedTargetStaysStoppedInsideFiringRangeAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 正式移动入口在松开 W 前发技能", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync().GetAwaiter().GetResult()),
             ("锁定活怪 A* 无路时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(false).GetAwaiter().GetResult()),
             ("锁定活怪 A* 行走受阻时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 锁定活怪长时间不前进时退让", () => HuntTests.BlockedApproachRecoversFromStallAsync().GetAwaiter().GetResult()),
+            ("锁定活怪 A* 途中目标移动超过 20 米才重算", () => HuntTests.LockedTargetReplansWhenMovingOverTwentyMetersAsync().GetAwaiter().GetResult()),
             ("锁定活怪 A* 重算失败时直线接近最新位置", () => HuntTests.LockedTargetUsesLatestPositionWhenReplanFailsAsync().GetAwaiter().GetResult()),
             ("锁定活怪时客户端换选仍保留原目标直到确认死亡", () => HuntTests.ChangedSelectionKeepsLivingEngagementAsync().GetAwaiter().GetResult()),
             ("锁怪连续接近静止怪，投影终点不截断 W", () => HuntTests.FreeHuntContinuousApproachAsync(moving: false).GetAwaiter().GetResult()),
@@ -360,6 +382,9 @@ internal static class Program
             ("自动穿装猎人类型和单次伤害选择", AutoEquipTests.SingleHitUpgrade),
             ("自动穿装防具输出持平时按护甲比较和选取", AutoEquipTests.ArmorBreaksOutputTies),
             ("自动穿装点击前复核槽位、等级、弹窗和会话", () => AutoEquipTests.DispatchRequiresFreshData().GetAwaiter().GetResult()),
+            ("自动穿装装绑绿裤可右键并等待绑定确认", () => AutoEquipTests.StartsBindOnEquipPants().GetAwaiter().GetResult()),
+            ("自动穿装装绑绿裤右键后左键确认且核对腿部装备", () => AutoEquipTests.BindsGreenPants().GetAwaiter().GetResult()),
+            ("自动穿装绑定确认复核弹窗、槽位、战斗和操作次数", () => AutoEquipTests.BindConfirmationGuards().GetAwaiter().GetResult()),
             ("自动穿装已发出但未确认时不重放或点弹窗", () => AutoEquipTests.DoesNotReplayUnconfirmedInput().GetAwaiter().GetResult()),
             ("自动扩容 识别普通背包中英文容量行", BagExpansionTests.RecognizesOrdinaryBagCapacity),
             ("自动扩容 同种只尝试一次，不同编号各尝试一次", () => BagExpansionTests.ExpandsOneOfEachKindAsync().GetAwaiter().GetResult()),
@@ -908,6 +933,8 @@ internal static class Program
         InSettings(source, dialog =>
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+            Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
+                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "pathSettingsPage"]));
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             var mode = Find<ComboBox>(dialog, "hangupMode");
@@ -1144,6 +1171,8 @@ internal static class Program
             }, readNavigationDirectory: () => globalDirectory, showManualNavigation: true) { ShowInTaskbar = false, Opacity = 0 };
         dialog.Show();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+        Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
+            ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "pathSettingsPage"]));
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
         Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";
@@ -1646,6 +1675,9 @@ internal static class Program
                 var page = Find<TabPage>(dialog, "maintenanceSettingsPage");
                 Require(page.Text == "整备" && !page.HasChildren);
                 tabs.SelectedTab = page;
+                var whiteEquip = Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment");
+                Require(whiteEquip is { Checked: false, Visible: true });
+                whiteEquip.Checked = true;
                 Require(!Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
                 tabs.SelectedIndex = 0;
                 Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
@@ -1717,7 +1749,8 @@ internal static class Program
                 grid.Rows[2].Selected = true;
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
                 Find<Button>(dialog, "maintenanceSellInventory").PerformClick();
-                Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.Keep.Contains("轻皮") &&
+                Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.SellWhiteEquipment &&
+                    saleSettings.BagFilter.Keep.Contains("轻皮") &&
                     status.Text.Contains("已出售 1 格") && status.Text.Contains("已修理装备") && status.Text.Contains("400/400"));
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
@@ -1731,6 +1764,7 @@ internal static class Program
         DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            Require(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment").Checked);
             Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
                 SaleEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件"]));
         });
@@ -1739,7 +1773,7 @@ internal static class Program
             list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>();
 
         void Verify(MaintenanceSettings saved) => Require(saved.CleanupNpc == merchant && saved.RepairNpc == repair && saved.ArrowNpc == arrows &&
-            saved.ArrowRestockThreshold == 360 &&
+            saved.ArrowRestockThreshold == 360 && saved.BagFilter.SellWhiteEquipment &&
             saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮"]) && saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
             saved.BagFilter.Discard.SequenceEqual(["破布"]));
     }
@@ -2233,6 +2267,7 @@ internal static class Program
         var grid = Find<DataGridView>(form, "accountList");
         var global = Find<Button>(form, "globalSettings");
         PumpUntil(() => grid.Rows.Count == 1);
+        Require(form.Text == "WOW · 账号管理");
         grid.Rows[0].Cells["checked"].Value = true;
         Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中" &&
             grid.Rows[0].Cells["workerToggle"].FormattedValue is "停止");
@@ -2242,6 +2277,7 @@ internal static class Program
             ChangeLanguage(expected: 0, select: 1, save: false);
             Require(global.Text == "全局设置" && store.Load().UiLanguage == UiText.Chinese);
             ChangeLanguage(expected: 0, select: 1, save: true);
+            Require(form.Text == "WOW · Account Manager");
             Require(global.Text == "Global Settings" && grid.Columns["role"].HeaderText == "Character");
             Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
                 grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&
@@ -2273,6 +2309,8 @@ internal static class Program
             DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
             {
                 var picker = Find<ComboBox>(dialog, "uiLanguage");
+                var readCache = Find<NumericUpDown>(dialog, "readCacheMs");
+                Require(readCache.Parent!.Controls.OfType<Label>().Single().Text == "HC");
                 var saveButton = Find<Button>(dialog, "saveGlobalSettings");
                 var cancelButton = Find<Button>(dialog, "cancelGlobalSettings");
                 Require(saveButton.PointToScreen(Point.Empty).X > cancelButton.PointToScreen(Point.Empty).X &&

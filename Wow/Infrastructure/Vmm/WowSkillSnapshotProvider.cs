@@ -49,6 +49,16 @@ internal interface IWowMaintenanceSuppliesSource
     SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token);
 }
 
+internal interface IWowWalletObservationSource
+{
+    SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token);
+}
+
+internal interface IWowCarriedArrowObservationSource
+{
+    SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token);
+}
+
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null) : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
@@ -77,6 +87,10 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveBagInventory(session, token), MergeInventory);
     private static readonly Channel<QuiverArrowStock> QuiverArrows = new("inventory.quiver_arrows",
         (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveQuiverArrowStock(session, token));
+    private static readonly Channel<MerchantWallet> Wallet = new("inventory.wallet",
+        (source, session, _, token) => ((IWowWalletObservationSource)source).ObserveWallet(session, token));
+    private static readonly Channel<CarriedArrowStock> CarriedArrows = new("inventory.carried_arrows",
+        (source, session, _, token) => ((IWowCarriedArrowObservationSource)source).ObserveCarriedArrows(session, token));
     private static readonly Channel<MaintenanceSupplyFields> MaintenanceSupplies = new("inventory.maintenance_supplies",
         (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, token),
         (now, prior) => new(now.Value.Session, now.Value.BagSpace ?? prior.BagSpace, now.Value.Arrows ?? prior.Arrows,
@@ -116,6 +130,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => ReadAsync(Inventory, token);
     public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => ReadAsync(QuiverArrows, token);
+    internal Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) =>
+        ReadForHuntAsync(CarriedArrows, token, requireCurrent: true);
     internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token, bool forHunt = false,
         bool requireCurrent = false) =>
         (await (forHunt ? ReadForHuntAsync(MaintenanceSupplies, token, requireCurrent: requireCurrent) : ReadAsync(MaintenanceSupplies, token))
@@ -335,6 +351,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private static bool MatchesScope<T>(T value, SkillGameSession session, Guid partition) where T : class => value switch
     {
+        MerchantWallet wallet => wallet.Session == session,
+        CarriedArrowStock arrows => arrows.Session == session,
         SkillCatalog catalog => catalog.Session is null || catalog.Session == session,
         CharacterIdentity character => character.Session == session && !string.IsNullOrWhiteSpace(character.Name),
         SkillCombatFrame combat => combat.Session == session,
@@ -486,6 +504,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             {
                 Name = item.Name ?? old.Name,
                 Quality = detailsUnobserved ? item.Quality ?? old.Quality : item.Quality,
+                IsEquipment = item.IsEquipment ?? old.IsEquipment,
                 HasNoVendorValue = detailsUnobserved ? item.HasNoVendorValue ?? old.HasNoVendorValue : item.HasNoVendorValue
             };
         }).ToArray());

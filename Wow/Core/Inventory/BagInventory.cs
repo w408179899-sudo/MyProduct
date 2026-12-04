@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Core.Skills;
 
 namespace Wow.Core.Inventory;
 
@@ -10,10 +11,13 @@ internal enum ItemQuality : byte
 internal sealed record BagItem(Guid Id, uint EntryId, string? Name, int Bag, string? BagName, int Slot, uint Quantity)
 {
     public ItemQuality? Quality { get; init; }
+    public bool? IsEquipment { get; init; }
     public bool? HasNoVendorValue { get; init; }
 }
 
 internal sealed record BagInventory(BagItem[] Items);
+
+internal sealed record MerchantWallet(SkillGameSession Session, ulong Copper);
 
 internal sealed record QuiverArrowStack(uint EntryId, uint Quantity)
 {
@@ -35,7 +39,7 @@ internal sealed record QuiverArrowStock(long Quantity, int SlotCount = 0, int Fr
 }
 
 internal enum RepairOutcome { Skipped, Repaired, Interrupted, Unconfirmed }
-internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots }
+internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots, InsufficientFunds, StockLimitReached }
 
 internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagItem[] NoVendorValue, BagItem? Unconfirmed)
 {
@@ -43,4 +47,5 @@ internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagIte
     internal ArrowSupplyOutcome Arrows { get; init; }
     internal QuiverArrowStock? Quiver { get; init; }
     internal int ArrowPurchases { get; init; }
+    internal int? LowestArrowPriceCopper { get; init; }
 }

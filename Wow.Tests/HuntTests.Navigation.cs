@@ -445,7 +445,7 @@ internal static partial class HuntTests
         Check(patrol.World.Position.Point == Point3 && patrol.Moves.Count == 2, "没有安全退路时改试下一巡逻点。");
 
         clock = new Clock();
-        var game = new Fake();
+        var game = MaintenanceGame();
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: 2000) };
         navigation = new FakeHuntNavigation { Start = (_, _) => null };
         var vendor = Merchant(3488, 60);

@@ -15,7 +15,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     bool limitHuntSkillReach = false, HuntCareSettings? care = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
-        IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+        IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -71,6 +71,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             _ranges = new(_memory);
             _inventoryLayout = null;
             _durabilityLayout = null;
+            _walletCopperOffset = null;
             _recoveryUi = null;
             _equipmentMemory = null;
             _characterName = null;
@@ -147,7 +148,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
         var complete = true;
         var approachRange = 0f;
 
-        if (units.CanFight && (!limitHuntSkillReach || units.Distance <= HuntWorld.SkillReach))
+        if (units.CanFight && (!limitHuntSkillReach || units.Distance < HuntWorld.SkillReach))
         {
             var page = ReadPage();
             if (!page.Special)

@@ -14,6 +14,7 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _maintenanceArrowNpc = MaintenanceNpcField("maintenanceArrowNpc");
     private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
         MaintenanceSettings.MaximumArrowRestockThreshold);
+    private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
     private readonly TextBox _bagKeep = BagFilterField("maintenanceBagKeep");
     private readonly DataGridView _bagSell = SaleFilterField();
     private readonly TextBox _bagDiscard = BagFilterField("maintenanceBagDiscard");
@@ -34,6 +35,7 @@ internal sealed partial class AccountSettingsForm
         UpdateHunterSettings();
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
         Section(body, UiText.Get("清包、修理和补给"), cleanup, repair, arrows, threshold);
+        Section(body, UiText.Get("品质处理"), Row(_sellWhiteEquipment));
 
         var rules = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Height = 150 };
         for (var index = 0; index < rules.ColumnCount; index++) rules.ColumnStyles.Add(new(SizeType.Percent, 100f / 3));
@@ -64,7 +66,7 @@ internal sealed partial class AccountSettingsForm
         _bagSell.RowsRemoved += (_, _) => MarkDirty();
         _bagSell.CellValueChanged += (_, _) => MarkDirty();
         Section(body, UiText.Get("背包处理名单"), Row(Caption(UiText.Get("每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。"))), rules);
-        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold);
+        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold, _sellWhiteEquipment);
         AddInventoryList(body, readInventory, sellInventory);
         _maintenancePage.Controls.Add(body);
 
@@ -199,6 +201,7 @@ internal sealed partial class AccountSettingsForm
                     result.Quiver.Capacity),
                 ArrowSupplyOutcome.Interrupted => UiText.Get(" 补箭已中断。"),
                 ArrowSupplyOutcome.Unconfirmed => UiText.Get(" 补箭结果未确认。"),
+                ArrowSupplyOutcome.InsufficientFunds => UiText.Format(" 铜币余额不足，已补给 {0} 组。", result.ArrowPurchases),
                 _ => ""
             };
             if (readInventory is not null)
@@ -268,6 +271,7 @@ internal sealed partial class AccountSettingsForm
         _maintenanceRepairNpc.Text = FormatMaintenanceNpc(settings.RepairNpc);
         _maintenanceArrowNpc.Text = FormatMaintenanceNpc(settings.ArrowNpc);
         _maintenanceArrowThreshold.Value = settings.ArrowRestockThreshold;
+        _sellWhiteEquipment.Checked = settings.BagFilter.SellWhiteEquipment;
         _bagKeep.Lines = settings.BagFilter.Keep.ToArray();
         SetSaleEntries(settings.BagFilter.Sell);
         _bagDiscard.Lines = settings.BagFilter.Discard.ToArray();
@@ -276,7 +280,13 @@ internal sealed partial class AccountSettingsForm
     private MaintenanceSettings ReadMaintenanceSettings() => _maintenance with
     {
         ArrowRestockThreshold = (int)_maintenanceArrowThreshold.Value,
-        BagFilter = new() { Keep = _bagKeep.Lines, Sell = ReadSaleEntries(), Discard = _bagDiscard.Lines }
+        BagFilter = new()
+        {
+            SellWhiteEquipment = _sellWhiteEquipment.Checked,
+            Keep = _bagKeep.Lines,
+            Sell = ReadSaleEntries(),
+            Discard = _bagDiscard.Lines
+        }
     };
 
     private string[] ReadSaleEntries()

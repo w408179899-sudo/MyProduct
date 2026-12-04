@@ -16,6 +16,19 @@ internal sealed record RepairInventory(ItemDurability[] Items)
 
 internal sealed partial class WowSkillUnits
 {
+    internal MerchantWallet ReadWallet(SkillGameSession session, uint offset, Func<ulong, int, byte[]> readCurrent,
+        CancellationToken token)
+    {
+        var managerAddress = session.Module + memory.Layout.World.ObjectManagerRva;
+        var manager = Pointer(readCurrent(managerAddress, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var copper = ReadUInt64LittleEndian(readCurrent(player.Object + offset, 8));
+        var identity = readCurrent(player.Object + 8, 24);
+        Require(new Guid(identity.AsSpan(8)) == session.Player && (ReadUInt64LittleEndian(identity) & ~1UL) == player.Entity &&
+            Pointer(readCurrent(managerAddress, 8)) == manager, "读取铜币时角色对象已变化。");
+        return new(session, copper);
+    }
+
     internal (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails) ReadInventory(
         SkillGameSession session, WowInventoryLayout layout, bool arrowsOnly, CancellationToken token)
     {
@@ -64,6 +77,12 @@ internal sealed partial class WowSkillUnits
             !ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat) &&
             !HasLockedDefenseTarget(session);
 
+    internal CarriedArrowStock ReadCarriedArrows(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
+    {
+        var result = ReadCarriedItems(session, layout, InventoryRead.CarriedArrows, token);
+        return new(session, result.Arrows, result.BackpackArrows);
+    }
+
     internal HuntMaintenanceSupplies ReadMaintenanceSupplies(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.Supplies, token);
@@ -79,10 +98,10 @@ internal sealed partial class WowSkillUnits
         return new(result.BagSlots, result.FreeBagSlots);
     }
 
-    private enum InventoryRead { Bags, Quiver, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion }
+    private enum InventoryRead { Bags, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion }
 
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails, RepairInventory Durability,
-        int BagSlots, int FreeBagSlots, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
+        int BagSlots, int FreeBagSlots, long BackpackArrows, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
         ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token)
     {
         const int carriedBagSlots = 5;
@@ -122,11 +141,13 @@ internal sealed partial class WowSkillUnits
         var arrowStacks = ImmutableArray.CreateBuilder<QuiverArrowStack>();
         var unobservedDetails = ImmutableHashSet.CreateBuilder<Guid>();
         long arrows = 0;
+        long backpackArrows = 0;
         var quiverSlots = 0;
         var quiverFreeSlots = 0;
         var bagSlots = 0;
         var freeBagSlots = 0;
         var arrowsOnly = kindOfRead == InventoryRead.Quiver;
+        var allArrows = kindOfRead == InventoryRead.CarriedArrows;
         var countBagSpace = kindOfRead is InventoryRead.Supplies or InventoryRead.BagSpace;
         var repair = kindOfRead == InventoryRead.Durability;
         if (!arrowsOnly)
@@ -157,7 +178,7 @@ internal sealed partial class WowSkillUnits
             var container = ReadObject(id, 0x04);
             var entryId = repair ? 0 : ReadEntry(container);
             var kind = repair ? default : catalog.Kind(entryId);
-            var arrowBag = kind == (11u, 2u) && (arrowsOnly || kindOfRead == InventoryRead.Supplies);
+            var arrowBag = kind == (11u, 2u) && (arrowsOnly || allArrows || kindOfRead == InventoryRead.Supplies);
             if (!repair && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
             var slots = Capture(container.Object + 0xAC0, 16);
             var capacity = ReadInt32LittleEndian(slots);
@@ -175,7 +196,7 @@ internal sealed partial class WowSkillUnits
             "背包对象在读取期间变化。");
         catalog.Validate();
         return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { Stacks = arrowStacks.ToImmutable() },
-            unobservedDetails.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots,
+            unobservedDetails.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
             candidates.ToArray(), worn.ToArray(), bagCandidates is null ? null :
                 new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray()));
 
@@ -259,7 +280,7 @@ internal sealed partial class WowSkillUnits
                         candidates.Add(new(id, equipmentName, bag, i + 1, confirmed, gearKind));
                     continue;
                 }
-                if (arrowBag && catalog.Kind(entry) != (6u, 2u)) continue;
+                if ((arrowBag || allArrows) && catalog.Kind(entry) != (6u, 2u)) continue;
                 var quantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4));
                 Require(quantity > 0, "背包物品堆叠数量无效。");
                 if (arrowBag)
@@ -268,13 +289,16 @@ internal sealed partial class WowSkillUnits
                     arrows += quantity;
                     arrowStacks.Add(new(entry, quantity) { Id = id, Bag = bag, Slot = i + 1 });
                 }
+                else if (allArrows) backpackArrows += quantity;
                 else
                 {
                     var (quality, noValue) = catalog.Details(entry, item.Object, Capture, out var readFailed);
                     if (readFailed) unobservedDetails.Add(id);
                     items.Add(new(id, entry, catalog.Name(entry), bag, bagName, i + 1, quantity)
                     {
-                        Quality = quality, HasNoVendorValue = noValue
+                        Quality = quality,
+                        IsEquipment = quality == ItemQuality.Common ? catalog.ObserveIsEquipment(entry) : null,
+                        HasNoVendorValue = noValue
                     });
                 }
             }

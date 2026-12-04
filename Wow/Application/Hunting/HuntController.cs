@@ -515,7 +515,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (combat.CastingSpell != 0 || combat.ChannelSpell != 0)
                 SetState(HuntState.Fight);
             else
-                await FollowLockedTargetAsync(frame, position, HuntWorld.SkillReach, token, stopAtSkillReach: true)
+                await FollowLockedTargetAsync(frame, position, HuntWorld.SkillReach, token)
                     .ConfigureAwait(false);
             return true;
         }
@@ -561,7 +561,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         // Stop just inside the usable range to allow for position changes between reads.
-        var reach = (decimal)(range - Math.Min(.5f, range * .1f));
+        var reach = Math.Min(HuntWorld.RangedStopDistance, (decimal)(range - Math.Min(.5f, range * .1f)));
         var horizontal = RouteFollower.Distance(frame.Position.Point, position);
         var height = (double)(frame.Position.Point.Z - position.Z);
         if (horizontal * horizontal + height * height <= (double)(reach * reach)) return true;
@@ -572,8 +572,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
                 next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3 ||
                 EnteredHunterMeleeRange(next)) return false;
-            var skill = RangedCombatFrame(await game.ReadAsync(cancellation).ConfigureAwait(false));
-            return skill.Session == next.Session && skill.Target == _engaged && skill.ShouldApproach;
+            return await CheckRangedApproachAsync(next, frame.Session, cancellation).ConfigureAwait(false) is null;
         }, token).ConfigureAwait(false);
         logger.Info("hunt.combat.approach", new Dictionary<string, object?>
         {

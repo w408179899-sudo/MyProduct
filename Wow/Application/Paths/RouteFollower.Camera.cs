@@ -22,7 +22,7 @@ internal sealed class RouteCameraInputState
 
 internal sealed partial class RouteFollower
 {
-    private const double PreLockYawTolerance = 30;
+    internal const double PreLockYawTolerance = 30;
     private static readonly TimeSpan AnglePoll = TimeSpan.FromMilliseconds(10);
     private readonly RouteDragOptions _drag = dragOptions ?? new();
     private readonly RouteCameraInputState _cameraInput = cameraInput ?? new();

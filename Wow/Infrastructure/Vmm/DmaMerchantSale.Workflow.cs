@@ -13,7 +13,7 @@ internal sealed partial class DmaMerchantSale
     internal static async Task<MerchantSaleResult> SellAsync(MaintenanceSettings settings, WowSkillSnapshotProvider snapshots,
         IKeyboardInput input, IAppLogger logger, CancellationToken token,
         MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows | MerchantServices.Repair,
-        MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null)
+        MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null, bool limitStarterStock = false)
     {
         var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
         using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -50,7 +50,7 @@ internal sealed partial class DmaMerchantSale
             ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, open.Token, token).ConfigureAwait(false)
             : new MerchantSaleResult(0, [], [], null);
         return result.Unconfirmed is not null ? result :
-            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, token).ConfigureAwait(false);
+            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, token).ConfigureAwait(false);
     }
 
     private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,

@@ -1,6 +1,10 @@
+using System.Collections.Immutable;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
 
@@ -11,7 +15,7 @@ internal static partial class HuntTests
         foreach (var mode in Enum.GetValues<HuntMode>())
         foreach (var hunterMelee in new[] { false, true })
         {
-            var enemy = FreeMonster("锁怪射程", 15, 34);
+            var enemy = FreeMonster("锁怪射程", 15, 36);
             var game = FreeGame(enemy);
             game.World = game.World with { HasActivePet = true };
             var nav = new FakeHuntNavigation();
@@ -23,18 +27,21 @@ internal static partial class HuntTests
             game.FollowMovement = async (request, keepMoving, token) =>
             {
                 Check(request.PreciseNavigation, $"{mode} 用 A* 接近锁定目标。");
-                game.World = game.World with { Position = Position(new(.9m, 0, 0)) };
-                Check(await keepMoving(game.World, token), $"{mode} 33.1 米仍继续走。");
                 game.World = game.World with { Position = Position(new(1, 0, 0)) };
-                Check(!await keepMoving(game.World, token), $"{mode} 正好 33 米时停步。");
+                Check(await keepMoving(game.World, token) && game.Spells.Count == 0, $"{mode} 正好 35 码时继续走，技能不发键。");
+                game.World = game.World with { Position = Position(new(3.9m, 0, 0)) };
+                Check(await keepMoving(game.World, token), $"{mode} 32.1 码仍继续走。");
+                game.World = game.World with { Position = Position(new(4, 0, 0)) };
+                Check(!await keepMoving(game.World, token), $"{mode} 正好 32 码时停步。");
                 return HuntMove.Interrupted;
             };
 
             await bot.TickAsync(default);
-            Check(game.Moves.Count == 1 && game.Spells.Count == 0, $"{mode} 距离超过 33 米时，就绪技能也不发键。");
+            Check(game.Moves.Count == 1 && game.World.Position.Point.X == 4 && game.Spells.Count == 0,
+                $"{mode} 到 32 码停步，缺少移动中的朝向数据时等停稳再发键。");
             await bot.TickAsync(default);
             Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
-                $"{mode} 停在 33 米即可按已就绪的起手技能。");
+                $"{mode} 停在 32 码即可按已就绪的起手技能。");
         }
     }
 
@@ -42,7 +49,7 @@ internal static partial class HuntTests
     {
         foreach (var hunterMelee in new[] { false, true })
         {
-            var enemy = FreeMonster("转向时移动的怪", 15, 33);
+            var enemy = FreeMonster("转向时移动的怪", 15, 34.99m);
             var game = FreeGame(enemy);
             game.World = game.World with { HasActivePet = true };
             var settings = hunterMelee ? HunterMeleeSettings(HuntMode.Stationary) : Settings;
@@ -51,12 +58,137 @@ internal static partial class HuntTests
             ConfirmTarget(game, enemy);
             game.OnFace = () => game.World = game.World with
             {
-                Target = game.World.Target with { Position = new HuntRoutePoint(33, 0, 1) }
+                Target = game.World.Target with { Position = new HuntRoutePoint(34.99m, 0, 1) }
             };
 
             await bot.TickAsync(default);
             Check(game.Spells.Count == 0 && game.Moves.Count == 0,
-                "转向时目标的实际距离超出 33 米，须取消本次发键。");
+                "转向时目标的三维距离达到或超过 35 码，须取消本次发键。");
+        }
+    }
+
+    internal static async Task LockedTargetCastsTheFirstTwoSkillsWhileMovingAsync(bool shorterRange)
+    {
+        var enemy = FreeMonster("边跑边放技能的目标", 15, 36);
+        var game = FreeGame(enemy);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, enemy);
+
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            Check(await MovePollAsync(1, keysReady: true) && game.Spells.Count == 0, "35 码的边界不能发技能。");
+            Check(await MovePollAsync(1.05m, keysReady: true, yaw: 180) && game.Spells.Count == 0,
+                "绕障行进方向背对目标时不发键。");
+            game.WorldRead = _ => Task.FromResult(game.World with { Target = game.World.Target with { Id = Guid.Empty } });
+            Check(await MovePollAsync(1.06m, keysReady: true) && game.Spells.Count == 0,
+                "在发键前发现锁定发生变化，本轮不发键。");
+            game.WorldRead = null;
+            Check(await MovePollAsync(1.1m, keysReady: !shorterRange), "34.9 码时继续按住 W。");
+            if (shorterRange)
+            {
+                Check(game.Spells.Count == 0, "34.9 码还够不到只有 33 码射程的起手。");
+                Check(await MovePollAsync(3, keysReady: true), "进到实际的 33 码射程时仍在追赶。");
+            }
+            Check(game.Spells.SequenceEqual([Opening.SpellId]), "已经进入射程，W 未松开就发出起手。");
+
+            var distance = shorterRange ? 3.2m : 1.2m;
+            game.Combat = Frame(enemy.Id, 120) with { GlobalCooldown = true };
+            Check(await MovePollAsync(distance) && game.Spells.Count == 1, "起手尚未确认且公共冷却中仍能跑，不能发第二个键。");
+            game.Combat = Frame(enemy.Id, 130, Opening.SpellId) with { GlobalCooldown = true };
+            Check(await MovePollAsync(distance + .1m) && game.Spells.Count == 1, "起手已确认但公共冷却尚未结束，保持追击。");
+            game.Combat = Frame(enemy.Id, 140, Opening.SpellId) with { Keys = Frame(enemy.Id).Keys.Remove(Opening.SpellId) };
+            Check(await MovePollAsync(3.8m) && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]),
+                "公共冷却结束后，保持 W 并发出优先列表的第一项。");
+            game.Combat = Frame(enemy.Id, 150, First.SpellId) with { Keys = Frame(enemy.Id).Keys.Remove(Opening.SpellId).Remove(First.SpellId) };
+            Check(await MovePollAsync(3.9m) && await MovePollAsync(3.9m) && game.Spells.Count == 2,
+                "其余就绪技能保留到停步后释放。");
+            Check(!await MovePollAsync(4) && game.Spells.Count == 2, "到 32 码先退出移动，才轮到第三个技能。");
+            return HuntMove.Interrupted;
+
+            Task<bool> MovePollAsync(decimal x, bool? keysReady = null, double yaw = 0)
+            {
+                clock.Advance(100);
+                game.World = game.World with { Position = Position(new(x, 0, 0)) };
+                if (keysReady is { } ready)
+                    game.Combat = ready ? Frame(enemy.Id) : Frame(enemy.Id) with
+                    {
+                        Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 33
+                    };
+                return keepMoving(game.World with { ForwardYaw = yaw }, token);
+            }
+        };
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.World.Position.Point.X == 4 &&
+            game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]), "前两招只需要一次连续接近。");
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Second.SpellId]), "退出移动后恢复其余技能。");
+    }
+
+    internal static async Task LockedTargetStaysStoppedInsideFiringRangeAsync()
+    {
+        var enemy = FreeMonster("停下后又移动的怪", 15, 36);
+        var game = FreeGame(enemy);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, enemy);
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(4, 0, 0)) };
+            Check(!await keepMoving(game.World, token), "第一次到 32 码时松开 W。");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+
+        game.World = game.World with { Target = game.World.Target with { Position = new(38, 0, 0) } };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]), "怪退到 34 码且能打时，站着放起手。");
+
+        game.World = game.World with { Target = game.World.Target with { Position = new(39, 0, 0) } };
+        game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+        clock.Advance(100);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.Spells.Count == 1, "怪退到 35 码才重新追，起手未确认也不越界补发。");
+    }
+
+    internal static async Task LockedTargetCastsThroughMovementSessionAsync()
+    {
+        var enemy = FreeMonster("真实移动入口的模拟目标", 15, 36);
+        var reader = new FakeReader
+        {
+            World = FrameWorld() with { Target = new(enemy.Id, 100, true, false, enemy.Position, Defending: true) },
+            CombatRead = () => new(Frame(enemy.Id), true)
+        };
+        var input = new RecordingInput { OnForwardDown = () => ObservePosition(1.1m) };
+        int? forwardReleasesAtCast = null;
+        reader.WorldRead = () =>
+        {
+            if (input.Keys.Count > 0 && forwardReleasesAtCast is null)
+            {
+                forwardReleasesAtCast = input.ForwardUps;
+                ObservePosition(4);
+            }
+            return new(reader.World, true);
+        };
+        ObservePosition(0);
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var session = new DmaHuntSession(provider, input, input);
+        var bot = new HuntController(Settings, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await bot.TickAsync(deadline.Token);
+        Check(input.Keys.SequenceEqual(["D1"]) && forwardReleasesAtCast == 0 && input.ForwardUps == 1 &&
+            input.CameraButtons.SequenceEqual(["down"]),
+            "正式移动入口要在 34.9 码持 W 发起手，到 32 码松开 W，并沿用挂机会话的右键状态。");
+
+        void ObservePosition(decimal x)
+        {
+            var position = Position(new(x, 0, 0));
+            reader.World = reader.World with { Position = position };
+            reader.Pose = new(new(Scope, new(position, new(0, 10, Now), false)), true);
         }
     }
 
@@ -64,7 +196,7 @@ internal static partial class HuntTests
     {
         var original = FreeMonster("正在打的怪", 15, 28);
         var other = FreeMonster("旁边更近的怪", 15, 6);
-        var targetPoint = new HuntRoutePoint(32.9m, 0, 3);
+        var targetPoint = new HuntRoutePoint(34.9m, 0, 3);
         var detour = new HuntRoutePoint(10, 6, 0);
         var game = FreeGame(original);
         var navigation = new FakeHuntNavigation
@@ -87,7 +219,7 @@ internal static partial class HuntTests
             if (request.Route.Points.Contains(detour)) return HuntMove.Blocked;
 
             Check(await keepMoving(game.World, token), "原怪活着且超出三维施法距离时，继续接近。");
-            game.World = game.World with { Position = Position(new(1, 0, 0)) };
+            game.World = game.World with { Position = Position(new(4, 0, 0)) };
             Check(!await keepMoving(game.World, token), "直线接近进入施法距离后停步。");
             return HuntMove.Interrupted;
         };
@@ -135,11 +267,68 @@ internal static partial class HuntTests
             "非威胁的活怪持续无法接近时，尝试恢复后应让出锁定并选下一只怪。");
     }
 
+    internal static async Task LockedTargetReplansWhenMovingOverTwentyMetersAsync()
+    {
+        var enemy = FreeMonster("移动中的锁定怪", 15, 39);
+        var original = enemy.Position!.Value;
+        var projectedEnd = new HuntRoutePoint(20, 0, 0);
+        var game = FreeGame(enemy);
+        var clock = new Clock();
+        var navigation = new FakeHuntNavigation { Local = (start, _, _) => GroundRoute(start, projectedEnd) };
+        var bot = FreeBot(game, clock, navigation);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, enemy);
+
+        var drifts = new[] { 3m, 19.9m, 20m };
+        var replacements = new List<CoordinateRoute?>();
+        var continuedApproach = true;
+        var current = Position(new(3, 0, 0));
+        var latest = original with { X = original.X + 20.1m };
+        var endpointAim = latest with { X = latest.X + .5m };
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var refresh = request.RefreshRoute ?? throw new InvalidOperationException("锁怪后 A* 应支持更新路线。");
+            game.World = game.World with { Position = current };
+            foreach (var drift in drifts)
+            {
+                await ObserveAsync(original with { X = original.X + drift });
+                replacements.Add(refresh(current, false, token));
+            }
+
+            await ObserveAsync(latest);
+            replacements.Add(refresh(current, false, token));
+
+            var atEnd = Position(projectedEnd);
+            game.World = game.World with { Position = atEnd };
+            await ObserveAsync(endpointAim);
+            replacements.Add(refresh(atEnd, true, token));
+            return HuntMove.Interrupted;
+
+            async Task ObserveAsync(HuntRoutePoint target)
+            {
+                game.World = game.World with { Target = game.World.Target with { Position = target } };
+                clock.Advance(750);
+                continuedApproach &= await keepMoving(game.World, token);
+            }
+        };
+        await bot.TickAsync(default);
+        Check(continuedApproach && game.Moves.Count == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "更新路线沿用本次移动和已锁定的目标。");
+        Check(replacements.Count == 5, "已观察途中四个移动距离及路线末端的重算结果。");
+        for (var index = 0; index < drifts.Length; index++)
+            Check(replacements[index] is null, $"途中目标移动 {drifts[index]} 米时应继续使用原路线。");
+        Check(replacements[3]?.Start == current.Point && navigation.LocalCalls.Count == 3 &&
+            navigation.LocalCalls[1].Destinations.SequenceEqual([latest]),
+            "途中目标移动 20.1 米时，从角色当前位置规划到原怪的最新位置。");
+        Check(replacements[4] is not null && navigation.LocalCalls[2].Destinations.SequenceEqual([endpointAim]),
+            "到达旧路线末端时仍按原有的 0.5 米条件重算。");
+    }
+
     internal static async Task LockedTargetUsesLatestPositionWhenReplanFailsAsync()
     {
         var original = FreeMonster("移动中的锁定怪", 15, 28);
         var firstAim = new HuntRoutePoint(40, 0, 0);
-        var latestAim = new HuntRoutePoint(44, 3, 0);
+        var latestAim = new HuntRoutePoint(61, 3, 0);
         var game = FreeGame(original);
         var clock = new Clock();
         var navigation = new FakeHuntNavigation
@@ -164,7 +353,7 @@ internal static partial class HuntTests
             }
 
             Check(request.Route.Points.SequenceEqual([latestAim]), "直走使用同一只怪的最新位置。");
-            game.World = game.World with { Position = Position(new(12, 0, 0)) };
+            game.World = game.World with { Position = Position(new(30, 0, 0)) };
             Check(!await keepMoving(game.World, token), "接近到三维施法距离后停步。");
             return HuntMove.Interrupted;
         };

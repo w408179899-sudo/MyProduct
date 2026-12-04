@@ -127,7 +127,9 @@ internal sealed partial class WowSkillSnapshotProvider
             var items = Capture(Inventory, token, observed =>
             {
                 var current = observed.Value.Items.SingleOrDefault(value => value.Id == item.Id);
-                return current is not null && current == item && !observed.UnobservedBagDetails.Contains(item.Id) && filter.CanSell(current);
+                // Classification is checked against the current item when the selected rule requires it.
+                return current is not null && (current with { IsEquipment = item.IsEquipment }) == item &&
+                    !observed.UnobservedBagDetails.Contains(item.Id) && filter.CanSell(current);
             });
             if (items is null || _session != expected.Session) return false;
             var ui = Capture(Merchant, token);
@@ -167,6 +169,13 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<RepairInventory> ReadRepairInventoryAsync(CancellationToken token) => ReadAsync(RepairItems, token);
 
+    internal async Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return CaptureComplete(Wallet, token); }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<RepairInventory?> TryRepairAllAsync(MerchantSellUi expected, Rectangle target,
         Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
@@ -182,18 +191,23 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
-    internal async Task<QuiverArrowStock?> TryBuyArrowsAsync(MerchantSellUi expected, MerchantArrowButton button,
-        Func<CancellationToken, Task> dispatch, CancellationToken token)
+    internal async Task<ArrowPurchaseAttempt?> TryBuyArrowsAsync(MerchantSellUi expected, MerchantArrowButton button,
+        Func<CancellationToken, Task> dispatch, CancellationToken token, bool limitStarterStock = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var baseline = CaptureComplete(QuiverArrows, token);
+            var carried = limitStarterStock ? CaptureComplete(CarriedArrows, token) : null;
+            if (limitStarterStock && (carried is not { CanBuyStarterBundle: true } || carried.Session != expected.Session)) return null;
+            var baseline = carried?.Quiver ?? CaptureComplete(QuiverArrows, token);
             if (baseline is null || baseline.FreeSlots == 0 || _session != expected.Session ||
                 !CanClick(expected, button.Bounds,
                     controls => controls.ArrowButtons.Contains(button) ? button.Bounds : Rectangle.Empty, token)) return null;
+            var wallet = CaptureComplete(Wallet, token);
+            if (wallet is null || wallet.Session != expected.Session) return null;
+            if (wallet.Copper < (ulong)button.Offer.Copper) return new(baseline, wallet.Copper, Dispatched: false);
             await dispatch(token).ConfigureAwait(false);
-            return baseline;
+            return new(baseline, wallet.Copper, Dispatched: true);
         }
         finally { _gate.Release(); }
     }
@@ -271,3 +285,5 @@ internal sealed partial class WowSkillSnapshotProvider
 }
 
 internal enum MerchantPageAction { Shop, Previous, Next }
+
+internal sealed record ArrowPurchaseAttempt(QuiverArrowStock Baseline, ulong Copper, bool Dispatched);

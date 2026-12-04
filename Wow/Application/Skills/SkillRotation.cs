@@ -54,7 +54,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         await TickAsync(await session.ReadAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
 
     internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token, bool melee = false,
-        Func<CancellationToken, Task<bool>>? beforeInput = null)
+        Func<CancellationToken, Task<bool>>? beforeInput = null, IReadOnlySet<uint>? allowedSpells = null)
     {
         var engagement = (frame.Session, frame.Target);
         if (_engagement != engagement || !frame.CanFight)
@@ -79,6 +79,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             else if (outcome == SkillConfirmation.Pending)
             {
                 if (attempt.Melee == melee && !confirmed && attempt.EndTick is null && !attempt.GlobalCooldown &&
+                    allowedSpells?.Contains(attempt.SpellId) != false &&
                     attempt.Presses < MaximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
                     frame.ReadyKey(attempt.SpellId) is { } key && key == attempt.Baseline.ReadyKey(attempt.SpellId) &&
                     (beforeInput is null || await beforeInput(token).ConfigureAwait(false)))
@@ -112,8 +113,13 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             for (; _nextOpening < settings.Opening.Count; _nextOpening++)
             {
                 var skill = settings.Opening[_nextOpening];
-                if (frame.ReadyKey(skill.SpellId) is null) continue;
-                if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeInput, token).ConfigureAwait(false) is not null)
+                if (allowedSpells?.Contains(skill.SpellId) == false) return;
+                if (frame.ReadyKey(skill.SpellId) is null)
+                {
+                    if (allowedSpells is not null) return;
+                    continue;
+                }
+                if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeInput, allowedSpells, token).ConfigureAwait(false) is not null)
                     _nextOpening++;
                 return;
             }
@@ -125,13 +131,15 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         var released = ReleasedThisRound(melee);
         if (!priority.Any(skill => !released.Contains(skill.SpellId) && IsReady(frame, skill)))
             released.Clear();
-        await ChooseAsync(frame, priority, opening: false, melee, beforeInput, token).ConfigureAwait(false);
+        await ChooseAsync(frame, priority, opening: false, melee, beforeInput, allowedSpells, token).ConfigureAwait(false);
     }
 
     private Task<SkillCandidate<uint>?> ChooseAsync(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> skills,
-        bool opening, bool melee, Func<CancellationToken, Task<bool>>? beforeInput, CancellationToken token) =>
+        bool opening, bool melee, Func<CancellationToken, Task<bool>>? beforeInput, IReadOnlySet<uint>? allowedSpells,
+        CancellationToken token) =>
         SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId, order,
-            IsReady(frame, skill) && (opening || !ReleasedThisRound(melee).Contains(skill.SpellId)),
+            allowedSpells?.Contains(skill.SpellId) != false && IsReady(frame, skill) &&
+                (opening || !ReleasedThisRound(melee).Contains(skill.SpellId)),
             async cancellation =>
             {
                 if (beforeInput is not null && !await beforeInput(cancellation).ConfigureAwait(false)) return false;

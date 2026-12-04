@@ -29,11 +29,11 @@ internal static partial class HuntTests
         var unknown = FreeMonster("无等级", null, 0, aggressive: true) with { Position = new(0, -40, 0) };
         var monsters = new[] { outsideLow, outsideHigh, unknown, low, high };
         var game = FreeGame(monsters);
-        var nav = new FakeHuntNavigation();
+        var nav = new FakeHuntNavigation { Direct = (_, point) => point != low.Position };
         var controller = FreeBot(game, new Clock(), nav);
         await controller.TickAsync(default);
-        Check(nav.DirectCalls.Single().Destinations.SequenceEqual([low.Position!.Value, high.Position!.Value]) &&
-            nav.LocalCalls.Count == 0 && game.FacedPoints.SequenceEqual([low.Position.Value]), "先过滤等级，再比较可达距离");
+        Check(nav.LocalCalls.Single().Destinations.SequenceEqual([low.Position!.Value, high.Position!.Value]) &&
+            controller.State == HuntState.Approach && game.Moves.Count == 1, "先过滤等级，再比较可达距离");
 
         game = FreeGame(low, high);
         game.World = game.World with { PlayerLevel = 16 };
@@ -50,7 +50,11 @@ internal static partial class HuntTests
         var upperFloor = FreeMonster("危险怪正上方 31 米", 19, 8) with { Position = new(8, 0, 31) };
         var game = FreeGame(danger, inside, boundary, outside, upperFloor);
         game.World = game.World with { PlayerLevel = 17, Position = Position(new(0, 20, 0)) };
-        var navigation = new FakeHuntNavigation { Direct = (_, point) => point == outside.Position };
+        var navigation = new FakeHuntNavigation
+        {
+            Direct = (_, point) => point == outside.Position,
+            Local = (start, point, _) => point == upperFloor.Position ? null : GroundRoute(start, point)
+        };
         var bot = FreeBot(game, new Clock(), navigation, Settings with
         {
             Mode = HuntMode.Free, PreferAggressiveMonster = true, FreeHunt = new() { LevelsAbove = 5 }
@@ -58,8 +62,8 @@ internal static partial class HuntTests
 
         await bot.TickAsync(default);
 
-        Check(navigation.DirectCalls.Single().Destinations.SequenceEqual([upperFloor.Position!.Value, outside.Position!.Value]) &&
-            navigation.LocalCalls.Count == 0 && game.FacedPoints.SequenceEqual([outside.Position.Value]),
+        Check(navigation.LocalCalls.Single().Destinations.SequenceEqual([upperFloor.Position!.Value, outside.Position!.Value]) &&
+            game.FacedPoints.SequenceEqual([outside.Position.Value]),
             "危险怪本身、29 米的主动怪和正好 30 米的被动怪都在算路前过滤，两只 31 米外的怪保留。");
     }
 
@@ -288,14 +292,15 @@ internal static partial class HuntTests
         var game = FreeGame(taken, excluded, passive, pathLong, active);
         var nav = new FakeHuntNavigation
         {
-            Direct = (_, destination) => destination != pathLong.Position
+            Direct = (_, destination) => destination != pathLong.Position,
+            Local = (start, destination, _) => GroundRoute(start, destination, destination == pathLong.Position ? 45 : null)
         };
         var controller = FreeBot(game, new Clock(), nav, Settings with { Mode = HuntMode.Free, PreferAggressiveMonster = true },
             excluded: [excluded.Name]);
         await controller.TickAsync(default);
-        Check(game.FacedPoints.SequenceEqual([active.Position!.Value]) && nav.LocalCalls.Count == 0 &&
-            nav.DirectCalls.Single().Destinations.SequenceEqual([pathLong.Position!.Value, active.Position.Value]),
-            "主动优先，跳过同组隔墙候选，排除名单和归属仍有效");
+        Check(game.FacedPoints.SequenceEqual([active.Position!.Value]) &&
+            nav.LocalCalls.Single().Destinations.SequenceEqual([pathLong.Position!.Value, active.Position.Value]),
+            "主动优先，同组按可达路径距离选择，排除名单和归属仍有效");
 
         game = FreeGame(passive, active);
         var clock = new Clock();
@@ -367,28 +372,46 @@ internal static partial class HuntTests
             "确认到点后开始正常选怪");
 
         var nextCharacter = Scope with { Player = Guid.NewGuid() };
-        game.World = game.World with { Session = nextCharacter, Position = Position(Start) };
+        game.World = game.World with { Session = nextCharacter, Position = Position(Start), Target = NoTarget };
         clock.Advance(3100);
         await controller.TickAsync(default);
         Check(game.World.Position.Point == Start && game.Inputs.Count == 1, "换角色后等待新会话的附近快照");
         game.Monsters = new(nextCharacter, [unit]);
+        var centerPlans = nav.StartCalls;
         await controller.TickAsync(default);
-        Check(game.World.Position.Point == start.Point && game.Inputs.Count == 1, "同一后台换角色后重新执行配置起点");
+        Check(nav.StartCalls == centerPlans && controller.State == HuntState.Approach &&
+            game.World.Position.Point.X > Start.X && game.World.Position.Point.X < start.Point.X &&
+            game.Inputs.Count == 1, "新会话发布可达远怪后先接近该怪。");
+        game.Monsters = new(nextCharacter, []);
+        await controller.TickAsync(default);
+        Check(nav.StartCalls == centerPlans + 1 && game.World.Position.Point == start.Point &&
+            game.Inputs.Count == 1, "新会话无怪后回配置中心。");
     }
 
     internal static async Task FreeHuntStartsWhereEligibleMonstersAreAsync()
     {
-        var local = FreeMonster("边界内可打", 13, 30);
-        var distant = FreeMonster("边界外主动怪", 15, 31, aggressive: true);
+        var local = FreeMonster("边界内可打", 13, 45);
         var settings = Settings with
         {
-            Mode = HuntMode.Free, TargetAcquireDistance = 30, PreferAggressiveMonster = true,
+            Mode = HuntMode.Free, TargetAcquireDistance = 45,
             FreeHunt = new() { Start = new(Scope.Map, new(90, 0, 0)) }
         };
 
+        foreach (var distance in new[] { 60, 150 })
+        {
+            var distant = FreeMonster("锁距外可打", 15, -distance);
+            var game = FreeGame(distant);
+            var nav = new FakeHuntNavigation();
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            await bot.TickAsync(default);
+            Check(nav.StartCalls == 0 && bot.State == HuntState.Approach &&
+                game.Moves.Single().Route.Points[^1].X < 0 && game.Inputs.Count == 0,
+                $"启动发现 {distance} 米外的可达怪时，先从当前位置接近。");
+        }
+
         foreach (var needsDetour in new[] { false, true })
         {
-            var game = FreeGame(distant, local);
+            var game = FreeGame(local);
             var nav = new FakeHuntNavigation { Direct = (_, _) => !needsDetour };
             var bot = FreeBot(game, new Clock(), nav, settings);
             await bot.TickAsync(default);
@@ -402,7 +425,8 @@ internal static partial class HuntTests
         var claimed = FreeMonster("已归属", 15, 3) with { Tapped = true };
         var excluded = FreeMonster("被过滤", 15, 4);
         var unreachable = FreeMonster("附近但不可达", 15, 5);
-        var noLocal = FreeGame(low, claimed, excluded, unreachable, distant);
+        var unreachableFar = FreeMonster("远处但不可达", 15, -150);
+        var noLocal = FreeGame(low, claimed, excluded, unreachable, unreachableFar);
         var blocked = new FakeHuntNavigation
         {
             Direct = (_, _) => false,
@@ -410,8 +434,8 @@ internal static partial class HuntTests
         };
         var fallback = FreeBot(noLocal, new Clock(), blocked, settings, [excluded.Name]);
         await fallback.TickAsync(default);
-        Check(blocked.LocalCalls.Count > 0 && blocked.LocalCalls.All(call =>
-                call.Destinations.SequenceEqual([unreachable.Position!.Value])) && blocked.StartCalls == 1 &&
+        Check(blocked.LocalCalls.SelectMany(call => call.Destinations).Distinct()
+                .SequenceEqual([unreachable.Position!.Value, unreachableFar.Position!.Value]) && blocked.StartCalls == 1 &&
             noLocal.World.Position.Point == settings.FreeHunt.Start!.Point && noLocal.Inputs.Count == 0,
             "附近全被等级、归属、名单或可达性筛掉时，先 A* 回雷达起点。");
 
@@ -458,11 +482,13 @@ internal static partial class HuntTests
     internal static async Task FreeHuntKeepsFightingWhileTargetsRemainAsync()
     {
         var first = FreeMonster("第一只怪", 15, 6);
-        var second = FreeMonster("剩下的怪", 15, 10);
-        var game = FreeGame(first, second);
-        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
+        var second = FreeMonster("剩下的远怪", 15, -60);
+        var center = new FreeHuntStart(Scope.Map, new(90, 0, 0));
+        var game = FreeGame(first);
+        var nav = new FakeHuntNavigation();
+        var bot = FreeBot(game, new Clock(), nav, Settings with
         {
-            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, new(90, 0, 0)) }
+            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = center }
         });
 
         await bot.TickAsync(default);
@@ -471,13 +497,20 @@ internal static partial class HuntTests
         game.World = game.World with { Target = game.World.Target with { Health = 0 } };
         game.Monsters = new(Scope, [second]);
         await bot.TickAsync(default);
-        Check(game.Moves.Count == 0 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
-            game.FacedPoints.Last() == second.Position, "第一只怪死亡后，原地选择剩下的可打目标。");
+        Check(nav.StartCalls == 0 && game.Moves.Single().Route.Points[^1].X < 0 && game.Inputs.Count == 1,
+            "第一只怪死亡后，先接近锁距之外的第二只怪。");
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
+            game.FacedPoints.Last() == second.Position, "进入锁距后才锁第二只怪。");
         ConfirmTarget(game, second);
         await bot.TickAsync(default);
-
-        Check(game.Moves.Count == 0 && game.Spells.Count == 2 && bot.State == HuntState.Fight,
-            "确认第二只怪后，在当地接着打。");
+        await bot.TickAsync(default);
+        Check(nav.StartCalls == 0 && game.Spells.Count == 2 && bot.State == HuntState.Fight,
+            "确认第二只怪后，接近到技能射程并接着打。");
+        game.World = game.World with { Target = game.World.Target with { Health = 0 } };
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+        Check(nav.StartCalls == 1 && game.World.Position.Point == center.Point, "打完且快照为空才回中心。");
     }
 
     internal static async Task FreeHuntWaitsAndRescansAtCenterAsync()
@@ -613,28 +646,67 @@ internal static partial class HuntTests
 
     internal static async Task FreeHuntDirectAndRouteBudgetAsync()
     {
-        var wall = FreeMonster("隔墙近怪", 15, 6);
-        var direct = FreeMonster("锁怪边界", 15, 15);
-        var far = Enumerable.Range(16, 24).Select(x => FreeMonster("远处怪", 15, x)).ToArray();
-        var game = FreeGame([wall, .. far, direct]);
-        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 };
-        var nav = new FakeHuntNavigation { Direct = (_, point) => point != wall.Position };
-        await FreeBot(game, new Clock(), nav, settings).TickAsync(default);
-        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.Single() == direct.Position &&
-            game.Moves.Count == 0 && nav.LocalCalls.Count == 0 &&
-            nav.DirectCalls.Single().Destinations.SequenceEqual([wall.Position!.Value, direct.Position!.Value]),
-            "锁怪距离边界内的直达目标同一轮转向锁定，不为近处隔墙怪和远处怪算 A*");
+        var wall = FreeMonster("绕行较短的怪", 15, 40);
+        var direct = FreeMonster("直达但较远的怪", 15, 60);
+        var far = Enumerable.Range(75, 24).Select(x => FreeMonster("远处怪", 15, x)).ToArray();
+        var corner = new HuntRoutePoint(18, 10, 0);
+        foreach (var lockDistance in new[] { 45, 65 })
+        {
+            var game = FreeGame([wall, direct, .. far]);
+            var nav = new FakeHuntNavigation
+            {
+                Direct = (from, point) => from.Point != Start || point != wall.Position,
+                Local = (start, point, _) => point == wall.Position
+                    ? GroundRoute(start, point, 48) with { Waypoints = [corner, point] }
+                    : GroundRoute(start, point)
+            };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = lockDistance };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 0 && game.Moves.Count == 1 && game.Moves[0].Route.Points[0] == corner,
+                $"锁距为 {lockDistance} 米时仍选同一只绕行距离较短的怪。");
+            Check(nav.LocalCalls.Sum(call => call.Destinations.Count) <= 4,
+                "首批找到可达目标后，无需继续为明显更远的候选寻路。");
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.Single() == wall.Position && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+                "绕过障碍后，实际朝向并锁定较短路线的目标。");
+        }
+    }
 
-        var close = FreeMonster("距离近但绕路长", 15, 19);
-        var shorterRoute = FreeMonster("距离稍远但路线短", 15, 23);
-        var farther = Enumerable.Range(33, 30).Select(x => FreeMonster("更远的怪", 15, x)).ToArray();
-        game = FreeGame([close, shorterRoute, .. farther]);
-        nav = new() { Local = (start, point, _) => GroundRoute(start, point, point == close.Position ? 38 : null) };
-        await FreeBot(game, new Clock(), nav, settings).TickAsync(default);
-        Check(nav.DirectCalls.Count == 0 && nav.LocalCalls.Single().Destinations.Count == 4,
-            "首批有可达目标时，明显更远的候选无需寻路");
-        Check(RouteFollower.Distance(game.Moves.Single().Route.Points[^1], new(10, 0, 0)) < .01,
-            "需要接近时比较 A* 路线长度，并在锁怪距离内停下");
+    internal static async Task FreeHuntLocksChosenTargetAtConfiguredDistanceAsync()
+    {
+        foreach (var limit in new[] { 30, 45 })
+        {
+            var target = FreeMonster("待锁定的怪", 15, 60);
+            var game = FreeGame(target);
+            var clock = new Clock();
+            var bot = FreeBot(game, clock, new FakeHuntNavigation(),
+                Settings with { Mode = HuntMode.Free, TargetAcquireDistance = limit });
+            var continuedOutside = false;
+            var stoppedAtLimit = false;
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                clock.Advance(750);
+                game.World = game.World with { Position = Position(new(60 - limit - .1m, 0, 0)) };
+                continuedOutside = await keepMoving(game.World, token) && game.Inputs.Count == 0;
+                if (!continuedOutside) return HuntMove.Interrupted;
+                clock.Advance(750);
+                game.World = game.World with { Position = Position(new(60 - limit, 0, 0)) };
+                stoppedAtLimit = !await keepMoving(game.World, token) && game.Inputs.Count == 0;
+                return stoppedAtLimit ? HuntMove.Interrupted : HuntMove.Arrived;
+            };
+
+            await bot.TickAsync(default);
+            Check(continuedOutside && stoppedAtLimit, "锁距外 0.1 米继续接近，恰好到锁距时先停步。");
+            game.FollowMovement = null;
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
+                game.FacedPoints.Single() == target.Position && game.Spells.Count == 0, "面向原候选后发锁怪键。");
+            ConfirmTarget(game, target);
+            await bot.TickAsync(default);
+            if (game.Spells.Count == 0) await bot.TickAsync(default);
+            Check(game.Spells.Count == 1 && bot.State == HuntState.Fight, "确认原候选后进入战斗。");
+        }
     }
 
     internal static async Task FreeHuntMovingCandidateAsync()
@@ -657,7 +729,7 @@ internal static partial class HuntTests
             "目标明显移动后停止走旧坐标");
         game.OnMove = null;
         await bot.TickAsync(default);
-        Check(nav.LocalCalls.Count == 1 && nav.DirectCalls.Single().Destinations.SequenceEqual([target.Position!.Value]) &&
+        Check(nav.LocalCalls.Count == 1 && nav.DirectCalls[^1].Destinations.SequenceEqual([target.Position!.Value]) &&
             game.FacedPoints.Single() == target.Position && game.Inputs.Count == 1,
             "用同一 GUID 的新坐标锁怪，途中出现更近的同类怪不打断");
 
@@ -671,7 +743,7 @@ internal static partial class HuntTests
             game.World = game.World with { Position = Position(new(21, 0, 0)) };
         };
         await bot.TickAsync(default);
-        Check(game.World.Position.Point.X == 21 && nav.DirectCalls.Single().Destinations.Single() == target.Position &&
+        Check(game.World.Position.Point.X == 21 && nav.DirectCalls[^1].Destinations.Single() == target.Position &&
             game.Inputs.Count == 0, "接近途中进入锁怪范围且已直达时，提前终止移动");
         await bot.TickAsync(default);
         Check(game.Moves.Count == 1 && game.Inputs.Count == 1, "下一轮直接转向锁定");
@@ -973,8 +1045,14 @@ internal static partial class HuntTests
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定射程外的怪物。");
         game.World = game.World with { Target = new(monster.Id, 80, true, false, monster.Position, 15) };
         var outOfRange = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 35 };
+        var ready = outOfRange with { Keys = outOfRange.Keys.Add(Opening.SpellId, "D1"), ApproachRange = null };
+        var confirmed = Frame(monster.Id, 120, Opening.SpellId) with
+        {
+            Keys = ImmutableDictionary<uint, string?>.Empty, GlobalCooldown = true
+        };
         game.Combat = outOfRange;
         var input = new RouteExecutionTests.SimulatedInput(0, 10);
+        game.OnCast = _ => input.Events.Add(input.Walking ? "cast-while-walking" : "cast-standing");
         var player = Start;
         var target = monster.Position!.Value;
         nav.Local = (start, destination, _) => GroundRoute(start, destination) with
@@ -993,12 +1071,12 @@ internal static partial class HuntTests
                 if (input.Walking)
                 {
                     player = player with { X = player.X + 1 };
-                    if (moving && player.X == 2) target = target with { X = target.X + 4 };
+                    if (moving && player.X == 2) target = target with { X = target.X + 21 };
                     clock.Advance(1800);
                 }
                 game.World = game.World with { Position = Position(player), Target = game.World.Target with { Position = target } };
-                game.Combat = target.X - player.X <= 35 ? Frame(monster.Id) : outOfRange;
-                if (!await keepMoving(game.World, cancellation))
+                game.Combat = target.X - player.X < 35 ? game.Spells.Count == 0 ? ready : confirmed : outOfRange;
+                if (!await keepMoving(game.World with { ForwardYaw = input.Walking ? input.Yaw : null }, cancellation))
                 {
                     interrupted = true;
                     motion.Cancel();
@@ -1014,8 +1092,9 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         await bot.TickAsync(deadline.Token);
         Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 1 &&
-            input.Events.Where(item => item is "w-down" or "w-up").SequenceEqual(["w-down", "w-up"]) &&
-            target.X - player.X == 33 && !input.Walking, "锁怪后一次按住 W，进入 33 米才松开并输出。");
+            input.Events.Where(item => item is "w-down" or "w-up" or "cast-while-walking" or "cast-standing")
+                .SequenceEqual(["w-down", "cast-while-walking", "w-up"]) &&
+            target.X - player.X == 32 && !input.Walking, "锁怪后只按住一次 W，跑动时发起手，进入 32 码才松键。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }

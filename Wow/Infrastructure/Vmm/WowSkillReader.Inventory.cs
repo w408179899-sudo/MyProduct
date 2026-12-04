@@ -16,6 +16,18 @@ internal sealed record MaintenanceSupplyFields(SkillGameSession Session, Mainten
 
 internal sealed partial class WowSkillReader
 {
+    private uint? _walletCopperOffset;
+
+    public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token)
+    {
+        var offset = _walletCopperOffset ??= WowInventoryLayout.ResolveWalletCopperOffset(
+            (rva, size) => ReadUncached(session.Module + rva, size));
+        return new(_units.ReadWallet(session, offset, ReadUncached, token), true);
+    }
+
+    public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
+        new(_units.ReadCarriedArrows(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token), true);
+
     private WowInventoryLayout? _inventoryLayout;
     private WowInventoryLayout? _durabilityLayout;
 
@@ -23,7 +35,8 @@ internal sealed partial class WowSkillReader
     {
         var (value, _, unobserved) = _units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
             arrowsOnly: false, token);
-        return new(value, unobserved.Count == 0 && value.Items.All(item => item.Name is not null))
+        return new(value, unobserved.Count == 0 && value.Items.All(item => item.Name is not null &&
+            (item.Quality != ItemQuality.Common || item.IsEquipment.HasValue)))
             { UnobservedBagDetails = unobserved };
     }
 

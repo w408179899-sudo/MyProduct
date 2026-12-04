@@ -96,7 +96,10 @@ internal static class AutoEquipTests
         source.Items = baseline with { Candidates = [item with { Quality = ItemQuality.Common }] };
         Check(await Try(upgrade with { Item = source.Items.Candidates[0] }), "白装走同一个直接穿戴分支。");
         source.Items = baseline with { Candidates = [item with { Quality = ItemQuality.Uncommon }] };
-        Check(!await Try(upgrade with { Item = source.Items.Candidates[0] }), "待绑定绿装留在背包中。");
+        Check(!await Try(upgrade with { Item = source.Items.Candidates[0] }), "缺少绑定类型的绿装留在背包中。");
+        var bindStats = AutoEquipRules.ReadTooltip(item.Name, item.Kind, [.. lines, new("Binds when equipped")])!;
+        Check(AutoEquipRules.CanUse(item with { Quality = ItemQuality.Rare }, bindStats, 29),
+            "已识别装备后绑定的蓝装也走绑定确认流程。");
         source.Items = baseline;
         source.Ui = originalUi with { Tooltip = [new(item.Name), new("脚", "皮甲"), new("15点护甲")] };
         Check(!await Try(), "同一件装备的护甲读数在点击前变化时，应重新比较。");
@@ -121,6 +124,123 @@ internal static class AutoEquipTests
         Check(!await Try() && clicks == 2, "切换角色后不能沿用旧的穿戴请求。");
         Check(!AutoEquipRules.CanUse(item, stats with { RequiredLevel = 30 }, 29) &&
             !AutoEquipRules.CanUse(item, stats with { HasOtherRequirement = true }, 29), "等级和其他穿戴要求生效。");
+    }
+
+    internal static async Task StartsBindOnEquipPants()
+    {
+        var scope = new SkillGameSession(5, 0x10000, 0x24000, Guid.NewGuid(), 1);
+        var pants = new BagGear(Guid.NewGuid(), "测试皮裤", 0, 11, ItemQuality.Uncommon, HunterGearKind.Leather);
+        GearTooltipLine[] lines = [new(pants.Name), new("装备后绑定"), new("腿部", "皮甲"), new("35点护甲"), new("+3 敏捷")];
+        var inventory = new EquipmentInventory(scope, 21, true, [pants], []);
+        var bag = new Rectangle(10, 20, 36, 36);
+        var ui = new EquipmentUi(scope, new(new Point(28, 38), new Rectangle(0, 0, 320, 220)), false,
+            [new(pants.Bag, pants.Slot, 1, bag)], false, new Dictionary<HunterGearSlot, Rectangle>(), lines);
+        var source = new Source(scope, inventory, ui);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var input = new HuntTests.RecordingInput { OnRightUp = () => source.Ui = ui with { Blocked = true } };
+        var session = new DmaHuntSession(provider, input, input);
+        var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, null, null, 21);
+        var settings = new AutoEquipSettings { Enabled = true };
+
+        Check(await session.TryUpgradeEquipmentAsync(world, settings, default) &&
+            input.CameraButtons.SequenceEqual(["down", "up"]), "满足条件的装绑绿裤应右键一次，等待绑定弹窗。");
+        Check(input.LeftButtons.Count == 0, "只知道界面被挡住时不应点击确认。");
+    }
+
+    internal static Task BindsGreenPants() => TestGreenPantsBinding(BindScenario.Equipped);
+
+    internal static async Task BindConfirmationGuards()
+    {
+        await TestGreenPantsBinding(BindScenario.AlreadyOpen);
+        await TestGreenPantsBinding(BindScenario.WrongPendingSlot);
+        await TestGreenPantsBinding(BindScenario.WrongBagSlot);
+        await TestGreenPantsBinding(BindScenario.ChangedPopup);
+        await TestGreenPantsBinding(BindScenario.EnteredCombat);
+        await TestGreenPantsBinding(BindScenario.WrongEquippedSlot);
+        await TestGreenPantsBinding(BindScenario.ConfirmationUnresolved);
+    }
+
+    private enum BindScenario
+    {
+        Equipped, AlreadyOpen, WrongPendingSlot, WrongBagSlot, ChangedPopup, EnteredCombat, WrongEquippedSlot, ConfirmationUnresolved
+    }
+
+    private static async Task TestGreenPantsBinding(BindScenario scenario)
+    {
+        var scope = new SkillGameSession(5, 0x10000, 0x24000, Guid.NewGuid(), 1);
+        var pants = new BagGear(Guid.NewGuid(), "凶猛护腿", 0, 11, ItemQuality.Uncommon, HunterGearKind.Leather);
+        var oldPants = new EquippedGear(Guid.NewGuid(), "旧皮裤", HunterGearSlot.Legs);
+        GearTooltipLine[] candidateTooltip = [new("耐力之凶猛护腿"), new("装备后绑定"), new("腿部", "皮甲"), new("66点护甲"), new("+5 耐力")];
+        GearTooltipLine[] wornTooltip = [new(oldPants.Name!), new("腿部", "皮甲"), new("28点护甲")];
+        var bag = new Rectangle(10, 20, 36, 36);
+        var legs = new Rectangle(60, 70, 36, 36);
+        var confirm = new EquipmentBindConfirmation(0x27000, pants.Bag,
+            scenario == BindScenario.WrongBagSlot ? pants.Slot + 1 : pants.Slot,
+            scenario == BindScenario.WrongPendingSlot ? HunterGearSlot.Feet : null, new(115, 110, 70, 32));
+        var inventory = new EquipmentInventory(scope, 21, true, [pants], [oldPants]);
+        var ui = new EquipmentUi(scope, new(new Point(28, 38), new Rectangle(0, 0, 320, 220)), false,
+            [new(pants.Bag, pants.Slot, 1, bag)], true, new Dictionary<HunterGearSlot, Rectangle> { [HunterGearSlot.Legs] = legs },
+            candidateTooltip);
+        var source = new Source(scope, inventory, scenario == BindScenario.AlreadyOpen ?
+            ui with { Blocked = true, BindConfirmation = confirm } : ui);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var input = new HuntTests.RecordingInput();
+        input.OnMouseMove = (x, y) =>
+        {
+            var position = source.Ui.Cursor.Position + new Size(x, y);
+            source.Ui = source.Ui with
+            {
+                Cursor = source.Ui.Cursor with { Position = position },
+                Tooltip = legs.Contains(position) ? wornTooltip : candidateTooltip
+            };
+            if (source.Ui.BindConfirmation is not null)
+            {
+                if (scenario == BindScenario.ChangedPopup)
+                    source.Ui = source.Ui with { BindConfirmation = confirm with { Dialog = 0x28000 } };
+                if (scenario == BindScenario.EnteredCombat) source.Items = inventory with { CanEquip = false };
+            }
+        };
+        input.OnRightUp = () =>
+        {
+            Check(bag.Contains(source.Ui.Cursor.Position), "必须先右键裤子的背包格。");
+            source.Ui = source.Ui with { Blocked = true, BindConfirmation = confirm };
+        };
+        input.OnLeftDown = () =>
+        {
+            Check(input.CameraButtons.SequenceEqual(["down", "up"]) && confirm.Bounds.Contains(source.Ui.Cursor.Position),
+                "右键发完后才可左键确认按钮。");
+            if (scenario == BindScenario.ConfirmationUnresolved) return;
+            source.Ui = source.Ui with { Blocked = false, BindConfirmation = null };
+            source.Items = inventory with
+            {
+                Candidates = [],
+                Equipped = [new(pants.Id, pants.Name, scenario == BindScenario.WrongEquippedSlot ? HunterGearSlot.Feet : HunterGearSlot.Legs)]
+            };
+        };
+        var log = new InMemoryAppLogger();
+        var session = new DmaHuntSession(provider, input, input, logger: log);
+        var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, null, null, 21);
+        var settings = new AutoEquipSettings { Enabled = true };
+
+        var submitted = await session.TryUpgradeEquipmentAsync(world, settings, default);
+        var shouldRightClick = scenario != BindScenario.AlreadyOpen;
+        var shouldConfirm = scenario is BindScenario.Equipped or BindScenario.WrongEquippedSlot or BindScenario.ConfirmationUnresolved;
+        Check(submitted == shouldRightClick && input.CameraButtons.SequenceEqual(shouldRightClick ? ["down", "up"] : []),
+            $"{scenario} 的右键次数不符。");
+        Check(input.LeftButtons.SequenceEqual(shouldConfirm ? ["down", "up"] : []), $"{scenario} 的左键次数不符。");
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.equipment.confirmed") == (scenario == BindScenario.Equipped),
+            "只有目标实例进入腿部槽才应记录穿装成功。");
+
+        if (shouldRightClick)
+        {
+            source.Ui = ui;
+            source.Items = inventory;
+            Check(!await session.TryUpgradeEquipmentAsync(world, settings, default) &&
+                input.CameraButtons.SequenceEqual(["down", "up"]) && input.LeftButtons.Count == (shouldConfirm ? 2 : 0),
+                "已提交的右键或确认不得重复发送。");
+        }
     }
 
     internal static async Task DoesNotReplayUnconfirmedInput()

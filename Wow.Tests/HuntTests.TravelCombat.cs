@@ -7,14 +7,17 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
-    internal static async Task FreeHuntFindsTargetDuringStartupTravelAsync()
+    internal static async Task FreeHuntFindsTargetDuringCenterTravelAsync(bool afterCombat)
     {
         var clock = new Clock();
-        var game = FreeGame();
+        var first = FreeMonster("回中心前的怪", 15, 6);
+        var game = afterCombat ? FreeGame(first) : FreeGame();
         var badLevel = FreeMonster("等级过高", 19, 25);
-        var outsideRange = FreeMonster("锁怪距离外", 15, 56);
         var blocked = FreeMonster("到不了的近怪", 15, 27);
-        var target = FreeMonster("寻路中出现的合格怪", 15, 29);
+        var target = FreeMonster("回中心途中出现的合格远怪", 15, 20) with
+        {
+            Position = new(20, afterCombat ? 150 : 60, 0)
+        };
         var start = new FreeHuntStart(Scope.Map, new(90, 0, 0));
         var nav = new FakeHuntNavigation
         {
@@ -23,35 +26,62 @@ internal static partial class HuntTests
         };
         var bot = FreeBot(game, clock, nav, Settings with
         {
-            Mode = HuntMode.Free, EnableLoot = false, TargetAcquireDistance = 30, FreeHunt = new() { Start = start }
+            Mode = HuntMode.Free, EnableLoot = false, TargetAcquireDistance = 45, FreeHunt = new() { Start = start }
         });
+        if (afterCombat)
+        {
+            await bot.TickAsync(default);
+            ConfirmTarget(game, first);
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight && game.Spells.Count == 1, "先完成一次锁怪并进入战斗。");
+            game.World = game.World with { Target = game.World.Target with { Health = 0 } };
+            game.Monsters = new(Scope, []);
+        }
+
+        var previousSelections = game.Inputs.Count;
+        var previousCasts = game.Spells.Count;
+        var startedCenterRoute = false;
+        var continuedPastIneligible = false;
+        var stoppedForDistantTarget = false;
         game.FollowMovement = async (request, keepMoving, token) =>
         {
-            Check(request.PreciseNavigation && request.Route.Points[^1] == start.Point &&
-                await keepMoving(game.World, token), "启动时没有目标，先走往保存的挂机起点。");
+            startedCenterRoute = request.PreciseNavigation && request.Route.Points[^1] == start.Point &&
+                await keepMoving(game.World, token);
+            if (!startedCenterRoute) return HuntMove.Interrupted;
             game.World = game.World with { Position = Position(new(20, 0, 0)) };
-            game.Monsters = new(Scope, [badLevel, outsideRange, blocked]);
+            game.Monsters = new(Scope, [badLevel, blocked]);
             clock.Advance(750);
-            Check(await keepMoving(game.World, token), "沿途出现不合等级、超锁怪距离或无路可达的怪时继续走。");
-            game.Monsters = new(Scope, [badLevel, outsideRange, blocked, target]);
+            continuedPastIneligible = await keepMoving(game.World, token);
+            if (!continuedPastIneligible) return HuntMove.Interrupted;
+            game.Monsters = new(Scope, [badLevel, blocked, target]);
             clock.Advance(750);
-            Check(!await keepMoving(game.World, token), "后续扫描发现可打目标，应中断起点路线。");
-            return HuntMove.Interrupted;
+            stoppedForDistantTarget = !await keepMoving(game.World, token);
+            if (stoppedForDistantTarget) return HuntMove.Interrupted;
+            game.World = game.World with { Position = Position(start.Point) };
+            return HuntMove.Arrived;
         };
 
         await bot.TickAsync(default);
-        Check(game.World.Position.Point != start.Point && game.Inputs.Count == 0, "先松开移动，再选目标。");
+        Check(startedCenterRoute && continuedPastIneligible, "没有可打目标时继续朝中心走。");
+        Check(stoppedForDistantTarget, "扫描发现锁距外的可打目标，立即中断回中心路线。");
+        Check(game.World.Position.Point != start.Point && game.Inputs.Count == previousSelections,
+            "先结束回中心的移动。");
         game.FollowMovement = null;
         await bot.TickAsync(default);
-        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.Single() == target.Position &&
-            nav.StartCalls == 1, "起点未到也立刻选中途目标，不受起点重试时间限制。");
+        Check(game.Moves.Count == 2 && game.Moves[^1].Route.Points[^1].Y > 0 && nav.StartCalls == 1 &&
+            game.Inputs.Count == previousSelections, "从当前位置改走朝向远怪的路线。");
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == previousSelections + 1 && game.Inputs[^1] == HuntInput.SelectEnemy &&
+            game.FacedPoints[^1] == target.Position, "到锁距后锁定回中心途中发现的怪。");
         ConfirmTarget(game, target);
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.Fight && game.Spells.Count == 1, "确认目标后在途中实际进入技能流程。");
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight && game.Spells.Count == previousCasts + 1,
+            "确认目标后接近到技能射程并施法。");
         game.World = game.World with { Target = game.World.Target with { Health = 0 } };
         game.Monsters = new(Scope, []);
         await bot.TickAsync(default);
-        Check(game.Moves.Count == 2 && game.Moves[^1].PreciseNavigation &&
+        Check(nav.StartCalls == 2 && game.Moves[^1].PreciseNavigation &&
             game.Moves[^1].Route.Points[^1] == start.Point && game.World.Position.Point == start.Point,
             "途中打完且附近没有其他可打的怪时，从交战位置继续回同一个配置中心。");
     }

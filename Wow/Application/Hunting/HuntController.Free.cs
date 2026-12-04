@@ -18,7 +18,7 @@ internal sealed partial class HuntController
     private const int ApproachBatchSize = 4;
     private const int DefenseSelectAttemptLimit = 3;
     private const double TargetDriftLimit = 3;
-    private const double CandidateApproachDriftLimit = 20;
+    private const double ApproachRouteDriftLimit = 20;
     private const decimal FreeCenterReach = 2.25m;
     // Includes the navmesh endpoint projection and the close-enough empty-route tolerance.
     private const double RouteEndpointAllowance = 5;
@@ -52,7 +52,7 @@ internal sealed partial class HuntController
                 ["mapId"] = frame.Position.MapId, ["targetId"] = target.Monster.Id,
                 ["distance"] = Math.Round(Distance(frame, target.Monster.Position!.Value), 1)
             });
-            await StartFreeTargetAsync(frame, target, defense: false, started, token).ConfigureAwait(false);
+            await StartFreeTargetAsync(frame, target, defense: false, started, monsterObstacles, token).ConfigureAwait(false);
             return false;
         }
         await ReturnToFreeCenterAsync(frame, start, monsterObstacles, token).ConfigureAwait(false);
@@ -121,8 +121,8 @@ internal sealed partial class HuntController
 
     private FreeCandidate? FindFreeTravelTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles, CancellationToken token) =>
-        FindFreeTargetWithLowAggressor(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles)
-            .Where(unit => InAcquireRange(frame, unit.Position!.Value)).ToArray(), nearby, token, monsterObstacles, excludeUnreachable: false);
+        FindFreeTargetWithLowAggressor(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray(),
+            nearby, token, monsterObstacles, excludeUnreachable: false);
 
     private IEnumerable<NearbyMonster> SelectFreeHuntCandidates(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles)
@@ -163,7 +163,7 @@ internal sealed partial class HuntController
             FindFreeTargetWithLowAggressor(frame, units, allUnits, token, obstacles);
         if (choice is { } target)
         {
-            await StartFreeTargetAsync(frame, target, defense, started, token).ConfigureAwait(false);
+            await StartFreeTargetAsync(frame, target, defense, started, obstacles, token).ConfigureAwait(false);
             return;
         }
 
@@ -218,8 +218,27 @@ internal sealed partial class HuntController
         return null;
     }
 
-    private async Task StartFreeTargetAsync(HuntWorld frame, FreeCandidate choice, bool defense, long started, CancellationToken token)
+    private async Task StartFreeTargetAsync(HuntWorld frame, FreeCandidate choice, bool defense, long started,
+        HuntMonsterObstacles monsterObstacles, CancellationToken token)
     {
+        var position = choice.Monster.Position!.Value;
+        if (InAcquireRange(frame, position))
+        {
+            if (choice.Route is not null && CanReachFreeTargetDirectly(frame, position, monsterObstacles, token))
+                choice = choice with { Route = null };
+        }
+        else if (choice.Route is null)
+        {
+            var route = FreeNavigation.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
+            if (route is null || monsterObstacles.Blocks(route))
+            {
+                if (monsterObstacles.Centers.Count == 0) Exclude(choice.Monster.Id);
+                else ResetEngagement();
+                return;
+            }
+            choice = choice with { Route = route };
+        }
+
         if (!defense) _nextFreeCenterRetry = default;
         if (_nominated != choice.Monster.Id)
         {
@@ -234,7 +253,7 @@ internal sealed partial class HuntController
                 ["petSupport"] = frame.PetCombatPriority(choice.Monster) > 0,
                 ["defense"] = defense,
                 ["clearsFor"] = choice.ClearsFor == Guid.Empty ? null : choice.ClearsFor,
-                ["distance"] = Math.Round(Distance(frame, choice.Monster.Position!.Value), 1),
+                ["distance"] = Math.Round(Distance(frame, position), 1),
                 ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
             });
         }
@@ -248,13 +267,9 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles, bool excludeUnreachable)
     {
         if (units.Length == 0) return null;
-        var nearby = units.TakeWhile(unit => InAcquireRange(frame, unit.Position!.Value))
-            .Where(unit => !monsterObstacles.Blocks(frame.Position.Point, unit.Position!.Value)).ToArray();
-        if (nearby.Length > 0)
-        {
-            var match = FreeNavigation.FindDirect(frame.Position, nearby.Select(unit => unit.Position!.Value).ToArray(), token);
-            if (match >= 0) return new(nearby[match], null);
-        }
+        var nearest = units[0];
+        // A clear straight path to the nearest unit already has the shortest distance in this priority group.
+        if (CanReachFreeTargetDirectly(frame, nearest.Position!.Value, monsterObstacles, token)) return new(nearest, null);
 
         FreeCandidate? best = null;
         for (var offset = 0; offset < units.Length; offset += ApproachBatchSize)
@@ -279,6 +294,10 @@ internal sealed partial class HuntController
         }
         return best;
     }
+
+    private bool CanReachFreeTargetDirectly(HuntWorld frame, HuntRoutePoint position,
+        HuntMonsterObstacles monsterObstacles, CancellationToken token) =>
+        !monsterObstacles.Blocks(frame.Position.Point, position) && FreeNavigation.FindDirect(frame.Position, [position], token) >= 0;
 
     private async Task ApproachOrSelectFreeAsync(HuntWorld frame, FreeCandidate choice, CancellationToken token)
     {
@@ -409,7 +428,7 @@ internal sealed partial class HuntController
                 }
                 latest = target.Position!.Value;
                 var drift = RouteFollower.Distance(latest, position);
-                var targetMoved = choice.Route is null ? drift >= TargetDriftLimit : drift > CandidateApproachDriftLimit;
+                var targetMoved = choice.Route is null ? drift >= TargetDriftLimit : drift > ApproachRouteDriftLimit;
                 if (!targetMoved) return true;
                 stopReason = "target_moved";
             }
@@ -549,8 +568,7 @@ internal sealed partial class HuntController
         if (_recentExploration.Count > RecentExplorationLimit) _recentExploration.Dequeue();
     }
 
-    private async Task FollowLockedTargetAsync(HuntWorld frame, HuntRoutePoint position, float range,
-        CancellationToken token, bool stopAtSkillReach = false)
+    private async Task FollowLockedTargetAsync(HuntWorld frame, HuntRoutePoint position, float range, CancellationToken token)
     {
         if (navigation is not { } planner) return;
         var target = frame.Target.Id;
@@ -595,39 +613,21 @@ internal sealed partial class HuntController
 
         async Task<bool> KeepApproachingAsync(HuntWorld current, CancellationToken cancellation)
         {
-            if (current.Session != frame.Session || current.Life != HuntLife.Alive || current.Target.Id != target ||
-                current.Target is not { Eligible: true, Health: > 0, Position: { } observed })
+            var stop = await CheckRangedApproachAsync(current, frame.Session, cancellation).ConfigureAwait(false);
+            if (stop is not null)
             {
-                reason = "target_invalid";
+                reason = stop;
                 return false;
             }
-            if (stopAtSkillReach && current.TargetWithinSkillReach)
-            {
-                reason = "cast_distance";
-                return false;
-            }
-            if (EnteredHunterMeleeRange(current))
-            {
-                reason = "melee_distance";
-                return false;
-            }
-            latestPosition = observed;
-
-            var combat = RangedCombatFrame(await game.ReadAsync(cancellation).ConfigureAwait(false));
-            if (combat.Session == current.Session && combat.Target == target &&
-                (stopAtSkillReach
-                    ? combat.CanFight && combat.CastingSpell == 0 && combat.ChannelSpell == 0
-                    : combat.ShouldApproach)) return true;
-            reason = combat.Session == current.Session && combat.Target == target && combat.HasReadySkill
-                ? "skill_ready" : "combat_changed";
-            return false;
+            latestPosition = current.Target.Position!.Value;
+            return true;
         }
 
         CoordinateRoute? RefreshRoute(RoutePosition current, bool atEnd, CancellationToken cancellation)
         {
             var drift = RouteFollower.Distance(latestPosition, plannedPosition);
             var now = _clock.GetUtcNow();
-            if (atEnd ? drift < .5 : drift < TargetDriftLimit || now < nextReplan) return null;
+            if (atEnd ? drift < .5 : drift <= ApproachRouteDriftLimit || now < nextReplan) return null;
 
             plannedPosition = latestPosition;
             nextReplan = now + MovingScanInterval;

@@ -20,8 +20,8 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
         Match(0x2DE8BBD, "45 8B 66 10 4C 8B E8 48 89 7C 24 78");
         Match(0x2DE8DBC, "49 8B 0E 0F 57 C0 48 85 C9");
         Match(0x2DE8DF2, "41 8B 46 14 89 86 B4 00 00 00 41 8B 56 18 E8 ?? ?? ?? ??");
-        var enabled = Match(0xB3FBEC, "48 8B 5D 40 F6 83 58 02 00 00 0F 0F 95 45 30");
-        return new(goods, ReadUInt32LittleEndian(enabled.AsSpan(6)), enabled[10]);
+        var (enabledOffset, enabledMask) = ResolveButtonEnabled(read);
+        return new(goods, enabledOffset, enabledMask);
 
         uint Rip(int displacement) => checked((uint)((long)vector + displacement + 4 + ReadInt32LittleEndian(code.AsSpan(displacement))));
 
@@ -33,6 +33,14 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
                 Require(parts[i] == "??" || bytes[i] == Convert.ToByte(parts[i], 16), $"商人特征码未匹配 71139 ({rva:X})。");
             return bytes;
         }
+    }
+
+    internal static (uint Offset, byte Mask) ResolveButtonEnabled(Func<uint, int, byte[]> read)
+    {
+        var signature = Convert.FromHexString("488B5D40F683580200000F0F954530");
+        var code = read(0xB3FBEC, signature.Length);
+        Require(code.AsSpan().SequenceEqual(signature), "按钮启用状态特征码未匹配 71139。");
+        return (ReadUInt32LittleEndian(code.AsSpan(6)), code[10]);
     }
 
     internal MerchantArrowOffer[] ReadArrowOffers(WowSkillMemory memory, WowInventoryCatalog catalog)

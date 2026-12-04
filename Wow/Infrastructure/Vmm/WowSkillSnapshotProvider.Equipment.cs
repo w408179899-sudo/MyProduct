@@ -110,14 +110,11 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (Capture(EquipmentItems, token) is not { CanEquip: true, Level: int level } now || now.Session != expected.Session ||
-                !settings.Allows(level) || !now.Candidates.Contains(upgrade.Item) ||
-                now.Equipped.SingleOrDefault(item => item.Slot == upgrade.Stats.Slot) != upgrade.Replaced)
-                return false;
-            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != now.Session ||
+            if (!CanDispatchEquip(expected.Session, upgrade, settings, token)) return false;
+            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != expected.Session ||
                 ui.Find(upgrade.Item)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
                 AutoEquipRules.ReadTooltip(upgrade.Item.Name, upgrade.Item.Kind, ui.Tooltip) != upgrade.Stats ||
-                !AutoEquipRules.CanUse(upgrade.Item, upgrade.Stats, level) || !AutoEquipRules.Improves(upgrade.Stats, wornStats) ||
+                !AutoEquipRules.Improves(upgrade.Stats, wornStats) ||
                 (upgrade.Replaced is null) != (wornStats is null))
                 return false;
             await dispatch(token).ConfigureAwait(false);
@@ -125,4 +122,25 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         finally { _gate.Release(); }
     }
+
+    internal async Task<bool> TryConfirmEquipmentBindAsync(SkillGameSession session, EquipmentUpgrade upgrade,
+        EquipmentBindConfirmation expected, AutoEquipSettings settings, Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (!AutoEquipRules.RequiresBindConfirmation(upgrade.Item, upgrade.Stats) || !expected.Matches(upgrade) ||
+                !CanDispatchEquip(session, upgrade, settings, token) ||
+                Capture(GearUi, token) is not { Blocked: true } ui || ui.Session != session ||
+                ui.BindConfirmation != expected || !expected.Bounds.Contains(ui.Cursor.Position)) return false;
+            await dispatch(token).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private bool CanDispatchEquip(SkillGameSession session, EquipmentUpgrade upgrade, AutoEquipSettings settings, CancellationToken token) =>
+        Capture(EquipmentItems, token) is { CanEquip: true, Level: int level } now && now.Session == session &&
+        settings.Allows(level) && AutoEquipRules.CanUse(upgrade.Item, upgrade.Stats, level) && now.Candidates.Contains(upgrade.Item) &&
+        now.Equipped.SingleOrDefault(item => item.Slot == upgrade.Stats.Slot) == upgrade.Replaced;
 }

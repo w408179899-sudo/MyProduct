@@ -16,7 +16,7 @@ internal sealed record EquipmentInventory(SkillGameSession Session, int? Level, 
 
 internal readonly record struct GearTooltipLine(string Left, string Right = "");
 internal sealed record GearStats(HunterGearSlot Slot, int Agility, int RangedAttackPower, decimal SingleHit,
-    int RequiredLevel, bool Soulbound, bool HasOtherRequirement, int? Armor);
+    int RequiredLevel, bool Soulbound, bool HasOtherRequirement, int? Armor, bool BindsOnEquip);
 internal sealed record EquipmentUpgrade(BagGear Item, GearStats Stats, EquippedGear? Replaced);
 
 internal static partial class AutoEquipRules
@@ -30,7 +30,10 @@ internal static partial class AutoEquipRules
 
     internal static bool CanUse(BagGear item, GearStats stats, int level) =>
         level >= stats.RequiredLevel && !stats.HasOtherRequirement &&
-        (item.Quality is ItemQuality.Poor or ItemQuality.Common || stats.Soulbound);
+        (item.Quality is ItemQuality.Poor or ItemQuality.Common || stats.Soulbound || RequiresBindConfirmation(item, stats));
+
+    internal static bool RequiresBindConfirmation(BagGear item, GearStats stats) =>
+        item.Quality >= ItemQuality.Uncommon && stats.BindsOnEquip && !stats.Soulbound;
 
     internal static (decimal Output, int? Armor) Score(GearStats stats) => stats.Slot == HunterGearSlot.Ranged
         ? (stats.SingleHit, null)
@@ -48,7 +51,7 @@ internal static partial class AutoEquipRules
     internal static GearStats? ReadTooltip(string name, HunterGearKind kind, IReadOnlyList<GearTooltipLine> lines,
         HunterGearSlot? equippedSlot = null)
     {
-        if (lines.Count < 2 || CleanTooltipText(lines[0].Left) != name) return null;
+        if (lines.Count < 2 || !MatchesItemName(name, CleanTooltipText(lines[0].Left))) return null;
         HunterGearSlot? slot = equippedSlot;
         decimal? damage = null;
         int? armor = null;
@@ -57,11 +60,13 @@ internal static partial class AutoEquipRules
         var level = 0;
         var restricted = false;
         var bound = false;
+        var bindsOnEquip = false;
         foreach (var line in lines.Skip(1))
         {
             var label = CleanTooltipText(line.Left);
             var detail = CleanTooltipText(line.Right);
             bound |= label is "Soulbound" or "已绑定" or "灵魂绑定";
+            bindsOnEquip |= label is "Binds when equipped" or "装备后绑定";
             if (kind == HunterGearKind.Leather)
             {
                 if (equippedSlot is null && detail is "Leather" or "皮甲")
@@ -101,7 +106,7 @@ internal static partial class AutoEquipRules
                 restricted = true;
         }
         if (slot is null || kind == HunterGearKind.Bow && damage is null) return null;
-        return new(slot.Value, agility, attackPower, damage ?? 0, level, bound, restricted, armor);
+        return new(slot.Value, agility, attackPower, damage ?? 0, level, bound, restricted, armor, bindsOnEquip);
     }
 
     private static HunterGearSlot? ArmorSlot(string name) => name switch
@@ -118,6 +123,17 @@ internal static partial class AutoEquipRules
     };
 
     internal static string CleanTooltipText(string line) => ColorCodes().Replace(line, "").Trim();
+
+    private static bool MatchesItemName(string name, string title)
+    {
+        if (title == name) return true;
+        // The item catalog returns the base name. Random affixes appear in the visible item title.
+        var nameStart = title.Length - name.Length;
+        if (nameStart > 1 && title[nameStart - 1] == '之' && title.AsSpan(nameStart).SequenceEqual(name)) return true;
+        const string suffixSeparator = " of ";
+        return title.Length > name.Length + suffixSeparator.Length &&
+            title.StartsWith(name + suffixSeparator, StringComparison.Ordinal);
+    }
 
     [GeneratedRegex(@"\|c[0-9A-Fa-f]{8}|\|r", RegexOptions.CultureInvariant)]
     private static partial Regex ColorCodes();

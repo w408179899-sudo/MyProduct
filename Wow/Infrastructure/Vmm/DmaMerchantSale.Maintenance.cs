@@ -9,7 +9,7 @@ internal sealed partial class DmaMerchantSale
 {
     private static async Task<MerchantSaleResult> MaintainAsync(MerchantSellUi merchant, MerchantSaleResult result,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger, MerchantServices services,
-        Func<CancellationToken, Task<bool>>? keepTrading, CancellationToken token)
+        Func<CancellationToken, Task<bool>>? keepTrading, bool limitStarterStock, CancellationToken token)
     {
         var ui = await snapshots.ReadMerchantServicesAsync(token).ConfigureAwait(false);
         if (!CurrentMerchant(merchant, ui))
@@ -26,6 +26,7 @@ internal sealed partial class DmaMerchantSale
         var stock = await snapshots.ReadQuiverArrowStockAsync(token).ConfigureAwait(false);
         if (stock.SlotCount == 0) return result;
         var purchases = 0;
+        int? lowestPriceCopper = null;
         if (stock.FreeSlots == 0) return FinishStocked();
         ui = await snapshots.ReadMerchantServicesAsync(token).ConfigureAwait(false);
         if (!CurrentMerchant(merchant, ui)) return Finish(ArrowSupplyOutcome.Interrupted);
@@ -37,14 +38,25 @@ internal sealed partial class DmaMerchantSale
         }
 
         HashSet<MerchantArrowOffer> hiddenOffers = [];
+        HashSet<MerchantArrowOffer> unaffordableOffers = [];
         while (CurrentMerchant(merchant, ui) && ui.Controls is { Tab: 1 } controls)
         {
-            var offer = controls.ArrowOffers.Where(offer => !hiddenOffers.Contains(offer))
+            lowestPriceCopper = controls.ArrowOffers.Select(offer => (int?)offer.Copper).Min();
+            if (limitStarterStock)
+            {
+                var carried = await snapshots.ReadCarriedArrowsAsync(token).ConfigureAwait(false);
+                if (carried.Session != merchant.Session) return Finish(ArrowSupplyOutcome.Interrupted);
+                stock = carried.Quiver;
+                if (!carried.CanBuyStarterBundle) return Finish(ArrowSupplyOutcome.StockLimitReached);
+                if (stock.FreeSlots == 0) return FinishStocked();
+            }
+            var offer = controls.ArrowOffers.Where(offer => !hiddenOffers.Contains(offer) && !unaffordableOffers.Contains(offer))
                 .OrderByDescending(offer => stock.QuantityOf(offer.EntryId))
                 .ThenByDescending(offer => stock.SpaceFor(offer.EntryId))
                 .ThenBy(offer => offer.Copper)
                 .FirstOrDefault();
-            if (offer is null) return Finish(ArrowSupplyOutcome.NoOffer);
+            if (offer is null) return Finish(controls.ArrowOffers.Any(unaffordableOffers.Contains)
+                ? ArrowSupplyOutcome.InsufficientFunds : ArrowSupplyOutcome.NoOffer);
 
             var located = await FindArrowButtonAsync(ui, offer, snapshots, input, token).ConfigureAwait(false);
             if (located.Ui is null) return Finish(ArrowSupplyOutcome.Interrupted);
@@ -56,9 +68,19 @@ internal sealed partial class DmaMerchantSale
             }
             await MoveToMerchantControlAsync(ui, button.Bounds, snapshots, input, token).ConfigureAwait(false);
             await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
-            var baseline = await snapshots.TryBuyArrowsAsync(ui, button,
-                cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
-            if (baseline is null) return Finish(ArrowSupplyOutcome.Interrupted);
+            var purchase = await snapshots.TryBuyArrowsAsync(ui, button,
+                cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token, limitStarterStock).ConfigureAwait(false);
+            if (purchase is null) return Finish(ArrowSupplyOutcome.Interrupted);
+            if (!purchase.Dispatched)
+            {
+                unaffordableOffers.Add(offer);
+                logger.Info("maintenance.arrows.insufficient_funds", new Dictionary<string, object?>
+                {
+                    ["entryId"] = offer.EntryId, ["copper"] = offer.Copper, ["balanceCopper"] = purchase.Copper
+                });
+                continue;
+            }
+            var baseline = purchase.Baseline;
             var after = await ConfirmAsync(cancellation =>
                 snapshots.ConfirmArrowPurchaseAsync(ui, offer.EntryId, baseline, cancellation), token).ConfigureAwait(false);
             logger.Info(after is null ? "maintenance.arrows.unconfirmed" : "maintenance.arrows.confirmed",
@@ -72,12 +94,17 @@ internal sealed partial class DmaMerchantSale
             purchases++;
             stock = after;
             if (stock.FreeSlots == 0) return FinishStocked();
+            unaffordableOffers.Clear();
             ui = await snapshots.ReadMerchantServicesAsync(token).ConfigureAwait(false);
         }
         return Finish(ArrowSupplyOutcome.Interrupted);
 
         MerchantSaleResult Finish(ArrowSupplyOutcome outcome) =>
-            result with { Quiver = stock, ArrowPurchases = purchases, Arrows = outcome };
+            result with
+            {
+                Quiver = stock, ArrowPurchases = purchases, Arrows = outcome,
+                LowestArrowPriceCopper = outcome == ArrowSupplyOutcome.NoOffer ? null : lowestPriceCopper
+            };
 
         MerchantSaleResult FinishStocked() =>
             Finish(stock.Quantity == stock.Capacity ? ArrowSupplyOutcome.Full : ArrowSupplyOutcome.NoFreeSlots);

@@ -65,6 +65,12 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         return name;
     }
 
+    internal bool? ObserveIsEquipment(uint id)
+    {
+        try { return Kind(id).Class is 2 or 4; }
+        catch (Exception error) when (IsReadIssue(error)) { return null; }
+    }
+
     internal (ItemQuality? Quality, bool? HasNoVendorValue) Details(uint id, ulong item, Func<ulong, int, byte[]> capture,
         out bool readFailed)
     {

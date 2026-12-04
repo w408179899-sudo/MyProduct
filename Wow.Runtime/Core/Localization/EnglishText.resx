@@ -270,9 +270,6 @@
   <data name="保存诊断日志" xml:space="preserve">
     <value>Save Diagnostic Logs</value>
   </data>
-  <data name="DMA 读取缓存（毫秒）" xml:space="preserve">
-    <value>DMA read cache (ms)</value>
-  </data>
   <data name="DMA 读取缓存须为 50 毫秒的正整数倍。" xml:space="preserve">
     <value>The DMA read cache must be a positive multiple of 50 ms.</value>
   </data>
@@ -613,6 +610,7 @@
   <data name=" 当前商人的商品无法继续补满箭袋（{0}/{1}）。" xml:space="preserve"><value> This merchant cannot fill the remaining quiver space ({0}/{1}).</value></data>
   <data name=" 补箭已中断。" xml:space="preserve"><value> Arrow resupply interrupted.</value></data>
   <data name=" 补箭结果未确认。" xml:space="preserve"><value> Arrow purchase could not be confirmed.</value></data>
+  <data name=" 铜币余额不足，已补给 {0} 组。" xml:space="preserve"><value> Insufficient copper. Bundles purchased: {0}.</value></data>
   <data name="品质" xml:space="preserve"><value>Quality</value></data>
   <data name="粗糙（灰）" xml:space="preserve"><value>Poor (gray)</value></data>
   <data name="普通（白）" xml:space="preserve"><value>Common (white)</value></data>
@@ -2774,6 +2772,8 @@
   <data name="选中技能，再点右侧列表的「添加」。" xml:space="preserve"><value>Select a skill, then click Add on the list to the right.</value></data>
   <data name="清包、修理和补给" xml:space="preserve"><value>Cleanup, repairs and supplies</value></data>
   <data name="背包处理名单" xml:space="preserve"><value>Bag item lists</value></data>
+  <data name="品质处理" xml:space="preserve"><value>Item quality</value></data>
+  <data name="自动出售白色装备" xml:space="preserve"><value>Automatically sell common equipment</value></data>
   <data name="低于此值坐下（%）" xml:space="preserve"><value>Sit below (%)</value></data>
   <data name="恢复到此值起身（%）" xml:space="preserve"><value>Stand at (%)</value></data>
   <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>

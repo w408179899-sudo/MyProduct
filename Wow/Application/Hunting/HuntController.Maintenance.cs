@@ -3,6 +3,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -15,10 +16,12 @@ internal sealed partial class HuntController
     private static readonly TimeSpan UnreachableMerchantRetry = TimeSpan.FromSeconds(30);
     private const int MerchantAttemptLimit = 3;
     private const int SupplyVerifyLimit = 2;
+    private const int MinimumMerchantMaintenanceLevel = 3;
     private MaintenanceTrip? _maintenanceTrip;
     private DateTimeOffset _nextSupplyCheck;
     private bool _waitingForCriticalSupplies;
     private DateTimeOffset _nextSupplyReadLog;
+    private MerchantArrowQuote? _lastArrowQuote;
 
     private void ResetMaintenance()
     {
@@ -34,6 +37,7 @@ internal sealed partial class HuntController
         var now = _clock.GetUtcNow();
         if (_maintenanceTrip is null)
         {
+            if (frame.PlayerLevel is not >= MinimumMerchantMaintenanceLevel) return false;
             if (now < _nextSupplyCheck) return _waitingForCriticalSupplies;
             var cleanup = CleanupMerchant(frame.Position.MapId);
             var configuredRepair = settings.Maintenance.RepairNpc is { IsValid: true, CanRepair: true, Position: not null } npc &&
@@ -55,8 +59,21 @@ internal sealed partial class HuntController
             var bagsFull = cleanup is not null && stock.BagsFull;
             var lowArrows = arrow is not null && stock.NeedsArrows(settings.Maintenance.ArrowRestockThreshold);
             var lowDurability = stock.NeedsRepair;
-            if (!bagsFull && !lowArrows && !lowDurability) return false;
             var refillArrows = arrow is not null && stock.CanRefillArrows;
+            if (refillArrows && (lowArrows || bagsFull || lowDurability) && CarriedArrowStock.HasStarterLimit(frame.PlayerLevel))
+            {
+                var carried = await maintenance.ReadCarriedArrowsAsync(token).ConfigureAwait(false);
+                if (carried.Session != frame.Session) return false;
+                refillArrows = carried.CanBuyStarterBundle && carried.Quiver.FreeSlots > 0;
+                lowArrows = refillArrows && carried.Quiver.Quantity <= settings.Maintenance.ArrowRestockThreshold;
+            }
+            if (!bagsFull && !lowArrows && !lowDurability) return false;
+            if (lowArrows && !bagsFull && !lowDurability && _lastArrowQuote is { Copper: > 0 } quote &&
+                quote.Session == frame.Session && SameMerchantLocation(quote.Merchant, arrow))
+            {
+                var wallet = await maintenance.ReadCurrentWalletAsync(token).ConfigureAwait(false);
+                if (wallet is null || wallet.Session != frame.Session || wallet.Copper < (ulong)quote.Copper) return false;
+            }
 
             var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
                 ? home : frame.Position.Point;
@@ -135,9 +152,15 @@ internal sealed partial class HuntController
                 trip.StoppedEarly = true;
                 try
                 {
-                    var result = await maintenance.ServiceMerchantAsync(frame, trip.CurrentStop.Npc, settings.Maintenance,
-                        trip.CurrentStop.Services, KeepTradingAsync, token).ConfigureAwait(false);
+                    var merchantStop = trip.CurrentStop;
+                    var result = await maintenance.ServiceMerchantAsync(frame, merchantStop.Npc, settings.Maintenance,
+                        merchantStop.Services, KeepTradingAsync, token).ConfigureAwait(false);
+                    if (result.LowestArrowPriceCopper is { } price) _lastArrowQuote = new(frame.Session, merchantStop.Npc, price);
+                    else if (result.Arrows == ArrowSupplyOutcome.NoOffer && SameMerchantLocation(_lastArrowQuote?.Merchant, merchantStop.Npc))
+                        _lastArrowQuote = null;
                     if (result.Arrows == ArrowSupplyOutcome.NoOffer) trip.ArrowsUnavailable = true;
+                    if (result.Arrows == ArrowSupplyOutcome.InsufficientFunds) trip.ArrowsUnaffordable = true;
+                    if (result.Arrows == ArrowSupplyOutcome.StockLimitReached) trip.ArrowStockLimitReached = true;
                     trip.StoppedEarly = result.Unconfirmed is not null ||
                         result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed ||
                         result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed;
@@ -173,8 +196,12 @@ internal sealed partial class HuntController
                         DeferUnresolvedSupplies(trip, trip.LowDurability || trip.LowArrows);
                     return _waitingForCriticalSupplies;
                 }
-                var arrowsUnresolved = trip.RefillArrows && (after.Arrows.SlotCount == 0 ||
-                    (trip.ArrowsUnavailable ? after.NeedsArrows(settings.Maintenance.ArrowRestockThreshold) : after.CanRefillArrows));
+                var arrowsUnresolved = trip.RefillArrows && !trip.ArrowStockLimitReached && (after.Arrows.SlotCount == 0 || trip switch
+                {
+                    { ArrowsUnaffordable: true } => after.Arrows.Quantity == 0,
+                    { ArrowsUnavailable: true } => after.NeedsArrows(settings.Maintenance.ArrowRestockThreshold),
+                    _ => after.CanRefillArrows
+                });
                 if (trip.BagsFull && after.BagsFull || trip.LowDurability && after.NeedsRepair || arrowsUnresolved)
                 {
                     if (State != HuntState.MaintenanceBlocked)
@@ -189,7 +216,11 @@ internal sealed partial class HuntController
                         DeferUnresolvedSupplies(trip, critical);
                     }
                 }
-                else trip.Phase = MaintenancePhase.Return;
+                else
+                {
+                    trip.DeferSupplies = trip.ArrowsUnaffordable;
+                    trip.Phase = MaintenancePhase.Return;
+                }
                 break;
             case MaintenancePhase.Return:
                 SetState(HuntState.MaintenanceReturn);
@@ -392,6 +423,7 @@ internal sealed partial class HuntController
 
     private enum MaintenancePhase { Travel, Open, Trade, Close, Verify, Return }
     private sealed record MerchantStop(CleanupNpcBinding Npc, IReadOnlyList<HuntRoutePoint> Anchors, MerchantServices Services);
+    private sealed record MerchantArrowQuote(SkillGameSession Session, CleanupNpcBinding Merchant, int Copper);
 
     private sealed class MaintenanceTrip(HuntRoutePoint resume, MerchantStop[] stops, bool bagsFull, bool lowDurability,
         bool lowArrows, bool refillArrows)
@@ -403,6 +435,8 @@ internal sealed partial class HuntController
         internal bool LowArrows { get; } = lowArrows;
         internal bool RefillArrows { get; } = refillArrows;
         internal bool ArrowsUnavailable { get; set; }
+        internal bool ArrowsUnaffordable { get; set; }
+        internal bool ArrowStockLimitReached { get; set; }
         internal MaintenancePhase Phase { get; set; }
         internal int StopIndex { get; set; }
         internal int Waypoint { get; set; }

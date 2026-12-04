@@ -9,6 +9,69 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task MaintenanceWaitsForLevelThreeAsync()
+    {
+        foreach (var mode in new[] { HuntMode.Stationary, HuntMode.Path, HuntMode.Free })
+        {
+            var clock = new Clock();
+            var vendor = Merchant(3158, 55);
+            var hunter = mode != HuntMode.Stationary;
+            var game = FreeGame(FreeMonster("新手怪", 2, 5));
+            var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 200) with { NeedsRepair = true } };
+            var bot = new HuntController(Settings with
+            {
+                Mode = mode, HunterEnabled = hunter, FreeHunt = new() { Start = new(1, Start) },
+                Maintenance = new() { CleanupNpc = vendor, ArrowNpc = vendor, RepairNpc = vendor }
+            }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+            foreach (var level in new int?[] { 1, 2, null })
+            {
+                game.World = game.World with { PlayerLevel = level };
+                clock.Advance(3000);
+                await bot.TickAsync(default);
+                Check(game.Moves.Count == 0 && service.Events.Count == 0,
+                    $"{mode} 的等级 {level?.ToString() ?? "未确认"} 即使满包、缺箭、低耐久也不前往商人。");
+            }
+            Check(game.Inputs.Contains(HuntInput.SelectEnemy), $"{mode} 的低级角色仍会选怪。");
+
+            game.World = game.World with { PlayerLevel = 3 };
+            game.Monsters = new(Scope, []);
+            await bot.TickAsync(default);
+            Check(game.World.Position.Point == vendor.Position && game.Moves.Count == 1,
+                $"{mode} 确认升到 3 级后的下一轮即可前往商人。");
+            await TickUntilAsync(bot, clock, () => service.Work.Count == 1);
+            var expectedServices = MerchantServices.Sale | MerchantServices.Repair;
+            if (hunter) expectedServices |= MerchantServices.Arrows;
+            Check(service.Work.Single() == expectedServices,
+                $"{mode} 的 3 级角色可以执行原商人整备服务。");
+        }
+    }
+
+    internal static async Task MaintenanceResumesArrowSupplyAtLevelSevenAsync()
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        game.World = game.World with { PlayerLevel = 6 };
+        var vendor = Merchant(3158, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: 600) };
+        var bot = new HuntController(Settings with
+        {
+            HunterEnabled = true,
+            Maintenance = new() { ArrowNpc = vendor, ArrowRestockThreshold = 600 }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0 && service.Events.Count == 0, "6 级已带 600 支箭，不为补箭回商人。");
+
+        clock.Advance(2100);
+        game.World = game.World with { PlayerLevel = 7 };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.World.Position.Point == vendor.Position,
+            "同一个挂机会话升到 7 级时，箭袋有余位且达到补箭阈值即可出发。");
+        await TickUntilAsync(bot, clock, () => service.Work.Count == 1);
+        Check(service.Work.Single().HasFlag(MerchantServices.Arrows), "升到 7 级后，整备服务包含补箭。");
+    }
+
     internal static async Task MaintenanceRoundTripAsync(bool full)
     {
         var clock = new Clock();
@@ -52,7 +115,7 @@ internal static partial class HuntTests
     internal static async Task MaintenanceRoutesAndDestinationsAsync()
     {
         var clock = new Clock();
-        var game = new Fake();
+        var game = MaintenanceGame();
         game.World = game.World with { HasActivePet = true };
         var cleanup = Merchant(3488, 80);
         var arrow = Merchant(3489, 120);
@@ -135,10 +198,74 @@ internal static partial class HuntTests
             "卖完仍会尝试补箭，商人没有合适商品而剩余箭量足够时，仅访问一次并返回。");
     }
 
+    internal static async Task MaintenanceWithUnaffordableArrowsAsync(bool hasArrows)
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var merchant = Merchant(3158, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: hasArrows ? 200 : 0) };
+        service.OnService = (_, _, _) => Task.FromResult(new MerchantSaleResult(0, [], [], null)
+            { Arrows = ArrowSupplyOutcome.InsufficientFunds });
+        var bot = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free, HunterEnabled = true, FreeHunt = new() { Start = new(1, Start) },
+            Maintenance = new() { ArrowNpc = merchant, ArrowRestockThreshold = 200 }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+        if (hasArrows)
+        {
+            await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3158") && bot.State == HuntState.Acquire &&
+                game.World.Position.Point == Start);
+            game.Monsters = new(Scope, [FreeMonster("返程后可选怪", 15, Start.X + 5)]);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Contains(HuntInput.SelectEnemy), "价格超过余额但还有箭时，回打怪点继续选怪。");
+        }
+        else
+        {
+            await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
+            Check(game.World.Position.Point == merchant.Position, "箭袋已经清空时走现有的关键补给等待流程。");
+        }
+        Check(service.Events.SequenceEqual(["open:3158", "service:3158", "close:3158"]), "本次到访只尝试整备一次。");
+    }
+
+    internal static async Task ArrowRestockWaitsForQuotedPriceAsync()
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var merchant = Merchant(3158, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: 200), WalletCopper = 0 };
+        service.OnService = (_, _, _) => Task.FromResult(new MerchantSaleResult(0, [], [], null)
+            { Arrows = ArrowSupplyOutcome.InsufficientFunds, LowestArrowPriceCopper = 10 });
+        var bot = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free, HunterEnabled = true, FreeHunt = new() { Start = new(1, Start) },
+            Maintenance = new() { CleanupNpc = merchant, ArrowNpc = merchant, ArrowRestockThreshold = 200 }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3158") && bot.State == HuntState.Acquire &&
+            game.World.Position.Point == Start);
+
+        clock.Advance(31_000);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && service.Work.Count == 1, "已知一组 10 铜，0 铜时没有第二趟纯补箭回程。");
+
+        service.WalletCopper = 9;
+        clock.Advance(3_000);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && service.Work.Count == 1, "余额 9 铜、箭量 200 支时仍在打怪区域。");
+
+        service.WalletCopper = 10;
+        clock.Advance(3_000);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 3 && game.World.Position.Point == merchant.Position, "钱包恰好达到本次已知报价即可再去补箭。");
+    }
+
     internal static async Task MaintenanceRetryAndCancelAsync()
     {
         var clock = new Clock();
-        var game = new Fake();
+        var game = MaintenanceGame();
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 0), CanOpen = false };
         var vendor = Merchant(3488, 60);
         var nav = new FakeHuntNavigation { Start = (_, _) => null };
@@ -186,7 +313,7 @@ internal static partial class HuntTests
     internal static async Task MaintenanceWindowRetriesAreBoundedAsync()
     {
         var merchant = Merchant(3488, 55);
-        var game = new Fake();
+        var game = MaintenanceGame();
         var clock = new Clock();
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000), CanOpen = false };
         var settings = Settings with { Maintenance = new() { CleanupNpc = merchant } };
@@ -199,7 +326,7 @@ internal static partial class HuntTests
         Check(service.Events.Count(evt => evt == "open:3488") == 3 && game.World.Position.Point == Start,
             "开窗三次失败且界面可安全继续时，结束本次访问并返程。");
 
-        game = new Fake();
+        game = MaintenanceGame();
         clock = new Clock();
         service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000), CanClose = false };
         bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
@@ -240,7 +367,7 @@ internal static partial class HuntTests
     internal static async Task MaintenanceDefenseAndSessionAsync()
     {
         var clock = new Clock();
-        var game = new Fake();
+        var game = MaintenanceGame();
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
         var vendor = Merchant(3488, 75);
         var nav = new FakeHuntNavigation();
@@ -255,7 +382,7 @@ internal static partial class HuntTests
         Check(!service.WindowOpen && service.Work.Count == 0 && bot.State == HuntState.Fight,
             "开窗后被攻击时先关窗，确认威胁优先于交易。");
         var replacement = Scope with { ProcessId = 777, Player = Guid.NewGuid(), Map = 2 };
-        game.World = FrameWorld() with { Session = replacement, Position = Position(Start) with { MapId = 2 } };
+        game.World = FrameWorld() with { Session = replacement, Position = Position(Start) with { MapId = 2 }, PlayerLevel = 15 };
         game.Monsters = new(replacement, []);
         service.Supplies = Supplies(free: 0, arrows: 0) with { Session = replacement };
         await bot.TickAsync(default);
@@ -266,7 +393,7 @@ internal static partial class HuntTests
     internal static async Task MaintenanceResumesAfterSafeTradePauseAsync()
     {
         var clock = new Clock();
-        var game = new Fake();
+        var game = MaintenanceGame();
         var vendor = Merchant(3488, 80);
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
         var attacker = new NearbyMonster(Guid.NewGuid(), 111, "威胁", new(81, 0, 0), Target: Scope.Player);
@@ -297,7 +424,7 @@ internal static partial class HuntTests
 
     internal static async Task MaintenanceWalksEntireAStarRouteAsync(bool interruptedByCombat)
     {
-        var game = new Fake();
+        var game = MaintenanceGame();
         var clock = new Clock();
         var vendor = Merchant(3488, 3045);
         var destination = vendor.Position!.Value;
@@ -369,6 +496,8 @@ internal static partial class HuntTests
     private static CleanupNpcBinding Merchant(uint entry, decimal x) => new(entry, $"商人{entry}", 1)
         { Position = new(x, 0, 0), CanRepair = true };
 
+    private static Fake MaintenanceGame() => new() { World = FrameWorld() with { PlayerLevel = 15 } };
+
     private static HuntMaintenanceSupplies Supplies(int free, long arrows, int? quiverFreeSlots = null) =>
         new(Scope, 20, free, new(arrows, 10, quiverFreeSlots ?? (int)((2000 - arrows) / QuiverArrowStock.StackSize)));
 
@@ -380,10 +509,15 @@ internal static partial class HuntTests
         internal bool CanOpen = true;
         internal bool CanClose = true;
         internal bool WindowOpen;
+        internal ulong? WalletCopper;
         internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
 
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) => Task.FromResult(Supplies);
+        public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => Task.FromResult(new CarriedArrowStock(
+            Supplies.Session, Supplies.Arrows, 0));
+        public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => Task.FromResult(
+            WalletCopper is { } copper ? new MerchantWallet(Supplies.Session, copper) : null);
         public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
         {
             Check(expected.Session == game.World.Session && !WindowOpen && game.World.Position.Point == npc.Position,
