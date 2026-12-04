@@ -13,6 +13,7 @@ internal sealed partial class HuntController
     private const decimal ResumeReach = 2.25m;
     private static readonly TimeSpan SupplyCheckInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MerchantRetry = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan MerchantTradeTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan UnreachableMerchantRetry = TimeSpan.FromSeconds(30);
     private const int MerchantAttemptLimit = 3;
     private const int SupplyVerifyLimit = 2;
@@ -80,7 +81,7 @@ internal sealed partial class HuntController
             if (IsFreeHunt && !_freeStarted &&
                 settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
                 resume = start.Point;
-            var sell = bagsFull || lowArrows && SameMerchantLocation(cleanup, arrow);
+            var sell = cleanup is not null && (bagsFull || lowDurability || lowArrows && SameMerchantLocation(cleanup, arrow));
             var repairStop = (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
@@ -97,7 +98,7 @@ internal sealed partial class HuntController
 
         var trip = _maintenanceTrip;
         if (now < trip.RetryAt)
-            return trip.Phase is MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close;
+            return trip.WaitingForSafeRoute || trip.Phase is MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close;
         switch (trip.Phase)
         {
             case MaintenancePhase.Travel:
@@ -105,7 +106,7 @@ internal sealed partial class HuntController
                 var stop = trip.CurrentStop;
                 var isAnchor = trip.Waypoint < stop.Anchors.Count;
                 var destination = isAnchor ? stop.Anchors[trip.Waypoint] : stop.Npc.Position!.Value;
-                var outbound = await TravelForMaintenanceAsync(frame, destination, isAnchor ? ResumeReach : MerchantReach, token)
+                var outbound = await TravelForMaintenanceAsync(trip, frame, destination, isAnchor ? ResumeReach : MerchantReach, token)
                     .ConfigureAwait(false);
                 if (outbound == HuntMove.Arrived)
                 {
@@ -153,6 +154,7 @@ internal sealed partial class HuntController
                 try
                 {
                     var merchantStop = trip.CurrentStop;
+                    _stepDeadline?.CancelAfter(MerchantTradeTimeout);
                     var result = await maintenance.ServiceMerchantAsync(frame, merchantStop.Npc, settings.Maintenance,
                         merchantStop.Services, KeepTradingAsync, token).ConfigureAwait(false);
                     if (result.LowestArrowPriceCopper is { } price) _lastArrowQuote = new(frame.Session, merchantStop.Npc, price);
@@ -224,7 +226,7 @@ internal sealed partial class HuntController
                 break;
             case MaintenancePhase.Return:
                 SetState(HuntState.MaintenanceReturn);
-                var returning = await TravelForMaintenanceAsync(frame, trip.Resume, ResumeReach, token).ConfigureAwait(false);
+                var returning = await TravelForMaintenanceAsync(trip, frame, trip.Resume, ResumeReach, token).ConfigureAwait(false);
                 if (returning == HuntMove.Arrived)
                 {
                     ResetMaintenance();
@@ -325,8 +327,10 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private async Task<HuntMove> TravelForMaintenanceAsync(HuntWorld frame, HuntRoutePoint destination, decimal reach, CancellationToken token)
+    private async Task<HuntMove> TravelForMaintenanceAsync(MaintenanceTrip trip, HuntWorld frame, HuntRoutePoint destination,
+        decimal reach, CancellationToken token)
     {
+        trip.WaitingForSafeRoute = false;
         if (AtMaintenancePoint(frame.Position.Point, destination, reach)) return HuntMove.Arrived;
         var keepMoving = DefenseMovementGuard();
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
@@ -335,6 +339,12 @@ internal sealed partial class HuntController
         if (route is null || route.MapId != frame.Position.MapId || route.Waypoints.Count == 0 ||
             monsterObstacles.Blocks(route) || CreatePointWalk(route, destination, reach, preciseEnd: false) is not { } request)
         {
+            if (EliteBlocksGroundRoute(frame, destination, reach, monsterObstacles, route, token))
+            {
+                trip.WaitingForSafeRoute = true;
+                trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
+                return HuntMove.Interrupted;
+            }
             logger.Warn("hunt.maintenance.route_unreachable", new Dictionary<string, object?> { ["mapId"] = frame.Position.MapId });
             return await TryRecoverNavigationAsync(frame, destination, keepMoving, token).ConfigureAwait(false);
         }
@@ -428,6 +438,7 @@ internal sealed partial class HuntController
     private sealed class MaintenanceTrip(HuntRoutePoint resume, MerchantStop[] stops, bool bagsFull, bool lowDurability,
         bool lowArrows, bool refillArrows)
     {
+        internal bool WaitingForSafeRoute;
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; } = stops;
         internal bool BagsFull { get; } = bagsFull;

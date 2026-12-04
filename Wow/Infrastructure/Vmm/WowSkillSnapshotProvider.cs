@@ -105,6 +105,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private volatile bool _sessionAvailable;
     private Guid _lootPartition;
     private long? _lastIssue;
+    private (SkillGameSession Session, Guid Target, uint SpellId, SkillReadiness Reason)? _lastMeleeInputBlock;
+    private long _lastMeleeInputBlockAt;
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
     internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
@@ -198,10 +200,19 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var observed = Capture(Combat, token, attempt => attempt.Value.Keys.GetValueOrDefault(spellId) is not null);
+            SkillCombatFrame? fresh = null;
+            var observed = Capture(Combat, token, attempt =>
+            {
+                fresh = attempt.Value;
+                return fresh.Keys.GetValueOrDefault(spellId) is not null;
+            });
             if (observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
                 observed.ReadyKey(spellId) is not { } key || key != expected.ReadyKey(spellId))
+            {
+                if (expected.MeleeReadiness.ContainsKey(spellId))
+                    LogMeleeInputBlock(expected, fresh, spellId);
                 return null;
+            }
             token.ThrowIfCancellationRequested();
             var input = await keyboard.PressKeyAsync(key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
             if (!input.Success)
@@ -209,6 +220,29 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             return observed;
         }
         finally { _gate.Release(); }
+    }
+
+    private void LogMeleeInputBlock(SkillCombatFrame expected, SkillCombatFrame? fresh, uint spellId)
+    {
+        var reason = fresh switch
+        {
+            null => SkillReadiness.SnapshotUnavailable,
+            _ when fresh.Session != expected.Session => SkillReadiness.SessionChanged,
+            _ when fresh.Target != expected.Target => SkillReadiness.TargetChanged,
+            { BusyReason: { } busy } => busy,
+            _ when fresh.ReadyKey(spellId) is null => fresh.MeleeUnavailableReason(spellId),
+            _ => SkillReadiness.BindingChanged
+        };
+        var blocked = (expected.Session, expected.Target, spellId, reason);
+        var now = Environment.TickCount64;
+        if (_lastMeleeInputBlock == blocked && now - _lastMeleeInputBlockAt < 5000) return;
+        _lastMeleeInputBlock = blocked;
+        _lastMeleeInputBlockAt = now;
+        logger.Info("skill.melee.input_blocked", new Dictionary<string, object?>
+        {
+            ["targetId"] = expected.Target, ["spellId"] = spellId, ["reason"] = reason.ToString(),
+            ["distance"] = fresh?.MeleeDistance
+        });
     }
 
     internal async Task<bool> TryHuntInputAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> dispatch,

@@ -14,7 +14,7 @@ internal static class MonsterSnapshotTests
         var memory = new WowMonsterProbe.MonsterMemory((_, length, _) => length == 1 ? [1] : throw new IOException());
         try
         {
-            read(memory, 0, 0x10000, new byte[16], Guid.NewGuid(), 0, null!, null!, null!, true, null, null, out _, out _);
+            read(memory, 0, 0x10000, new byte[16], Guid.NewGuid(), 0, null!, null!, null!, true, null, null, null, out _, out _);
         }
         catch (InvalidDataException)
         {
@@ -26,7 +26,7 @@ internal static class MonsterSnapshotTests
     private delegate NearbyMonster? ReadMonsterForTest(WowMonsterProbe.MonsterMemory memory, ulong module, ulong entity,
         ReadOnlySpan<byte> guid, Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
         WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
-        out bool targetObserved, out string? factionIssue);
+        WowMonsterRankLayout? rankLayout, out bool targetObserved, out string? factionIssue);
 
     internal static async Task LifecycleAsync()
     {

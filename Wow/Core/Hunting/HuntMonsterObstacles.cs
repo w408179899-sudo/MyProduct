@@ -3,28 +3,39 @@ using Wow.Core.Paths;
 
 namespace Wow.Core.Hunting;
 
+internal readonly record struct HuntMonsterCircle(HuntRoutePoint Center, decimal Radius)
+{
+    internal bool IsElite => Radius == HuntMonsterObstacles.EliteRadius;
+
+    internal bool ContainsDistanceSquared(decimal distanceSquared) => IsElite
+        ? distanceSquared <= Radius * Radius : distanceSquared < Radius * Radius;
+}
+
 internal sealed class HuntMonsterObstacles
 {
-    internal const decimal Radius = 18;
+    private const decimal GroupRadius = 18;
+    internal const decimal EliteRadius = 40;
     internal const decimal FloorTolerance = 3;
     private const decimal GroupDistance = 30;
     private readonly HashSet<Guid> _grouped;
 
-    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntRoutePoint[] centers)
+    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles)
     {
         _grouped = grouped;
-        Centers = centers;
+        Circles = circles;
     }
 
     internal static HuntMonsterObstacles Empty { get; } = new([], []);
-    internal IReadOnlyList<HuntRoutePoint> Centers { get; }
+    internal IReadOnlyList<HuntMonsterCircle> Circles { get; }
     internal bool Contains(Guid id) => _grouped.Contains(id);
+    internal bool CoversElite(HuntRoutePoint point) => BlocksElite(point, point);
+    internal bool BlocksTarget(Guid id, HuntRoutePoint? position) => Contains(id) || position is { } point && CoversElite(point);
+    internal bool BlocksElite(HuntRoutePoint start, HuntRoutePoint end) => Blocks(start, end, eliteOnly: true);
+    internal bool BlocksElite(CoordinateRoute route) => Blocks(route.Start, route.Waypoints, 0, eliteOnly: true);
 
-    internal static HuntMonsterObstacles From(IReadOnlyList<NearbyMonster> units)
+    internal static HuntMonsterObstacles From(IReadOnlyList<NearbyMonster> units, bool includeAggressiveGroups = true)
     {
-        var active = units.Where(unit => unit is { Aggressive: true, Position: not null }).ToArray();
-        if (active.Length < 2) return Empty;
-
+        var active = includeAggressiveGroups ? units.Where(unit => unit is { Aggressive: true, Position: not null }).ToArray() : [];
         var grouped = new HashSet<Guid>();
         for (var i = 0; i < active.Length - 1; i++)
         {
@@ -40,32 +51,49 @@ internal sealed class HuntMonsterObstacles
                 grouped.Add(b.Id);
             }
         }
-        return grouped.Count == 0 ? Empty : new(grouped,
-            active.Where(unit => grouped.Contains(unit.Id)).Select(unit => unit.Position!.Value).Distinct().ToArray());
+        var circles = new HashSet<HuntMonsterCircle>();
+        foreach (var unit in units)
+        {
+            if (unit.Position is not { } position) continue;
+            if (unit.IsElite)
+            {
+                grouped.Add(unit.Id);
+                circles.Add(new(position, EliteRadius));
+            }
+            else if (grouped.Contains(unit.Id)) circles.Add(new(position, GroupRadius));
+        }
+        return circles.Count == 0 ? Empty : new(grouped, circles.ToArray());
     }
 
     internal bool Blocks(CoordinateRoute route) => Blocks(route.Start, route.Waypoints);
 
-    internal bool Blocks(HuntRoutePoint start, IReadOnlyList<HuntRoutePoint> points, int firstPoint = 0)
+    internal bool Blocks(HuntRoutePoint start, IReadOnlyList<HuntRoutePoint> points, int firstPoint = 0) =>
+        Blocks(start, points, firstPoint, eliteOnly: false);
+
+    private bool Blocks(HuntRoutePoint start, IReadOnlyList<HuntRoutePoint> points, int firstPoint, bool eliteOnly)
     {
-        if (Centers.Count == 0) return false;
+        if (Circles.Count == 0) return false;
         for (var index = firstPoint; index < points.Count; index++)
         {
             var point = points[index];
-            if (Blocks(start, point)) return true;
+            if (Blocks(start, point, eliteOnly)) return true;
             start = point;
         }
         return false;
     }
 
-    internal bool Blocks(HuntRoutePoint start, HuntRoutePoint end)
+    internal bool Blocks(HuntRoutePoint start, HuntRoutePoint end) => Blocks(start, end, eliteOnly: false);
+
+    private bool Blocks(HuntRoutePoint start, HuntRoutePoint end, bool eliteOnly)
     {
         var dx = end.X - start.X;
         var dy = end.Y - start.Y;
         var dz = end.Z - start.Z;
         var length = dx * dx + dy * dy;
-        foreach (var center in Centers)
+        foreach (var circle in Circles)
         {
+            if (eliteOnly && !circle.IsElite) continue;
+            var center = circle.Center;
             var low = center.Z - FloorTolerance;
             var high = center.Z + FloorTolerance;
             if (Math.Max(start.Z, end.Z) < low || Math.Min(start.Z, end.Z) > high) continue;
@@ -74,7 +102,7 @@ internal sealed class HuntMonsterObstacles
             var y = start.Y - center.Y;
             var dot = x * dx + y * dy;
             // A moving group can surround the player. Allow a leg that only moves farther from that center.
-            if (start.Z >= low && start.Z <= high && x * x + y * y < Radius * Radius && dot >= 0 && length > 0)
+            if (start.Z >= low && start.Z <= high && circle.ContainsDistanceSquared(x * x + y * y) && dot >= 0 && length > 0)
                 continue;
 
             var first = dz == 0 ? 0 : Math.Clamp((low - start.Z) / dz, 0, 1);
@@ -82,7 +110,7 @@ internal sealed class HuntMonsterObstacles
             var t = length == 0 ? first : Math.Clamp(-dot / length, Math.Min(first, last), Math.Max(first, last));
             var nearestX = x + dx * t;
             var nearestY = y + dy * t;
-            if (nearestX * nearestX + nearestY * nearestY < Radius * Radius) return true;
+            if (circle.ContainsDistanceSquared(nearestX * nearestX + nearestY * nearestY)) return true;
         }
         return false;
     }

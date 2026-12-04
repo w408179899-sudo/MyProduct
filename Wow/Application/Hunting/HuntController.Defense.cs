@@ -26,7 +26,7 @@ internal sealed partial class HuntController
             : nearby.Where(unit => IsPriorityCombatTarget(frame, unit, monsterObstacles)).ToArray();
         var selectedThreat = selected is { Eligible: true, Health: > 0 } && selected.Id != _stalledAttacker &&
             (selected.Defending || threats.Any(unit => unit.Id == selected.Id) || attackers.Length == 0 &&
-                !monsterObstacles.Contains(selected.Id) && IsConfirmedPetEnemy(frame));
+                !monsterObstacles.BlocksTarget(selected.Id, selected.Position) && IsConfirmedPetEnemy(frame));
         if (threats.Length == 0 && !selectedThreat)
         {
             if (await TryTravelPetSelectionAsync(frame, nearby, token).ConfigureAwait(false)) return true;
@@ -119,7 +119,7 @@ internal sealed partial class HuntController
         IsSelectable(frame, unit) && (frame.IsDefenseTarget(unit) || MatchesTargetNames(unit));
 
     private bool IsPriorityCombatTarget(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles? monsterObstacles = null) =>
-        frame.IsDefenseTarget(unit) || monsterObstacles?.Contains(unit.Id) != true && CanAssistPet(frame, unit);
+        frame.IsDefenseTarget(unit) || monsterObstacles?.BlocksTarget(unit.Id, unit.Position) != true && CanAssistPet(frame, unit);
 
     private async Task<bool> ShouldDefendAsync(HuntWorld frame, Guid currentEngagement, CancellationToken token)
     {
@@ -142,9 +142,9 @@ internal sealed partial class HuntController
     private bool HasPriorityCombatTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles? monsterObstacles = null)
     {
-        monsterObstacles ??= IsFreeHunt ? HuntMonsterObstacles.From(nearby) : HuntMonsterObstacles.Empty;
+        monsterObstacles ??= MonsterObstacles(nearby);
         return (frame.Target is { Eligible: true, Health: > 0 } &&
-                (frame.Target.Defending || !monsterObstacles.Contains(frame.Target.Id) && IsConfirmedPetEnemy(frame))) ||
+                (frame.Target.Defending || !monsterObstacles.BlocksTarget(frame.Target.Id, frame.Target.Position) && IsConfirmedPetEnemy(frame))) ||
             nearby.Any(unit => IsPriorityCombatTarget(frame, unit, monsterObstacles));
     }
 
@@ -170,12 +170,12 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-            var monsterObstacles = IsFreeHunt ? HuntMonsterObstacles.From(survey.Units) : HuntMonsterObstacles.Empty;
+            var monsterObstacles = MonsterObstacles(survey.Units);
             var verified = survey.VerifiedUnits;
-            if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles)) return false;
-            if (!IsFreeHunt) return Nominate(frame, verified) is null;
-            return routeClear?.Invoke(frame, monsterObstacles) != false &&
-                FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null;
+            if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles) ||
+                routeClear?.Invoke(frame, monsterObstacles) == false) return false;
+            return IsFreeHunt ? FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null
+                : Nominate(frame, verified, monsterObstacles) is null;
         };
     }
 

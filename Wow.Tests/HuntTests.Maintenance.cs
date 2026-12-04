@@ -179,6 +179,48 @@ internal static partial class HuntTests
             "耐久或箭量单独触发后，分别修理和补满弓箭，再返回原挂机点。");
     }
 
+    internal static async Task LowDurabilitySchedulesAllMaintenanceAsync(bool sameMerchant, bool fullQuiver = false)
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var cleanup = Merchant(3165, 55) with { CanRepair = sameMerchant };
+        var repair = sameMerchant ? cleanup : Merchant(3160, 75) with { SellsGoods = false };
+        var arrow = sameMerchant ? cleanup : Merchant(3158, 100) with { CanRepair = false };
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(free: 4, arrows: fullQuiver ? 2000 : 1400) with { NeedsRepair = true }
+        };
+        var settings = Settings with
+        {
+            Mode = HuntMode.Free, HunterEnabled = true,
+            Maintenance = new() { CleanupNpc = cleanup, RepairNpc = repair, ArrowNpc = arrow, ArrowRestockThreshold = 200 }
+        };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, work, _) =>
+        {
+            if (work.HasFlag(MerchantServices.Sale)) service.Supplies = service.Supplies with { FreeBagSlots = 5 };
+            if (work.HasFlag(MerchantServices.Repair)) service.Supplies = service.Supplies with { NeedsRepair = false };
+            if (work.HasFlag(MerchantServices.Arrows)) service.Supplies = service.Supplies with { Arrows = new(2000, 10) };
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start && service.Events.Any(e => e.StartsWith("close:")));
+        var repairsAndSale = MerchantServices.Sale | MerchantServices.Repair;
+        (CleanupNpcBinding Npc, MerchantServices Work)[] expected = sameMerchant
+            ? [(cleanup, fullQuiver ? repairsAndSale : repairsAndSale | MerchantServices.Arrows)]
+            : [(cleanup, MerchantServices.Sale), (repair, MerchantServices.Repair), (arrow, MerchantServices.Arrows)];
+        var expectedWork = expected.Select(stop => stop.Work).ToArray();
+        Check(service.Work.SequenceEqual(expectedWork),
+            $"仅低耐久触发，预期 {string.Join("；", expectedWork)}，实际 {string.Join("；", service.Work)}。");
+        Check(service.Events.SequenceEqual(expected.SelectMany(stop =>
+            new[] { $"open:{stop.Npc.EntryId}", $"service:{stop.Npc.EntryId}", $"close:{stop.Npc.EntryId}" })),
+            "同一商人合并开窗，分开的商人同一趟依次访问。");
+        Check(game.Moves.Select(move => move.Route.Points[^1])
+            .SequenceEqual(expected.Select(stop => stop.Npc.Position!.Value).Append(Start)),
+            "处理完所需服务再返回出发点。");
+    }
+
     internal static async Task MaintenanceReturnsWhenOptionalArrowsUnavailableAsync()
     {
         var clock = new Clock();
@@ -260,6 +302,59 @@ internal static partial class HuntTests
         clock.Advance(3_000);
         await bot.TickAsync(default);
         Check(game.Moves.Count == 3 && game.World.Position.Point == merchant.Position, "钱包恰好达到本次已知报价即可再去补箭。");
+    }
+
+    internal static async Task MaintenanceTradeDeadlineAsync(bool expire)
+    {
+        var clock = new StepDeadlineClock();
+        var game = MaintenanceGame();
+        game.World = game.World with { HasActivePet = true };
+        var vendor = Merchant(3488, 60);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 800) with { NeedsRepair = true } };
+        var settings = Settings with
+        {
+            HunterEnabled = true, Maintenance = new() { CleanupNpc = vendor, RepairNpc = vendor, ArrowNpc = vendor }
+        };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var tradingBeforeLimit = false;
+        var expiredAtLimit = false;
+        service.OnService = (_, _, token) =>
+        {
+            clock.Advance(expire ? 119_999 : 90_000);
+            tradingBeforeLimit = !token.IsCancellationRequested;
+            if (expire)
+            {
+                clock.Advance(1);
+                expiredAtLimit = token.IsCancellationRequested;
+            }
+            if (expire || token.IsCancellationRequested) stop.Cancel();
+            token.ThrowIfCancellationRequested();
+
+            service.Supplies = Supplies(free: 4, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null)
+                { Repair = RepairOutcome.Repaired, Arrows = ArrowSupplyOutcome.Full });
+        };
+        game.WorldRead = token =>
+        {
+            if (service.Events.Contains("close:3488") && game.World.Position.Point == Start)
+            {
+                stop.Cancel();
+                token.ThrowIfCancellationRequested();
+            }
+            return Task.FromResult(game.World);
+        };
+
+        await Cancelled(() => bot.RunAsync(() => true, stop.Token));
+        Check(service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows]),
+            "出售、修理和补箭共用同一次商人交易。");
+        Check(tradingBeforeLimit, "超过 45 秒且未到两分钟时，商人交易应继续执行。");
+        if (expire)
+            Check(expiredAtLimit, "交易应在恰好两分钟时取消。");
+        else
+            Check(service.Supplies.Arrows.Quantity == 2000 && game.World.Position.Point == Start &&
+                service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+                "耗时 90 秒的整备完成后，确认箭袋已满并关闭商店返程。");
     }
 
     internal static async Task MaintenanceRetryAndCancelAsync()

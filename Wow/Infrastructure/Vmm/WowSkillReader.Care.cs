@@ -68,7 +68,7 @@ internal sealed partial class WowSkillReader
             try
             {
                 keys[action] = FindKey(action.ActionId, page.Page, actions, requirements, resources, token,
-                    skill ? SkillBarActionKind.Spell : SkillBarActionKind.Item);
+                    skill ? SkillBarActionKind.Spell : SkillBarActionKind.Item).Key;
             }
             catch (Exception error) when (IsReadIssue(error)) { }
         }

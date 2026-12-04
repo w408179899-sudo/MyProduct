@@ -232,7 +232,7 @@ internal static partial class HuntTests
     internal static async Task PointTravelSurvivesStepDeadlineAsync(bool stopDuringTravel)
     {
         var game = FreeGame();
-        var clock = new NavigationDeadlineClock();
+        var clock = new StepDeadlineClock();
         var goal = new HuntRoutePoint(3200, 0, 0);
         var nav = new FakeHuntNavigation();
         var bot = new HuntController(Settings with
@@ -272,7 +272,7 @@ internal static partial class HuntTests
     internal static async Task PointTravelStopsAtSixMinutesAsync()
     {
         var game = FreeGame();
-        var clock = new NavigationDeadlineClock();
+        var clock = new StepDeadlineClock();
         var bot = new HuntController(Settings with
         {
             Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, new(3200, 0, 0)) }
@@ -294,7 +294,7 @@ internal static partial class HuntTests
         Check(game.Moves.Count == 1, "主动停止后不开始新行程。");
     }
 
-    private sealed class NavigationDeadlineClock : TimeProvider
+    private sealed class StepDeadlineClock : TimeProvider
     {
         private StepTimer? _step;
         private long _elapsed;
@@ -312,7 +312,7 @@ internal static partial class HuntTests
             (_step ?? throw new InvalidOperationException("挂机循环应启动 45 秒预算。")).Expire();
         }
 
-        private sealed class StepTimer(NavigationDeadlineClock clock, TimerCallback callback, object? state, TimeSpan dueTime) : ITimer
+        private sealed class StepTimer(StepDeadlineClock clock, TimerCallback callback, object? state, TimeSpan dueTime) : ITimer
         {
             private long _due = clock._elapsed + (long)dueTime.TotalMilliseconds;
 

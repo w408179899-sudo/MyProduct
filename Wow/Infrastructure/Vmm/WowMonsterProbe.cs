@@ -54,6 +54,7 @@ internal static class WowMonsterProbe
         private RouteProcess? _layoutProcess;
         private WowMonsterLayout? _layout;
         private WowUnitLevelLayout? _levels;
+        private WowMonsterRankLayout? _rank;
         private WowPetCombatLayout? _petCombat;
         private MonsterSession? _factionScope;
         private WowMonsterFactionTemplates? _factionTemplates;
@@ -79,8 +80,14 @@ internal static class WowMonsterProbe
                         _levels = WowUnitLevelLayout.Resolve((rva, length) => memory.Read(module + rva, length));
                     if (hunting)
                         _petCombat = WowPetCombatLayout.Resolve((rva, length) => memory.Read(module + rva, length));
+                    _rank = null;
                     _layoutProcess = identity;
                     Console.Error.WriteLine($"怪物特征码校验通过 · 对象管理器 RVA 0x{_layout.ObjectManagerRva:X} · 类型表 RVA 0x{_layout.TypeTableRva:X}。");
+                }
+                if (hunting && _rank is null)
+                {
+                    try { _rank = WowMonsterRankLayout.Resolve((rva, length) => memory.Read(module + rva, length)); }
+                    catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
                 }
                 var layout = _layout!;
                 var initial = ReadSession(memory, identity, layout, ref owner);
@@ -128,11 +135,12 @@ internal static class WowMonsterProbe
                     {
                         var entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
                         var monster = ReadMonster(memory, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
-                            actor.Faction, factions, hunting, _levels, _petCombat, out var targetObserved, out var factionIssue);
+                            actor.Faction, factions, hunting, _levels, _petCombat, _rank, out var targetObserved, out var factionIssue);
                         issue ??= factionIssue;
                         if (_levels is not null && monster is { Level: null })
                             issue ??= "怪物等级数据未通过校验。";
                         if (!targetObserved) issue ??= "怪物当前目标未通过校验。";
+                        if (hunting && monster is { Rank: null }) issue ??= "怪物分类未通过校验。";
                         results.Add(id, (index, new(id, monster, targetObserved, FactionObserved: factionIssue is null)));
                     }
                     catch (Exception error) when (IsReadIssue(error)) { issue ??= error.Message; }
@@ -192,6 +200,7 @@ internal static class WowMonsterProbe
         private static NearbyMonster? ReadMonster(MonsterMemory memory, ulong module, ulong entity, ReadOnlySpan<byte> guid,
             Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
             WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
+            WowMonsterRankLayout? rankLayout,
             out bool targetObserved, out string? factionIssue)
         {
             targetObserved = true;
@@ -270,7 +279,10 @@ internal static class WowMonsterProbe
             }
             catch (Exception error) when (IsReadIssue(error)) { targetObserved = false; }
             var level = levels?.Observe(obj, (address, length) => memory.Read(address, length));
-            return Confirm(new(id, entry, Name(), point, tapped, level, aggressive, target));
+            MonsterRank? rank = null;
+            try { rank = rankLayout?.Read(obj, template, (address, length) => memory.Read(address, length, fresh: true)); }
+            catch (Exception error) when (IsReadIssue(error)) { }
+            return Confirm(new NearbyMonster(id, entry, Name(), point, tapped, level, aggressive, target) { Rank = rank });
 
             string Name() => ReadName(memory,
                 ReadPointer(memory, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false));

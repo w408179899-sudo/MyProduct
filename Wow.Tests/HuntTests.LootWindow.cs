@@ -1,0 +1,96 @@
+using Wow.Application.Hunting;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+
+namespace Wow.Tests;
+
+internal static partial class HuntTests
+{
+    internal static async Task LootWindowDeadlineContinuesHuntingAsync()
+    {
+        var (game, clock, bot, logger, loot) = await StartLootInteractionAsync(openWindow: true);
+        game.Monsters = new(Scope, [FreeMonster("下一只", 15, 4)]);
+        clock.Advance(150);
+        await bot.TickAsync(default);
+        Check(logger.Entries.All(entry => entry.EventName != "hunt.loot.window_close_requested"),
+            "拾取窗口持续打开时不发送 Esc。");
+        clock.Advance(1_349);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 1, "同一具尸体的窗口未满等待时限，保持当前目标。");
+        clock.Advance(1);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
+            game.LootActions.SequenceEqual([HuntLootAction.Loot]) &&
+            logger.Entries.Any(entry => entry.EventName == "hunt.loot.window_skipped" &&
+                Equals(entry.Fields["target"], loot.Id) && Equals(entry.Fields["reason"], "window_timeout")) &&
+            logger.Entries.All(entry => entry.EventName != "hunt.loot.window_close_requested"),
+            "同一窗口持续打开也会在 1.5 秒结束当前尸体，继续选怪。");
+    }
+
+    internal static async Task LootWindowNaturalCloseConfirmsLootAsync()
+    {
+        var (game, clock, bot, log, loot) = await StartLootInteractionAsync(openWindow: true);
+        clock.Advance(450);
+        await bot.TickAsync(default);
+        Check(log.Entries.All(entry => entry.EventName is not ("hunt.loot.window_close_requested" or "hunt.loot.confirmed")),
+            "等待自动拾取时，不发送 Esc 也不提前确认。");
+
+        game.Loot = loot with { WindowOpen = false, OwnWindow = false, Corpse = loot.Corpse! with { Lootable = false } };
+        await bot.TickAsync(default);
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") &&
+            game.LootActions.SequenceEqual([HuntLootAction.Loot]), "窗口自动关闭后，按同一具尸体的快照确认拾取。");
+    }
+
+    internal static async Task LootOpenDeadlineCancelsSnapshotWaitAsync()
+    {
+        var (game, _, bot, log, loot) = await StartLootInteractionAsync(openWindow: false);
+        game.LootRead = async (_, token) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return loot;
+        };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await bot.TickAsync(stop.Token);
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.open_timeout" && Equals(entry.Fields["target"], loot.Id)),
+            "开窗等待到期时取消本轮尸体快照等待，并记录原尸体。");
+
+        game.LootRead = null;
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, [FreeMonster("下一只", 15, 4)]);
+        await bot.TickAsync(stop.Token);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
+            game.LootActions.SequenceEqual([HuntLootAction.Loot]), "打开尸体超时后继续选怪，原交互只发一次。");
+    }
+
+    private static async Task<(Fake Game, Clock Clock, HuntController Bot,
+        InMemoryAppLogger Log, HuntLoot Loot)> StartLootInteractionAsync(bool openWindow)
+    {
+        var unit = FreeMonster("窗口里留有物品的尸体", 15, 2);
+        var clock = new Clock();
+        var game = FreeGame(unit);
+        var log = new InMemoryAppLogger();
+        var bot = new HuntController(Settings, game, log, [], [], clock, new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, unit);
+        await bot.TickAsync(default);
+
+        var corpse = new HuntLootCorpse(unit.Position!.Value, Lootable: true, Skinnable: true);
+        var loot = LootFrame(unit.Id, Start, corpse) with { SoftInteract = unit.Id };
+        game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position) };
+        game.Monsters = new(Scope, []);
+        game.Loot = loot;
+        await bot.TickAsync(default);
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "先通过正常流程发送拾取交互键。");
+
+        if (!openWindow) return (game, clock, bot, log, loot);
+
+        clock.Advance(1_999);
+        game.World = game.World with { Target = NoTarget };
+        loot = loot with { Selected = Guid.Empty, WindowOpen = true, OwnWindow = true };
+        game.Loot = loot;
+        await bot.TickAsync(default);
+        return (game, clock, bot, log, loot);
+    }
+}

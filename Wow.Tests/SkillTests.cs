@@ -225,6 +225,40 @@ internal static class SkillTests
         Check(state.Sent.SequenceEqual([3044u, 1978u]));
     }
 
+    internal static async Task MeleeInputRecheckReportsCurrentReasonAsync()
+    {
+        const uint raptor = 2973;
+        var ready = Frame(100) with
+        {
+            Keys = ImmutableDictionary<uint, string?>.Empty.Add(raptor, "D4"),
+            MeleeReadiness = ImmutableDictionary<uint, SkillReadiness>.Empty.Add(raptor, SkillReadiness.Ready),
+            MeleeDistance = 2.4f
+        };
+        var reader = new FakeReader { Combat = new(ready, true) };
+        var input = new RecordingKeyboard();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var expected = await provider.ReadAsync(default);
+
+        reader.Combat = new(ready with
+        {
+            Keys = ready.Keys.SetItem(raptor, null),
+            MeleeReadiness = ready.MeleeReadiness.SetItem(raptor, SkillReadiness.InsufficientResources),
+            MeleeDistance = 2.2f
+        }, true);
+        Check(await provider.TryCastAsync(expected, raptor, default) is null);
+        Check(await provider.TryCastAsync(expected, raptor, default) is null);
+        reader.Combat = new(ready with { Keys = ready.Keys.SetItem(raptor, "D5") }, true);
+        Check(await provider.TryCastAsync(expected, raptor, default) is null && input.Keys.Count == 0);
+
+        var blocked = log.Entries.Where(entry => entry.EventName == "skill.melee.input_blocked").ToArray();
+        Check(blocked.Length == 2 && blocked.All(entry => Equals(entry.Fields["targetId"], ready.Target) &&
+            Equals(entry.Fields["spellId"], raptor)) && Equals(blocked[0].Fields["distance"], 2.2f) &&
+            Equals(blocked[0].Fields["reason"], "InsufficientResources") && Equals(blocked[1].Fields["reason"], "BindingChanged"));
+        reader.Combat = new(ready, true);
+        Check(await provider.TryCastAsync(expected, raptor, default) is not null && input.Keys.SequenceEqual(["D4"]));
+    }
+
     internal static async Task ProviderAndGuardAsync()
     {
         var reader = new FakeReader { Combat = new(Frame(100), true) };

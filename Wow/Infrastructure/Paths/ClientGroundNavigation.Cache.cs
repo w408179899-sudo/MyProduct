@@ -64,16 +64,21 @@ internal static partial class ClientGroundNavigation
         public DtNavMeshCreateParams? Get(int x, int z)
         {
             token.ThrowIfCancellationRequested();
-            if (monsterObstacles is { Centers.Count: > 0 })
+            if (monsterObstacles is { Circles.Count: > 0 })
             {
                 var minX = Origin + x * TileSize;
                 var minY = Origin + z * TileSize;
-                const float padding = MonsterVolumeRadius + Border * CellSize;
-                var centers = monsterObstacles.Centers.Where(center =>
-                    (float)center.X >= minX - padding && (float)center.X <= minX + TileSize + padding &&
-                    (float)center.Y >= minY - padding && (float)center.Y <= minY + TileSize + padding).ToArray();
+                var circles = monsterObstacles.Circles.Where(IntersectsTile).ToArray();
                 // Runtime exclusions belong to this query. Cache only the original ground tiles.
-                if (centers.Length != 0) return BuildTile(source, x, z, token, centers);
+                if (circles.Length != 0) return BuildTile(source, x, z, token, circles);
+
+                bool IntersectsTile(HuntMonsterCircle circle)
+                {
+                    var padding = (float)circle.Radius + MonsterVolumeClearance + Border * CellSize;
+                    var center = circle.Center;
+                    return (float)center.X >= minX - padding && (float)center.X <= minX + TileSize + padding &&
+                        (float)center.Y >= minY - padding && (float)center.Y <= minY + TileSize + padding;
+                }
             }
             if (cache is null) return BuildTile(source, x, z, token);
             var result = cache.Get(_identity!, map, x, z, () => BuildTile(source, x, z, token), token);
@@ -104,20 +109,22 @@ internal static partial class ClientGroundNavigation
     }
 
     // The extra clearance covers rasterization, contour simplification and corner arrival tolerance.
-    private const float MonsterVolumeRadius = (float)HuntMonsterObstacles.Radius + 1.25f;
+    private const float MonsterVolumeClearance = 1.25f;
 
-    private static void AddMonsterVolumes(RcSampleInputGeomProvider input, IReadOnlyList<HuntRoutePoint> centers)
+    private static void AddMonsterVolumes(RcSampleInputGeomProvider input, IReadOnlyList<HuntMonsterCircle> circles)
     {
         const int sides = 32;
-        foreach (var center in centers)
+        foreach (var circle in circles)
         {
+            var center = circle.Center;
+            var radius = (float)circle.Radius + MonsterVolumeClearance;
             var vertices = new float[sides * 3];
             for (var i = 0; i < sides; i++)
             {
                 var angle = 2 * MathF.PI * i / sides;
-                vertices[i * 3] = (float)center.X + MonsterVolumeRadius * MathF.Cos(angle);
+                vertices[i * 3] = (float)center.X + radius * MathF.Cos(angle);
                 vertices[i * 3 + 1] = (float)center.Z;
-                vertices[i * 3 + 2] = (float)center.Y + MonsterVolumeRadius * MathF.Sin(angle);
+                vertices[i * 3 + 2] = (float)center.Y + radius * MathF.Sin(angle);
             }
 
             input.AddConvexVolume(vertices, (float)(center.Z - HuntMonsterObstacles.FloorTolerance),

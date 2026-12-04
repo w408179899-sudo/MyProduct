@@ -126,7 +126,8 @@ internal static partial class ClientGroundNavigation
         }
         throw new InvalidOperationException("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。");
 
-        bool Accept(CoordinateRoute route) => monsterObstacles?.Blocks(route) != true && acceptRoute?.Invoke(route) != false;
+        bool Accept(CoordinateRoute route) => monsterObstacles?.Blocks(route) != true &&
+            monsterObstacles?.CoversElite(route.Waypoints.LastOrDefault(route.Start)) != true && acceptRoute?.Invoke(route) != false;
     }
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
@@ -197,6 +198,7 @@ internal static partial class ClientGroundNavigation
             token.ThrowIfCancellationRequested();
             if (targets[index] is not { } end) continue;
             var route = PlanOn(mesh, end);
+            if (route is not null && monsterObstacles?.CoversElite(route.Waypoints.LastOrDefault(route.Start)) == true) continue;
             if (route is not null && monsterObstacles?.Blocks(route) == true)
             {
                 var landing = route.Waypoints.Count == 0 ? route.Start : route.Waypoints[^1];
@@ -283,7 +285,7 @@ internal static partial class ClientGroundNavigation
     }
 
     private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token,
-        IReadOnlyList<HuntRoutePoint>? monsterCenters = null)
+        IReadOnlyList<HuntMonsterCircle>? monsterCircles = null)
     {
         const float pad = CellSize * Border;
         var minX = Origin + x * TileSize;
@@ -291,7 +293,7 @@ internal static partial class ClientGroundNavigation
         var geometry = source.Read(minX - pad, minZ - pad, minX + TileSize + pad, minZ + TileSize + pad, token);
         if (geometry.Triangles.Count == 0) return null;
         var input = new RcSampleInputGeomProvider(geometry.Vertices, geometry.Triangles);
-        if (monsterCenters is not null) AddMonsterVolumes(input, monsterCenters);
+        if (monsterCircles is not null) AddMonsterVolumes(input, monsterCircles);
         var boundsMin = new RcVec3f(Origin, input.GetMeshBoundsMin().Y - 2, Origin);
         var boundsMax = new RcVec3f(-Origin, input.GetMeshBoundsMax().Y + 2, -Origin);
         var result = new RcBuilder().Build(input, new RcBuilderConfig(Config, boundsMin, boundsMax, x, z), false);

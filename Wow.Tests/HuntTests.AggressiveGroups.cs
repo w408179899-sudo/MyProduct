@@ -58,7 +58,7 @@ internal static partial class HuntTests
         var passive = GroupMonster("被动", new(26, 0, 0)) with { Aggressive = false };
         var sameFloor = GroupMonster("同层主动", new(24, 0, 3));
         var otherFloor = sameFloor with { Position = new(24, 0, 3.01m) };
-        Check(HuntMonsterObstacles.From([active, sameFloor]).Centers.Count == 2, "高度差正好 3 米时仍属于同层怪群。");
+        Check(HuntMonsterObstacles.From([active, sameFloor]).Circles.Count == 2, "高度差正好 3 米时仍属于同层怪群。");
         var game = FreeGame(active, passive, otherFloor);
         var nav = new FakeHuntNavigation();
         var settings = Settings with { Mode = HuntMode.Free, TargetNames = [active.Name] };

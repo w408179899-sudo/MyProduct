@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -10,6 +12,69 @@ namespace Wow.Tests;
 internal static partial class HuntTests
 {
     private const uint RaptorStrike = 2973;
+
+    internal static async Task HunterMeleeLogsFirstSkillDecisionAsync()
+    {
+        const uint trap = 13795;
+        var game = FreeGame();
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var settings = HunterMeleeSettings(HuntMode.Free);
+        var bot = new HuntController(settings with
+        {
+            Skills = settings.Skills with { Melee = [.. settings.Skills.Melee, new(trap, "献祭陷阱")] }
+        }, game, logger, [], [], clock);
+        var target = Guid.NewGuid();
+        SetMeleeTestTarget(game, target, new(2, 0, 0));
+        var keys = game.Combat.Keys.Add(trap, "D5");
+        game.Combat = game.Combat with
+        {
+            Keys = keys.SetItem(RaptorStrike, null), MeleeDistance = 2,
+            MeleeReadiness = ImmutableDictionary<uint, SkillReadiness>.Empty.Add(RaptorStrike, SkillReadiness.Cooldown)
+        };
+        await bot.TickAsync(default);
+        game.Combat = game.Combat with { Keys = keys.SetItem(trap, null) };
+        for (var i = 0; i < 3; i++) await bot.TickAsync(default);
+
+        var decisions = logger.Entries.Where(entry => entry.EventName == "skill.melee.decision").ToArray();
+        Check(game.Spells.SequenceEqual([trap]) && decisions.Length == 2 &&
+            decisions.All(entry => Equals(entry.Fields["spellId"], RaptorStrike) && Equals(entry.Fields["targetId"], target)) &&
+            Equals(decisions[0].Fields["reason"], "Cooldown") && Equals(decisions[0].Fields["distance"], 2f) &&
+            Equals(decisions[1].Fields["reason"], "WaitingForConfirmation") && Equals(decisions[1].Fields["pendingSpellId"], trap),
+            "记录近战首技能未就绪及随后等待陷阱确认的原因，相同等待不逐拍打印，仍按原顺序施放。");
+
+        game.Combat = Frame(target, 180, trap) with { Keys = game.Combat.Keys };
+        await bot.TickAsync(default);
+        Check(logger.Entries.Any(entry => entry.EventName == "skill.cast.confirmed" && Equals(entry.Fields["targetId"], target) &&
+            Equals(entry.Fields["spellId"], trap) && Equals(entry.Fields["pressCount"], 1)), "近战确认记录目标和按键次数。");
+    }
+
+    internal static async Task HunterMeleeLogsShortApproachArrivalAsync()
+    {
+        var game = FreeGame();
+        var logger = new InMemoryAppLogger();
+        var target = Guid.NewGuid();
+        var aim = new HuntRoutePoint(4.35m, 0, 1.65m);
+        var nav = new FakeHuntNavigation { Near = (start, _, _) => GroundRoute(start, new(3.2m, 0, 1.4m)) };
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free), game, logger, [], [], new Clock(), nav);
+        SetMeleeTestTarget(game, target, aim);
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(2.4m, 0, 0)) };
+            Check(await keepMoving(game.World, token), "处于水平到点和三维近战边界之间。");
+            return HuntMove.Arrived;
+        };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+
+        var arrival = logger.Entries.SingleOrDefault(entry => entry.EventName == "hunt.melee.approach");
+        Check(arrival is not null && Equals(arrival.Fields["targetId"], target) &&
+            Equals(arrival.Fields["reason"], "arrival_outside_melee_range") && Equals(arrival.Fields["result"], "Arrived") &&
+            arrival.Fields["distance"] is double distance && distance > 2.5 &&
+            arrival.Fields["horizontalDistance"] is double flat && flat == 1.95 &&
+            game.Moves.Count == 2 && game.Spells.Count == 0,
+            "按目标记录到点实测的水平和三维距离，重复到点限频，移动和出手规则不变。");
+    }
 
     internal static async Task HunterMeleeClosesAndFacesBeforeCastingAsync()
     {

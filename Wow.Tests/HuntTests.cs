@@ -196,7 +196,7 @@ internal static partial class HuntTests
         foreach (var canDispatch in new[] { false, true })
         {
             var isLoot = action == HuntLootAction.Loot;
-            var timeoutMs = isLoot ? 20000 : 10000;
+            var timeoutMs = isLoot ? (canDispatch ? 2_000 : 20_000) : 10_000;
             var clock = new Clock();
             var monster = FreeMonster("待拾取", 15, 2);
             var next = FreeMonster("下一只", 15, 4);
@@ -225,7 +225,7 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             Check(bot.State == HuntState.Loot && game.Inputs.Count == 1 &&
                 game.LootActions.SequenceEqual(canDispatch ? [action] : []),
-                $"{action} 未满 {timeoutMs / 1000} 秒前保留原尸体，无论是否已发交互键。");
+                $"{action} 未满当前阶段的 {timeoutMs / 1000} 秒前保留原尸体。");
 
             clock.Advance(1);
             await bot.TickAsync(default);
@@ -280,7 +280,7 @@ internal static partial class HuntTests
         game.Loot = skinnable with { WindowOpen = true, OwnWindow = true, Corpse = new(Point2, true, false) };
         await bot.TickAsync(default);
         Check(game.Inputs.Count == 1, "剥皮已结束时等待产物窗口关闭");
-        clock.Advance(11000);
+        clock.Advance(100);
         await bot.TickAsync(default);
         Check(game.Inputs.Count == 1, "本尸体的产物窗口打开时继续等待");
         game.Loot = game.Loot with { WindowOpen = false, OwnWindow = false };

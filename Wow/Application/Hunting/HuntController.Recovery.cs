@@ -124,15 +124,17 @@ internal sealed partial class HuntController
         Task<bool> KeepRecoveringAsync(HuntWorld world, CancellationToken _) => Task.FromResult(IsRecoveringCorpse(world));
     }
 
-    private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
+    private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
+        HuntMonsterObstacles obstacles, CancellationToken token)
     {
-        if (await TryFinishSelectionAsync(frame, nearby, token).ConfigureAwait(false)) return true;
-        if (Nominate(frame, nearby) is not { } target) return false;
+        if (await TryFinishSelectionAsync(frame, nearby, token, obstacles).ConfigureAwait(false)) return true;
+        if (Nominate(frame, nearby, obstacles) is not { } target) return false;
         await ApproachCandidateAsync(frame, target, defense: false, token).ConfigureAwait(false);
         return true;
     }
 
-    private async Task ResumeAfterReviveAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token)
+    private async Task ResumeAfterReviveAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
+        HuntMonsterObstacles obstacles, CancellationToken token)
     {
         if (IsFreeHunt)
         {
@@ -145,7 +147,7 @@ internal sealed partial class HuntController
         var onMap = (route.MapId ?? frame.Position.MapId) == frame.Position.MapId;
         if (route.Points.Count > 0)
         {
-            if (onMap && await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
+            if (onMap && await TryInterceptReviveReturnAsync(frame, nearby, obstacles, token).ConfigureAwait(false)) return;
             SetState(HuntState.ReviveReturn);
             if (!onMap) return;
             var moved = await MoveReviveRoutePointAsync(frame, route.Points[_revivePoint], token).ConfigureAwait(false);
@@ -157,7 +159,7 @@ internal sealed partial class HuntController
             (!IsAtNavigationPoint(frame.Position.Point, home, settings.PathReachDistance) ||
                 !game.IsDirectMovementClear(frame.Position, home)))
         {
-            if (await TryInterceptReviveReturnAsync(frame, nearby, token).ConfigureAwait(false)) return;
+            if (await TryInterceptReviveReturnAsync(frame, nearby, obstacles, token).ConfigureAwait(false)) return;
             SetState(HuntState.ReturnHome);
             var moved = await MoveReviveRoutePointAsync(frame, home, token).ConfigureAwait(false);
             if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
@@ -177,9 +179,18 @@ internal sealed partial class HuntController
         if (_clock.GetUtcNow() < _nextReviveRouteAttempt) return HuntMove.Interrupted;
         var keepMoving = HuntTravelMovementGuard();
         var reach = settings.PathReachDistance;
-        var route = navigation?.PlanNear(frame.Position, point, (double)reach, token);
-        if (route is null || route.MapId != frame.Position.MapId)
+        var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
+        if (obstacles is null) return HuntMove.Interrupted;
+        var route = navigation?.PlanNear(frame.Position, point, (double)reach, token, obstacles);
+        if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
+        {
+            if (EliteBlocksGroundRoute(frame, point, reach, obstacles, route, token))
+            {
+                _nextReviveRouteAttempt = _clock.GetUtcNow() + ExplorationRetry;
+                return HuntMove.Interrupted;
+            }
             return await RetryReviveRoutePointAsync(frame, point, keepMoving, "no_route", token).ConfigureAwait(false);
+        }
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
@@ -188,7 +199,9 @@ internal sealed partial class HuntController
         if (route.Waypoints.Count == 0 || CreatePointWalk(route, point, reach) is not { } walk)
             return await RetryReviveRoutePointAsync(current, point, keepMoving, "unreachable_goal", token).ConfigureAwait(false);
         LogPlannedPoint(route);
-        var moved = await MoveAsync(current, walk, keepMoving, token).ConfigureAwait(false);
+        var progress = new HuntRouteProgress();
+        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving, (next, observed) => !progress.Blocks(next, observed));
+        var moved = await MoveAsync(current, progress.Track(walk), guard, token).ConfigureAwait(false);
         if (moved is HuntMove.Died or HuntMove.Interrupted) return moved;
 
         var after = await game.ReadWorldAsync(token).ConfigureAwait(false);

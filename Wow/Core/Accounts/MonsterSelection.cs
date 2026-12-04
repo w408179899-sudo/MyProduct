@@ -1,7 +1,13 @@
 namespace Wow.Core.Accounts;
 
 internal sealed record NearbyMonster(Guid Id, uint EntryId, string Name, HuntRoutePoint? Position = null, bool Tapped = false,
-    int? Level = null, bool Aggressive = false, Guid Target = default);
+    int? Level = null, bool Aggressive = false, Guid Target = default)
+{
+    public MonsterRank? Rank { get; init; }
+    internal bool IsElite => Rank is MonsterRank.Elite or MonsterRank.RareElite or MonsterRank.WorldBoss;
+}
+
+internal enum MonsterRank : byte { Normal, Elite, RareElite, WorldBoss, Rare, Trivial, Minus }
 
 internal interface ISharedMonsterFilters
 {

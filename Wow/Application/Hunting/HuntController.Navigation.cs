@@ -11,19 +11,23 @@ internal sealed partial class HuntController
     private DateTimeOffset _nextNavigationRecovery;
 
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null)
     {
         if (navigation is not { } planner) return HuntMove.Blocked;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
         var route = planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
-        if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route)) return HuntMove.Blocked;
+        if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route))
+            return EliteBlocksGroundRoute(frame, point, reach, monsterObstacles, route, token) ? HuntMove.Interrupted : HuntMove.Blocked;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5) return HuntMove.Interrupted;
         if (route.Waypoints.Count == 0)
+        {
+            observeArrival?.Invoke(current);
             return IsAtNavigationPoint(current.Position.Point, point, reach) ? HuntMove.Arrived : HuntMove.Blocked;
+        }
 
         if (CreatePointWalk(route, point, reach) is not { } request) return HuntMove.Blocked;
         LogPlannedPoint(route);
@@ -34,6 +38,7 @@ internal sealed partial class HuntController
 
         var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (after.Session != frame.Session || after.Life != HuntLife.Alive) return HuntMove.Interrupted;
+        observeArrival?.Invoke(after);
         return IsAtNavigationPoint(after.Position.Point, point, reach) ? HuntMove.Arrived : HuntMove.Blocked;
     }
 
@@ -60,6 +65,23 @@ internal sealed partial class HuntController
 
     private static bool IsAtNavigationPoint(HuntRoutePoint current, HuntRoutePoint point, decimal reach) =>
         RouteFollower.Distance(current, point) <= (double)reach && Math.Abs(current.Z - point.Z) <= 2.5m;
+
+    private bool EliteBlocksGroundRoute(HuntWorld frame, HuntRoutePoint point, decimal reach, HuntMonsterObstacles obstacles,
+        CoordinateRoute? rejected, CancellationToken token)
+    {
+        if (!obstacles.Circles.Any(circle => circle.IsElite)) return false;
+        if (obstacles.BlocksElite(frame.Position.Point, point)) return true;
+        // In winding terrain the only path may enter a circle even when the straight line does not.
+        var groundRoute = rejected ?? navigation?.PlanNear(frame.Position, point, (double)reach, token);
+        return groundRoute is not null && groundRoute.MapId == frame.Position.MapId && obstacles.BlocksElite(groundRoute);
+    }
+
+    private async Task<bool> TryLeaveEliteCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles, CancellationToken token)
+    {
+        if (!obstacles.CoversElite(frame.Position.Point)) return false;
+        await TryRecoverNavigationAsync(frame, goal: null, DefenseMovementGuard(), token).ConfigureAwait(false);
+        return true;
+    }
 
     private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,
         Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token)
@@ -119,29 +141,34 @@ internal sealed partial class HuntController
         return distance >= 1 ? HuntMove.Interrupted : HuntMove.Blocked;
     }
 
-    private bool AvoidMonsterGroupsDuringMovement(HuntWorld frame) =>
-        IsFreeHunt && frame.Life == HuntLife.Alive && (_engaged == Guid.Empty || !_engagedDefense);
+    private bool AvoidMonstersDuringMovement(HuntWorld frame) =>
+        frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense;
+
+    private HuntMonsterObstacles MonsterObstacles(IReadOnlyList<NearbyMonster> units) =>
+        HuntMonsterObstacles.From(units, includeAggressiveGroups: IsFreeHunt);
 
     private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token)
     {
-        if (!AvoidMonsterGroupsDuringMovement(frame)) return HuntMonsterObstacles.Empty;
+        if (!AvoidMonstersDuringMovement(frame)) return HuntMonsterObstacles.Empty;
         var survey = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        return survey.Session == frame.Session ? HuntMonsterObstacles.From(survey.Units) : null;
+        return survey.Session == frame.Session ? MonsterObstacles(survey.Units) : null;
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> GuardMovementAgainstMonsterGroups(HuntWorld frame,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, Func<HuntWorld, HuntMonsterObstacles, bool> routeClear)
     {
-        if (!AvoidMonsterGroupsDuringMovement(frame)) return keepMoving;
+        if (!AvoidMonstersDuringMovement(frame)) return keepMoving;
         var nextScan = _clock.GetUtcNow() + MovingScanInterval;
         return async (next, token) =>
         {
-            if (!await keepMoving(next, token).ConfigureAwait(false)) return false;
             var now = _clock.GetUtcNow();
-            if (now < nextScan) return true;
-            nextScan = now + MovingScanInterval;
-            var obstacles = await ReadMovementMonsterObstaclesAsync(next, token).ConfigureAwait(false);
-            return obstacles is not null && routeClear(next, obstacles);
+            if (now >= nextScan)
+            {
+                nextScan = now + MovingScanInterval;
+                var obstacles = await ReadMovementMonsterObstaclesAsync(next, token).ConfigureAwait(false);
+                if (obstacles is null || !routeClear(next, obstacles)) return false;
+            }
+            return await keepMoving(next, token).ConfigureAwait(false);
         };
     }
 

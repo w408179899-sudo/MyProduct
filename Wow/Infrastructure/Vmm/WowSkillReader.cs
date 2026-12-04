@@ -145,13 +145,20 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
         var global = cooldowns.Any(row => row.GlobalCategory != 0 &&
             SkillCooldown.IsActive(now, row.GlobalStart, row.GlobalDuration));
         var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
+        var meleeReadiness = _hunterMelee.Count != 0 && units.CanFight && units.Distance <= HunterCombatDistance.ReturnToRanged
+            ? ImmutableDictionary.CreateBuilder<uint, SkillReadiness>() : null;
         var complete = true;
         var approachRange = 0f;
 
         if (units.CanFight && (!limitHuntSkillReach || units.Distance < HuntWorld.SkillReach))
         {
             var page = ReadPage();
-            if (!page.Special)
+            if (page.Special)
+            {
+                if (meleeReadiness is not null)
+                    foreach (var id in _hunterMelee) meleeReadiness[id] = SkillReadiness.SpecialActionBar;
+            }
+            else
             {
                 var actions = _memory.Relative(layout.ActionSlots, ActionBytes);
                 var requirements = _memory.Relative(layout.ActionRequirements, SlotCount);
@@ -159,48 +166,80 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
                 foreach (var id in _configured)
                 {
                     token.ThrowIfCancellationRequested();
+                    var melee = _hunterMelee.Contains(id);
+                    var readiness = melee ? meleeReadiness : null;
                     try
                     {
-                        var melee = _hunterMelee.Contains(id);
-                        var canUse = (_hunterMelee.Count == 0 || HunterCombatDistance.AllowsInput(melee, units.Distance)) &&
-                            !cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id)));
-                        if (!canUse) { keys[id] = null; continue; }
-                        var key = FindKey(id, page.Page, actions, requirements, resources, token);
+                        if (_hunterMelee.Count != 0 && !HunterCombatDistance.AllowsInput(melee, units.Distance))
+                        {
+                            keys[id] = null;
+                            if (readiness is not null) readiness[id] = SkillReadiness.OutsideMeleeReach;
+                            continue;
+                        }
+                        if (cooldowns.Any(row => row.Blocks(now, id, _cooldownCategories.GetValueOrDefault(id))))
+                        {
+                            keys[id] = null;
+                            if (readiness is not null) readiness[id] = SkillReadiness.Cooldown;
+                            continue;
+                        }
+                        var (key, bindingReadiness) = FindKey(id, page.Page, actions, requirements, resources, token);
                         var range = key is not null ? _ranges.Read(id) : null;
                         var inRange = range?.Contains(units.Distance, units.Reach) == true;
                         if (!melee)
                             approachRange = Math.Max(approachRange, range?.ApproachRange(units.Distance, units.Reach) ?? 0);
                         keys[id] = inRange ? key : null;
+                        if (readiness is not null)
+                            readiness[id] = key is null ? bindingReadiness : range is null ? SkillReadiness.RangeUnavailable :
+                                inRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange;
                     }
-                    catch (Exception error) when (IsReadIssue(error)) { complete = false; }
+                    catch (Exception error) when (IsReadIssue(error))
+                    {
+                        complete = false;
+                        if (readiness is not null) readiness[id] = SkillReadiness.ReadIncomplete;
+                    }
                 }
                 Require(ReadPage() == page && _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions),
                     "战斗技能槽位在读取期间变化。");
             }
         }
         Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector), "锁定目标在技能读取期间变化。");
-        return new(new(session, units.Target, units.CanFight, now, units.Casting, units.CastStart, units.Channel,
+        var frame = new SkillCombatFrame(session, units.Target, units.CanFight, now, units.Casting, units.CastStart, units.Channel,
             units.CastEnd, units.ChannelStart, units.ChannelEnd, global, cooldowns, keys.ToImmutable(),
-            approachRange > 0 ? approachRange : null), complete);
+            approachRange > 0 ? approachRange : null)
+        {
+            MeleeReadiness = meleeReadiness?.ToImmutable() ?? ImmutableDictionary<uint, SkillReadiness>.Empty,
+            MeleeDistance = _hunterMelee.Count != 0 && units.CanFight ? units.Distance : null
+        };
+        return new(frame, complete);
     }
 
-    private string? FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token,
+    private (string? Key, SkillReadiness Readiness) FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token,
         SkillBarActionKind kind = SkillBarActionKind.Spell)
     {
         var unresolved = false;
+        var readiness = SkillReadiness.ActionMissing;
         // Use the active main bar before a duplicate on a side bar.
         foreach (var slot in WowActionBindings.PlayerButtonSlots(page))
         {
             var entry = slot - 1;
-            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id) ||
-                requirements[entry] == 0 || resources[entry] != 0)
+            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id)) continue;
+            if (requirements[entry] == 0)
+            {
+                if (readiness == SkillReadiness.ActionMissing) readiness = SkillReadiness.ActionRequirements;
                 continue;
+            }
+            if (resources[entry] != 0)
+            {
+                if (readiness != SkillReadiness.NoBinding) readiness = SkillReadiness.InsufficientResources;
+                continue;
+            }
             var (keys, complete) = _bindings.ObserveKeys(slot, page, pet: false, token);
-            if (keys.Length > 0) return keys[0];
+            if (keys.Length > 0) return (keys[0], SkillReadiness.Ready);
+            readiness = SkillReadiness.NoBinding;
             unresolved |= !complete;
         }
         Require(!unresolved, "当前技能的实际键位无法完整读取。");
-        return null;
+        return (null, readiness);
     }
 
     private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token)

@@ -142,14 +142,28 @@ internal static class InventoryTests
         Check(units.ReadRepairInventory(scope, layout, default).Damaged.SequenceEqual(
             [new(ids[0], 0, 30), new(ids[3], 21, 40)]), "修理快照覆盖装备和随身背包，并识别已损坏的零耐久。");
         Check(units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair, "已装备物品为零耐久时需要修理。");
-        U32(0x43000 + 0x19C, 9);
+        U32(0x43000 + 0x19C, 30);
         U32(0x46000 + 0x19C, 0);
-        Check(!units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair,
-            "已装备物品恰好 30% 时不回程，普通包里的零耐久备用装备也不触发。");
-        U32(0x43000 + 0x19C, 8);
-        ignoredReads.UnionWith([player + 0x7D04, quiver + 0xAC0, normalBag + 0xAC0]);
-        Check(units.EquippedBelowRepairThreshold(scope, layout, default), "独立耐久扫描不依赖背包和箭袋，低于 30% 时触发。");
-        ignoredReads.Clear();
+        ids[6].TryWriteBytes(At(0x38000 + 18 * 16, 16));
+        (uint Current, uint Maximum, bool NeedsRepair)[] samples =
+            [(31, 200, false), (30, 200, false), (10, 67, true), (0, 40, true), (0, 0, false)];
+        var mismatches = new List<string>();
+        foreach (var (current, maximum, needsRepair) in samples)
+        {
+            U32(0x49000 + 0x19C, current);
+            U32(0x49000 + 0x1A0, maximum);
+            var combined = units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair;
+            ignoredReads.UnionWith([player + 0x7D04, quiver + 0xAC0, normalBag + 0xAC0]);
+            var equippedOnly = units.EquippedBelowRepairThreshold(scope, layout, default);
+            ignoredReads.Clear();
+            if (combined != needsRepair || equippedOnly != needsRepair)
+                mismatches.Add($"{current}/{maximum} 预期 {needsRepair}，整备 {combined}，独立扫描 {equippedOnly}");
+        }
+        Check(mismatches.Count == 0, "第 19 槽低于 15% 时触发，包内备用装备及无耐久装备不触发。" +
+            string.Join("；", mismatches));
+        At(0x38000 + 18 * 16, 16).Clear();
+        U32(0x49000 + 0x1A0, 0);
+
         ids[6].TryWriteBytes(At(0x3A000, 16));
         var candidateRow = 0x17300UL + 4 * 16;
         U32(candidateRow, 4);

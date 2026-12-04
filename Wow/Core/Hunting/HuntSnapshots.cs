@@ -6,7 +6,7 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
-internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ClearDeadTarget }
+internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, DateTimeOffset? lastRead, bool sessionAvailable)

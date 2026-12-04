@@ -58,9 +58,6 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 key == expected.SelectKey && now.Target.Id == expected.Target.Id &&
                 (petEnemy == Guid.Empty || now.IsPetAttacking(petEnemy)) =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
-            HuntInput.ClearDeadTarget when now.Life == HuntLife.Alive && now.Target.Id != Guid.Empty &&
-                now.Target.Id == expected.Target.Id && now.Target.Health == 0 =>
-                (await input.PressKeyAsync("Escape", Tap, cancellation).ConfigureAwait(false)).Success,
             _ => false
         }, token, action: action);
 

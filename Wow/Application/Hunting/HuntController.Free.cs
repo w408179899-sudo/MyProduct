@@ -128,7 +128,7 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles)
     {
         var dangerPositions = FindDangerousMonsterPositions(frame, nearby);
-        return nearby.Where(unit => !monsterObstacles.Contains(unit.Id) && IsSelectable(frame, unit) &&
+        return nearby.Where(unit => !monsterObstacles.BlocksTarget(unit.Id, unit.Position) && IsSelectable(frame, unit) &&
             !IsInDangerousMonsterRange(unit.Position!.Value, dangerPositions));
     }
 
@@ -232,7 +232,7 @@ internal sealed partial class HuntController
             var route = FreeNavigation.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
             if (route is null || monsterObstacles.Blocks(route))
             {
-                if (monsterObstacles.Centers.Count == 0) Exclude(choice.Monster.Id);
+                if (monsterObstacles.Circles.Count == 0) Exclude(choice.Monster.Id);
                 else ResetEngagement();
                 return;
             }
@@ -285,7 +285,7 @@ internal sealed partial class HuntController
                 var unit = batch[index];
                 if (routes[index] is not { } route || monsterObstacles.Blocks(route))
                 {
-                    if (excludeUnreachable && monsterObstacles.Centers.Count == 0) Skip(unit.Id);
+                    if (excludeUnreachable && monsterObstacles.Circles.Count == 0) Skip(unit.Id);
                 }
                 else if (best?.Route is not { } prior || route.Length < prior.Length ||
                     route.Length == prior.Length && unit.Id.CompareTo(best.Monster.Id) < 0)
@@ -403,7 +403,7 @@ internal sealed partial class HuntController
                 if (!_nominatedDefense)
                 {
                     monsterObstacles = HuntMonsterObstacles.From(snapshot.Units);
-                    if (monsterObstacles.Contains(id))
+                    if (monsterObstacles.BlocksTarget(id, target.Position))
                     {
                         stopReason = "aggressive_group";
                         return false;
@@ -577,6 +577,12 @@ internal sealed partial class HuntController
         var nextReplan = _clock.GetUtcNow() + MovingScanInterval;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return;
+        if (monsterObstacles.CoversElite(position))
+        {
+            ResetEngagement();
+            return;
+        }
+        if (await TryLeaveEliteCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
         var route = planner.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
         string? reason = null;
         var replans = 0;
@@ -585,7 +591,7 @@ internal sealed partial class HuntController
         var keepMoving = GuardMovementAgainstMonsterGroups(frame, KeepApproachingAsync, (next, observed) =>
         {
             monsterObstacles = observed;
-            if (!routeProgress.Blocks(next, observed)) return true;
+            if (next.Target.Position is { } aim && !observed.CoversElite(aim) && !routeProgress.Blocks(next, observed)) return true;
             reason = "aggressive_group_blocked_route";
             return false;
         });

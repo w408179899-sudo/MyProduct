@@ -18,6 +18,7 @@ internal static class MonsterSnapshotFields
         target is not { } confirmed || (!factionObserved && prior is null) ? null : current with
         {
             Level = current.Level ?? prior?.Level,
+            Rank = current.Rank ?? prior?.Rank,
             Aggressive = factionObserved ? current.Aggressive : prior!.Aggressive,
             Target = confirmed
         };

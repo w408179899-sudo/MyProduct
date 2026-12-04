@@ -10,8 +10,10 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record ItemDurability(Guid Id, uint Current, uint Maximum);
 internal sealed record RepairInventory(ItemDurability[] Items)
 {
+    private const uint RepairThresholdPercent = 15;
+
     internal IEnumerable<ItemDurability> Damaged => Items.Where(item => item.Current < item.Maximum);
-    internal bool BelowRepairThreshold => Items.Any(item => (ulong)item.Current * 100 < (ulong)item.Maximum * 30);
+    internal bool BelowRepairThreshold => Items.Any(item => (ulong)item.Current * 100 < (ulong)item.Maximum * RepairThresholdPercent);
 }
 
 internal sealed partial class WowSkillUnits

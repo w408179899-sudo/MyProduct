@@ -87,7 +87,7 @@ internal static partial class HuntTests
         if (skinWindowStalls)
         {
             expansion.Run = () => BagExpansionResult.Finished;
-            clock.Advance(9_999);
+            clock.Advance(1_499);
             await bot.TickAsync(default);
             Check(expansion.Checks == 0 && game.Moves.Count == 0, "剥皮窗口未超时，保留同一尸体。");
             clock.Advance(1);

@@ -537,9 +537,10 @@ internal static partial class HuntTests
             Check(bot.State == HuntState.Fight && game.Spells.Count == 3, "攻击待机宝宝的怪完成锁定和施法。");
 
             Kill(petAttacker, [foreign]);
+            var inputsBeforeLoot = game.Inputs.Count;
             await bot.TickAsync(default);
-            Check(game.Inputs.Last() == HuntInput.ClearDeadTarget && game.LootActions.Count == 0,
-                "威胁全部清完后才清掉当前尸体的硬选择，以便安全恢复拾取。");
+            Check(game.Inputs.Count == inputsBeforeLoot && game.LootActions.Count == 0,
+                "威胁清完后，另一个死目标仍被选中时不发 Esc 或拾取键。");
             game.World = game.World with { Target = NoTarget };
             await bot.TickAsync(default);
             Check(bot.State == HuntState.Loot && game.LootTargets.SequenceEqual([normal.Id]),

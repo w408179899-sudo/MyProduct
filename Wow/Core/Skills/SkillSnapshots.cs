@@ -15,6 +15,14 @@ internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> L
 
 internal readonly record struct SkillGameSession(uint ProcessId, ulong Module, ulong World, Guid Player, uint Map = 0);
 
+internal enum SkillReadiness
+{
+    Ready, NotReady, OutsideMeleeReach, Cooldown, SpecialActionBar, ActionMissing, ActionRequirements,
+    InsufficientResources, NoBinding, RangeUnavailable, OutsideSkillRange, ReadIncomplete,
+    Casting, Channeling, GlobalCooldown, WaitingForConfirmation, AlreadyReleased, RetryDelay,
+    TargetOrFacingRecheck, SnapshotUnavailable, SessionChanged, TargetChanged, BindingChanged
+}
+
 internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Duration, uint Category, uint CategoryStart,
     uint CategoryDuration, uint GlobalCategory, uint GlobalStart, uint GlobalDuration, bool Held = false, uint ItemId = 0)
 {
@@ -42,10 +50,21 @@ internal sealed record SkillCombatFrame(
     ImmutableDictionary<uint, string?> Keys,
     float? ApproachRange = null)
 {
-    public bool Busy => CastingSpell != 0 || ChannelSpell != 0 || GlobalCooldown;
+    internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
+        ImmutableDictionary<uint, SkillReadiness>.Empty;
+    internal float? MeleeDistance { get; init; }
+    public bool Busy => BusyReason.HasValue;
+    internal SkillReadiness? BusyReason => CastingSpell != 0 ? SkillReadiness.Casting :
+        ChannelSpell != 0 ? SkillReadiness.Channeling : GlobalCooldown ? SkillReadiness.GlobalCooldown : null;
     public bool HasReadySkill => Keys.Values.Any(key => key is not null);
     public bool ShouldApproach => CanFight && !Busy && !HasReadySkill && ApproachRange is > 0;
     public string? ReadyKey(uint spellId) => CanFight && !Busy ? Keys.GetValueOrDefault(spellId) : null;
+    internal SkillReadiness MeleeUnavailableReason(uint spellId) => MeleeReadiness.GetValueOrDefault(spellId) switch
+    {
+        SkillReadiness.Ready when MeleeDistance > HunterCombatDistance.MeleeReach => SkillReadiness.OutsideMeleeReach,
+        SkillReadiness.Ready => SkillReadiness.NotReady,
+        var reason => reason
+    };
 }
 
 internal interface ISkillCombatSession
