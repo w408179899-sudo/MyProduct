@@ -119,8 +119,8 @@ internal sealed partial class HuntController
 
     private FreeCandidate? FindFreeTravelTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles, CancellationToken token) =>
-        FindFreeTarget(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles)
-            .Where(unit => InAcquireRange(frame, unit.Position!.Value)).ToArray(), token, monsterObstacles, excludeUnreachable: false);
+        FindFreeTargetWithLowAggressor(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles)
+            .Where(unit => InAcquireRange(frame, unit.Position!.Value)).ToArray(), nearby, token, monsterObstacles, excludeUnreachable: false);
 
     private IEnumerable<NearbyMonster> SelectFreeHuntCandidates(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles)
@@ -151,19 +151,22 @@ internal sealed partial class HuntController
     }
 
     private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null)
+        HuntMonsterObstacles? monsterObstacles = null, IReadOnlyList<NearbyMonster>? allUnits = null)
     {
         SkipStalledFreeTarget(frame);
 
         var started = _clock.GetTimestamp();
         var obstacles = monsterObstacles ?? HuntMonsterObstacles.Empty;
-        if (FindFreeTarget(frame, units, token, obstacles) is { } target)
+        var choice = allUnits is null ? FindFreeTarget(frame, units, token, obstacles) :
+            FindFreeTargetWithLowAggressor(frame, units, allUnits, token, obstacles);
+        if (choice is { } target)
         {
             await StartFreeTargetAsync(frame, target, defense, started, token).ConfigureAwait(false);
             return;
         }
 
         _nominated = Guid.Empty;
+        _nominatedClearsFor = Guid.Empty;
         _freeSelectAttempts = 0;
         if (defense)
         {
@@ -213,12 +216,14 @@ internal sealed partial class HuntController
                 ["action"] = choice.Route is null ? "select" : "approach",
                 ["petSupport"] = frame.PetCombatPriority(choice.Monster) > 0,
                 ["defense"] = defense,
+                ["clearsFor"] = choice.ClearsFor == Guid.Empty ? null : choice.ClearsFor,
                 ["distance"] = Math.Round(Distance(frame, choice.Monster.Position!.Value), 1),
                 ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
             });
         }
 
         _nominatedDefense = defense;
+        _nominatedClearsFor = choice.ClearsFor;
         await ApproachOrSelectFreeAsync(frame, choice, token).ConfigureAwait(false);
     }
 
@@ -349,7 +354,8 @@ internal sealed partial class HuntController
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var snapshot = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
             var target = snapshot.Session == current.Session ? snapshot.Units.FirstOrDefault(unit => unit.Id == id) : null;
-            if (target is not null && IsSelectable(current, target) && (!_nominatedDefense || IsPriorityCombatTarget(current, target)))
+            if (target is not null && IsSelectable(current, target, allowBelowLevel: choice.ClearsFor != Guid.Empty) &&
+                (!_nominatedDefense || IsPriorityCombatTarget(current, target)))
             {
                 if (!_nominatedDefense)
                 {
@@ -364,6 +370,11 @@ internal sealed partial class HuntController
                     IsInDangerousMonsterRange(target.Position!.Value, FindDangerousMonsterPositions(current, snapshot.Units)))
                 {
                     stopReason = "dangerous_monster_nearby";
+                    return false;
+                }
+                if (!_nominatedDefense && !MatchesLowAggressorPriority(current, target, choice.ClearsFor, snapshot.Units, monsterObstacles))
+                {
+                    stopReason = "low_aggressor_priority_changed";
                     return false;
                 }
                 if (HasHigherCombatPriority(current, target, snapshot.Units))
@@ -409,7 +420,12 @@ internal sealed partial class HuntController
         foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
             _skipped.Remove(id);
         var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        if (snapshot.Session == frame.Session) ReportPetCandidate(frame, snapshot.Units);
+        if (snapshot.Session == frame.Session)
+        {
+            if (_clearedLowAggressor != Guid.Empty && !snapshot.Units.Any(unit => unit.Id == _clearedLowAggressor))
+                _clearedLowAggressor = Guid.Empty;
+            ReportPetCandidate(frame, snapshot.Units);
+        }
         return snapshot;
     }
 
@@ -625,7 +641,8 @@ internal sealed partial class HuntController
         {
             return await MoveAsync(current, routeProgress?.Track(request) ?? request, keepMoving, token).ConfigureAwait(false);
         }
-        catch (InvalidOperationException error) when (!token.IsCancellationRequested && error.InnerException is not AggregateException)
+        catch (InvalidOperationException error) when (!token.IsCancellationRequested &&
+            error is not HuntInputReleaseException && error.InnerException is not AggregateException)
         {
             logger.Warn("hunt.free.move_blocked", new Dictionary<string, object?>
                 { ["state"] = State, ["reason"] = error.Message });
@@ -633,5 +650,5 @@ internal sealed partial class HuntController
         }
     }
 
-    private sealed record FreeCandidate(NearbyMonster Monster, CoordinateRoute? Route);
+    private sealed record FreeCandidate(NearbyMonster Monster, CoordinateRoute? Route, Guid ClearsFor = default);
 }

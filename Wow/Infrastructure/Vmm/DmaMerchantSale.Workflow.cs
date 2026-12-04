@@ -123,24 +123,41 @@ internal sealed partial class DmaMerchantSale
         }).MoveAsync(center, token, arrivalTolerance: 3);
     }
 
-    private static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token, int dragPixels = 0)
+    private static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token)
     {
         try
         {
             var pressed = await input.MouseDownAsync(button, token).ConfigureAwait(false);
             if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "商人鼠标按键发送失败。");
             await Task.Delay(45, token).ConfigureAwait(false);
-            if (dragPixels != 0)
-            {
-                var moved = await input.MoveMouseRelativeAsync(dragPixels, 0, token).ConfigureAwait(false);
-                if (!moved.Success) throw new InvalidOperationException(moved.Error ?? "拖动背包物品失败。");
-                await Task.Delay(170, token).ConfigureAwait(false);
-            }
         }
         finally
         {
-            using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await input.MouseUpAsync(button, release.Token).ConfigureAwait(false);
+            await ReleaseMerchantButtonAsync(input, button).ConfigureAwait(false);
         }
+    }
+
+    private static async Task ReleaseMerchantButtonAsync(IKeyboardInput input, InputMouseButton button)
+    {
+        using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            if ((await input.MouseUpAsync(button, release.Token).ConfigureAwait(false)).Success) return;
+        }
+        catch (OperationCanceledException) when (release.IsCancellationRequested) { }
+
+        if (input is IInputStateReset reset)
+        {
+            using var resetDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                if ((await reset.ReleaseAllAsync(resetDeadline.Token).ConfigureAwait(false)).Success) return;
+            }
+            catch (OperationCanceledException error) when (resetDeadline.IsCancellationRequested)
+            {
+                throw new HuntInputReleaseException("商人操作后释放键鼠超时。", error);
+            }
+        }
+        throw new HuntInputReleaseException("商人操作后未能确认键鼠已释放。");
     }
 }

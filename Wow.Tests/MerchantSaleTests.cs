@@ -96,26 +96,28 @@ internal static class MerchantSaleTests
         var input = new Input(source);
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         var result = await Execute();
-        Check(result is { Sold.Length: 1, Repair: RepairOutcome.Repaired, Arrows: ArrowSupplyOutcome.Full,
-                ArrowPurchases: 3, Quiver.Quantity: 2000, Quiver.Capacity: 2000 } &&
-            input.Actions.SequenceEqual(["sell", "repair", "next", "buy:2515", "buy:2515", "buy:2515", "pick-up", "merge", "put-back"]) &&
-            source.Bags.Single() is { EntryId: 2515, Quantity: 102 } && source.HeldStack is null &&
+        Check(result is { Sold.Length: 1, Repair: RepairOutcome.Repaired, Arrows: ArrowSupplyOutcome.NoFreeSlots, ArrowPurchases: 2,
+                Quiver.Quantity: 1902, Quiver.Capacity: 2000, Quiver.FreeSlots: 0 } &&
+            input.Actions.SequenceEqual(["sell", "repair", "next", "buy:2515", "buy:2515"]) &&
+            source.Bags.Length == 0 &&
             source.Gear.All(item => item.Current == item.Maximum),
-            "先出售，再左键全部修理，再翻页续买同种箭。缺 498 支时右键 3 次并确认补满 2000 支。");
+            "先出售，再修理，再翻页直接购买两组同种箭。箭袋没有空格后结束。");
 
         input.Actions.Clear();
+        source.Quiver = Stock(10, 0, FullStacks(2515, 10).ToArray());
         result = await Execute();
         Check(result is { Sold.Length: 0, Repair: RepairOutcome.Skipped, Arrows: ArrowSupplyOutcome.Full, ArrowPurchases: 0 } &&
             input.Actions.Count == 0, "满耐久和满箭袋时不点击。");
 
         source.Quiver = Stock(1, 0, [new(2515, 170)]);
-        source.RetainOriginWhileHolding = true;
-        source.VisibleBags = 1;
+        var carriedArrows = Item("锋利的箭", ItemQuality.Common, 22) with { EntryId = 2515, Quantity = 102 };
+        source.Bags = [carriedArrows];
+        source.BagsOpen = false;
+        input.Keys.Clear();
         result = await Execute();
-        Check(result is { Arrows: ArrowSupplyOutcome.Full, ArrowPurchases: 0, Quiver.Quantity: 200 } &&
-            input.Actions.SequenceEqual(["pick-up", "merge"]) && source.Bags.Single().Quantity == 72 &&
-            input.Keys.TakeLast(2).SequenceEqual(["Shift+B", "Shift+B"]),
-            "仅普通背包可见时打开所有包，再用已有同种余箭补满最后一格。");
+        Check(result is { Arrows: ArrowSupplyOutcome.NoFreeSlots, ArrowPurchases: 0, Quiver.Quantity: 170 } && input.Actions.Count == 0 &&
+            input.Keys.Count == 0 && source.Bags.SequenceEqual([carriedArrows]),
+            "有同种余箭时也不搬动普通背包里的箭，箭袋没有空格就结束。");
 
         input.Actions.Clear();
         source.Bags = [];
@@ -128,11 +130,11 @@ internal static class MerchantSaleTests
         input.Actions.Clear();
         source.HasRepair = false;
         source.Page = 1;
-        source.Quiver = Stock(1, 0, [new(2515, 160)]);
-        source.ArrowOffers = [(1, new(2512, 9, -1))];
+        source.Quiver = Stock(1, 1, []);
+        source.ArrowOffers = [];
         result = await Execute();
         Check(result is { Repair: RepairOutcome.Skipped, Arrows: ArrowSupplyOutcome.NoOffer, ArrowPurchases: 0 } &&
-            input.Actions.Count == 0, "其他品种的箭不能占用已有箭堆的剩余位置。");
+            input.Actions.Count == 0, "箭袋有空格而商人没有箭时不点击。");
 
         source.ArrowOffers = [(1, new(2515, 45, -1))];
         source.Quiver = Stock(1, 1, []);
@@ -142,6 +144,15 @@ internal static class MerchantSaleTests
             input.Actions.SequenceEqual(["buy:2515"]), "补箭未确认时只点击一次。");
 
         input.Actions.Clear();
+        input.Register = true;
+        source.BuyIntoBags = true;
+        result = await Execute();
+        Check(result is { Arrows: ArrowSupplyOutcome.Unconfirmed, ArrowPurchases: 0, Quiver.Quantity: 0 } &&
+            input.Actions.SequenceEqual(["buy:2515"]) && source.Bags.Single() is { EntryId: 2515, Quantity: 200 },
+            "买入后只在普通背包发现箭时停止，不重复购买。");
+
+        input.Actions.Clear();
+        input.Register = false;
         source.HasRepair = true;
         source.Gear = [worn];
         result = await Execute();
@@ -180,6 +191,9 @@ internal static class MerchantSaleTests
         source.FailQuiver = true;
         Check(await Buy() is null, "箭袋短读阻止购买。");
         source.FailQuiver = false;
+        source.Quiver = Stock(1, 0, [new(2512, 170)]);
+        Check(await Buy() is null, "点击前发现箭袋只剩不足一组的空间时阻止购买。");
+        source.Quiver = Stock(1, 1, []);
         source.Cursor = new(before.Controls.RepairAll.Left + 4, before.Controls.RepairAll.Top + 4);
         source.FailRepair = true;
         Check(await Repair() is null, "耐久短读阻止修理。");
@@ -191,12 +205,24 @@ internal static class MerchantSaleTests
         Check(await Repair() is null && clicks == 0, "会话改变时阻止旧窗口上的修理。");
 
         Task<RepairInventory?> Repair() => provider.TryRepairAllAsync(before, before.Controls.RepairAll, Dispatch, token);
-        Task<MerchantArrowStock?> Buy() => provider.TryBuyArrowsAsync(before, button, Dispatch, token);
+        Task<QuiverArrowStock?> Buy() => provider.TryBuyArrowsAsync(before, button, Dispatch, token);
         Task Dispatch(CancellationToken _)
         {
             clicks++;
             return Task.CompletedTask;
         }
+    }
+
+    internal static async Task RecoversFailedMouseUpAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var source = new Source(npc, []) { Quiver = Stock(1, 1, []), ArrowOffers = [(1, new(2512, 9, -1))] };
+        var input = new Input(source) { FailMouseUp = true };
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, snapshots, input, NoOpAppLogger.Instance,
+            default, MerchantServices.Arrows);
+        Check(input.Releases == 1 && input.Actions.SequenceEqual(["buy:2512"]) && result.ArrowPurchases == 1,
+            "单键松开失败时确认释放设备，再核对原购买结果。");
     }
 
     internal static async Task AutomaticMerchantInteractionAsync()
@@ -225,6 +251,7 @@ internal static class MerchantSaleTests
         source.Bags = [Item("灰色杂物", ItemQuality.Poor, 1)];
         source.Quiver = Stock(1, 1, []);
         source.ArrowOffers = [(1, new(2512, 9, -1))];
+        source.FailBag = true;
         var result = await game.ServiceMerchantAsync(expected, npc, new MaintenanceSettings(), MerchantServices.Arrows,
             _ => Task.FromResult(true), token);
         Check(result is { Sold.Length: 0, ArrowPurchases: 1, Quiver.Quantity: 200 } &&
@@ -346,9 +373,8 @@ internal static class MerchantSaleTests
         internal int Page = 1;
         internal ItemDurability[] Gear = [];
         internal QuiverArrowStock Quiver = new(0);
-        internal BagItem? HeldStack;
-        internal bool RetainOriginWhileHolding;
-        internal int VisibleBags = 2;
+        internal bool BuyIntoBags;
+        internal bool BagsOpen = true;
         internal (int Page, MerchantArrowOffer Offer)[] ArrowOffers = [];
         internal Point Cursor = new(20, 20);
         internal BagItem[] Bags = bags;
@@ -366,18 +392,10 @@ internal static class MerchantSaleTests
             new(Interaction ?? throw new InvalidOperationException("本用例需要设置商人候选。"), true);
         public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token)
         {
-            List<MerchantBagSlot> slots = [];
-            if (readSlots && VisibleBags != 0)
-            {
-                slots.AddRange(Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))));
-                if (VisibleBags == 2)
-                    slots.AddRange(Quiver.Stacks.Select(stack => new MerchantBagSlot(stack.Bag, stack.Slot, stack.Quantity, QuiverHit(stack.Slot))));
-                if (HeldStack is { } held && !RetainOriginWhileHolding) slots.Add(new(held.Bag, held.Slot, 0, Hit(held.Slot)));
-            }
-            return new(new(session, new(Cursor, new(0, 0, 800, 600)), Merchant, Popup, slots.ToArray())
-            {
-                Held = HeldStack is null ? MerchantCursorItem.Empty : MerchantCursorItem.Item
-            }, true);
+            var slots = readSlots && BagsOpen
+                ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray()
+                : [];
+            return new(new(session, new(Cursor, new(0, 0, 800, 600)), Merchant, Popup, slots), true);
         }
 
         public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, CancellationToken token) =>
@@ -393,7 +411,7 @@ internal static class MerchantSaleTests
 
         internal void Buy(MerchantArrowOffer offer)
         {
-            if (Quiver.FreeSlots == 0 && Quiver.SpaceFor(offer.EntryId) < QuiverArrowStock.StackSize)
+            if (BuyIntoBags || Quiver.FreeSlots == 0 && Quiver.SpaceFor(offer.EntryId) < QuiverArrowStock.StackSize)
             {
                 Bags = [.. Bags, new(Guid.NewGuid(), offer.EntryId, "箭", 0, null, 22, QuiverArrowStock.StackSize)
                     { Quality = ItemQuality.Common }];
@@ -418,22 +436,8 @@ internal static class MerchantSaleTests
             Quiver = Stock(Quiver.SlotCount, free, stacks);
         }
 
-        internal void MergeArrows(QuiverArrowStack target)
-        {
-            var held = HeldStack!;
-            Check(held.EntryId == target.EntryId, "同种箭才能合并。");
-            var quantity = Math.Min(held.Quantity, QuiverArrowStock.StackSize - target.Quantity);
-            Quiver = Stock(Quiver.SlotCount, Quiver.FreeSlots, Quiver.Stacks.Select(stack =>
-                stack.Id == target.Id ? stack with { Quantity = stack.Quantity + quantity } : stack).ToArray());
-            var remainder = quantity < held.Quantity ? held with { Quantity = held.Quantity - quantity } : null;
-            if (RetainOriginWhileHolding)
-                Bags = Bags.Where(item => item.Id != held.Id).Concat(remainder is null ? [] : [remainder]).ToArray();
-            HeldStack = RetainOriginWhileHolding ? null : remainder;
-        }
-
         internal void OpenMerchant() => Merchant = Vendor(npc.EntryId);
         internal static Rectangle Hit(int slot) => new(20 * slot - 8, 12, 16, 16);
-        internal static Rectangle QuiverHit(int slot) => new(20 * slot - 8, 242, 16, 16);
         internal static Rectangle RepairHit => new(40, 65, 20, 20);
         internal static Rectangle PreviousHit => new(30, 120, 20, 20);
         internal static Rectangle NextHit => new(70, 120, 20, 20);
@@ -445,6 +449,8 @@ internal static class MerchantSaleTests
         internal List<string> Keys { get; } = [];
         internal List<string> Actions { get; } = [];
         internal int Clicks;
+        internal int Releases;
+        internal bool FailMouseUp;
         internal bool Register = true;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
@@ -452,7 +458,7 @@ internal static class MerchantSaleTests
             Keys.Add(key);
             if (key == "F") source.OpenMerchant();
             if (key == "Escape") source.Merchant = Guid.Empty;
-            if (key == "Shift+B") source.VisibleBags = source.VisibleBags == 0 ? 2 : 0;
+            if (key == "Shift+B") source.BagsOpen = !source.BagsOpen;
             return Task.FromResult(OperationResult.Ok());
         }
 
@@ -480,29 +486,6 @@ internal static class MerchantSaleTests
                 Actions.Add(next ? "next" : "previous");
                 if (Register) source.Page += next ? 1 : -1;
             }
-            else if (button == InputMouseButton.Left)
-            {
-                if (source.HeldStack is null)
-                {
-                    Actions.Add("pick-up");
-                    var item = source.Bags.Single(item => Source.Hit(item.Slot).Contains(source.Cursor));
-                    source.HeldStack = item;
-                    if (!source.RetainOriginWhileHolding)
-                        source.Bags = source.Bags.Where(value => value != item).ToArray();
-                }
-                else if (source.Quiver.Stacks.FirstOrDefault(stack => Source.QuiverHit(stack.Slot).Contains(source.Cursor)) is { } stack)
-                {
-                    Actions.Add("merge");
-                    source.MergeArrows(stack);
-                }
-                else
-                {
-                    Actions.Add("put-back");
-                    Check(Source.Hit(source.HeldStack.Slot).Contains(source.Cursor), "多余箭回原格。");
-                    source.Bags = [.. source.Bags, source.HeldStack];
-                    source.HeldStack = null;
-                }
-            }
             else
             {
                 Check(button == InputMouseButton.Right, "出售使用右键。");
@@ -512,7 +495,8 @@ internal static class MerchantSaleTests
             return Task.FromResult(OperationResult.Ok());
         }
 
-        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken) => Task.FromResult(OperationResult.Ok());
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken) =>
+            Task.FromResult(FailMouseUp ? OperationResult.Fail("模拟松键失败") : OperationResult.Ok());
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken)
         {
             source.Cursor.Offset(deltaX, deltaY);
@@ -522,6 +506,10 @@ internal static class MerchantSaleTests
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken) => Task.FromResult(OperationResult.Ok());
+        public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken)
+        {
+            Releases++;
+            return Task.FromResult(OperationResult.Ok());
+        }
     }
 }

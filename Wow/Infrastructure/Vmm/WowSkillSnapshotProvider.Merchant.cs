@@ -47,8 +47,8 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<MerchantInteraction> MerchantInteractionTarget = new("maintenance.interaction_target",
         (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token));
 
-    internal Task<MerchantSellUi> ReadMerchantAsync(CancellationToken token, bool readSlots = true) =>
-        ReadAsync(readSlots ? Merchant : MerchantCursor, token);
+    internal Task<MerchantSellUi> ReadMerchantAsync(CancellationToken token, bool readSlots = true, bool forHunt = false) =>
+        forHunt ? ReadForHuntAsync(readSlots ? Merchant : MerchantCursor, token) : ReadAsync(readSlots ? Merchant : MerchantCursor, token);
 
     internal Task<MerchantSellUi> ReadMerchantServicesAsync(CancellationToken token) => ReadAsync(MerchantServices, token);
 
@@ -182,14 +182,14 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
-    internal async Task<MerchantArrowStock?> TryBuyArrowsAsync(MerchantSellUi expected, MerchantArrowButton button,
+    internal async Task<QuiverArrowStock?> TryBuyArrowsAsync(MerchantSellUi expected, MerchantArrowButton button,
         Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var baseline = CaptureArrowStock(token);
-            if (baseline is null || baseline.Quiver.SpaceFor(button.Offer.EntryId) == 0 || _session != expected.Session ||
+            var baseline = CaptureComplete(QuiverArrows, token);
+            if (baseline is null || baseline.FreeSlots == 0 || _session != expected.Session ||
                 !CanClick(expected, button.Bounds,
                     controls => controls.ArrowButtons.Contains(button) ? button.Bounds : Rectangle.Empty, token)) return null;
             await dispatch(token).ConfigureAwait(false);
@@ -232,77 +232,9 @@ internal sealed partial class WowSkillSnapshotProvider
             token).ConfigureAwait(false) is not null;
     }
 
-    internal Task<MerchantArrowStock?> ConfirmArrowPurchaseAsync(MerchantSellUi expected, uint entryId, MerchantArrowStock baseline,
-        CancellationToken token) => ConfirmMerchantChangeAsync(expected, CaptureArrowStock, (current, _) =>
+    internal Task<QuiverArrowStock?> ConfirmArrowPurchaseAsync(MerchantSellUi expected, uint entryId, QuiverArrowStock baseline,
+        CancellationToken token) => ConfirmMerchantChangeAsync(expected, QuiverArrows, current =>
             current.QuantityOf(entryId) >= baseline.QuantityOf(entryId) + QuiverArrowStock.StackSize, token);
-
-    internal async Task<bool> TryMoveArrowsAsync(MerchantSellUi expected, MerchantBagSlot slot, MerchantArrowTransfer transfer,
-        ArrowTransferStep step, Func<CancellationToken, Task> dispatch, CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            var stock = CaptureArrowStock(token);
-            if (stock is null || _session != expected.Session) return false;
-            var ui = CaptureComplete(Merchant, token);
-            if (!SameMerchant(expected, ui) || ui!.BlockingPopup ||
-                !ui.Slots.Contains(slot) || !slot.Bounds.Contains(ui.Cursor.Position)) return false;
-            var source = transfer.Source;
-            var target = transfer.Target;
-            var origin = stock.Bags.Items.SingleOrDefault(item => item.Bag == source.Bag && item.Slot == source.Slot);
-            var destinationUnchanged = stock.Quiver.Stacks.Contains(target);
-            var originalStack = origin is not null && (origin.Id, origin.EntryId, origin.Quantity) == (source.Id, source.EntryId, source.Quantity);
-            var remainder = origin is not null && origin.EntryId == source.EntryId && origin.Quantity == transfer.Remainder;
-            var allowed = step switch
-            {
-                ArrowTransferStep.PickUp => ui.Held == MerchantCursorItem.Empty && destinationUnchanged &&
-                    originalStack && (slot.Bag, slot.Slot, slot.Quantity) == (source.Bag, source.Slot, source.Quantity),
-                ArrowTransferStep.Merge => ui.Held == MerchantCursorItem.Item && destinationUnchanged && (origin is null || originalStack) &&
-                    (slot.Bag, slot.Slot, slot.Quantity) == (target.Bag, target.Slot, target.Quantity),
-                _ => ui.Held == MerchantCursorItem.Item && (origin is null || originalStack || remainder) &&
-                    (slot.Bag, slot.Slot, slot.Quantity) == (source.Bag, source.Slot, origin?.Quantity ?? 0)
-            };
-            if (!allowed) return false;
-            await dispatch(token).ConfigureAwait(false);
-            return true;
-        }
-        finally { _gate.Release(); }
-    }
-
-    internal Task<MerchantArrowMove?> ConfirmArrowMoveAsync(MerchantSellUi expected, MerchantArrowTransfer move,
-        ArrowTransferStep step, CancellationToken token)
-    {
-        return ConfirmMerchantChangeAsync(expected, CaptureMove, (result, _) =>
-        {
-            var origin = result.Stock.Bags.Items.SingleOrDefault(item => item.Bag == move.Source.Bag && item.Slot == move.Source.Slot);
-            if (step == ArrowTransferStep.PickUp)
-                // The client can keep the original slot occupied until the destination accepts the stack.
-                return result.Held == MerchantCursorItem.Item &&
-                    (origin is null || (origin.Id, origin.Quantity) == (move.Source.Id, move.Source.Quantity));
-            var merged = result.Stock.Quiver.Stacks.Any(item => item.Bag == move.Target.Bag && item.Slot == move.Target.Slot &&
-                item.EntryId == move.Target.EntryId && item.Quantity == move.Target.Quantity + move.Quantity);
-            var sourceConfirmed = move.Remainder == 0 ? origin is null :
-                origin is not null && origin.EntryId == move.Source.EntryId && origin.Quantity == move.Remainder;
-            return merged && (sourceConfirmed && result.Held == MerchantCursorItem.Empty ||
-                step == ArrowTransferStep.Merge && result.Held == MerchantCursorItem.Item && (sourceConfirmed || origin is null));
-        }, token);
-
-        MerchantArrowMove? CaptureMove(CancellationToken cancellation)
-        {
-            var stock = CaptureArrowStock(cancellation);
-            var ui = CaptureComplete(MerchantCursor, cancellation);
-            return stock is not null && SameMerchant(expected, ui) && !ui!.BlockingPopup ? new(stock, ui.Held) : null;
-        }
-    }
-
-    private MerchantArrowStock? CaptureArrowStock(CancellationToken token)
-    {
-        var quiver = CaptureComplete(QuiverArrows, token);
-        var session = _session;
-        // The bag reader validates identities, positions and quantities as a unit. Only display details can be partial.
-        var bags = Capture(Inventory, token);
-        return quiver is not null && bags is not null && session == _session ? new(quiver, bags) : null;
-    }
 
     private bool CanClick(MerchantSellUi expected, Rectangle target, Func<MerchantControls, Rectangle> select, CancellationToken token)
     {
@@ -315,12 +247,7 @@ internal sealed partial class WowSkillSnapshotProvider
     private T? CaptureComplete<T>(Channel<T> channel, CancellationToken token) where T : class =>
         Capture(channel, token, observed => observed.Complete);
 
-    private Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Channel<T> channel, Func<T, bool> confirmed,
-        CancellationToken token) where T : class =>
-        ConfirmMerchantChangeAsync(expected, cancellation => CaptureComplete(channel, cancellation), (value, _) => confirmed(value), token);
-
-    private async Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Func<CancellationToken, T?> capture,
-        Func<T, MerchantSellUi, bool> confirmed,
+    private async Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Channel<T> channel, Func<T, bool> confirmed,
         CancellationToken token) where T : class
     {
         while (true)
@@ -332,9 +259,9 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (ui is not null)
                 {
                     if (!SameMerchant(expected, ui) || ui.BlockingPopup) return null;
-                    var update = capture(token);
+                    var update = CaptureComplete(channel, token);
                     if (_session != expected.Session) return null;
-                    if (update is not null && confirmed(update, ui)) return update;
+                    if (update is not null && confirmed(update)) return update;
                 }
             }
             finally { _gate.Release(); }
@@ -344,18 +271,3 @@ internal sealed partial class WowSkillSnapshotProvider
 }
 
 internal enum MerchantPageAction { Shop, Previous, Next }
-internal enum ArrowTransferStep { PickUp, Merge, PutBack }
-
-internal sealed record MerchantArrowStock(QuiverArrowStock Quiver, BagInventory Bags)
-{
-    internal long QuantityOf(uint entryId) => Quiver.QuantityOf(entryId) +
-        Bags.Items.Where(item => item.EntryId == entryId).Sum(item => (long)item.Quantity);
-}
-
-internal sealed record MerchantArrowTransfer(BagItem Source, QuiverArrowStack Target)
-{
-    internal uint Quantity => Math.Min(Source.Quantity, QuiverArrowStock.StackSize - Target.Quantity);
-    internal uint Remainder => Source.Quantity - Quantity;
-}
-
-internal sealed record MerchantArrowMove(MerchantArrowStock Stock, MerchantCursorItem Held);

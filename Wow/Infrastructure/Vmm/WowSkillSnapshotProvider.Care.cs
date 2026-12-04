@@ -9,7 +9,8 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<HuntCareSnapshot> Care = new("hunt.care",
         (source, session, _, token) => ((IWowHuntCareObservationSource)source).ObserveCare(session, token), MergeCare);
 
-    internal Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => ReadAsync(Care, token);
+    internal Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token, bool forHunt = false) =>
+        forHunt ? ReadForHuntAsync(Care, token) : ReadAsync(Care, token);
 
     internal static bool HasCareVitals(HuntCareSnapshot snapshot) =>
         HasData(snapshot.Player) && (snapshot.Pet is null || HasData(snapshot.Pet));

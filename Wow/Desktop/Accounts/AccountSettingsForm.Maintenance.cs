@@ -193,6 +193,8 @@ internal sealed partial class AccountSettingsForm
             {
                 ArrowSupplyOutcome.Full => UiText.Format(" 箭袋已满（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
                     result.Quiver.Capacity, result.ArrowPurchases),
+                ArrowSupplyOutcome.NoFreeSlots => UiText.Format(" 箭袋无空格（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
+                    result.Quiver.Capacity, result.ArrowPurchases),
                 ArrowSupplyOutcome.NoOffer => UiText.Format(" 当前商人的商品无法继续补满箭袋（{0}/{1}）。", result.Quiver!.Quantity,
                     result.Quiver.Capacity),
                 ArrowSupplyOutcome.Interrupted => UiText.Get(" 补箭已中断。"),

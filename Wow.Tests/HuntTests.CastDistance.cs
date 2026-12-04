@@ -101,7 +101,7 @@ internal static partial class HuntTests
             "直线接近期间保留原来锁定的活怪。");
     }
 
-    internal static async Task BlockedApproachKeepsLockedTargetUntilDeathAsync()
+    internal static async Task BlockedApproachRecoversFromStallAsync()
     {
         var original = FreeMonster("未死亡的锁定怪", 15, 28);
         var other = FreeMonster("可选的近怪", 15, 6);
@@ -126,12 +126,13 @@ internal static partial class HuntTests
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.All(point => point != other.Position),
             "直线接近也受阻或超过停滞时间时，原怪活着就继续保留锁定。");
 
-        game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false } };
-        game.Monsters = new(Scope, [other]);
+        clock.Advance(12_000);
+        await bot.TickAsync(default);
+        clock.Advance(12_000);
         await bot.TickAsync(default);
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]) &&
             game.FacedPoints.LastOrDefault() == other.Position,
-            "原怪确认死亡后，才能选下一只怪。");
+            "非威胁的活怪持续无法接近时，尝试恢复后应让出锁定并选下一只怪。");
     }
 
     internal static async Task LockedTargetUsesLatestPositionWhenReplanFailsAsync()

@@ -13,6 +13,7 @@ internal sealed partial class HuntController
     private HuntState? _recoveryState;
     private DateTimeOffset _nextReviveInput;
     private DateTimeOffset _nextCorpsePlan;
+    private DateTimeOffset _nextMissingCorpseLog;
     private int _revivePoint;
     private DateTimeOffset _nextReviveRouteAttempt;
     private int _reviveRouteFailures;
@@ -47,6 +48,13 @@ internal sealed partial class HuntController
             SetState(phase);
         }
 
+        if (frame.Life == HuntLife.Ghost && corpse is null && _clock.GetUtcNow() >= _nextMissingCorpseLog)
+        {
+            _nextMissingCorpseLog = _clock.GetUtcNow().AddSeconds(15);
+            logger.Warn("hunt.corpse.position_unavailable", new Dictionary<string, object?>
+                { ["mapId"] = frame.Position.MapId, ["corpseMapId"] = frame.Corpse?.MapId });
+        }
+
         switch (phase)
         {
             case HuntState.ReleaseSpirit:
@@ -75,6 +83,7 @@ internal sealed partial class HuntController
         ResetReviveRouteRetry();
         _nextReviveInput = _clock.GetUtcNow() + ReleaseDelay;
         _nextCorpsePlan = default;
+        _nextMissingCorpseLog = default;
         logger.Info("hunt.death.observed");
     }
 

@@ -35,7 +35,7 @@ internal sealed record QuiverArrowStock(long Quantity, int SlotCount = 0, int Fr
 }
 
 internal enum RepairOutcome { Skipped, Repaired, Interrupted, Unconfirmed }
-internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed }
+internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots }
 
 internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagItem[] NoVendorValue, BagItem? Unconfirmed)
 {

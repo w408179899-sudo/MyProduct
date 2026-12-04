@@ -609,6 +609,7 @@
   <data name=" 修理已中断。" xml:space="preserve"><value> Repair interrupted.</value></data>
   <data name=" 修理结果未确认。" xml:space="preserve"><value> Repair could not be confirmed.</value></data>
   <data name=" 箭袋已满（{0}/{1}），补给 {2} 组。" xml:space="preserve"><value> Quiver full ({0}/{1}), {2} bundles purchased.</value></data>
+  <data name=" 箭袋无空格（{0}/{1}），补给 {2} 组。" xml:space="preserve"><value> No empty quiver slots ({0}/{1}), {2} bundles purchased.</value></data>
   <data name=" 当前商人的商品无法继续补满箭袋（{0}/{1}）。" xml:space="preserve"><value> This merchant cannot fill the remaining quiver space ({0}/{1}).</value></data>
   <data name=" 补箭已中断。" xml:space="preserve"><value> Arrow resupply interrupted.</value></data>
   <data name=" 补箭结果未确认。" xml:space="preserve"><value> Arrow purchase could not be confirmed.</value></data>

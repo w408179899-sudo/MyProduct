@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -82,37 +83,63 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             now.Value.NeedsRepair ?? prior.NeedsRepair));
     private readonly Dictionary<(object Channel, Guid Partition), object> _published = [];
     private readonly Dictionary<(object Channel, Guid Partition), object> _pending = [];
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastHuntRead = new();
+    private static readonly TimeSpan HuntReadTimeout = TimeSpan.FromSeconds(3);
     private readonly SemaphoreSlim _gate = new(1);
     private SkillCatalog? _initialCatalog = initialCatalog;
     private SkillGameSession? _session;
+    private volatile bool _sessionAvailable;
     private Guid _lootPartition;
     private long? _lastIssue;
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
     internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
-    internal Task<HuntWorld> ReadWorldAsync(CancellationToken token) => ReadAsync(World, token);
-    internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token) => ReadAsync(RecoveryUi, token);
+    internal Task<SkillCombatFrame> ReadHuntCombatAsync(CancellationToken token) => ReadForHuntAsync(Combat, token);
+    internal Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool forHunt = false) =>
+        forHunt ? ReadForHuntAsync(World, token) : ReadAsync(World, token);
+    internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token, bool forHunt = false) =>
+        forHunt ? ReadForHuntAsync(RecoveryUi, token) : ReadAsync(RecoveryUi, token);
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
+    internal Task<HuntMonsters> ReadHuntMonstersAsync(CancellationToken token) => ReadForHuntAsync(Nearby, token, requireCurrent: false);
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
     public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => ReadAsync(Inventory, token);
     public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => ReadAsync(QuiverArrows, token);
-    internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token) =>
-        (await ReadAsync(MaintenanceSupplies, token).ConfigureAwait(false)).Snapshot!;
+    internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token, bool forHunt = false,
+        bool requireCurrent = false) =>
+        (await (forHunt ? ReadForHuntAsync(MaintenanceSupplies, token, requireCurrent: requireCurrent) : ReadAsync(MaintenanceSupplies, token))
+            .ConfigureAwait(false)).Snapshot!;
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
-    internal Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
+    internal Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token, bool forHunt = false)
     {
         if (id == Guid.Empty) throw new ArgumentException("拾取目标 GUID 不能为空。", nameof(id));
-        return ReadAsync(Loot, token, id);
+        return forHunt ? ReadForHuntAsync(Loot, token, id, requireCurrent: false) : ReadAsync(Loot, token, id);
     }
-    internal async Task<(SkillGameSession Session, RouteFollowPose Pose)> ReadPoseAsync(CancellationToken token)
+    internal async Task<(SkillGameSession Session, RouteFollowPose Pose)> ReadPoseAsync(CancellationToken token, bool forHunt = false)
     {
-        var value = await ReadAsync(Pose, token).ConfigureAwait(false);
+        var value = await (forHunt ? ReadForHuntAsync(Pose, token) : ReadAsync(Pose, token)).ConfigureAwait(false);
         var fields = value.Fields;
         return (value.Session, new(fields.Position, fields.Camera!, fields.IsDead!.Value));
     }
 
-    private async Task<T> ReadAsync<T>(Channel<T> channel, CancellationToken token, Guid partition = default) where T : class
+    private async Task<T> ReadForHuntAsync<T>(Channel<T> channel, CancellationToken token, Guid partition = default,
+        bool requireCurrent = true) where T : class
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(HuntReadTimeout);
+        try
+        {
+            return await ReadAsync(channel, deadline.Token, partition, requireCurrent).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new HuntSnapshotTimeoutException(channel.Name, partition,
+                _lastHuntRead.TryGetValue(channel.Name, out var last) ? last : null, _sessionAvailable);
+        }
+    }
+
+    private async Task<T> ReadAsync<T>(Channel<T> channel, CancellationToken token, Guid partition = default,
+        bool requireCurrent = false) where T : class
     {
         while (true)
         {
@@ -124,9 +151,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _published.Remove((Loot, _lootPartition));
                     _lootPartition = partition;
                 }
-                Capture(channel, token, partition: partition);
+                var current = Capture(channel, token, partition: partition);
                 token.ThrowIfCancellationRequested();
-                if (_published.TryGetValue((channel, partition), out var cached)) return (T)cached;
+                if (current is not null)
+                {
+                    _lastHuntRead[channel.Name] = DateTimeOffset.UtcNow;
+                    return current;
+                }
+                if (!requireCurrent && _published.TryGetValue((channel, partition), out var cached)) return (T)cached;
             }
             finally { _gate.Release(); }
             await Task.Delay(channel.RetryDelayMs, token).ConfigureAwait(false);
@@ -351,6 +383,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _published.Clear();
         _pending.Clear();
         _session = current;
+        _sessionAvailable = current.HasValue;
     }
 
     private static SkillCatalog MergeCatalog(SkillObservation<SkillCatalog> observation, SkillCatalog prior)

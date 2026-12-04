@@ -1,5 +1,6 @@
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 
 namespace Wow.Application.Hunting;
 
@@ -8,7 +9,7 @@ internal sealed partial class HuntController
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
     private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
-    private readonly Queue<(Guid Target, bool ConfirmedDead)> _pendingLoot = new();
+    private readonly List<PendingLoot> _pendingLoot = [];
     private Guid _lootTarget;
     private bool _lootKillConfirmed;
     private DateTimeOffset? _lootPausedAt;
@@ -25,8 +26,9 @@ internal sealed partial class HuntController
     {
         if (_lootTarget == Guid.Empty)
         {
-            if (!_pendingLoot.TryDequeue(out var pending)) return false;
-            (_lootTarget, _lootKillConfirmed) = pending;
+            if (_pendingLoot.Count == 0) return false;
+            var pending = await TakeNearestLootAsync(frame, token).ConfigureAwait(false);
+            (_lootTarget, _lootKillConfirmed) = (pending.Target, pending.ConfirmedDead);
         }
         if (_lootPausedAt is { } started)
         {
@@ -48,10 +50,46 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private void QueueLoot(Guid target, bool confirmedDead)
+    private async Task<PendingLoot> TakeNearestLootAsync(HuntWorld frame, CancellationToken token)
+    {
+        var nearest = 0;
+        var bestDistance = double.PositiveInfinity;
+        if (_pendingLoot.Count > 1)
+        {
+            for (var index = 0; index < _pendingLoot.Count; index++)
+            {
+                var entry = _pendingLoot[index];
+                if (entry.Position is not { } position)
+                {
+                    // Death can be known before the selected target exposes a corpse position.
+                    HuntLoot observed;
+                    try { observed = await game.ReadLootAsync(entry.Target, token).ConfigureAwait(false); }
+                    catch (HuntSnapshotTimeoutException error) when (!token.IsCancellationRequested)
+                    {
+                        logger.Warn("hunt.loot.position_unavailable", new Dictionary<string, object?>
+                            { ["target"] = entry.Target, ["channel"] = error.Channel });
+                        continue;
+                    }
+                    if (observed.Session != frame.Session || observed.Id != entry.Target || observed.Corpse is not { } corpse) continue;
+                    position = corpse.Position;
+                    _pendingLoot[index] = entry with { Position = position };
+                }
+
+                var distance = PathRecordingBuffer.Distance(frame.Position.Point, position);
+                if (distance >= bestDistance) continue;
+                bestDistance = distance;
+                nearest = index;
+            }
+        }
+        var pending = _pendingLoot[nearest];
+        _pendingLoot.RemoveAt(nearest);
+        return pending;
+    }
+
+    private void QueueLoot(Guid target, bool confirmedDead, HuntRoutePoint? position)
     {
         if (target != _lootTarget && !_pendingLoot.Any(pending => pending.Target == target))
-            _pendingLoot.Enqueue((target, confirmedDead));
+            _pendingLoot.Add(new(target, confirmedDead, position));
     }
 
     private void PauseLoot()
@@ -246,5 +284,6 @@ internal sealed partial class HuntController
 
     private void LogLoot(string eventName) => logger.Info(eventName, new Dictionary<string, object?> { ["target"] = _lootTarget });
 
+    private sealed record PendingLoot(Guid Target, bool ConfirmedDead, HuntRoutePoint? Position);
     private enum LootPhase { Find, WaitLoot, CheckSkin, WaitSkin }
 }

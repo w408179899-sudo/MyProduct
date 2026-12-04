@@ -8,6 +8,17 @@ internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ClearDeadTarget }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
+internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, DateTimeOffset? lastRead, bool sessionAvailable)
+    : TimeoutException($"等待挂机快照 {channel} 超时。")
+{
+    internal string Channel { get; } = channel;
+    internal Guid Subject { get; } = subject;
+    internal DateTimeOffset? LastRead { get; } = lastRead;
+    internal bool SessionAvailable { get; } = sessionAvailable;
+}
+
+internal sealed class HuntInputReleaseException(string message, Exception? inner = null) : InvalidOperationException(message, inner);
+
 internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,

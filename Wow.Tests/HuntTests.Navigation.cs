@@ -246,7 +246,7 @@ internal static partial class HuntTests
             : Task.FromResult(game.Monsters);
         game.FollowMovement = async (_, keepMoving, token) =>
         {
-            clock.PassStepDeadline();
+            clock.Advance(90_000);
             Check(!token.IsCancellationRequested && await keepMoving(game.World, token),
                 "点对点走路跨过 45 秒仍继续。");
             if (stopDuringTravel)
@@ -269,6 +269,31 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task PointTravelStopsAtSixMinutesAsync()
+    {
+        var game = FreeGame();
+        var clock = new NavigationDeadlineClock();
+        var bot = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, new(3200, 0, 0)) }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ranUntilLimit = false;
+        var expiredAtLimit = false;
+        game.FollowMovement = (_, _, token) =>
+        {
+            clock.Advance(359_999);
+            ranUntilLimit = !token.IsCancellationRequested;
+            clock.Advance(1);
+            expiredAtLimit = token.IsCancellationRequested;
+            stop.Cancel();
+            return Task.FromCanceled<HuntMove>(token);
+        };
+        await Cancelled(() => bot.RunAsync(() => true, stop.Token));
+        Check(ranUntilLimit && expiredAtLimit, "固定点导航在六分钟到期前继续，恰好到期时取消。");
+        Check(game.Moves.Count == 1, "主动停止后不开始新行程。");
+    }
+
     private sealed class NavigationDeadlineClock : TimeProvider
     {
         private StepTimer? _step;
@@ -279,25 +304,29 @@ internal static partial class HuntTests
         public override long TimestampFrequency => 1000;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
-            dueTime == TimeSpan.FromSeconds(45) ? _step = new(callback, state) : base.CreateTimer(callback, state, dueTime, period);
+            dueTime == TimeSpan.FromSeconds(45) ? _step = new(this, callback, state, dueTime) : base.CreateTimer(callback, state, dueTime, period);
 
-        internal void PassStepDeadline()
+        internal void Advance(long milliseconds)
         {
-            _elapsed += 90_000;
+            _elapsed += milliseconds;
             (_step ?? throw new InvalidOperationException("挂机循环应启动 45 秒预算。")).Expire();
         }
 
-        private sealed class StepTimer(TimerCallback callback, object? state) : ITimer
+        private sealed class StepTimer(NavigationDeadlineClock clock, TimerCallback callback, object? state, TimeSpan dueTime) : ITimer
         {
-            private bool _armed = true;
+            private long _due = clock._elapsed + (long)dueTime.TotalMilliseconds;
 
             internal void Expire()
             {
-                if (_armed) callback(state);
+                if (clock._elapsed >= _due) callback(state);
             }
 
-            public bool Change(TimeSpan dueTime, TimeSpan period) => _armed = dueTime != Timeout.InfiniteTimeSpan;
-            public void Dispose() => _armed = false;
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                _due = dueTime == Timeout.InfiniteTimeSpan ? long.MaxValue : clock._elapsed + (long)dueTime.TotalMilliseconds;
+                return true;
+            }
+            public void Dispose() => _due = long.MaxValue;
             public ValueTask DisposeAsync()
             {
                 Dispose();

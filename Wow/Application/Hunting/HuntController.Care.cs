@@ -16,12 +16,13 @@ internal sealed partial class HuntController
     private CareRecovery? _careRecovery;
     private DateTimeOffset _nextCareRest;
     private DateTimeOffset _nextMovementCare;
+    private DateTimeOffset _nextCareRead;
 
     private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token)
     {
         if (!settings.Care.HasWork || game is not IHuntCareSession care) return false;
-        var snapshot = await care.ReadCareAsync(token).ConfigureAwait(false);
-        if (snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
+        var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
+        if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
         var now = _clock.GetUtcNow();
         if (_careRecovery is { } recovery)
         {
@@ -121,8 +122,21 @@ internal sealed partial class HuntController
         var now = _clock.GetUtcNow();
         if (now < _nextMovementCare) return false;
         _nextMovementCare = now + MovingScanInterval;
-        var snapshot = await care.ReadCareAsync(token).ConfigureAwait(false);
-        return snapshot.Session == frame.Session && NextCareRule(snapshot, now, allowRecovery: false) is not null;
+        var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
+        return snapshot is not null && snapshot.Session == frame.Session && NextCareRule(snapshot, now, allowRecovery: false) is not null;
+    }
+
+    private async Task<HuntCareSnapshot?> ReadCareForHuntAsync(IHuntCareSession care, CancellationToken token)
+    {
+        if (_clock.GetUtcNow() < _nextCareRead) return null;
+        try { return await care.ReadCareAsync(token).ConfigureAwait(false); }
+        catch (HuntSnapshotTimeoutException error)
+        {
+            _nextCareRead = _clock.GetUtcNow().AddSeconds(5);
+            logger.Warn("hunt.care.snapshot_timeout", new Dictionary<string, object?>
+                { ["channel"] = error.Channel, ["lastReadAt"] = error.LastRead });
+            return null;
+        }
     }
 
     private void ResetCare()
@@ -131,6 +145,7 @@ internal sealed partial class HuntController
         _careAttempt = null;
         _careRecovery = null;
         _nextCareRest = _nextMovementCare = default;
+        _nextCareRead = default;
     }
 
     private sealed record CareAttempt(CareRule Rule, Guid Recipient, long? Before, DateTimeOffset Deadline);

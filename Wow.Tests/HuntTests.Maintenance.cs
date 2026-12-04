@@ -32,9 +32,9 @@ internal static partial class HuntTests
         service.Supplies = Supplies(free: full ? 0 : 4, arrows: full ? 1400 : 200);
         service.OnService = (_, _, _) =>
         {
-            service.Supplies = Supplies(free: 4, arrows: 2000);
+            service.Supplies = Supplies(free: 4, arrows: full ? 1900 : 2000, quiverFreeSlots: 0);
             return Task.FromResult(new MerchantSaleResult(0, [], [], null)
-                { Repair = RepairOutcome.Repaired, Arrows = ArrowSupplyOutcome.Full });
+                { Repair = RepairOutcome.Repaired, Arrows = full ? ArrowSupplyOutcome.NoFreeSlots : ArrowSupplyOutcome.Full });
         };
         await TickUntilAsync(bot, clock, () => game.World.Position.Point == workPoint && service.Events.Contains("close:3488"));
         Check(game.Moves.Select(move => move.Route.Points[^1]).SequenceEqual([start, vendor.Position!.Value, workPoint]) &&
@@ -183,6 +183,60 @@ internal static partial class HuntTests
         Check(service.Work.Count == 1, "正式库存确认释放空间后继续返程。");
     }
 
+    internal static async Task MaintenanceWindowRetriesAreBoundedAsync()
+    {
+        var merchant = Merchant(3488, 55);
+        var game = new Fake();
+        var clock = new Clock();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000), CanOpen = false };
+        var settings = Settings with { Maintenance = new() { CleanupNpc = merchant } };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        for (var tick = 0; tick < 9; tick++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3000);
+        }
+        Check(service.Events.Count(evt => evt == "open:3488") == 3 && game.World.Position.Point == Start,
+            "开窗三次失败且界面可安全继续时，结束本次访问并返程。");
+
+        game = new Fake();
+        clock = new Clock();
+        service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000), CanClose = false };
+        bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 3, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        for (var tick = 0; tick < 12; tick++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3000);
+        }
+        Check(service.Events.Count(evt => evt == "close_failed:3488") == 3 && game.World.Position.Point == merchant.Position,
+            "关窗失败限次后等待界面恢复，期间保持安全站位。");
+        service.WindowOpen = false;
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start);
+        Check(service.Work.Count == 1, "窗口恢复后返程，不重发已执行的整备。");
+    }
+
+    internal static async Task MaintenanceReturnsAfterPartialServiceAsync()
+    {
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var clock = new Clock();
+        var merchant = Merchant(3488, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 1400) };
+        var bot = new HuntController(Settings with { HunterEnabled = true, Maintenance = new() { CleanupNpc = merchant } },
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, _, _) => Task.FromResult(new MerchantSaleResult(0, [], [], null)
+            { Arrows = ArrowSupplyOutcome.Interrupted });
+        await TickUntilAsync(bot, clock, () => service.Work.Count == 1);
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start);
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "满包但战斗库存够用时，已中断的整备返程且不重发交易。");
+    }
+
     internal static async Task MaintenanceDefenseAndSessionAsync()
     {
         var clock = new Clock();
@@ -315,8 +369,8 @@ internal static partial class HuntTests
     private static CleanupNpcBinding Merchant(uint entry, decimal x) => new(entry, $"商人{entry}", 1)
         { Position = new(x, 0, 0), CanRepair = true };
 
-    private static HuntMaintenanceSupplies Supplies(int free, long arrows) =>
-        new(Scope, 20, free, new(arrows, 10));
+    private static HuntMaintenanceSupplies Supplies(int free, long arrows, int? quiverFreeSlots = null) =>
+        new(Scope, 20, free, new(arrows, 10, quiverFreeSlots ?? (int)((2000 - arrows) / QuiverArrowStock.StackSize)));
 
     private sealed class MaintenanceFake(Fake game) : IHuntMaintenanceSession
     {
@@ -324,11 +378,12 @@ internal static partial class HuntTests
         internal List<string> Events { get; } = [];
         internal List<MerchantServices> Work { get; } = [];
         internal bool CanOpen = true;
+        internal bool CanClose = true;
         internal bool WindowOpen;
         internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
 
-        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
+        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) => Task.FromResult(Supplies);
         public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
         {
             Check(expected.Session == game.World.Session && !WindowOpen && game.World.Position.Point == npc.Position,
@@ -347,9 +402,16 @@ internal static partial class HuntTests
             if (DuringService is { } duringService) await duringService(keepTrading, token);
             return OnService is { } service ? await service(npc, services, token) : new(0, [], [], null);
         }
-        public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
+        public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)
         {
-            Check(WindowOpen && expected.Session == game.World.Session, "只关闭本会话打开的商人窗口。");
+            Check(expected.Session == game.World.Session, "只关闭本会话打开的商人窗口。");
+            if (!WindowOpen) return Task.FromResult(true);
+            if (!allowInput) return Task.FromResult(false);
+            if (!CanClose)
+            {
+                Events.Add($"close_failed:{npc.EntryId}");
+                return Task.FromResult(false);
+            }
             Events.Add($"close:{npc.EntryId}");
             WindowOpen = false;
             return Task.FromResult(true);

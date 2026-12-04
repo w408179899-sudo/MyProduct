@@ -904,7 +904,9 @@ internal static partial class HuntTests
         internal readonly List<RouteExecutionRequest> Moves = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
         internal readonly List<uint> Spells = [];
+        internal Func<CancellationToken, Task<HuntWorld>>? WorldRead;
         internal Func<CancellationToken, Task<HuntMonsters>>? MonsterRead;
+        internal Func<CancellationToken, Task>? ReleaseInput;
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
         internal bool DirectMovementClear = true;
@@ -931,7 +933,7 @@ internal static partial class HuntTests
             return Task.FromResult(true);
         }
 
-        public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => Task.FromResult(World);
+        public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => WorldRead?.Invoke(token) ?? Task.FromResult(World);
         public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
@@ -1003,7 +1005,7 @@ internal static partial class HuntTests
         public Task ReleaseAsync(CancellationToken token)
         {
             Releases++;
-            return Task.CompletedTask;
+            return ReleaseInput?.Invoke(token) ?? Task.CompletedTask;
         }
     }
 
@@ -1011,6 +1013,7 @@ internal static partial class HuntTests
         IWowCharacterObservationSource
     {
         internal bool Fail;
+        internal bool SessionMissing;
         internal bool WorldComplete = true;
         internal SkillGameSession Scope = HuntTests.Scope;
         internal HuntWorld World = FrameWorld();
@@ -1029,7 +1032,7 @@ internal static partial class HuntTests
             Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
         public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
             Observe(CareRead?.Invoke() ?? throw new NotSupportedException());
-        public SkillGameSession? GetSession() => Scope;
+        public SkillGameSession? GetSession() => SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
@@ -1052,10 +1055,12 @@ internal static partial class HuntTests
         internal readonly List<string> CameraButtons = [];
         internal readonly List<string> LeftButtons = [];
         internal Action? OnLeftDown;
+        internal Action? OnForwardDown;
         internal bool FailLeftUp;
         internal bool FailKeyPress;
         internal Action? OnRightUp;
         internal int Releases;
+        internal int ForwardUps;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
@@ -1070,11 +1075,13 @@ internal static partial class HuntTests
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (key == "W") OnForwardDown?.Invoke();
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (key == "W") ForwardUps++;
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)

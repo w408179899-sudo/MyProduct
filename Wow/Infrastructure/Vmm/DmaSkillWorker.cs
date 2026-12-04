@@ -60,7 +60,12 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     finally
                     {
                         using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                        try { await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false); }
+                        try
+                        {
+                            var result = await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false);
+                            if (!result.Success) logger.Warn("skill.input.release_failed",
+                                new Dictionary<string, object?> { ["reason"] = result.Error });
+                        }
                         catch (OperationCanceledException) when (release.IsCancellationRequested)
                         {
                             logger.Warn("skill.input.release_timeout");

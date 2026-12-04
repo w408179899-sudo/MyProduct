@@ -26,9 +26,7 @@ internal sealed partial class DmaMerchantSale
         var stock = await snapshots.ReadQuiverArrowStockAsync(token).ConfigureAwait(false);
         if (stock.SlotCount == 0) return result;
         var purchases = 0;
-        if (stock.Quantity == stock.Capacity)
-            return result with { Quiver = stock, Arrows = ArrowSupplyOutcome.Full };
-        var bags = await snapshots.ReadBagInventoryAsync(token).ConfigureAwait(false);
+        if (stock.FreeSlots == 0) return FinishStocked();
         ui = await snapshots.ReadMerchantServicesAsync(token).ConfigureAwait(false);
         if (!CurrentMerchant(merchant, ui)) return Finish(ArrowSupplyOutcome.Interrupted);
         if (ui.Controls is { Tab: 2 })
@@ -41,22 +39,7 @@ internal sealed partial class DmaMerchantSale
         HashSet<MerchantArrowOffer> hiddenOffers = [];
         while (CurrentMerchant(merchant, ui) && ui.Controls is { Tab: 1 } controls)
         {
-            if (stock.Quantity == stock.Capacity) return Finish(ArrowSupplyOutcome.Full);
-            var transfer = (from stack in stock.Stacks
-                            where stack.Quantity < QuiverArrowStock.StackSize
-                            from item in bags.Items
-                            where item.EntryId == stack.EntryId
-                            select new MerchantArrowTransfer(item, stack)).FirstOrDefault();
-            if (transfer is not null)
-            {
-                await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
-                var moved = await TopOffArrowStackAsync(ui, transfer, snapshots, input, token).ConfigureAwait(false);
-                if (moved is null) return Finish(ArrowSupplyOutcome.Interrupted);
-                stock = moved.Quiver;
-                bags = moved.Bags;
-                continue;
-            }
-            var offer = controls.ArrowOffers.Where(offer => stock.SpaceFor(offer.EntryId) > 0 && !hiddenOffers.Contains(offer))
+            var offer = controls.ArrowOffers.Where(offer => !hiddenOffers.Contains(offer))
                 .OrderByDescending(offer => stock.QuantityOf(offer.EntryId))
                 .ThenByDescending(offer => stock.SpaceFor(offer.EntryId))
                 .ThenBy(offer => offer.Copper)
@@ -81,80 +64,23 @@ internal sealed partial class DmaMerchantSale
             logger.Info(after is null ? "maintenance.arrows.unconfirmed" : "maintenance.arrows.confirmed",
                 new Dictionary<string, object?>
                 {
-                    ["entryId"] = offer.EntryId, ["before"] = baseline.Quiver.Quantity, ["after"] = after?.Quiver.Quantity,
-                    ["capacity"] = baseline.Quiver.Capacity, ["purchased"] = after is null ? null : QuiverArrowStock.StackSize,
+                    ["entryId"] = offer.EntryId, ["before"] = baseline.Quantity, ["after"] = after?.Quantity,
+                    ["capacity"] = baseline.Capacity, ["purchased"] = after is null ? null : QuiverArrowStock.StackSize,
                     ["copper"] = offer.Copper
                 });
             if (after is null) return Finish(ArrowSupplyOutcome.Unconfirmed);
             purchases++;
-            stock = after.Quiver;
-            bags = after.Bags;
-            if (stock.Quantity == stock.Capacity) return Finish(ArrowSupplyOutcome.Full);
+            stock = after;
+            if (stock.FreeSlots == 0) return FinishStocked();
             ui = await snapshots.ReadMerchantServicesAsync(token).ConfigureAwait(false);
         }
         return Finish(ArrowSupplyOutcome.Interrupted);
 
         MerchantSaleResult Finish(ArrowSupplyOutcome outcome) =>
             result with { Quiver = stock, ArrowPurchases = purchases, Arrows = outcome };
-    }
 
-    private static async Task<MerchantArrowStock?> TopOffArrowStackAsync(MerchantSellUi merchant, MerchantArrowTransfer transfer,
-        WowSkillSnapshotProvider snapshots, IKeyboardInput input, CancellationToken token)
-    {
-        var origin = (transfer.Source.Bag, transfer.Source.Slot);
-        var target = (transfer.Target.Bag, transfer.Target.Slot);
-        var ui = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
-        if (!CurrentMerchant(merchant, ui) || ui.Held != MerchantCursorItem.Empty) return null;
-        for (var toggle = 0; !BothSlotsVisible(ui) && toggle < 2; toggle++)
-        {
-            var hadOpenBags = ui.Slots.Length != 0;
-            var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
-            if (!opened.Success) return null;
-            ui = await ConfirmAsync(async cancellation =>
-            {
-                while (true)
-                {
-                    var recovered = await snapshots.ReadMerchantAsync(cancellation).ConfigureAwait(false);
-                    if (!CurrentMerchant(merchant, recovered) || recovered.Held != MerchantCursorItem.Empty) return null;
-                    if (BothSlotsVisible(recovered) || hadOpenBags && recovered.Slots.Length == 0) return recovered;
-                    await Task.Delay(80, cancellation).ConfigureAwait(false);
-                }
-            }, token).ConfigureAwait(false);
-            if (ui is null) return null;
-        }
-
-        if (!BothSlotsVisible(ui) || !await ClickSlotAsync(origin, ArrowTransferStep.PickUp).ConfigureAwait(false)) return null;
-        var pickedUp = await ConfirmAsync(cancellation =>
-            snapshots.ConfirmArrowMoveAsync(merchant, transfer, ArrowTransferStep.PickUp, cancellation), token).ConfigureAwait(false);
-        if (pickedUp is null) return null;
-
-        var merged = await ClickSlotAsync(target, ArrowTransferStep.Merge).ConfigureAwait(false)
-            ? await ConfirmAsync(cancellation =>
-                snapshots.ConfirmArrowMoveAsync(merchant, transfer, ArrowTransferStep.Merge, cancellation), token).ConfigureAwait(false)
-            : null;
-        if (merged is { Held: MerchantCursorItem.Empty }) return merged.Stock;
-
-        if (!await ClickSlotAsync(origin, ArrowTransferStep.PutBack).ConfigureAwait(false) || merged is null)
-            return null;
-        return (await ConfirmAsync(cancellation =>
-            snapshots.ConfirmArrowMoveAsync(merchant, transfer, ArrowTransferStep.PutBack, cancellation), token).ConfigureAwait(false))?.Stock;
-
-        bool BothSlotsVisible(MerchantSellUi current) =>
-            current.Slots.Any(slot => (slot.Bag, slot.Slot) == origin && slot.Quantity == transfer.Source.Quantity) &&
-            current.Slots.Any(slot => (slot.Bag, slot.Slot) == target && slot.Quantity == transfer.Target.Quantity);
-
-        async Task<bool> ClickSlotAsync((int Bag, int Slot) position, ArrowTransferStep step)
-        {
-            var current = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
-            if (!CurrentMerchant(merchant, current)) return false;
-            var slot = current.Slots.SingleOrDefault(slot => (slot.Bag, slot.Slot) == position);
-            if (slot is null) return false;
-            await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
-            var dragPixels = step == ArrowTransferStep.PickUp ? Math.Clamp((slot.Bounds.Width - 8) / 2, 1, 12) : 0;
-            return await snapshots.TryMoveArrowsAsync(merchant, slot, transfer, step,
-                cancellation => ClickAsync(input, InputMouseButton.Left, cancellation, dragPixels), token)
-                .ConfigureAwait(false);
-        }
+        MerchantSaleResult FinishStocked() =>
+            Finish(stock.Quantity == stock.Capacity ? ArrowSupplyOutcome.Full : ArrowSupplyOutcome.NoFreeSlots);
     }
 
     private static async Task<RepairOutcome> RepairAsync(MerchantSellUi ui, WowSkillSnapshotProvider snapshots,

@@ -25,7 +25,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
     {
-        var world = await snapshots.ReadWorldAsync(token).ConfigureAwait(false);
+        var world = await snapshots.ReadWorldAsync(token, forHunt: true).ConfigureAwait(false);
         if (_cameraSession != world.Session)
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
@@ -33,13 +33,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }
         return world;
     }
-    public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadMonstersAsync(token);
-    public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token);
-    public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadAsync(token);
+    public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
+    public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
+    public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
         => snapshots.TryCastAsync(expected, spellId, token);
 
-    public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token);
+    public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
 
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
         snapshots.TryCareActionAsync(expected, rule, token);
@@ -175,7 +175,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             try { await ReleaseCameraAsync().ConfigureAwait(false); }
             catch (Exception releaseError)
             {
-                throw new InvalidOperationException("转向中断，且未能确认鼠标右键已释放。",
+                throw new HuntInputReleaseException("转向中断，且未能确认鼠标右键已释放。",
                     new AggregateException(error, releaseError));
             }
             throw;
@@ -192,7 +192,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (world.Life != expected.Life || !await keepMoving(world, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
 
-            var (scope, pose) = await snapshots.ReadPoseAsync(cancellation).ConfigureAwait(false);
+            var (scope, pose) = await snapshots.ReadPoseAsync(cancellation, forHunt: true).ConfigureAwait(false);
             if (scope != expected.Session)
             {
                 await ReleaseCameraAsync().ConfigureAwait(false);
@@ -207,7 +207,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public async Task ReleaseAsync(CancellationToken token)
     {
         if (!(await reset.ReleaseAllAsync(token).ConfigureAwait(false)).Success)
-            throw new InvalidOperationException("挂机无法释放键鼠输入。");
+            throw new HuntInputReleaseException("挂机无法释放键鼠输入。");
         _cameraInput.Clear();
     }
 
@@ -225,13 +225,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private async Task<bool> ClickResurrectionPopupAsync(HuntWorld expected, HuntInput action, CancellationToken token)
     {
         if (!CanClick(expected)) return false;
-        var ui = await snapshots.ReadRecoveryUiAsync(token).ConfigureAwait(false);
+        var ui = await snapshots.ReadRecoveryUiAsync(token, forHunt: true).ConfigureAwait(false);
         if (ui.Session != expected.Session || ui.Button(action) is not { } target) return false;
         await ReleaseCameraAsync().ConfigureAwait(false);
         var center = new Point(target.Bounds.X + target.Bounds.Width / 2, target.Bounds.Y + target.Bounds.Height / 2);
         var mover = new FeedbackMouseMover(input, async cancellation =>
         {
-            var current = await snapshots.ReadRecoveryUiAsync(cancellation).ConfigureAwait(false);
+            var current = await snapshots.ReadRecoveryUiAsync(cancellation, forHunt: true).ConfigureAwait(false);
             if (current.Session != expected.Session || current.Button(action) != target)
                 throw new InvalidOperationException("复活弹窗位置已变化。");
             return current.Cursor;

@@ -219,7 +219,7 @@ internal static class InventoryTests
 
     internal static async Task MaintenanceSupplySnapshotAsync()
     {
-        var source = new Source(new([])) { Arrows = new(200, 4) };
+        var source = new Source(new([])) { Arrows = new(200, 4, 3) };
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var token = deadline.Token;
@@ -234,9 +234,10 @@ internal static class InventoryTests
         Check(ReferenceEquals(initial, await worker.ReadSuppliesAsync(token)), "整次库存短读时挂机和 Provider 都沿用同一份快照。");
 
         source.SupplyArrowsObserved = true;
-        source.Arrows = new(0, 4);
+        source.Arrows = new(0, 4, 4);
         var low = await worker.ReadSuppliesAsync(token);
-        Check(low is { FreeBagSlots: 4, Arrows.Quantity: 0 } && low.NeedsArrows(200), "读准的零箭量立即发布，同时保留包空格。");
+        Check(low is { FreeBagSlots: 4, Arrows.Quantity: 0, Arrows.FreeSlots: 4 } && low.NeedsArrows(200),
+            "读准的零箭量和箭袋空格立即发布，同时保留普通包空格。");
         source.FreeSlots = 0;
         source.SupplyArrowsObserved = false;
         var full = await worker.ReadSuppliesAsync(token);
@@ -271,7 +272,7 @@ internal static class InventoryTests
 
         source.FreeSlots = null;
         source.SupplyArrowsObserved = true;
-        source.Arrows = new(600, 4);
+        source.Arrows = new(600, 4, 1);
         source.NeedsRepair = false;
         var newActor = await worker.ReadSuppliesAsync(token);
         Check(newActor.Session == source.Session && newActor is { FreeBagSlots: 3, Arrows.Quantity: 600, NeedsRepair: false },

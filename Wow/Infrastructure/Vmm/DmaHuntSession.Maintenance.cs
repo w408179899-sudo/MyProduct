@@ -10,13 +10,13 @@ internal sealed partial class DmaHuntSession
 {
     private MerchantSellUi? _maintenanceWindow;
 
-    public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
-        snapshots.ReadMaintenanceSuppliesAsync(token);
+    public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) =>
+        snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true, requireCurrent: requireCurrent);
 
     public async Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
     {
         await ReleaseCameraAsync().ConfigureAwait(false);
-        var ui = await snapshots.ReadMerchantAsync(token, readSlots: false).ConfigureAwait(false);
+        var ui = await snapshots.ReadMerchantAsync(token, readSlots: false, forHunt: true).ConfigureAwait(false);
         if (ui.Session != expected.Session || ui.Session.Map != npc.MapId || ui.BlockingPopup ||
             ui.Held != MerchantCursorItem.Empty) return false;
         if (ui.Merchant != Guid.Empty)
@@ -47,17 +47,17 @@ internal sealed partial class DmaHuntSession
             logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading).ConfigureAwait(false);
     }
 
-    public async Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
+    public async Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)
     {
         await ReleaseCameraAsync().ConfigureAwait(false);
-        var ui = await snapshots.ReadMerchantAsync(token, readSlots: false).ConfigureAwait(false);
+        var ui = await snapshots.ReadMerchantAsync(token, readSlots: false, forHunt: true).ConfigureAwait(false);
         if (ui.Session != expected.Session || ui.BlockingPopup || ui.Held != MerchantCursorItem.Empty) return false;
         if (ui.Merchant == Guid.Empty)
         {
             _maintenanceWindow = null;
             return true;
         }
-        if (_maintenanceWindow is not { } opened || !WowSkillSnapshotProvider.SameMerchant(opened, ui) || ui.EntryId != npc.EntryId)
+        if (!allowInput || _maintenanceWindow is not { } opened || !WowSkillSnapshotProvider.SameMerchant(opened, ui) || ui.EntryId != npc.EntryId)
             return false;
         if (!await snapshots.TryCloseMerchantWindowAsync(expected, opened,
             async cancellation => (await input.PressKeyAsync("Escape", Tap, cancellation).ConfigureAwait(false)).Success, token)
@@ -77,7 +77,7 @@ internal sealed partial class DmaHuntSession
         {
             while (true)
             {
-                var ui = await snapshots.ReadMerchantAsync(deadline.Token, readSlots: false).ConfigureAwait(false);
+                var ui = await snapshots.ReadMerchantAsync(deadline.Token, readSlots: false, forHunt: true).ConfigureAwait(false);
                 if (ui.Session != expected.Session || ui.BlockingPopup) return null;
                 if (finished(ui)) return ui;
                 await Task.Delay(80, deadline.Token).ConfigureAwait(false);

@@ -279,18 +279,17 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             clock.Advance(1000);
         }
-        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus"]) &&
-            game.Inputs.Count == 0 && game.Moves.Count == 0 && game.Spells.Count == 0,
-            "蓝量未知、为零或只有 399 时停在宠物恢复流程，只执行过初次召唤。");
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]) && game.Inputs.Contains(HuntInput.SelectEnemy),
+            "蓝量未知或不足时只执行过初次召唤，期间允许选怪。");
 
         game.World = game.World with { PlayerMana = 400 };
         game.OnRevive = () => game.World = game.World with { PlayerMana = 399 };
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["OemPlus"]),
-            "发键复核时蓝量掉下去，继续等这次复活，无需重新召唤。");
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "发键复核时蓝量掉下去，延后复活。");
 
         game.OnRevive = null;
         game.World = game.World with { PlayerMana = 400 };
+        clock.Advance(500);
         await bot.TickAsync(default);
         game.World = game.World with { PlayerMana = 0, PlayerCastingOrChanneling = true };
         clock.Advance(10_000);
@@ -298,7 +297,7 @@ internal static partial class HuntTests
         Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]), "恰好 400 放行一次，耗蓝开始读条后继续等。");
         game.World = game.World with { HasActivePet = true, PlayerCastingOrChanneling = false };
         await bot.TickAsync(default);
-        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
+        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
     }
 
     internal static async Task HunterReviveDispatchRechecksManaAsync()
