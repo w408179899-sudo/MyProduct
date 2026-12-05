@@ -68,8 +68,9 @@ internal sealed partial class WowSkillUnits
     {
         if (!_careAuraLayoutVerified)
         {
-            const string pattern = "89 54 24 10 56 57 41 54 41 55 41 56 41 57 48 83 EC 28 F7 81 D0 02 00 00 00 40 00 00";
-            Require(WowSkillSignatures.Matches(memory.Relative(0x279C0A0, 28), pattern), "维护光环特征码未匹配 71139。");
+            var signature = WowClientOffsets.Current.CodeSignatures.Single(signature => signature.Name == "Aura槽遍历");
+            Require(WowSkillSignatures.Matches(memory.Relative(signature.MatchRva, signature.Pattern.Split(' ').Length),
+                signature.Pattern), $"维护光环特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
             _careAuraLayoutVerified = true;
         }
         return WowCareAuras.Read(unit, clock, memory.Read);

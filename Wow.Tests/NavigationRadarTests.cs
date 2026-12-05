@@ -71,7 +71,7 @@ internal static class NavigationRadarTests
         var directory = Path.Combine(Path.GetTempPath(), "wow-radar-tests-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var store = new JsonNavigationRadarStore(directory, 71139);
+            var store = new JsonNavigationRadarStore(directory, WowNavigationMaps.DataBuild.Revision);
             var other = new JsonNavigationRadarStore(directory, 71139);
             var initial = other.Load(1);
             var position = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
@@ -97,6 +97,8 @@ internal static class NavigationRadarTests
             Wait(() => tool.Enabled && !Find<Button>("radarSave").Enabled);
             var saved = other.Load(1);
             Check(saved.Walls.SequenceEqual(canvas.Walls) && saved.Revision != initial.Revision, "保存后另一个进程可重新读取。");
+            var cloud = new CloudNavigationRadarStore(WowNavigationMaps.DataBuild.Revision, [saved]);
+            Check(cloud.Load(1).Walls.SequenceEqual(saved.Walls), "当前客户端继续读取同一地形的旧版云端墙线。");
             Check(other.Load(0).Walls.Length == 0 && new JsonNavigationRadarStore(directory, 99999).Load(1).Walls.Length == 0,
                 "楼层外还需按客户端构建和地图隔离。");
             var conflicted = false;

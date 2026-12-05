@@ -4,7 +4,6 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Wow.Infrastructure.Vmm;
 
 namespace Wow.Infrastructure.Paths;
 
@@ -18,7 +17,7 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
     internal const string FileName = "navigation-data.zip";
     private const string ManifestName = "manifest.txt";
     private const string MapsName = "maps.json";
-    private static string Manifest => $"WOWwow-navigation/1\n{WowClientOffsets.Current.SourceBuild}\n";
+    private static string Manifest => $"WOWwow-navigation/1\n{WowNavigationMaps.DataBuild}\n";
     private readonly ZipArchive _zip;
     private readonly FileInfo _file;
     private static readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Identity)> Identities =

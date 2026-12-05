@@ -1,9 +1,11 @@
 # WOW 数据资料索引
 
-客户端基础资料位于 `C:\D\Data\魔兽无限1107`。目录里有 `功能目录` 与 `CALL目录`，多份报告针对 1.60.1.70862。当前项目使用 1.60.1.71139 的布局，已有入口集中在 [客户端偏移目录](../../Wow/Infrastructure/Vmm/WowClientOffsets.cs) 和 [71139 特征码](../../Wow/Infrastructure/Vmm/Wow71139CodeSignatures.cs)。
+客户端基础资料位于 `C:\D\Data\魔兽无限1107`。目录里有 `功能目录` 与 `CALL目录`，多份报告针对 1.60.1.70862。当前项目使用 1.60.1.71309 的布局，入口集中在 [客户端偏移目录](../../Wow/Infrastructure/Vmm/WowClientOffsets.cs) 和 [71309 特征码](../../Wow/Infrastructure/Vmm/Wow71309CodeSignatures.cs)。
 
 | 功能 | 笔记 |
 | --- | --- |
+| 71309 客户端特征码及实机只读核对 | [71309 客户端读数](client-71309.md) |
+| 71309 CASC 资源、地图和寻路包 | [71309 客户端静态数据与寻路](navigation-71309.md) |
 | DMA 绑定测试与当前角色名 | [读取角色名](character-name.md) |
 | 角色背包、普通容器、箭袋、物品表 | [背包与弓箭](inventory.md) |
 | 猎人自动穿装、装备提示和换装确认 | [自动穿装](equipment.md) |

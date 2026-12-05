@@ -1,3 +1,4 @@
+using Wow.Core.Localization;
 using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Infrastructure.Vmm;
@@ -7,15 +8,13 @@ internal sealed record WowMonsterLayout(uint ObjectManagerRva, uint TypeTableRva
 {
     public static WowMonsterLayout Resolve(ulong module, Func<ulong, int, byte[]> read)
     {
-        const uint timestamp71139 = 0x6B063011;
-        const uint imageSize71139 = 0x889B000;
         var header = read(module, 0x1000).AsSpan();
         var pe = ReadInt32LittleEndian(header[0x3C..]);
         if (!header[..2].SequenceEqual("MZ"u8) || pe is < 0x40 or > 0xF00 ||
             !header.Slice(pe, 4).SequenceEqual("PE\0\0"u8) ||
-            ReadUInt32LittleEndian(header[(pe + 8)..]) != timestamp71139 ||
-            ReadUInt32LittleEndian(header[(pe + 80)..]) != imageSize71139)
-            throw new InvalidOperationException("怪物读取当前支持 1.60.1.71139，请核对游戏版本。");
+            ReadUInt32LittleEndian(header[(pe + 8)..]) != WowClientOffsets.TimeDateStamp ||
+            ReadUInt32LittleEndian(header[(pe + 80)..]) != WowClientOffsets.ImageSize)
+            throw new InvalidOperationException(UiText.Format("怪物读取当前支持 {0}，请核对游戏版本。", WowClientOffsets.Current.SourceBuild));
 
         var manager = Match("对象管理器");
         var typeTable = Match("怪物遍历");
@@ -45,7 +44,7 @@ internal sealed record WowMonsterLayout(uint ObjectManagerRva, uint TypeTableRva
         {
             var target = (long)match.Rva + displacement + sizeof(int) +
                 ReadInt32LittleEndian(match.Bytes.AsSpan(displacement));
-            return target is >= 0x1000 and < imageSize71139
+            return target is >= 0x1000 and < WowClientOffsets.ImageSize
                 ? (uint)target : throw new InvalidDataException("怪物读取全局地址超出模块。");
         }
     }

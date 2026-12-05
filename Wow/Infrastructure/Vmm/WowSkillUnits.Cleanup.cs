@@ -60,7 +60,7 @@ internal sealed partial class WowSkillUnits
         var typeMask = ReadUInt32LittleEndian(memory.Relative(layout.TypeTableRva + (uint)kind * 4, 4));
         var flags = memory.UInt64(unit.Object + layout.NpcFlagsOffset);
         const ulong vendor = 0x80;
-        const ulong repair = 0x1000; // See the repair NPC signature for build 71139.
+        const ulong repair = 0x1000; // See the repair NPC signature.
         CleanupNpcBinding? result = null;
         if ((typeMask & 0x60) == 0x20 && (flags & (vendor | repair)) != 0 && Health(unit.Object).Alive &&
             !memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0))

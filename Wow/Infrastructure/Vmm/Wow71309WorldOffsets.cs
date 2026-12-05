@@ -1,10 +1,10 @@
 namespace Wow.Infrastructure.Vmm;
 
-internal static class Wow71139WorldOffsets
+internal static class Wow71309WorldOffsets
 {
-    private const ulong WorldPointerRva = 0x81F4108;
-    private const ulong ObjectManagerPointerRva = 0x81F4188;
-    private const ulong CameraRootPointerRva = 0x6011740;
+    private const ulong WorldPointerRva = 0x8244088;
+    private const ulong ObjectManagerPointerRva = 0x8244108;
+    private const ulong CameraRootPointerRva = 0x60616B0;
 
     // Local observations matched the world GUID, the player table slot and the object backlink.
     private const ulong LocalPlayerGuidOffset = 0x10;

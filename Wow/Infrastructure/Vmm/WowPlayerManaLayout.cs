@@ -9,26 +9,27 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
 {
     internal static WowPlayerManaLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint currentCode = 0x2FE07F9;
-        const uint maximumCode = 0x2FE08FD;
+        const uint currentCode = 0x2F5C109;
+        const uint maximumCode = 0x2F5C20D;
         var current = Match(currentCode, "E8 ?? ?? ?? ?? 83 F8 FF 74 0A 48 98 44 8B 8C 86 C0 1B 00 00");
         var maximum = Match(maximumCode,
             "E8 ?? ?? ?? ?? 83 F8 FF 74 15 8B C0 44 0F B6 C6 41 8B 8C 81 F0 20 00 00");
         var indexCode = (long)currentCode + 5 + ReadInt32LittleEndian(current.AsSpan(1));
-        Require(indexCode is >= 0x1000 and < 0x889B000 &&
+        Require(indexCode is >= 0x1000 and < WowClientOffsets.ImageSize &&
             indexCode == (long)maximumCode + 5 + ReadInt32LittleEndian(maximum.AsSpan(1)), "当前与最大蓝量的索引函数不一致。");
         const int playerIndexBranch = 0x16;
         var index = Match((uint)indexCode + playerIndexBranch,
             "0F BE 81 1D 1E 00 00 FF C8 48 0F BE CA 4C 6B C0 1E 48 8B 05 ?? ?? ?? ?? 4C 03 C1 42 8B 04 80 C3");
         var table = indexCode + playerIndexBranch + 24 + ReadInt32LittleEndian(index.AsSpan(20));
-        Require(table is >= 0x1000 and < 0x889B000, "蓝量索引表地址超出客户端模块范围。");
+        Require(table is >= 0x1000 and < WowClientOffsets.ImageSize, "蓝量索引表地址超出客户端模块范围。");
         return new(ReadUInt32LittleEndian(index.AsSpan(3)), (uint)table, ReadUInt32LittleEndian(current.AsSpan(16)),
             ReadUInt32LittleEndian(maximum.AsSpan(20)), index[16]);
 
         byte[] Match(uint rva, string pattern)
         {
             var bytes = read(rva, pattern.Split(' ').Length);
-            Require(WowSkillSignatures.Matches(bytes, pattern), $"蓝量特征码未匹配 71139 · RVA 0x{rva:X}。");
+            Require(WowSkillSignatures.Matches(bytes, pattern),
+                $"蓝量特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision} · RVA 0x{rva:X}。");
             return bytes;
         }
     }
@@ -58,7 +59,7 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
 
     internal CareResource ReadPetMana(ulong pet, WowSkillMemory memory)
     {
-        // 70862 UnitPowerType and the non-player slot mapping. The array bases are resolved from 71139 code.
+        // UnitPowerType and the non-player slot mapping. The array bases are resolved from the current client code.
         var powerType = memory.Read(pet + ClassOffset + 4, 1)[0];
         Require(powerType < TypesPerClass, "宠物资源类型无效。");
         return powerType == 0 ? ReadSlot(pet, memory, 0) : default;

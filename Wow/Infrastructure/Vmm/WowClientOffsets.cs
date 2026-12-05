@@ -86,10 +86,13 @@ internal sealed class WowClientOffsetProfile
 
 internal static class WowClientOffsets
 {
+    public const uint TimeDateStamp = 0x6B130AA3;
+    public const uint ImageSize = 0x88EB000;
+
     // The current definitions can be probed directly. The provider validates the pointer chain and observations.
-    public static WowClientOffsetProfile Current { get; } = new(new Version(1, 60, 1, 71139),
-        "8d6ac7a5a8828650dbe96aca33c24a7495324e00962261cc154fc41afc1807a8",
-        Wow71139WorldOffsets.CreateSections(), Wow71139CodeSignatures.Create());
+    public static WowClientOffsetProfile Current { get; } = new(new Version(1, 60, 1, 71309),
+        "8730397fd00864d539a9a45e967be1bd68f077c4f225b4e25c1946c8105d5370",
+        Wow71309WorldOffsets.CreateSections(), Wow71309CodeSignatures.Create());
 
     public static IReadOnlyList<WowClientOffsetProfile> ReferenceProfiles { get; } = Array.AsReadOnly<WowClientOffsetProfile>(
     [

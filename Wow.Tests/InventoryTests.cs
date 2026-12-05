@@ -19,10 +19,10 @@ internal static class InventoryTests
         var state = Allocate(0x100);
         var render = Allocate(0x50);
         var cursor = Allocate(0xE40);
-        Code(0x6C2670, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
-        Code(0x1A8E962, "488B15", "488D45E833DB488945E8", 0x2010);
-        Code(0x152B98E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
-        Code(0x1320257, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        Code(0x6B9AC0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x1A2CF32, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x14E594E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x12E37B7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
         instructions[module + 0x2000] = BitConverter.GetBytes(state);
         instructions[module + 0x2010] = BitConverter.GetBytes(render);
         instructions[module + 0x2020] = BitConverter.GetBytes(cursor);

@@ -323,7 +323,7 @@ internal static class WowMonsterProbe
 
         internal static bool HasAttackBlock(uint unitFlags, uint flags3, byte dynamicFlags)
         {
-            // 71139 UnitCanAttack checks these target flags for the local player. PvE also excludes player-controlled units.
+            // UnitCanAttack checks these target flags for the local player. PvE also excludes player-controlled units.
             const uint blocked = 0x02110182;
             const uint playerControlled = 8;
             return (unitFlags & (blocked | playerControlled)) != 0 || (flags3 & 0x100) != 0 || (dynamicFlags & 3) == 1;

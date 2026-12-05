@@ -8,13 +8,13 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
 {
     internal static WowLootLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint softCode = 0x2FB8320;
-        const uint sourceCode = 0x2B47522;
-        const uint slotCode = 0x2B482C4;
+        const uint softCode = 0x2F34090;
+        const uint sourceCode = 0x2AC4E32;
+        const uint slotCode = 0x2AC5C34;
         var soft = Match(softCode, "48 8B 0D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 49 3B CC");
         var source = Match(sourceCode, "48 8B 05 ?? ?? ?? ?? 0F B6 FA 4C 8B C9 83 F8 FF 75 ?? 4C 8B 05 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? EB ?? 4C 8D 05 ?? ?? ?? ?? 8B C0 48 6B C8 78");
         var slot = Match(slotCode, "48 8B 05 ?? ?? ?? ?? 83 F8 FF 0F 44 05 ?? ?? ?? ?? 66 0F 6E C8");
-        var skin = Match(0x279A7B0, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
+        var skin = Match(0x271D7A0, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
         var softId = Rip(softCode, soft, 3);
         var sources = Rip(sourceCode, source, 27);
         var slots = Rip(slotCode, slot, 13);
@@ -32,7 +32,8 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
         byte[] Match(uint address, string signature)
         {
             var bytes = read(address, signature.Split(' ').Length);
-            Require(WowSkillSignatures.Matches(bytes, signature), $"拾取特征码未匹配 71139 · RVA 0x{address:X}。");
+            Require(WowSkillSignatures.Matches(bytes, signature),
+                $"拾取特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision} · RVA 0x{address:X}。");
             return bytes;
         }
     }
@@ -73,7 +74,7 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
     private static uint Rip(uint code, byte[] bytes, int displacement)
     {
         var address = (long)code + displacement + 4 + ReadInt32LittleEndian(bytes.AsSpan(displacement));
-        Require(address is > 0x1000 and < 0x889B000, "拾取数据地址超出客户端模块。");
+        Require(address is > 0x1000 and < WowClientOffsets.ImageSize, "拾取数据地址超出客户端模块。");
         return (uint)address;
     }
 }

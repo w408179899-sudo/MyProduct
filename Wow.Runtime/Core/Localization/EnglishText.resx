@@ -1114,8 +1114,8 @@
   <data name="怪物读取全局地址超出模块。" xml:space="preserve">
     <value>The mob reader global address is outside the module.</value>
   </data>
-  <data name="怪物读取当前支持 1.60.1.71139，请核对游戏版本。" xml:space="preserve">
-    <value>Mob reading supports build 1.60.1.71139. Check the game version.</value>
+  <data name="怪物读取当前支持 {0}，请核对游戏版本。" xml:space="preserve">
+    <value>Mob reading supports build {0}. Check the game version.</value>
   </data>
   <data name="怪物部分槽位在读取期间变化。" xml:space="preserve">
     <value>Some mob slots changed during the read.</value>

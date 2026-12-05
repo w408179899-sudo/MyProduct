@@ -10,10 +10,10 @@ internal sealed record WowCharacterNameLayout(uint Table, uint Active, uint Name
 
     internal static WowCharacterNameLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint playerName = 0x277C605;
+        const uint playerName = 0x2700216;
         var unit = Match(playerName,
-            "48 8D 53 10 48 89 7C 24 20 4C 8D 0D ?? ?? ?? ?? 41 B8 0D 00 00 00 E8 ?? ?? ?? ??");
-        var name = Match(0x277C67F, "48 8D 43 ?? E9 ?? ?? ?? ??");
+            "48 8D 53 10 48 89 6C 24 20 4C 8D 0D ?? ?? ?? ?? 41 B8 0D 00 00 00 E8 ?? ?? ?? ??");
+        var name = Match(0x2700290, "48 8D 43 ?? E9 ?? ?? ?? ??");
         var rootCode = RelativeTarget(playerName, unit, 23) + 0x36;
         var root = Match(rootCode, "41 B0 01 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ??");
         var entryCode = RelativeTarget(rootCode, root, 11) + 0x13;
@@ -29,7 +29,7 @@ internal sealed record WowCharacterNameLayout(uint Table, uint Active, uint Name
         byte[] Match(uint address, string pattern)
         {
             var bytes = read(address, pattern.Split(' ').Length);
-            Require(WowSkillSignatures.Matches(bytes, pattern), $"角色名称特征码未匹配 71139 · RVA 0x{address:X}。");
+            Require(WowSkillSignatures.Matches(bytes, pattern), $"角色名称特征码未匹配 · RVA 0x{address:X}。");
             return bytes;
         }
     }
@@ -76,7 +76,7 @@ internal sealed record WowCharacterNameLayout(uint Table, uint Active, uint Name
     private static uint RelativeTarget(uint instruction, byte[] code, int displacement)
     {
         var rva = instruction + (long)displacement + 4 + ReadInt32LittleEndian(code.AsSpan(displacement));
-        Require(rva is > 0x1000 and < 0x889B000, "角色名缓存特征码的相对地址无效。");
+        Require(rva is > 0x1000 and < WowClientOffsets.ImageSize, "角色名缓存特征码的相对地址无效。");
         return (uint)rva;
     }
 }

@@ -4,7 +4,10 @@ internal sealed record WowNavigationMap(uint Id, uint WdtId, int ParentMapId, st
 
 internal static class WowNavigationMaps
 {
-    // Map.db2 for WoW Forever 1.60.1.71139. WDT bytes are read from the local CASC installation.
+    // This is the resource build used by package manifests and saved radar maps.
+    internal static Version DataBuild { get; } = new(1, 60, 1, 71139);
+
+    // Map.db2 for WoW Forever 1.60.1.71139 and 1.60.1.71309. Both builds publish the same table and WDT references.
     private static readonly WowNavigationMap[] Maps =
     [
         new(0, 775971, -1, "Eastern Kingdoms"),

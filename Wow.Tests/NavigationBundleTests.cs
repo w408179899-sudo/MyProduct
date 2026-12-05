@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -56,6 +57,10 @@ internal static class NavigationBundleTests
             var result = NavigationDataExporter.Export(source, export, null, default, maps);
             Check(result.Resources == files.Count && result.Maps.Count(map => map.Included) == 3, "The resource closure is incomplete.");
             Check(!File.Exists(Path.Combine(export, ".build.info")), "The test unexpectedly has a game installation.");
+            using (var archive = ZipFile.OpenRead(Path.Combine(export, BundledNavigationArchive.FileName)))
+            using (var manifest = new StreamReader(archive.GetEntry("manifest.txt")!.Open(), Encoding.UTF8))
+                Check(manifest.ReadToEnd() == "WOWwow-navigation/1\n1.60.1.71139\n",
+                    "The release must read and write the existing navigation bundle manifest when the map geometry is unchanged.");
             using (var packed = BundledNavigationArchive.Open(export))
             {
                 foreach (var (id, bytes) in files)

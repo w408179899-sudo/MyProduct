@@ -77,7 +77,7 @@ internal sealed partial class AccountSettingsForm : Form
         if (cloudDocument is not null)
         {
             _cloudDraft = CloudPlanSettings.Read(cloudDocument, forEditing: true);
-            _cloudRadar = new(Wow.Infrastructure.Vmm.WowClientOffsets.Current.SourceBuild.Revision, _cloudDraft.RadarMaps);
+            _cloudRadar = new(WowNavigationMaps.DataBuild.Revision, _cloudDraft.RadarMaps);
             radarMaps = _cloudRadar;
             _save.Text = UiText.Get("保存云端方案");
         }
@@ -396,7 +396,7 @@ internal sealed partial class AccountSettingsForm : Form
         if (_cloudDraft is null)
         {
             _localPortableRadar = normalized.PortableRules is { } portable
-                ? new CloudNavigationRadarStore(Wow.Infrastructure.Vmm.WowClientOffsets.Current.SourceBuild.Revision, portable.RadarMaps ?? [])
+                ? new CloudNavigationRadarStore(WowNavigationMaps.DataBuild.Revision, portable.RadarMaps ?? [])
                 : null;
         }
         ApplyHuntSettings(normalized);

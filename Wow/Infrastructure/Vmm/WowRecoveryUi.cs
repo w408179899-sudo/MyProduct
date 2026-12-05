@@ -38,10 +38,10 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
     private const byte Function = 6;
     private const int ValueSize = 0x18;
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    // 71139 FrameScript state, physical display size and cursor coordinate accessors.
-    private readonly uint _script = Resolve(memory, 0x6C2670, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF");
-    private readonly uint _screen = Resolve(memory, 0x1A8E962, "488B15", "488D45E833DB488945E8");
-    private readonly uint _cursor = Resolve(memory, 0x152B98E, "488B05", "48894DD0C645D800C745DCFFFFFFFF");
+    // FrameScript state, physical display size and cursor coordinate accessors.
+    private readonly uint _script = Resolve(memory, 0x6B9AC0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF");
+    private readonly uint _screen = Resolve(memory, 0x1A2CF32, "488B15", "488D45E833DB488945E8");
+    private readonly uint _cursor = Resolve(memory, 0x14E594E, "488B05", "48894DD0C645D800C745DCFFFFFFFF");
 
     internal HuntRecoveryUi Read(SkillGameSession session, CancellationToken token, bool includeGossip = false)
     {
@@ -220,7 +220,7 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
         var instructionEnd = prefix.Length + 4;
         var bytes = memory.Relative(rva, instructionEnd + suffix.Length);
         Require(bytes.AsSpan(0, prefix.Length).SequenceEqual(prefix) && bytes.AsSpan(instructionEnd).SequenceEqual(suffix),
-            "复活 UI 特征码未匹配 71139。");
+            $"复活 UI 特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
         return checked((uint)(rva + instructionEnd + ReadInt32LittleEndian(bytes.AsSpan(prefix.Length))));
     }
 

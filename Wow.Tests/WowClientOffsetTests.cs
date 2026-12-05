@@ -6,10 +6,10 @@ internal static class WowClientOffsetTests
 {
     private static readonly Version WorldBuild = new(1, 60, 1, 70790);
     private static readonly Version BusinessBuild = new(1, 60, 1, 71037);
-    private static readonly Version NavigationBuild = new(1, 60, 1, 71139);
+    private static readonly Version NavigationBuild = new(1, 60, 1, 71309);
     private const string WorldSha256 = "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4";
     private const string BusinessSha256 = "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81";
-    private const string NavigationSha256 = "8d6ac7a5a8828650dbe96aca33c24a7495324e00962261cc154fc41afc1807a8";
+    private const string NavigationSha256 = "8730397fd00864d539a9a45e967be1bd68f077c4f225b4e25c1946c8105d5370";
 
     public static void CurrentOffsetsAreAvailableDirectly()
     {
@@ -52,9 +52,9 @@ internal static class WowClientOffsetTests
         Field(business, "inventory", "MoneyOffset", "PlayerObject", 0x67E8, WowOffsetType.UInt64);
         Field(business, "pet-actions", "PetActionSlotsRva", "Module", 0x65AB140, WowOffsetType.UInt32);
 
-        Field(navigation, "world", "WorldPointerRva", "Module", 0x81F4108, WowOffsetType.Pointer64);
-        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x81F4188, WowOffsetType.Pointer64);
-        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x6011740, WowOffsetType.Pointer64);
+        Field(navigation, "world", "WorldPointerRva", "Module", 0x8244088, WowOffsetType.Pointer64);
+        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x8244108, WowOffsetType.Pointer64);
+        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x60616B0, WowOffsetType.Pointer64);
         Field(navigation, "world", "PlayerTableOffset", "ObjectManager", 0x60, WowOffsetType.ObjectTable);
         Field(navigation, "world", "ObjectGuidOffset", "Object", 0x10, WowOffsetType.Guid128);
         Field(navigation, "position", "WorldXOffset", "Position", 0x7C, WowOffsetType.Float32);

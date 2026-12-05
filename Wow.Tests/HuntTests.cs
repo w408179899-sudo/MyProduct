@@ -729,17 +729,17 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x2FB8320] = "488b0d01160503488b0502160503493bcc",
-            [0x2B47522] = "488b0517917c030fb6fa4c8bc983f8ff750f4c8b058d897c038b057f897c03eb074c8d0576897c038bc0486bc878",
-            [0x2B482C4] = "488b057d8f7c0383f8ff0f440573837c03660f6ec8",
-            [0x279A7B0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+            [0x2F34090] = "488b0d21581203488b0522581203493bcc",
+            [0x2AC4E32] = "488b0587b789030fb6fa4c8bc983f8ff750f4c8b05fdaf89038b05efaf8903eb074c8d05e6af89038bc0486bc878",
+            [0x2AC5C34] = "488b058db5890383f8ff0f440583a98903660f6ec8",
+            [0x271D7A0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
         };
         var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { SoftInteract: 0x6009928, Sources: 0x630FEC0, SourceSelector: 0x6310640,
-            Slots: 0x6310648, SlotSelector: 0x6311248, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+        Check(layout is { SoftInteract: 0x60598B8, Sources: 0x635FE40, SourceSelector: 0x63605C0,
+            Slots: 0x63605C8, SlotSelector: 0x63611C8, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
             SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
-            "解析 71139 的拾取来源、软交互和剥皮标志");
-        code[0x279A7B0] = code[0x279A7B0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+            "解析 71309 的拾取来源、软交互和剥皮标志");
+        code[0x271D7A0] = code[0x271D7A0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
         try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
@@ -814,15 +814,15 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x1E41C74] = "f6848e60a62205407436f680d826000010742d0fb6c3",
-            [0x1E0F19B] = "4885c07412f780581e0000000008007406400fb6c7",
-            [0x1E4CBEB] = "4885c0740ff68094000000107406400fb6c7",
-            [0x276554D] = "f68194000000047406b801000000c3",
-            [0x10F6BE8] = "488d0db100cb04f30f7f4580e8f76f7f01f30f106c2458",
-            [0x28EDEF6] = "f20f104340f20f11078b4348894708e9"
+            [0x1DCF134] = "f6848e50391a05407438f680d826000010742f400fb6c7",
+            [0x1D9DB9B] = "4885c07412f780581e0000000008007406400fb6c7",
+            [0x1DD9D1B] = "4885c0740ff68094000000107406400fb6c7",
+            [0x26E922D] = "f68194000000047406b801000000c3",
+            [0x10C4CF3] = "488d0d861fd304f30f7f45e7e86cc87a01f30f106d97",
+            [0x2871876] = "f20f104340f20f11078b4348894708e9"
         };
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5DA6CA0, CorpseX: 0x40, CorpseZ: 0x48 },
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5DF6C80, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
         var record = new byte[0x4C];
         BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
@@ -834,7 +834,7 @@ internal static partial class HuntTests
         record[0x28] = 1;
         Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
 
-        code[0x1E41C74] = code[0x1E41C74].Replace("10", "20", StringComparison.Ordinal);
+        code[0x1DCF134] = code[0x1DCF134].Replace("10", "20", StringComparison.Ordinal);
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");

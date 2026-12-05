@@ -586,16 +586,16 @@ internal static class MerchantSaleTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2DE9970] = Convert.FromHexString("48391D690244057631488BC30F1F40004869C89800000048030D4A024405E81DFCFFFF84C07506FF0553024405"),
-            [0x2DEAE63] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
-            [0x2DE8BBD] = Convert.FromHexString("458B66104C8BE848897C2478"),
-            [0x2DE8DBC] = Convert.FromHexString("498B0E0F57C04885C9"),
-            [0x2DE8DF2] = Convert.FromHexString("418B46148986B4000000418B5618E8FB6FBEFF"),
-            [0xB3FBEC] = Convert.FromHexString("488B5D40F683580200000F0F954530")
+            [0x2D66290] = Convert.FromHexString("48391DC93851057631488BC30F1F40004869C89800000048030DAA385105E81DFCFFFF84C07506FF05B3385105"),
+            [0x2D677D3] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
+            [0x2D654CD] = Convert.FromHexString("458B66104C8BE848897C2478"),
+            [0x2D656CC] = Convert.FromHexString("498B0E0F57C04885C9"),
+            [0x2D65702] = Convert.FromHexString("418B46148986B4000000418B5618E8EB91BEFF"),
+            [0xB2934C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
         };
         WowMerchantLayout Resolve() => WowMerchantLayout.Resolve((rva, length) => signatures[rva].AsSpan(0, length).ToArray());
-        Check(Resolve() == new WowMerchantLayout(0x8229BD8, 0x258, 15), "按 71139 指令解析货物表和商人按钮状态。");
-        signatures[0xB3FBEC][10] = 7;
+        Check(Resolve() == new WowMerchantLayout(0x8279B58, 0x258, 15), "按 71309 指令解析货物表和商人按钮状态。");
+        signatures[0xB2934C][10] = 7;
         var rejected = false;
         try { Resolve(); }
         catch (InvalidDataException) { rejected = true; }

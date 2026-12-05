@@ -5,8 +5,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]> read)
 {
-    private const uint LookupRva = 0x2B762F8;
-    private const uint StandingRva = 0x820D9C0;
+    private const uint LookupRva = 0x2AF3CE8;
+    private const uint StandingRva = 0x825D940;
     private const int StandingStride = 16;
     private const int StandingSlots = 1000;
     private const int FactionRowStride = 20;
@@ -42,7 +42,7 @@ internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]
         var code = read(module + LookupRva, 26);
         Require(WowSkillSignatures.Matches(code, signature), "阵营声望索引特征码未匹配。");
         var tableRva = LookupRva + 7L + ReadInt32LittleEndian(code.AsSpan(3));
-        Require(tableRva is > 0x1000 and < 0x889B000, "阵营声望表地址无效。");
+        Require(tableRva is > 0x1000 and < WowClientOffsets.ImageSize, "阵营声望表地址无效。");
         var table = module + (ulong)tableRva;
         var header = read(table, 0x168);
         var name = Pointer(read(Pointer(header.AsSpan(8)), sizeof(ulong)));

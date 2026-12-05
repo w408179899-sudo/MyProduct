@@ -209,7 +209,7 @@ internal static class Program
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
         var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger);
-        var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowClientOffsets.Current.SourceBuild.Revision);
+        var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowNavigationMaps.DataBuild.Revision);
         var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
         if (hardwareOnly) return new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
         var manager = new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
@@ -250,8 +250,8 @@ internal static class Program
             using var cloud = new CloudPlanClient(paths, environment);
             var routes = new JsonSharedRouteStore(paths.SharedRoutes);
             var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
-            var build = WowClientOffsets.Current.SourceBuild.Revision;
-            var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, build);
+            var radarBuild = WowNavigationMaps.DataBuild.Revision;
+            var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, radarBuild);
             var snapshotAccess = new WorkerSnapshotAccess();
             long killCount = 0;
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
@@ -269,7 +269,7 @@ internal static class Program
                     var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
                         ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
-                        ? new CloudNavigationRadarStore(build, maps) : localRadar;
+                        ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
                     using var huntNavigation = automation.AutoHuntEnabled
                         ? CreateHuntNavigation() : null;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);

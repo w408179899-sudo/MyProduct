@@ -13,48 +13,48 @@ internal sealed record WowSkillLayout(
 
 internal static class WowSkillSignatures
 {
-    // Hints refer to the mapped executable for 1.60.1.71139. Globals are resolved from the matched
+    // Hints refer to the mapped executable for 1.60.1.71309. Globals are resolved from the matched
     // instructions every time a module is bound, so a failed validation never selects a stale RVA.
-    private static readonly Anchor BookCall = new(0x1B95F1E,
+    private static readonly Anchor BookCall = new(0x1B2F63E,
         "E8 ?? ?? ?? ?? 8B 55 38 85 D2 74 ?? 3B D7 74 ?? 32 C0 EB ?? 8B 55 40 48 8B C8 E8 ?? ?? ?? ?? EB ??");
-    private static readonly Anchor Actions = new(0x2BC64C0,
+    private static readonly Anchor Actions = new(0x2B43D80,
         "85 C9 78 ?? 81 F9 98 01 00 00 73 ?? 48 63 C1 48 8D 0D ?? ?? ?? ?? 48 8B 04 C1 C3");
-    private static readonly Anchor Page = new(0x2F59B10,
+    private static readonly Anchor Page = new(0x2ED5780,
         "48 89 5C 24 08 44 8B 1D ?? ?? ?? ?? 44 8B 0A 41 FF C3 45 85 C9 74 ?? 48 8B 5A 08");
-    private static readonly Anchor Bonus = new(0x2F59B90,
+    private static readonly Anchor Bonus = new(0x2ED5800,
         "48 89 5C 24 08 8B 05 ?? ?? ?? ?? 85 C0 78 ?? 44 8B 0A 44 8D 58 FB 45 85 C9");
-    private static readonly Anchor SpecialPage = new(0x2F5A390, "8B 05 ?? ?? ?? ?? C1 E8 02 83 E0 01 C3");
-    private static readonly Anchor PetBar = new(0x2B4E5BF,
+    private static readonly Anchor SpecialPage = new(0x2ED6000, "8B 05 ?? ?? ?? ?? C1 E8 02 83 E0 01 C3");
+    private static readonly Anchor PetBar = new(0x2ACBFCF,
         "83 F8 12 0F 83 ?? ?? ?? ?? 4C 8D 35 ?? ?? ?? ?? 4D 8D AE ?? ?? ?? ?? 4D 8D 6C 85 00");
-    private static readonly Anchor PetGuid = new(0x2B4E56A,
+    private static readonly Anchor PetGuid = new(0x2ACBF7A,
         "48 39 35 ?? ?? ?? ?? 76 ?? 48 8B 0D ?? ?? ?? ?? 48 8B 49 08 EB ??");
-    private static readonly Anchor Commands = new(0x23D040F,
+    private static readonly Anchor Commands = new(0x235596F,
         "48 85 FF 74 ?? 48 8B D7 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 0F B6 88 8B 00 00 00 EB ?? 32 C9 48 8D 05 ?? ?? ?? ?? 44 0F B6 F9 49 C1 E7 05");
-    private static readonly Anchor Keys = new(0x23CC2AE,
+    private static readonly Anchor Keys = new(0x235180E,
         "48 8B D3 48 8D 0D ?? ?? ?? ?? 48 83 C4 20 5B E9 ?? ?? ?? ?? 48 83 C4 20 5B C3");
-    private static readonly Anchor OverrideKeys = new(0x23CC230,
+    private static readonly Anchor OverrideKeys = new(0x2351790,
         "40 53 48 83 EC 20 48 8B D9 84 D2 74 ?? 48 8B D1 E8 ?? ?? ?? ?? 48 85 C0 74 ?? BA 02 00 00 00 90 FF CA 8B CA");
-    private static readonly Anchor AlternateKeys = new(0x23CC27A,
+    private static readonly Anchor AlternateKeys = new(0x23517DA,
         "80 3D ?? ?? ?? ?? 00 74 ?? 80 3D ?? ?? ?? ?? 01 0F 94 C0 84 C0 74 ?? 80 3D ?? ?? ?? ?? 00 74 ?? 48 8B D3 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 75 ??");
-    private static readonly Anchor Names = new(0x1B58A1F,
+    private static readonly Anchor Names = new(0x1AF333C,
         "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B C8 48 85 C0 74 ?? 48 63 00 85 C0 74 ?? 48 03 C8 48 89 4D 28");
-    private static readonly Anchor Target = new(0x2FB5901,
+    private static readonly Anchor Target = new(0x2F31671,
         "0F 10 05 ?? ?? ?? ?? 0F 29 03 EB ?? 41 B9 E3 00 00 00");
-    private static readonly Anchor History = new(0x25C8F7D,
+    private static readonly Anchor History = new(0x254E5AA,
         "F6 87 78 01 00 00 04 75 ?? 8B 55 38 48 8D 0D ?? ?? ?? ?? 45 8B C6 E8 ?? ?? ?? ?? E8");
-    private static readonly Anchor ClockCall = new(0x26246CA,
-        "E8 ?? ?? ?? ?? 8B C8 85 DB 74 ?? 8B C3 2B C1 C1 E8 1F 84 C0 0F 45 D9");
-    private static readonly Anchor CastSpell = new(0x2FE2122,
+    private static readonly Anchor ClockCall = new(0x25A8548,
+        "E8 ?? ?? ?? ?? 41 80 BD B0 00 00 00 00 8B F8 89 84 24 B8 00 00 00 74 ??");
+    private static readonly Anchor CastSpell = new(0x2F5DA32,
         "45 8B B7 ?? ?? ?? ?? 4C 8D 8D 30 02 00 00 45 33 C0 44 89 B5 38 02 00 00");
-    private static readonly Anchor ChannelSpell = new(0x2FE288B,
+    private static readonly Anchor ChannelSpell = new(0x2F5E19B,
         "44 8B A0 ?? ?? ?? ?? 4C 8D 4D 77 41 8B D4 48 8D 0D ?? ?? ?? ?? 45 33 C0");
-    private static readonly Anchor Availability = new(0xC5E531,
+    private static readonly Anchor Availability = new(0xC43341,
         "42 0F B6 8C 30 ?? ?? ?? ?? 88 4D 28 42 38 B4 30 ?? ?? ?? ?? 74 ?? 84 C9 0F 94 C0");
-    private static readonly Anchor Range = new(0x261CDC7,
+    private static readonly Anchor Range = new(0x25A1077,
         "48 8D 48 44 BA 05 00 00 00 4C 8D 0D ?? ?? ?? ?? 41 B8 44 00 00 00 E8 ?? ?? ?? ?? 0F B7 D0 EB ?? BA 01 00 00 00 4C 8D 8C 24 90 00 00 00 45 33 C0 48 8D 0D ?? ?? ?? ??");
-    private static readonly Anchor Misc = new(0x3D71E8D,
+    private static readonly Anchor Misc = new(0x3CED5AD,
         "66 3B 15 ?? ?? ?? ?? 0F B7 FA 8B F1 75 ?? 48 8B 0D ?? ?? ?? ?? 8B D6 48 83 C1 20");
-    private static readonly Anchor Difficulty = new(0x261CD31,
+    private static readonly Anchor Difficulty = new(0x25A0FE1,
         "44 8B E1 85 C9 74 ?? 0F B7 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 ?? F7 00 04 04 00 00");
 
     internal static WowSkillLayout Resolve(ulong module, Func<ulong, int, byte[]> read)
@@ -107,7 +107,7 @@ internal static class WowSkillSignatures
     }
 
     private static uint Address(long address, bool allowModuleStart = false) =>
-        address >= (allowModuleStart ? 0 : 0x1000) && address < 0x889B000
+        address >= (allowModuleStart ? 0 : 0x1000) && address < WowClientOffsets.ImageSize
             ? (uint)address : throw new InvalidDataException($"技能读取地址超出模块 · 0x{address:X}。");
 
     private sealed record Anchor(uint Hint, string Pattern);

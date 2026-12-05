@@ -648,14 +648,14 @@ internal static partial class HuntTests
     {
         var bytes = new Dictionary<uint, string>
         {
-            [0x2B547C4] = "48391DC5916B057611488B05B4916B050F10000F11442420",
-            [0x2B5483A] = "488D8F881D000041B9E55A00004C8D053231AC02BA40000000E8",
-            [0x2FB5927] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
-            [0x1E0F1A0] = "F780581E0000000008007406400FB6C7"
+            [0x2AD21D4] = "48391D35B778057611488B0524B778050F10000F11442420",
+            [0x2AD224A] = "488D8F881D000041B9E55A00004C8D0552F1AB02BA40000000E8",
+            [0x2F31697] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
+            [0x1D9DBA0] = "F780581E0000000008007406400FB6C7"
         };
         var layout = WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva]));
-        Check(layout is { ActivePetsRva: 0x820D988, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
-            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71139 特征解析宠物列表、归属和目标字段。");
+        Check(layout is { ActivePetsRva: 0x825D908, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
+            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71309 特征解析宠物列表、归属和目标字段。");
 
         var memory = new PetMemory(layout);
         Check(memory.World().HasActivePet && memory.World().LocalPets.Single().Target == memory.Monster && memory.AllowsAttacking(),
@@ -711,7 +711,7 @@ internal static partial class HuntTests
         Check(memory.World().Target is { Health: 0, Lootable: false } && !memory.AllowsAttacking(),
             "协战资格不能放行他人归属尸体的拾取。");
 
-        bytes[0x1E0F1A0] = bytes[0x1E0F1A0].Replace("00000800", "00000400", StringComparison.Ordinal);
+        bytes[0x1D9DBA0] = bytes[0x1D9DBA0].Replace("00000800", "00000400", StringComparison.Ordinal);
         try { WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("不匹配的宠物战斗特征必须拒绝。");
@@ -733,7 +733,7 @@ internal static partial class HuntTests
 
         memory.InvalidManaSignature = false;
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: 399 },
-            "从 71139 的两处取值和共用索引签名解析职业蓝量槽，读取实际 399。");
+            "从 71309 的两处取值和共用索引签名解析职业蓝量槽，读取实际 399。");
         memory.SetMana(2, 400, 500);
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: 400 }, "同一蓝量槽的新值立即可用。");
         memory.SetMana(2, 0, 500);
@@ -843,9 +843,9 @@ internal static partial class HuntTests
         private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
         private static readonly Dictionary<uint, byte[]> ManaCode = new()
         {
-            [0x2FE07F9] = Convert.FromHexString("E8A2297CFF83F8FF740A4898448B8C86C01B0000"),
-            [0x2FE08FD] = Convert.FromHexString("E89E287CFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
-            [0x27A31B6] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B058A31A6054C03C1428B0480C3")
+            [0x2F5C109] = Convert.FromHexString("E842A67CFF83F8FF740A4898448B8C86C01B0000"),
+            [0x2F5C20D] = Convert.FromHexString("E83EA57CFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
+            [0x2726766] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B05DAFBAD054C03C1428B0480C3")
         };
         private readonly byte[] _bytes = new byte[0x50000];
         private readonly WowSkillUnits _units;
