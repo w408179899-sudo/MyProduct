@@ -60,6 +60,7 @@ internal static class Program
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
             ("雷达地形随视野补读、全图查看、切楼层和切地图", NavigationRadarTests.TerrainFollowsViewport),
             ("雷达左键拖动时补读地形，轻点保留编辑", NavigationRadarTests.LeftDragPansAndLoadsTerrain),
+            ("雷达拖出角色附近后补读可走区域与碰撞", NavigationRadarTests.CollisionFollowsPannedViewport),
             ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
             ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
@@ -1290,7 +1291,7 @@ internal static class Program
         using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
             new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
             navigate: (_, _, _) => Task.CompletedTask,
-            inspectRadar: (directory, center, _, _, _, _) =>
+            inspectRadar: (directory, center, _, _, _, _, _) =>
             {
                 scannedDirectory = directory;
                 return Task.FromResult(new Wow.Core.Radar.RadarScene(center.MapId, [], [], [], [], false));
@@ -1313,7 +1314,7 @@ internal static class Program
         DriveDialog(pick.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
-            PumpUntil(() => canvas.Enabled);
+            PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
             Require(scannedDirectory == globalDirectory);
             var apply = Find<Button>(dialog, "radarApplyGoal");
             Require(!apply.Enabled);
@@ -1334,7 +1335,7 @@ internal static class Program
         void CheckRadar(Button open) => DriveDialog(open.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
-            PumpUntil(() => canvas.Enabled);
+            PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
             Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point &&
                 scannedDirectory == globalDirectory);
         });

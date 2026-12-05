@@ -907,8 +907,8 @@
   <data name="已停稳 · 距规划终点 {0:F2} 码" xml:space="preserve">
     <value>Stopped · {0:F2} yd from planned endpoint</value>
   </data>
-  <data name="已切换楼层。可扫描这个高度的客户端碰撞。" xml:space="preserve">
-    <value>Floor changed. You can scan client collision at this height.</value>
+  <data name="当前视野在所选楼层没有可走区域或碰撞。" xml:space="preserve">
+    <value>No walkable areas or collision in this view at the selected elevation.</value>
   </data>
   <data name="已删除 {0} 条账号配置。" xml:space="preserve">
     <value>Deleted {0} account configurations.</value>
@@ -1882,8 +1882,17 @@
   <data name="正在计算手绘绕障路线…" xml:space="preserve">
     <value>Calculating a route around drawn walls…</value>
   </data>
-  <data name="正在读取客户端地面、碰撞和建筑门口…" xml:space="preserve">
-    <value>Reading client terrain, collision, and doorways…</value>
+  <data name="正在加载当前视野碰撞与可走区域…" xml:space="preserve">
+    <value>Loading collision and walkable areas in this view…</value>
+  </data>
+  <data name="放大地图查看碰撞与可走区域。" xml:space="preserve">
+    <value>Zoom in to see collision and walkable areas.</value>
+  </data>
+  <data name="读取当前视野碰撞失败：{0}" xml:space="preserve">
+    <value>Could not load collision in this view: {0}</value>
+  </data>
+  <data name="正在生成局部客户端 A* 路线…" xml:space="preserve">
+    <value>Calculating the local client A* route…</value>
   </data>
   <data name="正在读取已连接的 USB 设备…" xml:space="preserve">
     <value>Reading connected USB devices…</value>

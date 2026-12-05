@@ -25,12 +25,21 @@ internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall
 
 internal readonly record struct RadarBounds(float MinX, float MinY, float MaxX, float MaxY)
 {
+    private const float MaxSceneSpan = 448;
     public float Width => MaxX - MinX;
     public float Height => MaxY - MinY;
+    public bool CanScanScene => Width is > 0 and <= MaxSceneSpan && Height is > 0 and <= MaxSceneSpan;
     public bool Contains(RadarBounds other) =>
         MinX <= other.MinX && MinY <= other.MinY && MaxX >= other.MaxX && MaxY >= other.MaxY;
     public bool Intersects(RadarBounds other) =>
         MinX <= other.MaxX && MinY <= other.MaxY && MaxX >= other.MinX && MaxY >= other.MinY;
+
+    public RadarBounds WithMargin()
+    {
+        var x = Width * .2f;
+        var y = Height * .2f;
+        return new(MinX - x, MinY - y, MaxX + x, MaxY + y);
+    }
 }
 
 internal readonly record struct RadarTerrainView(RadarBounds Bounds, int Step)
@@ -38,12 +47,7 @@ internal readonly record struct RadarTerrainView(RadarBounds Bounds, int Step)
     public bool IsOverview => Step == 0;
     public bool Covers(RadarTerrainView other) => Step == other.Step && Bounds.Contains(other.Bounds);
 
-    public RadarTerrainView WithMargin()
-    {
-        var x = Bounds.Width * .2f;
-        var y = Bounds.Height * .2f;
-        return this with { Bounds = new(Bounds.MinX - x, Bounds.MinY - y, Bounds.MaxX + x, Bounds.MaxY + y) };
-    }
+    public RadarTerrainView WithMargin() => this with { Bounds = Bounds.WithMargin() };
 }
 
 internal readonly record struct RadarTerrainTriangle(Vector3 A, Vector3 B, Vector3 C);
@@ -64,7 +68,7 @@ internal interface INavigationRadarStore
 }
 
 internal delegate Task<RadarScene> InspectNavigationRadar(string clientDirectory, RoutePosition center,
-    decimal floor, HuntRoutePoint? destination, IReadOnlyList<RadarDoor> doors, CancellationToken token);
+    decimal floor, HuntRoutePoint? destination, IReadOnlyList<RadarDoor> doors, RadarBounds? viewport, CancellationToken token);
 
 internal delegate Task<RadarDoor?> ValidateRadarDoor(string clientDirectory, uint mapId, RadarDoor door, CancellationToken token);
 

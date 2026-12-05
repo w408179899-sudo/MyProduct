@@ -251,6 +251,65 @@ internal static class NavigationRadarTests
     [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
     private static extern nint SendMessage(nint window, uint message, nint flags, nint point);
 
+    public static void CollisionFollowsPannedViewport()
+    {
+        var position = new RoutePosition(1, new(-410.34m, -2644.82m, 96.22m), DateTimeOffset.UtcNow);
+        var requests = new List<(decimal Floor, RadarBounds Bounds, CancellationToken Token)>();
+        var waiting = new TaskCompletionSource<RadarScene>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71139, []),
+            _ => Task.FromResult(position), (_, origin, floor, goal, _, viewport, token) =>
+            {
+                Check(goal is null && viewport.HasValue, "视野补读只请求固定范围的碰撞和可走区域。");
+                requests.Add((floor, viewport!.Value, token));
+                return requests.Count == 2 ? waiting.Task.WaitAsync(token) : Task.FromResult(Scene(origin.MapId, requests.Count));
+            }, null, "fixture", new(), RadarPreviewKind.HandDrawn);
+        radar.Show();
+        var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
+        var floor = (NumericUpDown)radar.Controls.Find("radarFloor", true).Single();
+        Wait(() => canvas.Scene is { Collision.Length: 1 });
+        var first = canvas.Scene;
+        var route = new[] { position.Point with { X = position.Point.X + 30 } };
+        canvas.Route = route;
+        canvas.RouteStart = position.Point;
+
+        Drag(520);
+        Wait(() => requests.Count == 2, "拖出角色附近后，碰撞和可走区域必须补读新的视野。");
+        Check(canvas.Enabled && ReferenceEquals(canvas.Scene, first), "补读期间保留已显示的碰撞图层，可以继续拖动。");
+        Drag(720);
+        Wait(() => requests.Count >= 3 && !ReferenceEquals(canvas.Scene, first));
+        Check(requests[1].Token.IsCancellationRequested && requests[^1].Bounds.Contains(canvas.VisibleTerrain.Bounds) &&
+            !requests[^1].Bounds.Contains(new((float)position.Point.X, (float)position.Point.Y, (float)position.Point.X, (float)position.Point.Y)) &&
+            canvas.Scene is { Polygons.Length: 1, Collision.Length: 1 } &&
+            ReferenceEquals(canvas.Route, route) && canvas.RouteStart == position.Point && canvas.Player == position.Point,
+            "旧视野取消，刷新碰撞图层时保留预览路线和角色位置。");
+
+        floor.Value += 10;
+        Wait(() => requests[^1].Floor == floor.Value);
+        var scan = (Button)radar.Controls.Find("radarInspectScene", true).Single();
+        var beforeScan = requests.Count;
+        scan.PerformClick();
+        Wait(() => requests.Count > beforeScan && requests[^1].Bounds.Contains(canvas.VisibleTerrain.Bounds));
+        canvas.FitTerrain(new(-12000, -9000, 10000, 11000));
+        Check(canvas.Scene is null && !scan.Enabled,
+            "全图总览不生成整张地图的碰撞网格。");
+        radar.Close();
+
+        RadarScene Scene(uint map, int id)
+        {
+            var end = position.Point with { X = position.Point.X + 5 };
+            return new(map, [new(id, 1, [position.Point, end, end with { Y = end.Y + 5 }])], [new(position.Point, end)], [], [], false);
+        }
+
+        void Drag(int dx)
+        {
+            var x = canvas.Width / 2;
+            var y = canvas.Height / 2;
+            SendMessage(canvas.Handle, 0x0201, 1, (y << 16) | x);
+            SendMessage(canvas.Handle, 0x0200, 1, (y << 16) | (x + dx));
+            SendMessage(canvas.Handle, 0x0202, 0, (y << 16) | (x + dx));
+        }
+    }
+
     public static void LivePositionFollowsMovement()
     {
         var position = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
@@ -267,7 +326,7 @@ internal static class NavigationRadarTests
                 Check(active == 0, "手动 DMA 读取前释放实时会话。");
                 oneShotReads++;
                 return Task.FromResult(position);
-            }, (_, origin, _, _, _, _) =>
+            }, (_, origin, _, _, _, _, _) =>
             {
                 mapScans++;
                 return Task.FromResult(new RadarScene(origin.MapId, [], [], [], [], false));
@@ -291,20 +350,21 @@ internal static class NavigationRadarTests
         Wait(() => active == 1);
         Publish(1, position.Point);
         Wait(() => canvas.Player == position.Point && canvas.Terrain is not null && mapScans == 1);
+        floor.Value = 21;
+        Wait(() => mapScans == 2);
         var terrain = canvas.Terrain;
         var route = new HuntRoutePoint[] { new(-38, -47, 20) };
         canvas.RouteStart = position.Point;
         canvas.Route = route;
         var capturedStart = canvas.RouteStart;
         var terrainView = canvas.VisibleTerrain;
-        floor.Value = 21;
         using var frame = new Bitmap(canvas.Width, canvas.Height);
         canvas.DrawToBitmap(frame, canvas.ClientRectangle);
         var layer = MapLayer();
         Publish(1, new(-42, -54, 22));
         Wait(() => canvas.Player == position.Point);
         canvas.DrawToBitmap(frame, canvas.ClientRectangle);
-        Check(oneShotReads == 0 && mapScans == 1 && terrainReads == 1 &&
+        Check(oneShotReads == 0 && mapScans == 2 && terrainReads == 1 &&
             ReferenceEquals(terrain, canvas.Terrain) && ReferenceEquals(layer, MapLayer()) &&
             canvas.VisibleTerrain == terrainView && floor.Value == 21 && ReferenceEquals(canvas.Route, route) &&
             canvas.RouteStart == capturedStart && label.Text.Contains($"{position.Point.X:F2}", StringComparison.Ordinal),
@@ -326,7 +386,7 @@ internal static class NavigationRadarTests
         save.PerformClick();
         Wait(() => !save.Enabled);
         Publish(0, position.Point);
-        Wait(() => canvas.Player == position.Point && canvas.Terrain?.MapId == 0);
+        Wait(() => canvas.Player == position.Point && canvas.Terrain?.MapId == 0 && canvas.Scene?.MapId == 0);
         Check(floor.Value == 15 && canvas.Walls.Length == 0 && canvas.Route.Length == 0, "切换到新地图并加载地形和楼层。");
 
         live.Checked = false;
@@ -368,7 +428,7 @@ internal static class NavigationRadarTests
         SendMessage(canvas.Handle, 0x0202, 0, position);
     }
 
-    private static void Wait(Func<bool> ready)
+    private static void Wait(Func<bool> ready, string message = "等待雷达操作超时。")
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         while (!ready() && watch.Elapsed < TimeSpan.FromSeconds(4))
@@ -376,7 +436,7 @@ internal static class NavigationRadarTests
             System.Windows.Forms.Application.DoEvents();
             Thread.Sleep(1);
         }
-        Check(ready(), "等待雷达操作超时。");
+        Check(ready(), message);
     }
 
     private static void Check(bool condition, string message)

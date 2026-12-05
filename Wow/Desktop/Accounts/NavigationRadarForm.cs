@@ -113,11 +113,7 @@ internal sealed partial class NavigationRadarForm : Form
         Shown += async (_, _) =>
         {
             if (_watchPosition is not null) StartLivePosition();
-            else await RunAsync(async token =>
-            {
-                await LocateAsync(true, token);
-                if (CanScan) await ScanAsync(token);
-            });
+            else await RunAsync(token => LocateAsync(true, token));
         };
         _live.CheckedChanged += async (_, _) =>
         {
@@ -143,25 +139,33 @@ internal sealed partial class NavigationRadarForm : Form
                 if (_position is { } position) await PickAsync(position.Point, token);
             }, pauseLive: livePosition is null);
         };
-        _scan.Click += async (_, _) =>
+        _scan.Click += (_, _) =>
         {
+            _sceneLoaded = null;
             QueueTerrain();
-            await RunAsync(ScanAsync);
+            QueueSceneRefresh();
         };
         _fullTerrain.Click += (_, _) =>
         {
             if (_canvas.Terrain is { } terrain) _canvas.FitTerrain(terrain.Extent);
         };
-        _canvas.ViewportChanged += QueueTerrain;
+        _canvas.ViewportChanged += () =>
+        {
+            QueueTerrain();
+            QueueSceneRefresh();
+        };
         _terrainRefresh.Tick += async (_, _) =>
         {
             _terrainRefresh.Stop();
             await LoadTerrainAsync();
         };
+        _sceneRefresh.Tick += async (_, _) => await LoadSceneAsync();
         Disposed += (_, _) =>
         {
             _terrainRefresh.Dispose();
             _terrainLoad?.Cancel();
+            _sceneRefresh.Dispose();
+            _sceneLoad?.Cancel();
             _liveRead?.Cancel();
         };
         _monsters.Click += async (_, _) => await RunAsync(async token =>
@@ -183,7 +187,8 @@ internal sealed partial class NavigationRadarForm : Form
         {
             if (_settingFloor) return;
             _canvas.Scene = null;
-            ClearSelection(UiText.Get("已切换楼层。可扫描这个高度的客户端碰撞。"));
+            ClearSelection(ToolHint());
+            QueueSceneRefresh();
         };
         _useCandidate.Click += (_, _) =>
         {
@@ -195,6 +200,7 @@ internal sealed partial class NavigationRadarForm : Form
             {
                 _map = previous;
                 ClearSelection(UiText.Get("已撤销上一次修改。"));
+                QueueSceneRefresh();
             }
         };
         _delete.Click += (_, _) => DeleteSelected();
@@ -215,6 +221,12 @@ internal sealed partial class NavigationRadarForm : Form
         _cancel.Click += (_, _) =>
         {
             _operation?.Cancel();
+            if (_sceneRefresh.Enabled || _sceneLoad is { IsCancellationRequested: false })
+            {
+                StopSceneRefresh();
+                _canvas.SceneStatus = UiText.Get("本次读取已取消。");
+                UpdateTerrainControls();
+            }
             if (!_terrainRefresh.Enabled && _terrainLoad is null) return;
             _terrainRefresh.Stop();
             _terrainLoad?.Cancel();
@@ -327,25 +339,19 @@ internal sealed partial class NavigationRadarForm : Form
     private static string TerrainStatus(RadarTerrainScene terrain) => terrain.View.IsOverview
         ? UiText.Get("地形总览 · 滚轮放大查看细节") : "";
 
-    private async Task ScanAsync(CancellationToken token)
+    private async Task PreviewClientRouteAsync(CancellationToken token)
     {
         if (_position is not { } position || _map is null || !CanScan) return;
-        _status.Text = UiText.Get("正在读取客户端地面、碰撞和建筑门口…");
-        var scene = await _inspect!(_clientDirectory, position, _floor.Value, _target, _map.Doors, token);
+        _status.Text = UiText.Get("正在生成局部客户端 A* 路线…");
+        var scene = await _inspect!(_clientDirectory, position, _floor.Value, _target, _map.Doors, null, token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
-        _canvas.Scene = scene;
-        _selectedCandidate = null;
-        if ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.ClientMesh && _target.HasValue)
-        {
-            _canvas.RouteStart = position.Point;
-            _canvas.Route = scene.Route;
-            _canvas.Reached = scene.Reached;
-            _status.Text = scene.Reached ? UiText.Get("局部客户端 A* 路线已生成。") :
-                scene.Route.Length > 0 ? UiText.Get("当前扫描范围只找到部分路线，虚线到达可走边界。") :
-                    UiText.Get("当前扫描范围没有路线。可在 A* 页预览更大范围。");
-        }
-        else _status.Text = UiText.Format("已读取 {0} 个地面多边形，找到 {1} 个门口候选。", scene.Polygons.Length, scene.Candidates.Length);
+        _canvas.RouteStart = position.Point;
+        _canvas.Route = scene.Route;
+        _canvas.Reached = scene.Reached;
+        _status.Text = scene.Reached ? UiText.Get("局部客户端 A* 路线已生成。") :
+            scene.Route.Length > 0 ? UiText.Get("当前扫描范围只找到部分路线，虚线到达可走边界。") :
+                UiText.Get("当前扫描范围没有路线。可在 A* 页预览更大范围。");
         UpdateControls();
     }
 
@@ -473,7 +479,7 @@ internal sealed partial class NavigationRadarForm : Form
         if (_target is not { } target || _position is not { } start || _map is not { } map) return;
         if ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.ClientMesh)
         {
-            await ScanAsync(token);
+            await PreviewClientRouteAsync(token);
             return;
         }
         _status.Text = UiText.Get("正在计算手绘绕障路线…");
@@ -510,6 +516,7 @@ internal sealed partial class NavigationRadarForm : Form
         _history.Push(_map!);
         _map = next;
         InvalidatePreview();
+        QueueSceneRefresh();
     }
 
     private async Task SaveAsync(CancellationToken token)
@@ -599,10 +606,8 @@ internal sealed partial class NavigationRadarForm : Form
         var ready = idle && _map is not null;
         _reload.Enabled = idle;
         _canvas.Enabled = _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
-        _scan.Enabled = ready && CanScan;
         _monsters.Enabled = ready && _readMonsters is not null;
         _record.Enabled = ready && CurrentTool is Tool.DrawWall or Tool.MarkDoor or Tool.Goal;
-        _useCandidate.Enabled = ready && _selectedCandidate?.WalkablePassage is not null;
         _delete.Enabled = ready && (_selectedWall.HasValue || _selectedDoor.HasValue);
         _undo.Enabled = ready && _history.Count > 0;
         _preview.Enabled = ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
@@ -623,9 +628,12 @@ internal sealed partial class NavigationRadarForm : Form
 
     private void UpdateTerrainControls()
     {
+        _scan.Enabled = _operation is null && CurrentSceneView().HasValue;
+        _useCandidate.Enabled = _operation is null && _selectedCandidate?.WalkablePassage is not null;
         _fullTerrain.Enabled = _canvas.Terrain is { Extent: { Width: > 0, Height: > 0 } };
         _cancel.Enabled = _operation is not null || _terrainRefresh.Enabled ||
-            _terrainLoad is { IsCancellationRequested: false };
+            _terrainLoad is { IsCancellationRequested: false } || _sceneRefresh.Enabled ||
+            _sceneLoad is { IsCancellationRequested: false };
         _canvas.Invalidate();
     }
 

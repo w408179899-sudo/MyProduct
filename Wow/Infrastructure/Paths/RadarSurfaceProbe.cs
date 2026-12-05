@@ -49,13 +49,14 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         return true;
     }
 
-    public RadarWall[] Slice(float minX, float minY, float maxX, float maxY, float floor)
+    public RadarWall[] Slice(float minX, float minY, float maxX, float maxY, float floor, CancellationToken token = default)
     {
         var edges = new List<RadarWall>();
         var level = floor + .85f;
         Span<Vector3> intersections = stackalloc Vector3[3];
         for (var i = 0; i < geometry.Triangles.Count; i += 3)
         {
+            if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
             var (a, b, c) = Triangle(i);
             if (Math.Max(a.X, Math.Max(b.X, c.X)) < minX || Math.Min(a.X, Math.Min(b.X, c.X)) > maxX ||
                 Math.Max(a.Z, Math.Max(b.Z, c.Z)) < minY || Math.Min(a.Z, Math.Min(b.Z, c.Z)) > maxY) continue;

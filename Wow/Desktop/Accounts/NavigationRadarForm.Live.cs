@@ -98,9 +98,7 @@ internal sealed partial class NavigationRadarForm
                 _livePosition.Text = UiText.Get(HasChanges ? "角色已换地图，请先保存当前的雷达地图。" : "正在等待实时坐标…");
                 return;
             }
-            var first = _map is null;
             ApplyLocatedPosition(sample, center: true);
-            if (first && CanScan) _ = RunAsync(ScanAsync);
         }
         else
         {

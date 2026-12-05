@@ -224,8 +224,9 @@ internal static class Program
                     Task.Run(() => coordinateNavigator.NavigateAsync(account, request, progress, token), token),
                 readNavigationPosition: (account, token) => Task.Run(() => coordinateNavigator.ReadCurrentAsync(account, token), token),
                 radarMaps: radarMaps,
-                inspectRadar: (directory, center, floor, destination, doors, token) =>
-                    Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token, workspace.NavigationCache), token),
+                inspectRadar: (directory, center, floor, destination, doors, viewport, token) =>
+                    Task.Run(() => ClientGroundNavigation.Inspect(directory, center, floor, destination, doors, token,
+                        workspace.NavigationCache, viewport), token),
                 validateRadarDoor: (directory, mapId, door, token) =>
                     Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token),
                 readCharacter: snapshots.ReadCharacterAsync, watchRadarPosition: snapshots.WatchRadarPositionAsync);

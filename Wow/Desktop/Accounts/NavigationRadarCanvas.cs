@@ -40,6 +40,7 @@ internal sealed class NavigationRadarCanvas : Control
     public RadarScene? Scene { get; set; }
     public RadarTerrainScene? Terrain { get; set; }
     public string TerrainStatus { get; set; } = "";
+    public string SceneStatus { get; set; } = "";
     public HuntRoutePoint? Player { get; set; }
     public HuntRoutePoint? Goal { get; set; }
     public HuntRoutePoint? StrokeStart { get; set; }
@@ -180,8 +181,9 @@ internal sealed class NavigationRadarCanvas : Control
         if (_hover is { } position)
             TextRenderer.DrawText(g, $"X {position.X:F2}   Y {position.Y:F2}   Z {position.Z:F2}", Font,
                 new Rectangle(0, Height - 27, Width - 12, 22), ForeColor, BackColor, TextFormatFlags.Right);
-        if (TerrainStatus.Length != 0)
-            TextRenderer.DrawText(g, TerrainStatus, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
+        var status = TerrainStatus.Length != 0 ? TerrainStatus : SceneStatus;
+        if (status.Length != 0)
+            TextRenderer.DrawText(g, status, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
                 ForeColor, BackColor, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
         void Draw(Pen pen, HuntRoutePoint a, HuntRoutePoint b) => g.DrawLine(pen, Project(a), Project(b));

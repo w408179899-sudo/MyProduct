@@ -10,22 +10,22 @@ namespace Wow.Infrastructure.Paths;
 internal static partial class ClientGroundNavigation
 {
     public static RadarScene Inspect(string directory, RoutePosition position, decimal floor, HuntRoutePoint? goal,
-        IReadOnlyList<RadarDoor> doors, CancellationToken token, NavigationMeshCache? cache = null)
+        IReadOnlyList<RadarDoor> doors, CancellationToken token, NavigationMeshCache? cache = null, RadarBounds? viewport = null)
     {
+        if (viewport is { CanScanScene: false }) throw new ArgumentOutOfRangeException(nameof(viewport));
         using var archive = BundledNavigationArchive.Open(directory);
         var source = new WowMapGeometry(archive, position.MapId);
         var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
         var start = ToMesh(position.Point);
-        var nearbyTarget = goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
+        var nearbyTarget = viewport is null && goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
         var end = nearbyTarget ? ToMesh(goal!.Value) : start;
         const float margin = 72;
-        var minX = Math.Min(start.X, end.X) - margin;
-        var maxX = Math.Max(start.X, end.X) + margin;
-        var minY = Math.Min(start.Z, end.Z) - margin;
-        var maxY = Math.Max(start.Z, end.Z) + margin;
+        var (minX, minY, maxX, maxY) = viewport ?? new RadarBounds(Math.Min(start.X, end.X) - margin,
+            Math.Min(start.Z, end.Z) - margin, Math.Max(start.X, end.X) + margin, Math.Max(start.Z, end.Z) + margin);
         var nav = NewMesh();
         var links = new DoorLinks(source, doors, token);
-        foreach (var tile in Corridor(start, end, margin))
+        var tiles = viewport is { } bounds ? RadarViewTiles(bounds) : Corridor(start, end, margin);
+        foreach (var tile in tiles)
         {
             token.ThrowIfCancellationRequested();
             if (tileSource.Make(tile.X, tile.Z, links) is { } mesh && !nav.AddTile(mesh, 0, 0, out _).Succeeded())
@@ -34,7 +34,7 @@ internal static partial class ClientGroundNavigation
         links.EnableConnected(nav);
         var geometry = source.Read(minX, minY, maxX, maxY, token, includePortals: true);
         var probe = new RadarSurfaceProbe(geometry);
-        var outline = probe.Slice(minX, minY, maxX, maxY, (float)floor);
+        var outline = probe.Slice(minX, minY, maxX, maxY, (float)floor, token);
         var candidates = DiscoverDoors(source, nav, geometry.Portals, token);
         RcVec3f[] route = [];
         var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true) : SearchOutcome.NoCorridor;
@@ -43,6 +43,13 @@ internal static partial class ClientGroundNavigation
         var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
         return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
             route.Select(ToWorld).ToArray(), outcome == SearchOutcome.Reached);
+    }
+
+    private static IEnumerable<(int X, int Z)> RadarViewTiles(RadarBounds bounds)
+    {
+        for (var z = TileIndex(bounds.MinY); z <= TileIndex(bounds.MaxY); z++)
+        for (var x = TileIndex(bounds.MinX); x <= TileIndex(bounds.MaxX); x++)
+            yield return (x, z);
     }
 
     public static RadarDoor? ValidateDoor(string directory, uint mapId, RadarDoor door, CancellationToken token,
