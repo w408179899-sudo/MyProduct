@@ -30,6 +30,8 @@ internal sealed partial class AccountManagerForm : Form
     private readonly ValidateRadarDoor? _validateRadarDoor;
     private const string CheckedColumn = "checked";
     private const string WorkerToggleColumn = "workerToggle";
+    private const string KillCountColumn = "killCount";
+    private const string KillsPerHourColumn = "killsPerHour";
 
     private readonly AccountSetup _accounts;
     private readonly HardwareSetup _hardware;
@@ -184,6 +186,8 @@ internal sealed partial class AccountManagerForm : Form
         AddText("role", 86);
         AddText("endpoint", 108);
         AddText("state", 78);
+        AddStatistic(KillCountColumn, 92);
+        AddStatistic(KillsPerHourColumn, 86);
         AddAction("settings", 70);
         AddAction("deviceRole", 97);
         AddAction(WorkerToggleColumn, 64, useColumnText: false);
@@ -215,6 +219,13 @@ internal sealed partial class AccountManagerForm : Form
             ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable
         });
 
+        void AddStatistic(string name, int width) => _grid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            Name = name, Width = width, AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable,
+            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter }
+        });
+
         void AddAction(string name, int width, bool useColumnText = true) => _grid.Columns.Add(new DataGridViewButtonColumn
         {
             CellTemplate = new SettingsActionCell(),
@@ -241,6 +252,8 @@ internal sealed partial class AccountManagerForm : Form
         SetColumnText("role", "角色");
         SetColumnText("endpoint", "读取编号");
         SetColumnText("state", "状态");
+        SetColumnText(KillCountColumn, "累计击杀");
+        SetColumnText(KillsPerHourColumn, "杀怪/h");
         SetColumnText("settings", "设置");
         SetColumnText("deviceRole", "设备/角色");
         SetColumnText(WorkerToggleColumn, "操作");

@@ -18,13 +18,15 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _bagKeep = BagFilterField("maintenanceBagKeep");
     private readonly DataGridView _bagSell = SaleFilterField();
     private readonly TextBox _bagDiscard = BagFilterField("maintenanceBagDiscard");
+    private readonly RadioButton _bagKeepMode = BagRuleMode("保留", "maintenanceBagKeepMode");
+    private readonly RadioButton _bagSellMode = BagRuleMode("出售", "maintenanceBagSellMode");
+    private readonly RadioButton _bagDiscardMode = BagRuleMode("丢弃", "maintenanceBagDiscardMode");
     private MaintenanceSettings _maintenance = new();
 
     private void PopulateMaintenancePage(Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
         Func<CancellationToken, Task<BagInventory>>? readInventory,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
     {
-        var body = Stack();
         var cleanup = MaintenanceNpcRow("清包", _maintenanceCleanupNpc, readNpc,
             () => _maintenance.CleanupNpc, npc => _maintenance = _maintenance with { CleanupNpc = npc });
         var repair = MaintenanceNpcRow("修理", _maintenanceRepairNpc, readNpc,
@@ -34,14 +36,31 @@ internal sealed partial class AccountSettingsForm
         var threshold = Row(Caption(UiText.Get("弓箭补给阈值")), _maintenanceArrowThreshold);
         UpdateHunterSettings();
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
-        Section(body, UiText.Get("清包、修理和补给"), cleanup, repair, arrows, threshold);
-        Section(body, UiText.Get("品质处理"), Row(_sellWhiteEquipment));
+        var supplies = SettingsLayout.Section(UiText.Get("清包、修理和补给"), cleanup, repair, arrows, threshold);
+        var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment));
+        var left = SettingsLayout.Column(new Padding(0, 0, 6, 0), supplies, quality);
+        left.Name = "maintenanceSettingsLeft";
+        var right = SettingsLayout.Column(new Padding(6, 0, 0, 0), CreateBagRulesSection(),
+            CreateInventorySection(readInventory, sellInventory));
+        right.Name = "maintenanceSettingsRight";
+        var columns = new TableLayoutPanel
+        {
+            ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoScroll = true,
+            Padding = new Padding(12, 8, 12, 8)
+        };
+        columns.ColumnStyles.Add(new(SizeType.Percent, 58));
+        columns.ColumnStyles.Add(new(SizeType.Percent, 42));
+        columns.RowStyles.Add(new(SizeType.AutoSize));
+        columns.Controls.Add(left, 0, 0);
+        columns.Controls.Add(right, 1, 0);
+        _maintenancePage.Controls.Add(columns);
+        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold, _sellWhiteEquipment);
 
-        var rules = new TableLayoutPanel { ColumnCount = 3, RowCount = 2, Height = 150 };
-        for (var index = 0; index < rules.ColumnCount; index++) rules.ColumnStyles.Add(new(SizeType.Percent, 100f / 3));
-        rules.RowStyles.Add(new(SizeType.AutoSize));
-        rules.RowStyles.Add(new(SizeType.Percent, 100));
-        rules.Controls.Add(Caption(UiText.Get("保留")), 0, 0);
+        void UpdateHunterSettings() => arrows.Enabled = threshold.Enabled = _hunter.Checked;
+    }
+
+    private Control CreateBagRulesSection()
+    {
         var addSaleEntry = Button(UiText.Get("添加"), "maintenanceAddSaleEntry");
         addSaleEntry.MinimumSize = new(52, 24);
         addSaleEntry.Margin = new(4, 0, 0, 0);
@@ -52,11 +71,20 @@ internal sealed partial class AccountSettingsForm
             _bagSell.Focus();
             _bagSell.BeginEdit(true);
         };
-        rules.Controls.Add(Row(Caption(UiText.Get("出售")), addSaleEntry), 1, 0);
-        rules.Controls.Add(Caption(UiText.Get("丢弃")), 2, 0);
-        rules.Controls.Add(_bagKeep, 0, 1);
-        rules.Controls.Add(DesktopTheme.Card(_bagSell, SettingsPalette.Input, new Padding(2)), 1, 1);
-        rules.Controls.Add(_bagDiscard, 2, 1);
+        var saleCard = DesktopTheme.Card(_bagSell, SettingsPalette.Input, new Padding(2));
+        var editor = new Panel { Height = 154 };
+        editor.Controls.AddRange([_bagKeep, saleCard, _bagDiscard]);
+        (RadioButton Select, Control Page)[] pages = [(_bagKeepMode, _bagKeep), (_bagSellMode, saleCard), (_bagDiscardMode, _bagDiscard)];
+        foreach (var (select, page) in pages)
+            select.CheckedChanged += (_, _) =>
+            {
+                if (!select.Checked) return;
+                if (page != saleCard) _bagSell.EndEdit();
+                foreach (var (_, editorPage) in pages) editorPage.Visible = editorPage == page;
+                addSaleEntry.Visible = page == saleCard;
+            };
+        var selector = Row(_bagKeepMode, _bagSellMode, _bagDiscardMode, addSaleEntry);
+        _bagSellMode.Checked = true;
         _bagSell.CellContentClick += (_, e) =>
         {
             if (e.RowIndex >= 0 && e.ColumnIndex == _bagSell.Columns["remove"].Index)
@@ -65,19 +93,14 @@ internal sealed partial class AccountSettingsForm
         _bagSell.RowsAdded += (_, _) => MarkDirty();
         _bagSell.RowsRemoved += (_, _) => MarkDirty();
         _bagSell.CellValueChanged += (_, _) => MarkDirty();
-        Section(body, UiText.Get("背包处理名单"), Row(Caption(UiText.Get("每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。"))), rules);
-        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold, _sellWhiteEquipment);
-        AddInventoryList(body, readInventory, sellInventory);
-        _maintenancePage.Controls.Add(body);
-
-        void UpdateHunterSettings() => arrows.Enabled = threshold.Enabled = _hunter.Checked;
+        return SettingsLayout.Section(UiText.Get("背包处理名单"),
+            Caption(UiText.Get("每行一个关键字，按物品名称包含匹配。保留和丢弃优先于出售。")), selector, editor);
     }
 
     private Control MaintenanceNpcRow(string title, TextBox display, Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
         Func<CleanupNpcBinding?> current, Action<CleanupNpcBinding?> apply, bool repair = false)
     {
         var caption = Caption(UiText.Get(title));
-        caption.MinimumSize = new(120, 0);
         var bind = Button(UiText.Get("绑定当前 NPC"), display.Name + "Bind");
         bind.Enabled = readNpc is not null;
         var clear = Button(UiText.Get("解除绑定"), display.Name + "Clear");
@@ -120,10 +143,25 @@ internal sealed partial class AccountSettingsForm
             display.Text = FormatMaintenanceNpc(npc);
             MarkDirty();
         });
-        return Row(caption, display, bind, clear);
+        var row = new TableLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4, RowCount = 1,
+            Dock = DockStyle.Top, Margin = new Padding(0, 1, 0, 2)
+        };
+        row.ColumnStyles.Add(new(SizeType.Absolute, 124));
+        row.ColumnStyles.Add(new(SizeType.Percent, 100));
+        row.ColumnStyles.Add(new(SizeType.AutoSize));
+        row.ColumnStyles.Add(new(SizeType.AutoSize));
+        caption.Anchor = AnchorStyles.Left;
+        display.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        row.Controls.Add(caption, 0, 0);
+        row.Controls.Add(display, 1, 0);
+        row.Controls.Add(bind, 2, 0);
+        row.Controls.Add(clear, 3, 0);
+        return row;
     }
 
-    private void AddInventoryList(TableLayoutPanel body, Func<CancellationToken, Task<BagInventory>>? readInventory,
+    private Control CreateInventorySection(Func<CancellationToken, Task<BagInventory>>? readInventory,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
     {
         var refresh = Button(UiText.Get("刷新背包"), "maintenanceRefreshInventory");
@@ -143,7 +181,7 @@ internal sealed partial class AccountSettingsForm
         AddColumn("slot", "格位", 48);
         AddColumn("item", "物品", null);
         AddColumn("quality", "品质", 100);
-        AddColumn("quantity", "数量", 60);
+        AddColumn("quantity", "数量", 74);
         grid.SelectionChanged += (_, _) => UpdateActions();
         UpdateActions();
 
@@ -214,7 +252,10 @@ internal sealed partial class AccountSettingsForm
         sell.Click += (_, _) => Assign(_bagSell);
         discard.Click += (_, _) => Assign(_bagDiscard);
         keep.Click += (_, _) => Assign(_bagKeep);
-        Section(body, UiText.Get("背包物品"), Row(refresh, sell, discard, keep, sellNow), grid);
+        var actions = Row(refresh, sell, discard, keep, sellNow);
+        var section = SettingsLayout.Section(UiText.Get("背包物品"), actions, grid);
+        actions.WrapContents = true;
+        return section;
 
         void Display(BagInventory inventory)
         {
@@ -254,6 +295,8 @@ internal sealed partial class AccountSettingsForm
             }
             var remainingSaleEntries = ReadSaleEntries().Where(name => !names.Contains(name.Trim()));
             SetSaleEntries((destination == _bagSell ? remainingSaleEntries.Concat(names) : remainingSaleEntries).ToArray());
+            var mode = destination == _bagSell ? _bagSellMode : destination == _bagKeep ? _bagKeepMode : _bagDiscardMode;
+            mode.Checked = true;
         }
     }
 
@@ -307,12 +350,18 @@ internal sealed partial class AccountSettingsForm
 
     private static TextBox MaintenanceNpcField(string name) => new()
     {
-        Name = name, ReadOnly = true, Width = 344, BackColor = SettingsPalette.Input
+        Name = name, ReadOnly = true, BackColor = SettingsPalette.Input
+    };
+
+    private static RadioButton BagRuleMode(string title, string name) => new()
+    {
+        Name = name, Text = UiText.Get(title), AutoSize = true, Margin = new Padding(3, 6, 10, 3)
     };
 
     private static TextBox BagFilterField(string name) => new()
     {
-        Name = name, Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = SettingsPalette.Input
+        Name = name, Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical,
+        Dock = DockStyle.Fill, BackColor = SettingsPalette.Input
     };
 
     private static DataGridView SaleFilterField()

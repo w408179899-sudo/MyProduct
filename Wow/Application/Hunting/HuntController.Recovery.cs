@@ -1,6 +1,7 @@
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -8,65 +9,89 @@ internal sealed partial class HuntController
 {
     private static readonly TimeSpan ReviveRetry = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan DistantPopupPoll = TimeSpan.FromMilliseconds(350);
     private const int ReviveRouteFailureLimit = 3;
+    private const double CorpseApproachReach = 5;
+    private const double CorpseSearchRange = 40;
+    private const double RecoveryUiWatchRange = 50;
+    private static readonly int[] RevivalSearchRadii = [39, 37, 34, 30, 24, 18, 12, 5];
     // Defense can temporarily change State after resurrection while the return route is pending.
     private HuntState? _recoveryState;
     private DateTimeOffset _nextReviveInput;
     private DateTimeOffset _nextCorpsePlan;
     private DateTimeOffset _nextMissingCorpseLog;
+    private (SkillGameSession Session, uint MapId, HuntRoutePoint Point)? _reclaimTarget;
+    private bool _reclaimSubmitted;
+    private readonly List<HuntRoutePoint> _triedReviveLandings = [];
     private int _revivePoint;
     private DateTimeOffset _nextReviveRouteAttempt;
     private int _reviveRouteFailures;
 
     private async Task TickCorpseRecoveryAsync(HuntWorld frame, CancellationToken token)
     {
-        var phase = HuntState.ReleaseSpirit;
-        RoutePosition? corpse = null;
-        if (frame.Life == HuntLife.Ghost)
+        if (frame.Life == HuntLife.Dead)
         {
-            if (frame.Corpse is { } target && target.MapId == frame.Position.MapId)
+            if (_recoveryState != HuntState.ReleaseSpirit)
+                await BeginRecoveryAsync(token).ConfigureAwait(false);
+            await ReadRecoveryEquipmentAsync(frame, token).ConfigureAwait(false);
+            if (game is ISpiritHealerRecoverySession && _recoveryEquipmentBroken is null) return;
+            if (_clock.GetUtcNow() >= _nextReviveInput)
             {
-                corpse = target;
-                phase = frame.IsNearCorpse(target)
-                    ? HuntState.ReclaimCorpse : HuntState.ReachCorpse;
+                _nextReviveInput = _clock.GetUtcNow() + ReviveRetry;
+                if (await game.TryInputAsync(frame, HuntInput.ReleaseSpirit, token).ConfigureAwait(false))
+                    logger.Info("hunt.spirit.request");
             }
-            else
+            return;
+        }
+
+        if (_recoveryState is null or HuntState.ReviveReturn)
+            await BeginRecoveryAsync(token, HuntState.ReachCorpse).ConfigureAwait(false);
+        if (await TickSpiritHealerAsync(frame, token).ConfigureAwait(false)) return;
+        if (frame.Corpse is not { } corpse || corpse.MapId != frame.Position.MapId)
+        {
+            if (!_reclaimSubmitted) SetRecoveryPhase(HuntState.ReachCorpse);
+            if (_clock.GetUtcNow() >= _nextMissingCorpseLog)
             {
-                // The corpse can disappear before the live character update arrives.
-                phase = _recoveryState == HuntState.ReclaimCorpse ? HuntState.ReclaimCorpse : HuntState.ReachCorpse;
+                _nextMissingCorpseLog = _clock.GetUtcNow().AddSeconds(15);
+                logger.Warn("hunt.corpse.position_unavailable", new Dictionary<string, object?>
+                    { ["mapId"] = frame.Position.MapId, ["corpseMapId"] = frame.Corpse?.MapId });
             }
+            return;
         }
 
-        if (_recoveryState is null or HuntState.ReviveReturn ||
-            phase == HuntState.ReleaseSpirit && _recoveryState != phase)
-            await BeginRecoveryAsync(token, phase).ConfigureAwait(false);
-        else if (_recoveryState != phase)
+        var target = (frame.Session, corpse.MapId, corpse.Point);
+        if (_reclaimTarget != target)
         {
-            _recoveryState = phase;
-            _nextReviveInput = default;
-            _nextCorpsePlan = default;
-            SetState(phase);
+            ResetCorpseApproach();
+            _reclaimTarget = target;
         }
 
-        if (frame.Life == HuntLife.Ghost && corpse is null && _clock.GetUtcNow() >= _nextMissingCorpseLog)
+        var button = await game.ReadReclaimButtonAsync(frame, token).ConfigureAwait(false);
+        if (_reclaimSubmitted)
         {
-            _nextMissingCorpseLog = _clock.GetUtcNow().AddSeconds(15);
-            logger.Warn("hunt.corpse.position_unavailable", new Dictionary<string, object?>
-                { ["mapId"] = frame.Position.MapId, ["corpseMapId"] = frame.Corpse?.MapId });
+            // A newly shown button can be considered after the previous one has closed.
+            if (button == false) _reclaimSubmitted = false;
+            return;
         }
 
-        switch (phase)
+        var distance = PathRecordingBuffer.Distance(frame.Position.Point, corpse.Point);
+        var survey = button == true || distance <= RecoveryUiWatchRange
+            ? await ReadReviveSurveyAsync(frame, token).ConfigureAwait(false) : null;
+        if (button == true && (survey is null || HuntReviveArea.Clearance(frame.Position.Point, survey) > 0))
         {
-            case HuntState.ReleaseSpirit:
-                await ReviveInputAsync(frame, HuntInput.ReleaseSpirit, token).ConfigureAwait(false);
-                break;
-            case HuntState.ReachCorpse when corpse is not null:
-                await ReachCorpseAsync(frame, corpse, token).ConfigureAwait(false);
-                break;
-            case HuntState.ReclaimCorpse when corpse is not null:
-                await ReviveInputAsync(frame, HuntInput.ReclaimCorpse, token).ConfigureAwait(false);
-                break;
+            if (HuntReviveArea.HasCoverage(frame, survey))
+                await ReclaimAtLandingAsync(frame, token).ConfigureAwait(false);
+            return;
         }
+
+        SetRecoveryPhase(HuntState.ReachCorpse);
+        if (_clock.GetUtcNow() < _nextCorpsePlan) return;
+        var needsOuterLanding = survey is not null && (HuntReviveArea.Clearance(corpse.Point, survey) <= 0 ||
+            button == true && HuntReviveArea.Clearance(frame.Position.Point, survey) <= 0);
+        if (needsOuterLanding)
+            await ReachCorpseAsync(frame, corpse, survey, token).ConfigureAwait(false);
+        else if (button != true && distance > CorpseApproachReach)
+            await ReachCorpseAsync(frame, corpse, null, token).ConfigureAwait(false);
     }
 
     private async Task BeginRecoveryAsync(CancellationToken token, HuntState phase = HuntState.ReleaseSpirit)
@@ -82,33 +107,62 @@ internal sealed partial class HuntController
         _revivePoint = 0;
         ResetReviveRouteRetry();
         _nextReviveInput = _clock.GetUtcNow() + ReleaseDelay;
-        _nextCorpsePlan = default;
+        ResetCorpseApproach();
+        ResetSpiritHealer();
         _nextMissingCorpseLog = default;
         logger.Info("hunt.death.observed");
     }
 
-    private async Task ReviveInputAsync(HuntWorld frame, HuntInput action, CancellationToken token)
+    private void ResetCorpseApproach()
     {
-        if (_clock.GetUtcNow() < _nextReviveInput) return;
-        _nextReviveInput = _clock.GetUtcNow() + ReviveRetry;
-        if (await game.TryInputAsync(frame, action, token).ConfigureAwait(false))
-            logger.Info(action == HuntInput.ReleaseSpirit ? "hunt.spirit.request" : "hunt.revive.request");
+        _nextCorpsePlan = default;
+        _reclaimTarget = null;
+        _reclaimSubmitted = false;
+        _triedReviveLandings.Clear();
     }
 
-    private async Task ReachCorpseAsync(HuntWorld frame, RoutePosition corpse, CancellationToken token)
+    private void SetRecoveryPhase(HuntState phase)
     {
-        if (_clock.GetUtcNow() < _nextCorpsePlan) return;
+        _recoveryState = phase;
+        SetState(phase);
+    }
+
+    private async Task ReclaimAtLandingAsync(HuntWorld frame, CancellationToken token)
+    {
+        SetRecoveryPhase(HuntState.ReclaimCorpse);
+        _reclaimSubmitted = await game.TryInputAsync(frame, HuntInput.ReclaimCorpse, token).ConfigureAwait(false);
+        if (_reclaimSubmitted) logger.Info("hunt.revive.request");
+    }
+
+    private async Task<HuntMonsters?> ReadReviveSurveyAsync(HuntWorld frame, CancellationToken token)
+    {
+        var survey = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
+        return survey?.Session == frame.Session ? survey : null;
+    }
+
+    private async Task ReachCorpseAsync(HuntWorld frame, RoutePosition corpse, HuntMonsters? hazards, CancellationToken token)
+    {
+        var stoppedForButton = false;
+        var nextDistantPopupRead = _clock.GetUtcNow() + DistantPopupPoll;
         _nextCorpsePlan = _clock.GetUtcNow() + ReviveRetry;
-        var route = navigation?.PlanNear(frame.Position, corpse.Point, HuntWorld.CorpseReach, token);
-        if (route is null || route.Waypoints.Count == 0)
+        var route = hazards is null ? navigation?.PlanNear(frame.Position, corpse.Point, CorpseApproachReach, token)
+            : PlanReviveLanding(frame.Position, corpse.Point, hazards, token);
+        if (route is null || route.Waypoints.Count == 0 || route.MapId != corpse.MapId)
         {
-            logger.Warn("hunt.corpse.path_unavailable", new Dictionary<string, object?> { ["mapId"] = corpse.MapId });
-            await TryRecoverNavigationAsync(frame, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
+            logger.Warn(hazards is null ? "hunt.corpse.path_unavailable" : "hunt.revive.landing_unavailable",
+                new Dictionary<string, object?> { ["mapId"] = corpse.MapId });
+            if (hazards is null)
+            {
+                await TryRecoverNavigationAsync(frame, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
+                if (stoppedForButton) await CheckAfterCorpseWalkAsync(frame, token).ConfigureAwait(false);
+            }
+            else
+                _triedReviveLandings.Clear();
             return;
         }
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (current.Session != frame.Session || !IsRecoveringCorpse(current) ||
+        if (!current.MatchesGhostCorpse(frame) ||
             PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5) return;
         logger.Info("hunt.corpse.path_planned", new Dictionary<string, object?>
         {
@@ -116,12 +170,76 @@ internal sealed partial class HuntController
             ["waypointCount"] = route.Waypoints.Count,
             ["length"] = route.Length
         });
-        if (await MoveAsync(current, route.ToWalkRequest(), KeepRecoveringAsync, token).ConfigureAwait(false) == HuntMove.Blocked)
-            await TryRecoverNavigationAsync(current, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
+        var moved = await MoveAsync(current, route.ToWalkRequest(), KeepRecoveringAsync, token).ConfigureAwait(false);
+        if (moved == HuntMove.Blocked)
+        {
+            if (hazards is null)
+                await TryRecoverNavigationAsync(current, corpse.Point, KeepRecoveringAsync, token).ConfigureAwait(false);
+            else
+                _triedReviveLandings.Add(route.Waypoints[^1]);
+        }
 
-        bool IsRecoveringCorpse(HuntWorld world) => world is { Life: HuntLife.Ghost, Corpse: { } target } &&
-            target.MapId == corpse.MapId && target.Point == corpse.Point;
-        Task<bool> KeepRecoveringAsync(HuntWorld world, CancellationToken _) => Task.FromResult(IsRecoveringCorpse(world));
+        if (stoppedForButton || hazards is not null && moved == HuntMove.Arrived)
+        {
+            var button = await CheckAfterCorpseWalkAsync(frame, token).ConfigureAwait(false);
+            if (hazards is not null && button == false && moved == HuntMove.Arrived)
+                _triedReviveLandings.Add(route.Waypoints[^1]);
+        }
+
+        async Task<bool> KeepRecoveringAsync(HuntWorld world, CancellationToken cancellation)
+        {
+            if (!world.MatchesGhostCorpse(frame)) return false;
+            if (hazards is not null && HuntReviveArea.Clearance(world.Position.Point, hazards) <= 0)
+                return true;
+            var now = _clock.GetUtcNow();
+            if (PathRecordingBuffer.Distance(world.Position.Point, corpse.Point) > RecoveryUiWatchRange &&
+                now < nextDistantPopupRead)
+                return true;
+            nextDistantPopupRead = now + DistantPopupPoll;
+            stoppedForButton = await game.ReadReclaimButtonAsync(world, cancellation).ConfigureAwait(false) == true;
+            return !stoppedForButton;
+        }
+    }
+
+    private async Task<bool?> CheckAfterCorpseWalkAsync(HuntWorld expected, CancellationToken token)
+    {
+        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        if (!current.MatchesGhostCorpse(expected)) return null;
+        var button = await game.ReadReclaimButtonAsync(current, token).ConfigureAwait(false);
+        if (button != true) return button;
+        _nextCorpsePlan = default;
+        if (HuntReviveArea.CanLand(current, await ReadReviveSurveyAsync(current, token).ConfigureAwait(false)))
+            await ReclaimAtLandingAsync(current, token).ConfigureAwait(false);
+        return true;
+    }
+
+    private CoordinateRoute? PlanReviveLanding(RoutePosition start, HuntRoutePoint corpse, HuntMonsters hazards,
+        CancellationToken token)
+    {
+        if (navigation is null) return null;
+        var candidates = new List<HuntRoutePoint>();
+        foreach (var radius in RevivalSearchRadii)
+        {
+            for (var degrees = 0; degrees < 360; degrees += 15)
+            {
+                var angle = degrees * Math.PI / 180;
+                var point = corpse with { X = corpse.X + radius * (decimal)Math.Cos(angle),
+                    Y = corpse.Y + radius * (decimal)Math.Sin(angle) };
+                if (IsLandingCandidate(point)) candidates.Add(point);
+            }
+        }
+        return navigation.PlanLocal(start, candidates, projectGround: true, token).OfType<CoordinateRoute>()
+            .Where(route => route.MapId == start.MapId && route.Waypoints.Count > 0 && IsLandingCandidate(route.Waypoints[^1]))
+            .OrderByDescending(route => Math.Min(15, HuntReviveArea.Clearance(route.Waypoints[^1], hazards)))
+            .ThenBy(route => route.Length)
+            .FirstOrDefault();
+
+        bool IsLandingCandidate(HuntRoutePoint point) =>
+            Math.Abs(point.Z - corpse.Z) <= HuntMonsterObstacles.FloorTolerance &&
+            PathRecordingBuffer.Distance(corpse, point) <= CorpseSearchRange &&
+            PathRecordingBuffer.Distance(start.Point, point) > 1.5 &&
+            HuntReviveArea.Clearance(point, hazards) > 0 &&
+            _triedReviveLandings.All(tried => PathRecordingBuffer.Distance(tried, point) > 1.5);
     }
 
     private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,

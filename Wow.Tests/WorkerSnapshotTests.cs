@@ -35,13 +35,15 @@ internal static class WorkerSnapshotTests
         var access = new WorkerSnapshotAccess();
         var source = new FakeSnapshots();
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        long kills = 0;
         var host = WorkerProcessHost.RunAsync(launchPath, (id, token) => access.WhileActiveAsync(source, async () =>
         {
             Check(id == account.Id, "后台只服务自己的账号。");
             ready.TrySetResult();
             await Task.Delay(Timeout.Infinite, token);
             return true;
-        }, token), NoOpAppLogger.Instance, TimeSpan.FromSeconds(1), lifetime.Token, readSnapshot: access.ReadAsync);
+        }, token), NoOpAppLogger.Instance, TimeSpan.FromSeconds(1), lifetime.Token, readSnapshot: access.ReadAsync,
+            readKillCount: () => Interlocked.Read(ref kills));
         try
         {
             await ready.Task.WaitAsync(lifetime.Token);
@@ -74,7 +76,10 @@ internal static class WorkerSnapshotTests
             Check(await manager.ReadSnapshotAsync<RoutePosition>(Guid.NewGuid(), WorkerSnapshotAccess.Position, lifetime.Token) is null,
                 "其它账号不读取这份已打开的会话。");
             var status = await manager.StatusAsync(account.Id, lifetime.Token);
-            Check(status?.ProcessId == process.Id && !host.IsCompleted, "刷新数据没有停止或接管后台。");
+            Check(status?.ProcessId == process.Id && status.KillCount == 0 && !host.IsCompleted, "刷新数据没有停止或接管后台，新一轮统计为零。");
+            Interlocked.Exchange(ref kills, 7);
+            Check(await manager.StatusAsync(account.Id, lifetime.Token) is { KillCount: 7, Completed: 0 },
+                "后台状态返回本账号的实时击杀，即使整轮任务尚未退出。");
 
             lifetime.Cancel();
             Check(await host == 0 && !File.Exists(statePath), "退出后清理已发布的后台身份。");

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Wow.Application.Licensing;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
@@ -126,11 +127,19 @@ internal sealed partial class AccountManagerForm
     private void UpdateWorkerRow(DataGridViewRow row, Guid accountId)
     {
         var worker = _workspace.Runtime.Get(accountId);
-        var status = UiText.Get(worker.Status);
-        var stateCell = row.Cells["state"];
-        if (!Equals(stateCell.Value, status)) stateCell.Value = status;
-        var toggleCell = row.Cells[WorkerToggleColumn];
-        if (!Equals(toggleCell.Value, worker.Active)) toggleCell.Value = worker.Active;
+        var kills = worker.Active ? worker.KillCount : null;
+        var elapsedHours = worker.Started is { } started ? (DateTimeOffset.UtcNow - started).TotalHours : 0;
+        SetValue("state", UiText.Get(worker.Status));
+        SetValue(KillCountColumn, kills?.ToString(CultureInfo.InvariantCulture) ?? "—");
+        SetValue(KillsPerHourColumn, kills is { } count && elapsedHours > 0
+            ? (count / elapsedHours).ToString("0", CultureInfo.InvariantCulture) : "—");
+        SetValue(WorkerToggleColumn, worker.Active);
+
+        void SetValue(string name, object value)
+        {
+            var cell = row.Cells[name];
+            if (!Equals(cell.Value, value)) cell.Value = value;
+        }
     }
 
     private async Task RunUiAsync(Func<CancellationToken, Task> action)

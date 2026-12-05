@@ -79,7 +79,8 @@ internal sealed partial class WowSkillReader
             "挂机怪物快照与当前角色会话不一致。");
         // Unread fields travel with the observed unit until the provider merges it.
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
-                .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
+                .Select(row => row.Value!).ToImmutableArray())
+            { RevivalCoverageComplete = capture.RevivalCoverageComplete }, capture.Complete)
         {
             Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
             UnobservedMonsterFactions = capture.Observations!.Where(row => !row.FactionObserved)

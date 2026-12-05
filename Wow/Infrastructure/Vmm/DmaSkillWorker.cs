@@ -16,7 +16,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
-        WorkerSnapshotAccess snapshotAccess) =>
+        WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed) =>
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
@@ -50,7 +50,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             var game = new DmaHuntSession(session, keyboard, keyboard,
                                 radarMaps, automation.Obstacle, logger, automation.CameraCalibration);
                             await new HuntController(automation, game, logger, excludedNames, priorities,
-                                    navigation: huntNavigation, maintenance: game, bagExpansion: game)
+                                    navigation: huntNavigation, maintenance: game, bagExpansion: game,
+                                    onKillConfirmed: onKillConfirmed)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);
                         }
                         else

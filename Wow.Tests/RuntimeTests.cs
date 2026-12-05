@@ -214,8 +214,9 @@ internal static class RuntimeTests
             var attached = await Invoke("--worker-status");
             Require(first.Active && first.ProcessId > 0 && first.ProcessId == second.ProcessId &&
                 first.ProcessId == attached.ProcessId, "A new manager adopts a surviving worker without launching a duplicate.");
+            Require(attached.KillCount == 0, "The real worker publishes a zero count before any confirmed kills.");
             var ended = await Invoke("--worker-stop");
-            Require(!ended.Active && !File.Exists(Path.Combine(root.FullName, "workers", id.ToString("N"), "worker.json")),
+            Require(!ended.Active && ended.KillCount is null && !File.Exists(Path.Combine(root.FullName, "workers", id.ToString("N"), "worker.json")),
                 "Worker exits and clears its discovery record.");
             var log = Path.Combine(root.FullName, "workers", id.ToString("N"), "logs", "latest.log");
             Require(File.ReadAllLines(log).Select(FileLogCodec.Parse).Any(item => item.EventName == "worker.loop.exit"),

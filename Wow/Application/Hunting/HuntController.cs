@@ -12,7 +12,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
     IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
-    IHuntBagExpansionSession? bagExpansion = null)
+    IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -36,6 +36,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private uint _homeMap;
     private bool _returnAfterFight;
     private Guid _engaged;
+    private Guid _lastCountedKill;
     private DateTimeOffset _lastProgress;
     private Guid _nominated;
     private bool _nominatedDefense;
@@ -123,6 +124,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (_actor != actor)
         {
             _actor = actor;
+            ResetHearthstone();
+            ResetSpiritHealer();
             _home = null;
             _recoveryState = null;
             _returnAfterFight = false;
@@ -167,13 +170,16 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (frame.Life != HuntLife.Alive)
         {
+            _hearthstoneAttempt = null;
             ResetCare();
             await TickCorpseRecoveryAsync(frame, token).ConfigureAwait(false);
             return;
         }
+        if (await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
         if (_recoveryState is not (null or HuntState.ReviveReturn))
         {
-            _recoveryState = HuntState.ReviveReturn;
+            // The healer is in the graveyard. A corpse return can lead a character with broken gear away from repairs.
+            _recoveryState = _recoveryState == HuntState.SpiritHealer ? null : HuntState.ReviveReturn;
             logger.Info("hunt.revive.confirmed");
         }
         var missingPet = settings.HunterEnabled && !frame.HasActivePet;
@@ -501,6 +507,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (dead)
         {
+            if (_lastCountedKill != _engaged)
+            {
+                _lastCountedKill = _engaged;
+                onKillConfirmed?.Invoke();
+                logger.Info("hunt.kill.confirmed", new Dictionary<string, object?> { ["targetId"] = _engaged });
+            }
             if (_engagedClearingAggressor) _clearedLowAggressor = _engaged;
             if (settings.EnableLoot) QueueLoot(_engaged, confirmedDead: true, corpsePosition);
             ResetEngagement();
@@ -755,7 +767,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _nominatedDefense = _engagedDefense = false;
         _nextUrgentDefenseScan = default;
         _selectedAt = null;
+        _freeClosingDistance = false;
         _freeSelectAttempts = 0;
+        _freeBufferedEmptyLocks = 0;
+        _freeBufferedTabPending = false;
         _skills.Reset();
     }
 

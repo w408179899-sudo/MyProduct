@@ -8,10 +8,10 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record MaintenanceBagSpace(int Slots, int FreeSlots);
 
 internal sealed record MaintenanceSupplyFields(SkillGameSession Session, MaintenanceBagSpace? BagSpace, QuiverArrowStock? Arrows,
-    bool? NeedsRepair)
+    bool? NeedsRepair, bool? HasBrokenEquipment = null)
 {
     internal HuntMaintenanceSupplies? Snapshot { get; } = BagSpace is null || Arrows is null || NeedsRepair is null ? null :
-        new(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value);
+        new(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment == true);
 }
 
 internal sealed partial class WowSkillReader
@@ -50,17 +50,19 @@ internal sealed partial class WowSkillReader
         try
         {
             var supplies = _units.ReadMaintenanceSupplies(session, DurabilityLayout(), token);
-            return new(new(session, new(supplies.BagSlots, supplies.FreeBagSlots), supplies.Arrows, supplies.NeedsRepair), true);
+            return new(new(session, new(supplies.BagSlots, supplies.FreeBagSlots), supplies.Arrows,
+                supplies.NeedsRepair, supplies.HasBrokenEquipment), true);
         }
         catch (Exception error) when (IsSupplyReadFailure(error))
         {
             // Keep the shared scan on the normal path and revalidate the independent fields if it fails.
             var bags = TryRead(() => _units.ReadMaintenanceBagSpace(session, layout, token));
             var arrows = TryRead(() => _units.ReadInventory(session, layout, arrowsOnly: true, token).Arrows);
-            var repair = TryRead<bool?>(() => _units.EquippedBelowRepairThreshold(session, DurabilityLayout(), token));
+            var repair = TryRead(() => _units.ReadEquippedDurability(session, DurabilityLayout(), token));
             if (bags is null && arrows is null && repair is null) throw;
             var complete = bags is not null && arrows is not null && repair is not null;
-            return new(new(session, bags, arrows, repair), complete) { Issue = complete ? null : error.Message };
+            return new(new(session, bags, arrows, repair?.BelowRepairThreshold, repair?.HasBrokenItem), complete)
+                { Issue = complete ? null : error.Message };
         }
 
         WowInventoryLayout DurabilityLayout() => _durabilityLayout ??= layout.WithDurability(_memory.Relative);

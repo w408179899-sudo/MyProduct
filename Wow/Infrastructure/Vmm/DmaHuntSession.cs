@@ -16,7 +16,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
     CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
-    IHuntEquipmentSession, IHuntBagExpansionSession
+    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
@@ -36,6 +36,12 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return world;
     }
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
+    public async Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token)
+    {
+        var ui = await snapshots.TryReadCurrentRecoveryUiAsync(token).ConfigureAwait(false);
+        return ui is not null && ui.Session == expected.Session ? ui.ReclaimCorpse is not null : null;
+    }
+
     public Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) => snapshots.TryReadCurrentMonstersAsync(token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
@@ -226,18 +232,19 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         _cameraInput.Clear();
     }
 
-    private async Task<bool> ClickResurrectionPopupAsync(HuntWorld expected, HuntInput action, CancellationToken token)
+    private async Task<bool> ClickResurrectionPopupAsync(HuntWorld expected, HuntInput action, CancellationToken token,
+        HuntSpiritHealer? healer = null)
     {
         if (!CanClick(expected)) return false;
-        var ui = await snapshots.ReadRecoveryUiAsync(token, forHunt: true).ConfigureAwait(false);
-        if (ui.Session != expected.Session || ui.Button(action) is not { } target) return false;
+        var ui = await ReadUiAsync(token).ConfigureAwait(false);
+        if (ui?.Session != expected.Session || ui.Button(action) is not { } target) return false;
         await ReleaseCameraAsync().ConfigureAwait(false);
         var center = new Point(target.Bounds.X + target.Bounds.Width / 2, target.Bounds.Y + target.Bounds.Height / 2);
         var mover = new FeedbackMouseMover(input, async cancellation =>
         {
-            var current = await snapshots.ReadRecoveryUiAsync(cancellation, forHunt: true).ConfigureAwait(false);
-            if (current.Session != expected.Session || current.Button(action) != target)
-                throw new InvalidOperationException("复活弹窗位置已变化。");
+            var current = await ReadUiAsync(cancellation).ConfigureAwait(false);
+            if (current?.Session != expected.Session || current.Button(action) != target)
+                throw new RecoveryButtonChanged();
             return current.Cursor;
         });
         try
@@ -249,12 +256,19 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             logger?.Warn("hunt.recovery.cursor_timeout", new Dictionary<string, object?> { ["reason"] = error.Message });
             return false;
         }
+        catch (RecoveryButtonChanged) { return false; }
         return await snapshots.TryRecoveryClickAsync(expected, action, target, async (world, cancellation) =>
         {
             if (!CanClick(world)) return false;
             try
             {
-                if (!(await input.MouseDownAsync(InputMouseButton.Left, cancellation).ConfigureAwait(false)).Success) return false;
+                var down = await input.MouseDownAsync(InputMouseButton.Left, cancellation).ConfigureAwait(false);
+                if (!down.Success)
+                {
+                    if (action == HuntInput.ReleaseSpirit) return false;
+                    logger?.Warn("hunt.revive.input_unacknowledged");
+                    return true;
+                }
                 await Task.Delay(Tap, cancellation).ConfigureAwait(false);
             }
             finally
@@ -264,12 +278,23 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                     await ReleaseAsync(release.Token).ConfigureAwait(false);
             }
             return true;
-        }, token).ConfigureAwait(false);
+        }, token, healer).ConfigureAwait(false);
 
-        bool CanClick(HuntWorld world) => action == HuntInput.ReleaseSpirit ? world.Life == HuntLife.Dead :
-            world is { Life: HuntLife.Ghost, Corpse: { } corpse } && expected.Corpse is { } original &&
-            original.MapId == corpse.MapId && original.Point == corpse.Point && world.IsNearCorpse(corpse);
+        async Task<HuntRecoveryUi?> ReadUiAsync(CancellationToken cancellation) => healer is not null
+            ? await snapshots.TryReadSpiritHealerUiAsync(cancellation).ConfigureAwait(false)
+            : await snapshots.ReadRecoveryUiAsync(cancellation, forHunt: true).ConfigureAwait(false);
+
+        bool CanClick(HuntWorld world) => action switch
+        {
+            HuntInput.ReleaseSpirit => world.Life == HuntLife.Dead,
+            HuntInput.ConfirmSpiritHealer or HuntInput.AcceptSpiritHealerWarning or HuntInput.SelectSpiritHealerOption =>
+                healer?.InReach(world) == true,
+            _ => world.MatchesGhostCorpse(expected) &&
+                PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= .85
+        };
     }
+
+    private sealed class RecoveryButtonChanged : Exception;
 
     private sealed class MoveStopped(HuntMove result) : Exception
     {

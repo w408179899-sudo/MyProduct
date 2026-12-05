@@ -94,7 +94,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private static readonly Channel<MaintenanceSupplyFields> MaintenanceSupplies = new("inventory.maintenance_supplies",
         (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, token),
         (now, prior) => new(now.Value.Session, now.Value.BagSpace ?? prior.BagSpace, now.Value.Arrows ?? prior.Arrows,
-            now.Value.NeedsRepair ?? prior.NeedsRepair));
+            now.Value.NeedsRepair ?? prior.NeedsRepair, now.Value.HasBrokenEquipment ?? prior.HasBrokenEquipment));
     private readonly Dictionary<(object Channel, Guid Partition), object> _published = [];
     private readonly Dictionary<(object Channel, Guid Partition), object> _pending = [];
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastHuntRead = new();
@@ -116,6 +116,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         forHunt ? ReadForHuntAsync(World, token) : ReadAsync(World, token);
     internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(RecoveryUi, token) : ReadAsync(RecoveryUi, token);
+    internal async Task<HuntRecoveryUi?> TryReadCurrentRecoveryUiAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return Capture(RecoveryUi, token); }
+        finally { _gate.Release(); }
+    }
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => ReadAsync(Nearby, token);
     internal Task<HuntMonsters> ReadHuntMonstersAsync(CancellationToken token) => ReadForHuntAsync(Nearby, token, requireCurrent: false);
     internal async Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token)
@@ -276,14 +282,19 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     }
 
     internal async Task<bool> TryRecoveryClickAsync(HuntWorld expected, HuntInput action, RecoveryButton target,
-        Func<HuntWorld, CancellationToken, Task<bool>> dispatch, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> dispatch, CancellationToken token, HuntSpiritHealer? healer = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            var survey = action == HuntInput.ReclaimCorpse ? Capture(Nearby, token) : null;
             var world = Capture(World, token);
             if (world is null || world.Session != expected.Session || world.Life != expected.Life) return false;
-            var ui = Capture(RecoveryUi, token);
+            if (action == HuntInput.ReclaimCorpse && !HuntReviveArea.CanLand(world, survey)) return false;
+            var healerAction = action is HuntInput.ConfirmSpiritHealer or HuntInput.AcceptSpiritHealerWarning or HuntInput.SelectSpiritHealerOption;
+            if (healerAction && (healer is null || !TryVerifySpiritHealer(world, healer, token, out _)))
+                return false;
+            var ui = Capture(healerAction ? SpiritHealerUi : RecoveryUi, token);
             if (ui is null || ui.Session != expected.Session || ui.Button(action) != target ||
                 !target.Bounds.Contains(ui.Cursor.Position)) return false;
             return await dispatch(world, token).ConfigureAwait(false);
@@ -335,7 +346,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 else if (observed is SkillObservation<HuntMonsters> monsters)
                 {
                     var first = MergeMonsters(monsters, new(scope, []));
-                    if (first.Units.Count == 0 && first.Contacts.Count == 0) return null;
+                    if (first.Units.Count == 0 && first.Contacts.Count == 0 && !first.RevivalCoverageComplete) return null;
                     value = (T)(object)first;
                 }
                 else if (value is HuntWorld { Life: HuntLife.Alive, PlayerLevel: null } ||
@@ -397,6 +408,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         HuntPoseObservation pose => pose.Session == session && pose.Fields.Position.MapId == session.Map,
         RoutePosition position => position.MapId == session.Map,
         HuntRecoveryUi recovery => recovery.Session == session,
+        RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
+        SpiritHealerObservation spiritHealer => spiritHealer.Session == session,
         MerchantSellUi merchant => merchant.Session == session,
         MerchantInteraction interaction => interaction.Session == session,
         EquipmentInventory equipment => equipment.Session == session,

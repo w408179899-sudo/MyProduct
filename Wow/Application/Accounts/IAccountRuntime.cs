@@ -1,7 +1,7 @@
 namespace Wow.Application.Accounts;
 
 internal sealed record AccountWorkerView(string Status, int? ProcessId = null, DateTimeOffset? Started = null,
-    bool Active = false);
+    bool Active = false, long? KillCount = null);
 
 internal interface IAccountRuntime
 {

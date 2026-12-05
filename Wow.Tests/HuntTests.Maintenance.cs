@@ -609,6 +609,8 @@ internal static partial class HuntTests
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
 
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) => Task.FromResult(Supplies);
+        public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
+            Task.FromResult(HearthstoneUseResult.Unavailable);
         public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => Task.FromResult(new CarriedArrowStock(
             Supplies.Session, Supplies.Arrows, 0));
         public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => Task.FromResult(

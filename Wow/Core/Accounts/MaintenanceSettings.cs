@@ -41,9 +41,12 @@ internal sealed record BagFilterSettings
     internal bool CanSell(BagItem item) => item.HasNoVendorValue != true && MatchesSaleRule(item);
 
     internal bool MatchesSaleRule(BagItem item) => item.Name is { } name &&
-        !Keep.Contains(name, Names) && !Discard.Contains(name, Names) &&
+        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) &&
         (item.Quality == ItemQuality.Poor || SellWhiteEquipment && item is { Quality: ItemQuality.Common, IsEquipment: true } ||
-            Sell.Contains(name, Names));
+            MatchesKeyword(name, Sell));
+
+    private static bool MatchesKeyword(string name, IEnumerable<string>? keywords) =>
+        NonemptyNames(keywords).Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 
     private static IEnumerable<string> NonemptyNames(IEnumerable<string>? names) =>
         (names ?? []).Select(name => name?.Trim()).OfType<string>().Where(name => name.Length > 0);

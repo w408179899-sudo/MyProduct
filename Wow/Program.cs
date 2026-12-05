@@ -253,6 +253,7 @@ internal static class Program
             var build = WowClientOffsets.Current.SourceBuild.Revision;
             var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, build);
             var snapshotAccess = new WorkerSnapshotAccess();
+            long killCount = 0;
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
                 if (!Authorized())
@@ -275,7 +276,7 @@ internal static class Program
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation,
                         readCache.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
-                        configuration.RevivePriorities, token, snapshotAccess);
+                        configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount));
                     return;
 
                     DmaHuntNavigation CreateHuntNavigation()
@@ -296,7 +297,8 @@ internal static class Program
             }, logger,
                 TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe,
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
-                    throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"))).GetAwaiter().GetResult();
+                    throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
+                readKillCount: () => Interlocked.Read(ref killCount)).GetAwaiter().GetResult();
 
             bool Authorized() => !product.RequireAuthorization || WorkerAuthorization.CanRun(paths.Root);
         }

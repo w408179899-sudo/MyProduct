@@ -6,7 +6,7 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
-    bool NeedsRepair = false)
+    bool NeedsRepair = false, bool HasBrokenEquipment = false)
 {
     internal bool BagsFull => BagSlots > 0 && FreeBagSlots == 0;
     internal bool CanRefillArrows => Arrows.FreeSlots > 0;
@@ -24,12 +24,14 @@ internal sealed record CarriedArrowStock(SkillGameSession Session, QuiverArrowSt
 
 [Flags]
 internal enum MerchantServices { Sale = 1, Arrows = 2, Repair = 4 }
+internal enum HearthstoneUseResult { Unavailable, Deferred, Sent }
 
 internal sealed class MerchantTradingPausedException() : Exception("角色状态变化，整备已在下一笔交易前暂停。");
 
 internal interface IHuntMaintenanceSession
 {
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false);
+    Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
     Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token);
     Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token);

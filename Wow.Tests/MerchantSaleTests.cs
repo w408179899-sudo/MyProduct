@@ -1,4 +1,5 @@
 using System.Drawing;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Diagnostics;
@@ -14,6 +15,148 @@ namespace Wow.Tests;
 
 internal static class MerchantSaleTests
 {
+    internal static async Task BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(bool crossMap = false, bool returnTimesOut = false)
+    {
+        var field = new HuntRoutePoint(300, 0, 0);
+        var inn = new HuntRoutePoint(15, 0, 0);
+        var vendor = new CleanupNpcBinding(3160, "修理商人", crossMap ? 2u : 1u)
+            { Position = inn, CanRepair = true, SellsGoods = false };
+        var hearthstone = new BagItem(Guid.NewGuid(), 6948, "炉石", 0, null, 7, 1) { IsEquipment = false };
+        var unrelated = Item("普通材料", ItemQuality.Common, 2);
+        var source = new HearthstoneMaintenanceSource(vendor, [unrelated, hearthstone], field)
+        {
+            Gear = [new(Guid.NewGuid(), 0, 40), new(Guid.NewGuid(), 30, 30)],
+            HasRepair = true,
+            BagsOpen = false
+        };
+        var log = new InMemoryAppLogger();
+        var hearthClicks = new List<Guid>();
+        var input = new Input(source)
+        {
+            HandleOutsideMerchantClick = button =>
+            {
+                var item = source.BagsOpen
+                    ? source.Bags.SingleOrDefault(candidate => Source.Hit(candidate.Slot).Contains(source.Cursor))
+                    : null;
+                Check(button == InputMouseButton.Right && item?.Id == hearthstone.Id,
+                    "打开背包后，必须向炉石所在的物品格发送右键。");
+                hearthClicks.Add(item!.Id);
+                source.World = source.World with { PlayerCastingOrChanneling = true };
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(source, log, input);
+        var session = new DmaHuntSession(provider, input, input);
+        var clock = new HearthstoneMaintenanceClock();
+        var destinations = new List<HuntRoutePoint>();
+        var navigation = new HuntTests.FakeHuntNavigation
+        {
+            Near = (_, goal, _) =>
+            {
+                destinations.Add(goal);
+                return null;
+            }
+        };
+        var settings = new AccountAutomationSettings { AutoHuntEnabled = true, Maintenance = new() { RepairNpc = vendor } };
+        var bot = new HuntController(settings, session, log, [], [], clock, navigation, session);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        for (var step = 0; step < 6 && hearthClicks.Count == 0; step++)
+            await TickAsync();
+        Check(input.Keys.Count(key => key == "Shift+B") == 1 && hearthClicks.SequenceEqual([hearthstone.Id]),
+            $"穿戴装备 0/40 耐久，应先打开背包并右键炉石。实际键位 [{string.Join(", ", input.Keys)}]，" +
+            $"炉石右键 {hearthClicks.Count} 次，商人寻路 {navigation.StartCalls} 次，阶段 {bot.State}。");
+
+        await TickAsync();
+        await TickAsync();
+        // Casting can finish before the new position is published.
+        source.World = source.World with { PlayerCastingOrChanneling = false };
+        await TickAsync();
+        Check(source.World.Position.Point == field && !input.Keys.Contains("F") &&
+            input.Actions.Count == 0 && hearthClicks.Count == 1 && navigation.StartCalls == 0,
+            "炉石读条期间及仍在原地时，等待回程坐标，不能向商人寻路、开商人、交易或重复右键。");
+
+        if (returnTimesOut)
+        {
+            clock.Advance(21_000);
+            await TickAsync();
+            Check(destinations.SequenceEqual([inn]) && hearthClicks.Count == 1 && !input.Keys.Contains("F"),
+                "回程未确认且等待超时后恢复原整备去程，不会重复使用炉石或提前开窗。");
+            return;
+        }
+        source.Session = source.Session with { Map = vendor.MapId };
+        source.Interaction = source.Interaction! with { Session = source.Session };
+        source.World = source.World with { Session = source.Session, Position = new(source.Session.Map, inn, clock.GetUtcNow()) };
+        for (var step = 0; step < 16 && !input.Actions.Contains("repair"); step++)
+            await TickAsync();
+        Check(input.Keys.Count(key => key == "F") == 1 && input.Actions.SequenceEqual(["repair"]) &&
+            source.Gear.All(item => item.Current == item.Maximum) && hearthClicks.Count == 1,
+            "确认已回到旅店后，才打开配置的修理商人并完成一次整备，零耐久装备恢复满值。");
+        if (!crossMap)
+        {
+            for (var step = 0; step < 8 && destinations.Count == 0; step++)
+                await TickAsync();
+            Check(destinations.SequenceEqual([field]), "同图整备后仍从旅店返回炉石使用前的挂机位置。");
+        }
+
+        async Task TickAsync()
+        {
+            clock.Advance(250);
+            await bot.TickAsync(deadline.Token);
+        }
+    }
+
+    private sealed class HearthstoneMaintenanceClock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => _now;
+        internal void Advance(int milliseconds) => _now = _now.AddMilliseconds(milliseconds);
+    }
+
+    private sealed class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
+        IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+    {
+        internal HuntWorld World;
+
+        internal HearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint field) : base(npc, bags)
+        {
+            World = new(Session, new(Session.Map, field, DateTimeOffset.UnixEpoch), HuntLife.Alive,
+                new(Guid.Empty, 0, false, false), null, "Tab", "F", 15);
+            Interaction = new(Session, true, npc.Position!.Value, Vendor(npc.EntryId), npc, "F", null);
+        }
+
+        public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
+        {
+            var wear = new RepairInventory(Gear);
+            return new(new(session, new(16, 16 - Bags.Length), Quiver, wear.BelowRepairThreshold, wear.HasBrokenItem), true);
+        }
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) => new(World, true);
+        public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
+            new(new(session, []), true);
+        public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
+            new(World.Position, true);
+        public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) =>
+            throw new NotSupportedException();
+        public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) =>
+            new(new(session, new(World.Position, new(0, 10, World.Position.CapturedAt), false)), true);
+        public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
+            throw new NotSupportedException();
+
+        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) =>
+            new(new(session, !World.PlayerCastingOrChanneling, 16, new Guid[4], []), true);
+        public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) =>
+            new(new(session, World.PlayerLevel, !World.PlayerCastingOrChanneling, [],
+                [new(Gear[0].Id, "皮甲手套", HunterGearSlot.Hands), new(Gear[1].Id, "皮甲靴", HunterGearSlot.Feet)]), true);
+        public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
+            new(new(session, new(Cursor, new(0, 0, 800, 600))), true);
+        public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        {
+            var slots = BagsOpen ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray() : [];
+            var hovered = BagsOpen ? Bags.SingleOrDefault(item => Hit(item.Slot).Contains(Cursor)) : null;
+            return new(new(session, new(Cursor, new(0, 0, 800, 600)), false, slots, false,
+                new Dictionary<HunterGearSlot, Rectangle>(), hovered?.Name is { } name ? [new(name)] : [], BagKey: "Shift+B"), true);
+        }
+    }
+
     internal static async Task WhiteEquipmentSaleAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -54,6 +197,22 @@ internal static class MerchantSaleTests
             && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
     }
 
+    internal static void BagKeywords()
+    {
+        var rules = new BagFilterSettings
+        {
+            Keep = [" 精制 ", "locked"], Sell = ["皮", "ClOtH", " "], Discard = ["破损"]
+        };
+        Check(rules.CanSell(Item("厚皮碎片", ItemQuality.Common, 1)) &&
+            rules.CanSell(Item("Soft cloth roll", ItemQuality.Common, 2)), "出售关键字按名称包含匹配，忽略英文大小写。");
+        Check(!rules.CanSell(Item("精制厚皮", ItemQuality.Poor, 3)) &&
+            !rules.CanSell(Item("LOCKED Cloth", ItemQuality.Common, 4)) &&
+            !rules.CanSell(Item("破损的厚皮", ItemQuality.Poor, 5)), "保留与丢弃关键字优先阻止出售，包括自动出售灰色。");
+        Check(!rules.CanSell(Item("普通绳索", ItemQuality.Common, 6)) &&
+            !rules.CanSell(Item("厚皮", ItemQuality.Common, 7) with { HasNoVendorValue = true }),
+            "空关键字不匹配，零售价物品不出售。");
+    }
+
     internal static async Task SellAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -70,7 +229,7 @@ internal static class MerchantSaleTests
             CleanupNpc = npc,
             BagFilter = new BagFilterSettings
             {
-                Keep = [keep.Name!], Sell = [listed.Name!, conflict.Name!, noValue.Name!], Discard = [discard.Name!, conflict.Name!]
+                Keep = ["保留"], Sell = ["登记", conflict.Name!, noValue.Name!], Discard = ["丢弃", conflict.Name!]
             }.Normalize()
         };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -487,7 +646,7 @@ internal static class MerchantSaleTests
         if (!result) throw new InvalidOperationException(message);
     }
 
-    private sealed class Source(CleanupNpcBinding npc, BagItem[] bags) : IWowSkillObservationSource,
+    private class Source(CleanupNpcBinding npc, BagItem[] bags) : IWowSkillObservationSource,
         IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMerchantObservationSource, IWowMerchantInteractionSource,
         IWowWalletObservationSource, IWowCarriedArrowObservationSource
     {
@@ -591,6 +750,7 @@ internal static class MerchantSaleTests
         internal int Releases;
         internal bool FailMouseUp;
         internal bool Register = true;
+        internal Action<InputMouseButton>? HandleOutsideMerchantClick;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
@@ -604,6 +764,11 @@ internal static class MerchantSaleTests
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             Clicks++;
+            if (source.Merchant == Guid.Empty && HandleOutsideMerchantClick is { } handle)
+            {
+                handle(button);
+                return Task.FromResult(OperationResult.Ok());
+            }
             var product = source.ObserveMerchantServices(source.Session, cancellationToken).Value.Controls!.ArrowButtons
                 .FirstOrDefault(product => product.Bounds.Contains(source.Cursor));
             if (product is not null)

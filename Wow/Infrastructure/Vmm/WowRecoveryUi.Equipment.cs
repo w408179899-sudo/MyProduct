@@ -29,7 +29,8 @@ internal sealed record EquipmentPointer(SkillGameSession Session, CursorSnapshot
 internal sealed partial class WowRecoveryUi
 {
     private static readonly string[] EquipmentBlockingFrames =
-        ["MerchantFrame", "LootFrame", "BankFrame", "TradeFrame", "MailFrame", "AuctionHouseFrame", "GossipFrame", "QuestFrame", "GameMenuFrame"];
+        ["MerchantFrame", "LootFrame", "BankFrame", "AuctionHouseFrame", "GossipFrame", "QuestFrame", "GameMenuFrame"];
+    private static readonly string[] ManagedPanelSlots = ["left", "center", "right", "doublewide", "fullscreen"];
     private (uint Offset, byte Mask)? _equipmentButtonEnabled;
     private static readonly (HunterGearSlot Slot, string Frame)[] EquipmentFrames =
     [
@@ -74,7 +75,7 @@ internal sealed partial class WowRecoveryUi
         return new(session, viewport.Cursor, blocked, bags, !character.IsEmpty, equipped, tooltip, BindConfirmation: bindConfirmation);
 
         Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key));
-        bool HasBlockingWindow() => EquipmentBlockingFrames.Any(key => !Frame(key).IsEmpty);
+        bool HasBlockingWindow() => EquipmentBlockingFrames.Any(key => !Frame(key).IsEmpty) || HasTradeOrMailPanel(globals);
 
         GearTooltipLine[] ReadTooltip()
         {
@@ -103,6 +104,34 @@ internal sealed partial class WowRecoveryUi
             var font = Native(Table(value));
             return ReadRect(font).Visible ? ReadLabel(memory, font, maximum: 512) : "";
         }
+    }
+
+    private bool HasTradeOrMailPanel(ulong globals)
+    {
+        var trade = Get(globals, "TradeFrame");
+        var mail = Get(globals, "MailFrame");
+        Require(trade.Kind is Nil or TableType && mail.Kind is Nil or TableType, "交易或邮件面板类型无效。");
+        if (trade.Kind == Nil && mail.Kind == Nil) return false;
+
+        // GetUIPanel captures the panel manager. Closed windows can have unmapped native pages.
+        var function = Get(globals, "GetUIPanel");
+        Require(function.Kind == Function, "找不到活动游戏面板入口。");
+        var closure = memory.Read(function.Address, 0x40);
+        Require(closure[0x12] == 0 && closure[0x13] == 1, "活动游戏面板入口布局变化。");
+        var upvalue = memory.Read(Pointer(closure.AsSpan(0x38)), 0x20);
+        var address = Pointer(upvalue.AsSpan(0x18));
+        var value = memory.Read(address, ValueSize);
+        var manager = Table((value[8], ReadUInt64LittleEndian(value)));
+        Require(Get(manager, "GetUIPanel").Kind == Function && PanelsStable(), "游戏面板管理器正在更新。");
+
+        var panels = ManagedPanelSlots.Select(key => Get(manager, key)).ToArray();
+        Require(panels.All(panel => panel.Kind == Nil || panel.Kind == TableType && IsPointer(panel.Address)) &&
+            panels.SequenceEqual(ManagedPanelSlots.Select(key => Get(manager, key))) && PanelsStable() &&
+            Get(globals, "GetUIPanel") == function && memory.Read(address, ValueSize).AsSpan().SequenceEqual(value) &&
+            Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail, "活动游戏面板在读取期间变化。");
+        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail));
+
+        bool PanelsStable() => Get(manager, "updatingPanels") is { Kind: Nil } or { Kind: Boolean, Address: 0 };
     }
 
     private EquipmentBindConfirmation? ReadEquipmentBindConfirmation(ulong globals, UiViewport viewport, ulong dialog)

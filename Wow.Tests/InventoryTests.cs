@@ -9,6 +9,130 @@ namespace Wow.Tests;
 
 internal static class InventoryTests
 {
+    internal static void ReadsBagsWithUnmappedTradeAndMailFrames()
+    {
+        const ulong module = 0x10000, heap = 0x40000000;
+        const int nodeSize = 0x38;
+        var bytes = new byte[0x10000];
+        var instructions = new Dictionary<ulong, byte[]>();
+        uint next = 0;
+        var state = Allocate(0x100);
+        var render = Allocate(0x50);
+        var cursor = Allocate(0xE40);
+        Code(0x6C2670, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x1A8E962, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x152B98E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x1320257, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        instructions[module + 0x2000] = BitConverter.GetBytes(state);
+        instructions[module + 0x2010] = BitConverter.GetBytes(render);
+        instructions[module + 0x2020] = BitConverter.GetBytes(cursor);
+        instructions[module + 0x2030] = [0];
+        WriteUInt32LittleEndian(At(render + 0x44, 4), (720u << 16) | 1280u);
+
+        var trade = Table(0x50000000);
+        var mail = Table(0x50001000);
+        var panels = Table(0);
+        Set(panels, "GetUIPanel", 6, Closure(Table(0)));
+        var button = Table(Frame());
+        Set(button, "hasItem", 1, 1);
+        Set(button, "bagID", 3, 0);
+        Set(button, "count", 3, BitConverter.DoubleToUInt64Bits(1));
+        var slots = Table(0);
+        var slotValues = Allocate(0x18);
+        WriteUInt32LittleEndian(At(slots + 0x40, 4), 1);
+        WriteUInt64LittleEndian(At(slots + 0x20, 8), slotValues);
+        Value(slotValues, 5, button);
+        var bags = Table(Frame());
+        Set(bags, "Items", 5, slots);
+        var globals = Table(0);
+        Set(globals, "UIParent", 5, Table(Frame()));
+        Set(globals, "TradeFrame", 5, trade);
+        Set(globals, "MailFrame", 5, mail);
+        Set(globals, "GetUIPanel", 6, Closure(panels));
+        Set(globals, "StaticPopup_FindVisible", 6, Closure(Table(0)));
+        Set(globals, "ContainerFrameCombinedBags", 5, bags);
+        Value(state + 0x90, 5, globals);
+
+        var memory = new WowSkillMemory(module, null!, (address, size) =>
+        {
+            if (instructions.TryGetValue(address, out var instruction)) return instruction;
+            if (address < heap || address + (uint)size > heap + (uint)bytes.Length)
+                throw new IOException("窗口原生页未映射。");
+            return At(address, size).ToArray();
+        });
+        var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
+        var ui = new WowRecoveryUi(memory);
+        var available = ui.ReadEquipmentUi(session, default);
+        Check(!available.Blocked && available.Find(0, 1) is not null, "关闭的交易、邮件窗口不应阻止读取背包第一格。");
+        Set(panels, "left", 5, trade);
+        Check(ui.ReadEquipmentUi(session, default).Blocked, "面板管理器记录交易开启时应阻止背包操作。");
+        Set(panels, "left", 0, 0);
+        Set(panels, "right", 5, mail);
+        Check(ui.ReadEquipmentUi(session, default).Blocked, "邮件出现在其他面板位置时也应阻止背包操作。");
+
+        Span<byte> At(ulong address, int size) => bytes.AsSpan((int)(address - heap), size);
+        ulong Allocate(uint size) { var address = heap + next; next += size; return address; }
+        void Value(ulong address, byte kind, ulong value)
+        {
+            WriteUInt64LittleEndian(At(address, 8), value);
+            At(address + 8, 1)[0] = kind;
+        }
+        ulong Table(ulong native)
+        {
+            var table = Allocate(0x48);
+            var nodes = Allocate(32 * nodeSize);
+            At(table + 0x10, 1)[0] = 5;
+            At(table + 0x13, 1)[0] = 5;
+            WriteUInt64LittleEndian(At(table + 0x28, 8), nodes);
+            if (native != 0)
+            {
+                Value(nodes, 2, native);
+                At(nodes + 0x20, 1)[0] = 3;
+            }
+            return table;
+        }
+        void Set(ulong table, string key, byte kind, ulong value)
+        {
+            var hash = (uint)key.Length;
+            for (var i = key.Length - 1; i >= 0; i--) hash ^= (hash << 5) + (hash >> 2) + key[i];
+            var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (hash & 31) * nodeSize;
+            var text = Allocate((uint)(0x20 + key.Length));
+            At(text + 0x10, 1)[0] = 4;
+            WriteUInt64LittleEndian(At(text + 0x18, 8), (uint)key.Length);
+            System.Text.Encoding.ASCII.GetBytes(key, At(text + 0x20, key.Length));
+            Value(node + 0x18, 4, text);
+            Value(node, kind, value);
+        }
+        ulong Frame()
+        {
+            var frame = Allocate(0x160);
+            At(frame + 0x10, 1)[0] = 0x20;
+            At(frame + 0x11C, 1)[0] = 2;
+            WriteSingleLittleEndian(At(frame + 0x48, 4), 1);
+            WriteSingleLittleEndian(At(frame + 0x4C, 4), 1);
+            WriteInt32LittleEndian(At(frame + 0x148, 4), 1);
+            return frame;
+        }
+        ulong Closure(ulong table)
+        {
+            var function = Allocate(0x40);
+            var upvalue = Allocate(0x20);
+            var value = Allocate(0x18);
+            At(function + 0x13, 1)[0] = 1;
+            WriteUInt64LittleEndian(At(function + 0x38, 8), upvalue);
+            WriteUInt64LittleEndian(At(upvalue + 0x18, 8), value);
+            Value(value, 5, table);
+            return function;
+        }
+        void Code(uint rva, string prefix, string suffix, uint target)
+        {
+            var before = Convert.FromHexString(prefix);
+            var after = Convert.FromHexString(suffix);
+            var displacement = (int)target - (int)rva - before.Length - 4;
+            instructions[module + rva] = [.. before, .. BitConverter.GetBytes(displacement), .. after];
+        }
+    }
+
     internal static void ReadsSeparateBagKinds()
     {
         const ulong module = 0x10000, manager = 0x20000, player = 0x30000, normalBag = 0x44000, quiver = 0x45000;
@@ -141,7 +265,8 @@ internal static class InventoryTests
         U32(0x46000 + 0x1A0, 40);
         Check(units.ReadRepairInventory(scope, layout, default).Damaged.SequenceEqual(
             [new(ids[0], 0, 30), new(ids[3], 21, 40)]), "修理快照覆盖装备和随身背包，并识别已损坏的零耐久。");
-        Check(units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair, "已装备物品为零耐久时需要修理。");
+        Check(units.ReadMaintenanceSupplies(scope, layout, default) is { NeedsRepair: true, HasBrokenEquipment: true },
+            "已装备物品为零耐久时发布需要修理和装备损坏。");
         U32(0x43000 + 0x19C, 30);
         U32(0x46000 + 0x19C, 0);
         ids[6].TryWriteBytes(At(0x38000 + 18 * 16, 16));
@@ -152,12 +277,14 @@ internal static class InventoryTests
         {
             U32(0x49000 + 0x19C, current);
             U32(0x49000 + 0x1A0, maximum);
-            var combined = units.ReadMaintenanceSupplies(scope, layout, default).NeedsRepair;
+            var combined = units.ReadMaintenanceSupplies(scope, layout, default);
             ignoredReads.UnionWith([player + 0x7D04, quiver + 0xAC0, normalBag + 0xAC0]);
-            var equippedOnly = units.EquippedBelowRepairThreshold(scope, layout, default);
+            var equippedOnly = units.ReadEquippedDurability(scope, layout, default);
             ignoredReads.Clear();
-            if (combined != needsRepair || equippedOnly != needsRepair)
-                mismatches.Add($"{current}/{maximum} 预期 {needsRepair}，整备 {combined}，独立扫描 {equippedOnly}");
+            var broken = current == 0 && maximum > 0;
+            if (combined.NeedsRepair != needsRepair || equippedOnly.BelowRepairThreshold != needsRepair ||
+                combined.HasBrokenEquipment != broken || equippedOnly.HasBrokenItem != broken)
+                mismatches.Add($"{current}/{maximum} 预期低耐久 {needsRepair}、损坏 {broken}，整备及独立扫描结果不符");
         }
         Check(mismatches.Count == 0, "第 19 槽低于 15% 时触发，包内备用装备及无耐久装备不触发。" +
             string.Join("；", mismatches));

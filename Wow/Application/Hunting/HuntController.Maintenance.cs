@@ -52,11 +52,28 @@ internal sealed partial class HuntController
                 (_, { CanRepair: true }) => arrow,
                 _ => null
             });
-            if (cleanup is null && arrow is null && repair is null) return false;
+            var hasLocalMerchant = cleanup is not null || arrow is not null || repair is not null;
+            if (!hasLocalMerchant && (_hearthstoneTried || !HasConfiguredRepairVendor()))
+            {
+                if (_hearthstoneResume is not null)
+                {
+                    logger.Warn("hunt.maintenance.hearthstone_no_local_vendor",
+                        new Dictionary<string, object?> { ["mapId"] = frame.Position.MapId });
+                    _hearthstoneResume = null;
+                }
+                return false;
+            }
             _nextSupplyCheck = now + SupplyCheckInterval;
             var stock = await ReadMaintenanceSuppliesAsync(requireCurrent: _waitingForCriticalSupplies, token).ConfigureAwait(false);
             if (stock is null || stock.Session != frame.Session) return _waitingForCriticalSupplies;
             _waitingForCriticalSupplies = false;
+            var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
+                ? home : frame.Position.Point;
+            if (IsFreeHunt && !_freeStarted &&
+                settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
+                resume = start.Point;
+            if (await TryStartHearthstoneAsync(frame, stock, resume, token).ConfigureAwait(false)) return true;
+            if (!hasLocalMerchant) return false;
             var bagsFull = cleanup is not null && stock.BagsFull;
             var lowArrows = arrow is not null && stock.NeedsArrows(settings.Maintenance.ArrowRestockThreshold);
             var lowDurability = stock.NeedsRepair;
@@ -76,11 +93,7 @@ internal sealed partial class HuntController
                 if (wallet is null || wallet.Session != frame.Session || wallet.Copper < (ulong)quote.Copper) return false;
             }
 
-            var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
-                ? home : frame.Position.Point;
-            if (IsFreeHunt && !_freeStarted &&
-                settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
-                resume = start.Point;
+            if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
             var sell = cleanup is not null && (bagsFull || lowDurability || lowArrows && SameMerchantLocation(cleanup, arrow));
             var repairStop = (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
@@ -220,6 +233,7 @@ internal sealed partial class HuntController
                 }
                 else
                 {
+                    if (!after.NeedsRepair) ResetHearthstone();
                     trip.DeferSupplies = trip.ArrowsUnaffordable;
                     trip.Phase = MaintenancePhase.Return;
                 }

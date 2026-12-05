@@ -6,7 +6,7 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
-internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse }
+internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, DateTimeOffset? lastRead, bool sessionAvailable)
@@ -23,7 +23,8 @@ internal sealed class HuntInputReleaseException(string message, Exception? inner
 internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
-    TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked, Care
+    TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked, Care,
+    HearthstoneReturn, SpiritHealer
 }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
@@ -52,7 +53,6 @@ internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
     HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null)
 {
-    internal const double CorpseReach = 5;
     internal const int SkillReach = 35;
     internal const int RangedStopDistance = 32;
     internal const int PetMinimumLevel = 10;
@@ -69,8 +69,9 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
         Target is { Eligible: true, Health: > 0 };
     internal double? TargetDistance => Target.Position is { } point ? PathRecordingBuffer.Distance(Position.Point, point) : null;
     internal bool TargetWithinSkillReach => TargetDistance is < SkillReach;
-    internal bool IsNearCorpse(RoutePosition corpse) => corpse.MapId == Position.MapId &&
-        PathRecordingBuffer.Distance(Position.Point, corpse.Point) <= CorpseReach;
+    internal bool MatchesGhostCorpse(HuntWorld expected) => Session == expected.Session && Life == HuntLife.Ghost &&
+        expected.Life == HuntLife.Ghost && Corpse is { } corpse && expected.Corpse is { } original &&
+        corpse.MapId == Position.MapId && original.MapId == corpse.MapId && original.Point == corpse.Point;
     internal int PetCombatPriority(NearbyMonster unit) => HuntPetCombat.Priority(LocalPets, unit.Id, unit.Target);
     internal bool IsPetAttacking(Guid enemy) => HuntPetCombat.Priority(LocalPets, enemy, Guid.Empty) > 0;
     internal bool IsDefenseTarget(NearbyMonster unit) => HuntPetCombat.TargetsLocalSide(unit.Target, Session.Player, LocalPets);
@@ -87,6 +88,7 @@ internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<Near
     public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
     internal ImmutableHashSet<Guid> UnverifiedIds { get; init; } = ImmutableHashSet<Guid>.Empty;
     internal bool Complete { get; init; } = true;
+    internal bool RevivalCoverageComplete { get; init; }
     internal IReadOnlyList<NearbyMonster> VerifiedUnits => UnverifiedIds.Count == 0
         ? Units : Units.Where(unit => !UnverifiedIds.Contains(unit.Id)).ToArray();
 }
@@ -108,6 +110,7 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
 internal interface IHuntSession : ISkillCombatSession
 {
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
+    Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
     Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token);
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);

@@ -11,7 +11,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     private readonly ConcurrentDictionary<Guid, WorkerProcessStatus> _statuses = new();
 
     public AccountWorkerView Get(Guid accountId) => _statuses.TryGetValue(accountId, out var status)
-        ? new("后台运行中", status.ProcessId, status.StartedAt, true) : new("未运行");
+        ? new("后台运行中", status.ProcessId, status.StartedAt, true, status.KillCount) : new("未运行");
 
     public async Task RefreshAsync(Guid accountId, CancellationToken token)
     {

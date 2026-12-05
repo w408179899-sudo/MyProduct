@@ -1109,7 +1109,7 @@ internal static partial class HuntTests
     private static CoordinateRoute GroundRoute(RoutePosition position, HuntRoutePoint target, double? length = null) =>
         new(position.MapId, position.Point, [target], length ?? RouteFollower.Distance(position.Point, target));
 
-    private sealed class FakeHuntNavigation : IHuntNavigation
+    internal sealed class FakeHuntNavigation : IHuntNavigation
     {
         internal int StartCalls;
         internal int RecoveryCalls;

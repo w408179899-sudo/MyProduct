@@ -10,7 +10,8 @@ public static class WorkerProcessHost
 {
     public static async Task<int> RunAsync(string launchFile, Func<Guid, CancellationToken, Task> runWork,
         IAppLogger logger, TimeSpan interval, CancellationToken token = default, string? expectedProduct = null,
-        string? expectedPipe = null, Func<string, CancellationToken, Task<object?>>? readSnapshot = null)
+        string? expectedPipe = null, Func<string, CancellationToken, Task<object?>>? readSnapshot = null,
+        Func<long>? readKillCount = null)
     {
         var launch = WorkerProcessFiles.Read<WorkerLaunch>(launchFile) ?? throw new InvalidDataException("缺少后台启动配置。");
         if (launch.Id == Guid.Empty || string.IsNullOrWhiteSpace(launch.PipeName) || launch.Token is not { Length: 64 } ||
@@ -73,7 +74,9 @@ public static class WorkerProcessHost
             if (arguments.Length != 0) throw new InvalidDataException("此后台命令不接受参数。");
             switch (method)
             {
-                case "status": return new WorkerProcessStatus(descriptor.ProcessId, descriptor.StartedAt, Interlocked.Read(ref completed));
+                case "status":
+                    return new WorkerProcessStatus(descriptor.ProcessId, descriptor.StartedAt, Interlocked.Read(ref completed))
+                    { KillCount = readKillCount?.Invoke() };
                 case "shutdown": return true;
                 case "run":
                     // This command has its own pipe cancellation and does not outlive the caller.

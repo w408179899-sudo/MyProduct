@@ -14,6 +14,7 @@ internal sealed record RepairInventory(ItemDurability[] Items)
 
     internal IEnumerable<ItemDurability> Damaged => Items.Where(item => item.Current < item.Maximum);
     internal bool BelowRepairThreshold => Items.Any(item => (ulong)item.Current * 100 < (ulong)item.Maximum * RepairThresholdPercent);
+    internal bool HasBrokenItem => Items.Any(item => item is { Current: 0, Maximum: > 0 });
 }
 
 internal sealed partial class WowSkillUnits
@@ -88,11 +89,12 @@ internal sealed partial class WowSkillUnits
     internal HuntMaintenanceSupplies ReadMaintenanceSupplies(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.Supplies, token);
-        return new(session, result.BagSlots, result.FreeBagSlots, result.Arrows, result.Durability.BelowRepairThreshold);
+        return new(session, result.BagSlots, result.FreeBagSlots, result.Arrows,
+            result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem);
     }
 
-    internal bool EquippedBelowRepairThreshold(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
-        ReadCarriedItems(session, layout, InventoryRead.EquippedDurability, token).Durability.BelowRepairThreshold;
+    internal RepairInventory ReadEquippedDurability(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
+        ReadCarriedItems(session, layout, InventoryRead.EquippedDurability, token).Durability;
 
     internal MaintenanceBagSpace ReadMaintenanceBagSpace(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {

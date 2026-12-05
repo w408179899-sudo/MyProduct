@@ -11,12 +11,17 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record RecoveryButton(int Slot, Rectangle Bounds);
 
 internal sealed record HuntRecoveryUi(SkillGameSession Session, CursorSnapshot Cursor,
-    RecoveryButton? ReleaseSpirit = null, RecoveryButton? ReclaimCorpse = null)
+    RecoveryButton? ReleaseSpirit = null, RecoveryButton? ReclaimCorpse = null, RecoveryButton? SpiritHealer = null,
+    RecoveryButton? SpiritHealerOption = null, bool GossipOpen = false, bool PopupOpen = false,
+    RecoveryButton? SpiritHealerWarning = null)
 {
     internal RecoveryButton? Button(HuntInput action) => action switch
     {
         HuntInput.ReleaseSpirit => ReleaseSpirit,
         HuntInput.ReclaimCorpse => ReclaimCorpse,
+        HuntInput.ConfirmSpiritHealer => SpiritHealer,
+        HuntInput.SelectSpiritHealerOption => SpiritHealerOption,
+        HuntInput.AcceptSpiritHealerWarning => SpiritHealerWarning,
         _ => null
     };
 }
@@ -25,6 +30,7 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
 {
     private const int NodeSize = 0x38;
     private const byte Nil = 0;
+    private const byte Boolean = 1;
     private const byte LightUserData = 2;
     private const byte Number = 3;
     private const byte String = 4;
@@ -37,12 +43,12 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
     private readonly uint _screen = Resolve(memory, 0x1A8E962, "488B15", "488D45E833DB488945E8");
     private readonly uint _cursor = Resolve(memory, 0x152B98E, "488B05", "48894DD0C645D800C745DCFFFFFFFF");
 
-    internal HuntRecoveryUi Read(SkillGameSession session, CancellationToken token)
+    internal HuntRecoveryUi Read(SkillGameSession session, CancellationToken token, bool includeGossip = false)
     {
         var (state, globals, viewport) = ReadViewport();
         var shown = ShownDialogs(globals);
 
-        RecoveryButton? release = null, reclaim = null;
+        RecoveryButton? release = null, reclaim = null, spiritHealer = null, spiritHealerWarning = null;
         for (var slot = 1; slot <= 4; slot++)
         {
             token.ThrowIfCancellationRequested();
@@ -53,8 +59,10 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
             var which = Get(table, "which");
             if (which.Kind != String) continue;
             var kind = Text(which);
-            if (kind is not ("DEATH" or "RECOVER_CORPSE")) continue;
+            var healer = kind is "XP_LOSS" or "XP_LOSS_NO_SICKNESS" or "XP_LOSS_NO_SICKNESS_NO_DURABILITY";
+            if (!healer && kind is not ("DEATH" or "RECOVER_CORPSE")) continue;
             if (Get(table, "acceptDelay").Kind != Nil || !ReadRect(Native(table)).Visible) continue;
+            var data = kind == "XP_LOSS" ? Get(table, "data") : default;
 
             var button = Table(Get(globals, name + "Button1"));
             var geometry = ReadRect(Native(button));
@@ -65,12 +73,22 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
             var hit = viewport.Hit(geometry);
             Require(!hit.IsEmpty, "复活按钮矩形无效。");
             Require(Get(table, "which") == which && ReadRect(Native(button)) == geometry, "复活弹窗正在变化。");
-            if (kind == "DEATH") release = new(slot, hit);
+            if (kind == "XP_LOSS")
+            {
+                // The first Accept clears data while keeping the same dialog and button visible.
+                Require(Get(table, "data") == data, "灵魂医者确认阶段正在变化。");
+                if (data.Kind == Nil || data.Kind == Boolean && (uint)data.Address == 0) spiritHealer = new(slot, hit);
+                else spiritHealerWarning = new(slot, hit);
+            }
+            else if (healer) spiritHealer = new(slot, hit);
+            else if (kind == "DEATH") release = new(slot, hit);
             else reclaim = new(slot, hit);
         }
+        var gossip = includeGossip && shown.Length == 0 ? ReadSpiritHealerGossip(globals, viewport, token) : default;
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state && shown.AsSpan().SequenceEqual(ShownDialogs(globals)),
             "游戏 UI 弹窗列表已变化。");
-        return new(session, viewport.Cursor, release, reclaim);
+        return new(session, viewport.Cursor, release, reclaim, spiritHealer, gossip.Button, gossip.Open, shown.Length != 0,
+            spiritHealerWarning);
     }
 
     private (ulong State, ulong Globals, UiViewport Viewport) ReadViewport()

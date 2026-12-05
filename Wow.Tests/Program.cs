@@ -119,6 +119,7 @@ internal static class Program
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
             ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
             ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
+            ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
             ("维护坐地按血蓝恢复线起身，进战和无恢复时退出", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
@@ -139,6 +140,7 @@ internal static class Program
             ("背包与箭袋快照的会话、短读和合法空值", () => InventoryTests.SnapshotPublicationAsync().GetAwaiter().GetResult()),
             ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
             ("背包箭袋独立遍历与整备低耐久 15% 边界", InventoryTests.ReadsSeparateBagKinds),
+            ("炉石背包 交易和邮件原生页不可读时按活动面板判断", InventoryTests.ReadsBagsWithUnmappedTradeAndMailFrames),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
             ("商人出售白色装备勾选、名单优先级及分类复核", () => MerchantSaleTests.WhiteEquipmentSaleAsync().GetAwaiter().GetResult()),
             ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
@@ -158,6 +160,9 @@ internal static class Program
             ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
             ("挂机整备按旧清包路点顺序分别拜访两个商人", () => HuntTests.MaintenanceRoutesAndDestinationsAsync().GetAwaiter().GetResult()),
             ("挂机整备低耐久独立触发，并补满高于缺箭阈值的箭袋", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: true).GetAwaiter().GetResult()),
+            ("装备零耐久 右键背包炉石回程后才整备", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync().GetAwaiter().GetResult()),
+            ("装备零耐久 炉石跨图后使用落地图的修理商人", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(crossMap: true).GetAwaiter().GetResult()),
+            ("装备零耐久 炉石未确认回程超时后恢复原整备路线", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(returnTimesOut: true).GetAwaiter().GetResult()),
             ("整备低耐久 15% 同一商人一趟出售、修理和补箭", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: true).GetAwaiter().GetResult()),
             ("整备低耐久 15% 分开商人一趟出售、修理和补箭", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: false).GetAwaiter().GetResult()),
             ("整备低耐久 15% 箭袋已满时同趟出售和修理", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: true, fullQuiver: true).GetAwaiter().GetResult()),
@@ -214,6 +219,7 @@ internal static class Program
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
             ("技能簿单节点短读保留已校验技能并隔离角色", () => SkillTests.ShortSpellBookChainAsync().GetAwaiter().GetResult()),
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
+            ("击杀统计 只累计确认死亡且不依赖拾取", () => HuntTests.CountsConfirmedKillsWithoutLootAsync().GetAwaiter().GetResult()),
             ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
             ("跑尸无路时短步脱困，重算尸体周边落脚点再复活", () => HuntTests.GhostReachesCorpseFromProjectedGoalAsync().GetAwaiter().GetResult()),
@@ -222,6 +228,23 @@ internal static class Program
             ("自由打怪主循环跑尸并在复活处恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Free).GetAwaiter().GetResult()),
             ("鬼魂跨图等待尸体，同坐标不同高度走 A* 跑尸", () => HuntTests.CorpseRouteRespectsMapAndHeightAsync().GetAwaiter().GetResult()),
             ("跑尸起点或尸体位置变化后重新规划", () => HuntTests.CorpseRouteReplansAfterTargetChangesAsync().GetAwaiter().GetResult()),
+            ("灵魂医者 零耐久在释放前确认且留墓地", () => HuntTests.BrokenEquipmentUsesSpiritHealerInsteadOfRunningToCorpseAsync(broken: true).GetAwaiter().GetResult()),
+            ("灵魂医者 装备未归零时沿用跑尸", () => HuntTests.BrokenEquipmentUsesSpiritHealerInsteadOfRunningToCorpseAsync(broken: false).GetAwaiter().GetResult()),
+            ("灵魂医者 已释放时重新核对耐久并向医者寻路", () => HuntTests.BrokenEquipmentUsesSpiritHealerInsteadOfRunningToCorpseAsync(broken: true, alreadyGhost: true).GetAwaiter().GetResult()),
+            ("灵魂医者 先核对耐久并转向未选中的医者", () => HuntTests.SpiritHealerWaitsForDurabilityAndFacesUnselectedHealerAsync().GetAwaiter().GetResult()),
+            ("灵魂医者 第一次接受后等待第二次接受", () => HuntTests.SpiritHealerWaitsForSecondAcceptanceAsync().GetAwaiter().GetResult()),
+            ("灵魂医者 F 打开后依次复核对话选项和复活确认窗", () => HuntTests.SpiritHealerVerifiesInteractionGossipAndPopupAsync().GetAwaiter().GetResult()),
+            ("安全复活 绕开四只精英并在尸体外围点击", () => HuntTests.SafeRevivalBypassesEliteCampAsync().GetAwaiter().GetResult()),
+            ("安全复活 跑动中出现按钮立即停步点击", () => HuntTests.SafeRevivalStopsWhenButtonAppearsAsync().GetAwaiter().GetResult()),
+            ("安全复活 外围路线受阻后尝试另一个落点", () => HuntTests.SafeRevivalTriesAnotherLandingAfterBlockedRouteAsync().GetAwaiter().GetResult()),
+            ("安全复活 定位过程中按钮消失则取消点击", () => HuntTests.SafeRevivalRechecksVisibleButtonAsync().GetAwaiter().GetResult()),
+            ("安全复活 点击前精英走进危险范围则取消点击", () => HuntTests.SafeRevivalRechecksApproachingEliteAsync().GetAwaiter().GetResult()),
+            ("安全复活 没有安全落点则保持鬼魂", () => HuntTests.SafeRevivalWaitsWithoutSafeLandingAsync(missingMonsterData: false).GetAwaiter().GetResult()),
+            ("安全复活 不完整的怪物空表不能确认安全", () => HuntTests.SafeRevivalWaitsWithoutSafeLandingAsync(missingMonsterData: true).GetAwaiter().GetResult()),
+            ("安全复活 等待存活确认期间只点击一次", () => HuntTests.SafeRevivalWaitsForAliveWithoutClickingAgainAsync().GetAwaiter().GetResult()),
+            ("安全复活 挡住近处有高差的主动普通怪", () => HuntTests.SafeRevivalProtectsAgainstOrdinaryAggroAsync().GetAwaiter().GetResult()),
+            ("安全复活 使用首次已复核的威胁覆盖", () => HuntTests.SafeRevivalUsesVerifiedThreatCoverageAsync(previouslyObservedThreat: false).GetAwaiter().GetResult()),
+            ("安全复活 威胁覆盖完整时识别已离开的精英", () => HuntTests.SafeRevivalUsesVerifiedThreatCoverageAsync(previouslyObservedThreat: true).GetAwaiter().GetResult()),
             ("复活弹窗快照短读、关闭及角色切换隔离", () => HuntTests.RecoveryUiSnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("复活点击前复查角色、尸体、光标与弹窗位置", () => HuntTests.RecoveryClickChecksCurrentWorldAndUiAsync().GetAwaiter().GetResult()),
             ("复活点击取消及松键失败时释放输入", () => HuntTests.RecoveryClickReleasesInputAsync().GetAwaiter().GetResult()),
@@ -340,6 +363,11 @@ internal static class Program
             ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离与候选独立，保留分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离 按配置边界锁定同一候选", () => HuntTests.FreeHuntLocksChosenTargetAtConfiguredDistanceAsync().GetAwaiter().GetResult()),
+            ("自由打怪 Tab 缓冲 原地重试与外圈边界", () => HuntTests.FreeHuntBufferedTabRetriesAtOuterBoundaryAsync().GetAwaiter().GetResult()),
+            ("自由打怪 Tab 缓冲 移动中确认原候选", () => HuntTests.FreeHuntBufferedTabKeepsMovingAsync(locks: true).GetAwaiter().GetResult()),
+            ("自由打怪 Tab 缓冲 移动中错锁继续到停步距离", () => HuntTests.FreeHuntBufferedTabKeepsMovingAsync(locks: false).GetAwaiter().GetResult()),
+            ("自由打怪 Tab 缓冲 连续空锁一次走回停步距离", () => HuntTests.FreeHuntBufferedTabFallsBackAfterEmptyLocksAsync().GetAwaiter().GetResult()),
+            ("自由打怪 Tab 缓冲 候选自行进入停步距离", () => HuntTests.FreeHuntBufferedTabResumesWhenTargetMovesCloserAsync().GetAwaiter().GetResult()),
             ("自由打怪跟随移动目标与进入范围提前停走", () => HuntTests.FreeHuntMovingCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪前候选移动超过 20 米才重算接近路线", () => HuntTests.FreeHuntReplansWhenCandidateMovesOverTwentyMetersAsync().GetAwaiter().GetResult()),
             ("自由打怪按技能射程停步，在近战边缘施放猛禽一击", () => HuntTests.FreeHuntStopsAtReadySkillRangeAsync().GetAwaiter().GetResult()),
@@ -419,6 +447,7 @@ internal static class Program
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
+            ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
             ("日志配置兼容、隔离及最近有效值", ServiceSettingsTests.LoggingPolicy),
@@ -1695,6 +1724,29 @@ internal static class Program
                 var page = Find<TabPage>(dialog, "maintenanceSettingsPage");
                 Require(page.Text == "整备" && !page.HasChildren);
                 tabs.SelectedTab = page;
+                var left = Find<Panel>(dialog, "maintenanceSettingsLeft");
+                var right = Find<Panel>(dialog, "maintenanceSettingsRight");
+                var keepMode = Find<RadioButton>(dialog, "maintenanceBagKeepMode");
+                var sellMode = Find<RadioButton>(dialog, "maintenanceBagSellMode");
+                var discardMode = Find<RadioButton>(dialog, "maintenanceBagDiscardMode");
+                var bagKeep = Find<TextBox>(dialog, "maintenanceBagKeep");
+                var bagDiscard = Find<TextBox>(dialog, "maintenanceBagDiscard");
+                var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
+                var grid = Find<DataGridView>(dialog, "maintenanceInventory");
+                var addSaleEntry = Find<Button>(dialog, "maintenanceAddSaleEntry");
+                Require(left.Right <= right.Left && Math.Abs(left.Top - right.Top) <= 2 &&
+                    left.Contains(Find<TextBox>(dialog, "maintenanceCleanupNpc")) &&
+                    left.Contains(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment")) &&
+                    right.Contains(keepMode) && right.Contains(saleList) && right.Contains(grid) &&
+                    grid.PointToScreen(Point.Empty).Y > saleList.PointToScreen(Point.Empty).Y);
+                Require(keepMode.Parent == sellMode.Parent && sellMode.Parent == discardMode.Parent &&
+                    sellMode.Checked && saleList.Visible && addSaleEntry.Visible && !bagKeep.Visible && !bagDiscard.Visible);
+                keepMode.PerformClick();
+                Require(keepMode.Checked && !sellMode.Checked && bagKeep.Visible && !saleList.Visible && !addSaleEntry.Visible);
+                discardMode.PerformClick();
+                Require(discardMode.Checked && !keepMode.Checked && !bagKeep.Visible && bagDiscard.Visible);
+                sellMode.PerformClick();
+                Require(sellMode.Checked && !discardMode.Checked && !bagDiscard.Visible && saleList.Visible && addSaleEntry.Visible);
                 var whiteEquip = Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment");
                 Require(whiteEquip is { Checked: false, Visible: true });
                 whiteEquip.Checked = true;
@@ -1727,13 +1779,11 @@ internal static class Program
                 Require(arrowField.Text == "未绑定");
                 bindArrows.PerformClick();
                 Require(arrowField.Text.Contains(arrows.Name));
-                Find<TextBox>(dialog, "maintenanceBagKeep").Lines = ["弓箭"];
-                var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
+                bagKeep.Lines = ["弓箭"];
                 Require(saleList.Rows.Count == 0);
                 saleList.Rows.Add("零件");
                 saleList.Rows.Add("删除项");
                 saleList.Rows.Add("弓箭");
-                var addSaleEntry = Find<Button>(dialog, "maintenanceAddSaleEntry");
                 addSaleEntry.PerformClick();
                 Require(saleList.EditingControl is TextBox);
                 ((TextBox)saleList.EditingControl!).Text = "删除末行";
@@ -1747,9 +1797,8 @@ internal static class Program
                 Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "删除末行"]));
                 clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 2)]);
                 Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]) && status.Text.Contains("未保存修改"));
-                Find<TextBox>(dialog, "maintenanceBagDiscard").Lines = ["破布"];
+                bagDiscard.Lines = ["破布"];
                 Find<Button>(dialog, "maintenanceRefreshInventory").PerformClick();
-                var grid = Find<DataGridView>(dialog, "maintenanceInventory");
                 Require(grid.Rows.Count == 3 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
                     Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4u));
                 Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["quality"].Value).SequenceEqual<object?>
@@ -1759,12 +1808,12 @@ internal static class Program
                 var keep = Find<Button>(dialog, "maintenanceAddKeep");
                 grid.Rows[0].Selected = true;
                 sell.PerformClick();
-                Require(SaleEntries(saleList).Contains("轻皮"));
+                Require(sellMode.Checked && SaleEntries(saleList).Contains("轻皮"));
                 discard.PerformClick();
-                Require(Find<TextBox>(dialog, "maintenanceBagDiscard").Lines.Contains("轻皮") &&
+                Require(discardMode.Checked && bagDiscard.Lines.Contains("轻皮") &&
                     !SaleEntries(saleList).Contains("轻皮"));
                 keep.PerformClick();
-                Require(Find<TextBox>(dialog, "maintenanceBagKeep").Lines.Contains("轻皮"));
+                Require(keepMode.Checked && bagKeep.Lines.Contains("轻皮"));
                 grid.ClearSelection();
                 grid.Rows[2].Selected = true;
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
@@ -2010,6 +2059,45 @@ internal static class Program
                 summaryBounds.Top >= listBounds.Bottom && statusBounds.Top == summaryBounds.Top &&
                 summaryBounds.Right <= statusBounds.Left && inputs.PointToScreen(Point.Empty).Y >= summaryBounds.Bottom);
             return execute;
+        }
+    }
+
+    private static void AccountKillStatistics()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var first = accounts.Add(Profile(1), "", fixture.Online);
+        var second = accounts.Add(Profile(2), "", fixture.Online);
+        var runtime = new FakeAccountRuntime();
+        var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var grid = Find<DataGridView>(form, "accountList");
+        PumpUntil(() => grid.Rows.Count == 2);
+        Require(grid.Columns.Contains("killCount") && grid.Columns.Contains("killsPerHour"));
+        Require(grid.Columns["killCount"].HeaderText == "累计击杀" && grid.Columns["killsPerHour"].HeaderText == "杀怪/h" &&
+            grid.Columns["killCount"].Index == grid.Columns["state"].Index + 1 &&
+            grid.Columns["killsPerHour"].Index == grid.Columns["killCount"].Index + 1 &&
+            grid.Columns["killCount"].ReadOnly && grid.Columns["killsPerHour"].ReadOnly &&
+            Stats(first) == ("—", "—") && Stats(second) == ("—", "—"));
+
+        runtime.StartAsync(first, default).GetAwaiter().GetResult();
+        runtime.StartAsync(second, default).GetAwaiter().GetResult();
+        runtime.SetKills(first, 4, DateTimeOffset.UtcNow.AddMinutes(-30));
+        runtime.SetKills(second, 9, DateTimeOffset.UtcNow.AddHours(-1));
+        PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9"));
+        Require(grid.Rows[0].Cells["workerToggle"] is { Visible: true } &&
+            grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, 0, false).Right <= grid.ClientSize.Width);
+        runtime.StopAsync(first, default).GetAwaiter().GetResult();
+        PumpUntil(() => Stats(first) == ("—", "—") && Stats(second) == ("9", "9"));
+        runtime.StartAsync(first, default).GetAwaiter().GetResult();
+        PumpUntil(() => Stats(first) == ("0", "0") && Stats(second) == ("9", "9"));
+
+        (string? Total, string? Rate) Stats(Guid id)
+        {
+            var row = grid.Rows.Cast<DataGridViewRow>().Single(item => ((AccountProfile)item.Tag!).Id == id);
+            return (row.Cells["killCount"].Value as string, row.Cells["killsPerHour"].Value as string);
         }
     }
 
@@ -2527,12 +2615,18 @@ internal static class Program
 
     private sealed class FakeAccountRuntime : IAccountRuntime
     {
-        private readonly HashSet<Guid> _active = [];
+        private readonly Dictionary<Guid, AccountWorkerView> _active = [];
         public bool FailNextStopAll { get; set; }
         public int StopAllCalls { get; private set; }
-        public AccountWorkerView Get(Guid id) => _active.Contains(id) ? new("后台运行中", 42, Active: true) : new("未运行");
+        public AccountWorkerView Get(Guid id) => _active.TryGetValue(id, out var view) ? view : new("未运行");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
-        public Task StartAsync(Guid id, CancellationToken token) { _active.Add(id); return Task.CompletedTask; }
+        public Task StartAsync(Guid id, CancellationToken token)
+        {
+            _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0));
+            return Task.CompletedTask;
+        }
+        internal void SetKills(Guid id, long count, DateTimeOffset started) =>
+            _active[id] = _active[id] with { KillCount = count, Started = started };
         public Task StopAsync(Guid id, CancellationToken token) { _active.Remove(id); return Task.CompletedTask; }
         public Task StopAllAsync(CancellationToken token)
         {

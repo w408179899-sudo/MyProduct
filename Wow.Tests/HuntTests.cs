@@ -37,6 +37,44 @@ internal static partial class HuntTests
         Skills = new() { Enabled = true, OpeningEnabled = true, Opening = [Opening], Priority = [First, Second] }
     };
 
+    internal static async Task CountsConfirmedKillsWithoutLootAsync()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var game = new Fake();
+        var logger = new InMemoryAppLogger();
+        var publishedKills = 0;
+        var bot = new HuntController(Settings with { EnableLoot = false }, game, logger, [], [], new Clock(),
+            onKillConfirmed: () => publishedKills++);
+
+        await Engage(first);
+        Check(Kills().Length == 0, "锁定活怪不计击杀。");
+        game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false, Defending = false } };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+
+        await Engage(second);
+        game.World = game.World with { Target = NoTarget };
+        game.Loot = LootFrame(second, Start, null) with { Selected = Guid.Empty, TargetAlive = true };
+        await bot.TickAsync(default);
+        Check(!Kills().Contains(second), "丢锁但没确认死亡时不计击杀。");
+        game.Loot = LootFrame(second, Start, new(Point1, false, false)) with { Selected = Guid.Empty };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(Kills().SequenceEqual([first, second]) && publishedKills == 2 && game.LootActions.Count == 0,
+            "零血和原目标尸体各确认一次，关闭拾取不影响击杀统计。");
+
+        async Task Engage(Guid id)
+        {
+            game.World = game.World with { Target = new(id, 80, true, false, Point1, Defending: true) };
+            game.Combat = Frame(id);
+            await bot.TickAsync(default);
+        }
+
+        Guid[] Kills() => logger.Entries.Where(entry => entry.EventName == "hunt.kill.confirmed")
+            .Select(entry => (Guid)entry.Fields["targetId"]!).ToArray();
+    }
+
     internal static async Task AcquireFightAndLootAsync()
     {
         var clock = new Clock();
@@ -537,10 +575,11 @@ internal static partial class HuntTests
             input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0, "点击实际释放灵魂按钮");
         reader.World = dead with { Life = HuntLife.Ghost, Corpse = Position(Point3) };
         var ghost = await game.ReadWorldAsync(default);
-        reader.RecoveryUi = reader.RecoveryUi with { ReleaseSpirit = null, ReclaimCorpse = button };
-        Check(!await game.TryInputAsync(ghost, HuntInput.ReclaimCorpse, default) && input.LeftButtons.Count == 2, "离尸体过远不可回收");
+        reader.RecoveryUi = reader.RecoveryUi with { ReleaseSpirit = null, ReclaimCorpse = null };
+        Check(!await game.TryInputAsync(ghost, HuntInput.ReclaimCorpse, default) && input.LeftButtons.Count == 2, "复活按钮尚未出现时不点击");
 
         reader.World = ghost with { Position = Position(Point3) };
+        reader.RecoveryUi = reader.RecoveryUi with { ReclaimCorpse = button };
         var near = await game.ReadWorldAsync(default);
         reader.Pose = new(new(Scope, new(Position(Point3), new(0, 10, Now), true)), true);
         Check(await game.FaceAsync(near, Point3 with { X = Point3.X + 20 }, (_, _) => Task.FromResult(true), default) == HuntMove.Arrived &&
@@ -711,7 +750,8 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "BagExpansion", "Care", "CarriedArrows", "Catalog", "Character", "CleanupNpc", "Combat", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
-                "MerchantInteractionTarget", "MerchantServices", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryUi", "RepairItems", "Wallet", "World" }),
+                "MerchantInteractionTarget", "MerchantServices", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
+                "RecoveryUi", "RepairItems", "SpiritHealer", "SpiritHealerUi", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -736,7 +776,8 @@ internal static partial class HuntTests
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs",
-            "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs"
+            "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
+            "WowSkillSnapshotProvider.SpiritHealer.cs"
         };
         var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "WowSkillProbe.cs", "WowHuntProbe.cs" };
         var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater",
@@ -754,7 +795,7 @@ internal static partial class HuntTests
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.Observe(?:Hunt\w+|Care|Character|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|Wallet|Equipment\w+)\s*\("),
+                    @"\.Observe(?:Hunt\w+|Care|Character|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Wallet|Equipment\w+)\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -889,9 +930,13 @@ internal static partial class HuntTests
         internal void Advance(long milliseconds) => _elapsed += milliseconds;
     }
 
-    private sealed class Fake : IHuntSession, IHuntCareSession
+    private sealed class Fake : IHuntSession, IHuntCareSession, ISpiritHealerRecoverySession
     {
         internal HuntWorld World = FrameWorld();
+        internal bool? RecoveryEquipmentBroken = false;
+        internal HuntSpiritHealer? Healer;
+        internal Func<SpiritHealerProgress, SpiritHealerProgress>? AdvanceHealer;
+        internal int HealerInteractions;
         internal HuntMonsters Monsters = new(Scope, []);
         internal SkillCombatFrame Combat = Frame(Guid.Empty);
         internal HuntLoot? Loot;
@@ -937,6 +982,20 @@ internal static partial class HuntTests
         }
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => WorldRead?.Invoke(token) ?? Task.FromResult(World);
+        public Task<bool?> TryReadBrokenEquipmentForRecoveryAsync(HuntWorld expected, CancellationToken token) =>
+            Task.FromResult(RecoveryEquipmentBroken);
+        public Task<HuntSpiritHealer?> TryReadSpiritHealerAsync(HuntWorld expected, CancellationToken token) =>
+            Task.FromResult(Healer);
+        public Task<bool> TryInteractWithSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer, CancellationToken token)
+        {
+            HealerInteractions++;
+            return Task.FromResult(true);
+        }
+        public Task<SpiritHealerProgress> TryAdvanceSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer,
+            SpiritHealerProgress previous, CancellationToken token) => Task.FromResult(AdvanceHealer?.Invoke(previous) ?? SpiritHealerProgress.None);
+        public Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token) =>
+            Task.FromResult<bool?>(World.MatchesGhostCorpse(expected) &&
+                PathRecordingBuffer.Distance(World.Position.Point, World.Corpse!.Point) <= 5);
         public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
         public async Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) =>
@@ -1017,7 +1076,7 @@ internal static partial class HuntTests
     }
 
     private sealed class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource, IWowHuntCareObservationSource,
-        IWowCharacterObservationSource
+        IWowCharacterObservationSource, IWowSpiritHealerObservationSource
     {
         internal bool Fail;
         internal bool SessionMissing;
@@ -1030,6 +1089,7 @@ internal static partial class HuntTests
         internal HuntRecoveryUi RecoveryUi = new(HuntTests.Scope, new(new(0, 0), new(0, 0, 1280, 720)));
         internal bool RecoveryUiComplete = true;
         internal Func<HuntRecoveryUi>? RecoveryUiRead;
+        internal HuntSpiritHealer? Healer;
         internal Func<SkillObservation<HuntWorld>>? WorldRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
@@ -1051,6 +1111,12 @@ internal static partial class HuntTests
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, RecoveryUiComplete));
+        public SkillObservation<RecoveryEquipmentObservation> ObserveRecoveryEquipment(SkillGameSession session, CancellationToken token) =>
+            Observe(new SkillObservation<RecoveryEquipmentObservation>(new(session, false), true));
+        public SkillObservation<SpiritHealerObservation> ObserveSpiritHealer(SkillGameSession session, CancellationToken token) =>
+            Observe(new SkillObservation<SpiritHealerObservation>(new(session, Healer), true));
+        public SkillObservation<HuntRecoveryUi> ObserveSpiritHealerUi(SkillGameSession session, CancellationToken token) =>
+            ObserveRecoveryUi(session, token);
         public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<RoutePosition>(World.Position, true));
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");

@@ -4,7 +4,10 @@ using System.Text.Json;
 
 namespace Wow.Infrastructure.WorkerProcesses;
 
-public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed);
+public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed)
+{
+    public long? KillCount { get; init; }
+}
 
 internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,
     DateTimeOffset CreatedAt);

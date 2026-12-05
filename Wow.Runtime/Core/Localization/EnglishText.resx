@@ -596,7 +596,7 @@
     <value>Refresh Bags</value>
   </data>
   <data name="出售并整备" xml:space="preserve"><value>Sell and Resupply</value></data>
-  <data name="每项使用完整物品名称。出售灰色物品和出售名单，跳过保留、丢弃及冲突项。" xml:space="preserve"><value>Use the full item name for each entry. Sells poor-quality items and entries in Sell, skipping Keep, Discard, and conflicts.</value></data>
+  <data name="每行一个关键字，按物品名称包含匹配。保留和丢弃优先于出售。" xml:space="preserve"><value>One keyword per row. Keep and Discard take priority over Sell.</value></data>
   <data name="正在出售物品并整备…" xml:space="preserve"><value>Selling items and resupplying…</value></data>
   <data name="已确认出售 {0} 格，无法确认「{1}」的出售结果，操作已停止。" xml:space="preserve"><value>Sold {0} slots. Stopped after the sale of {1} could not be confirmed.</value></data>
   <data name="已出售 {0} 格，跳过 {1} 格。" xml:space="preserve"><value>Sold {0} slots and skipped {1} slots.</value></data>
@@ -2762,6 +2762,8 @@
   <data name="设备设置已更改，重新测试可读取角色。" xml:space="preserve"><value>Device settings changed. Test again to read the character.</value></data>
   <data name="角色读取超时。请进入游戏后重新测试。" xml:space="preserve"><value>Character read timed out. Enter the game and test again.</value></data>
   <data name="打怪模式" xml:space="preserve"><value>Hunt mode</value></data>
+  <data name="累计击杀" xml:space="preserve"><value>Total kills</value></data>
+  <data name="杀怪/h" xml:space="preserve"><value>Kills / h</value></data>
   <data name="软件偏好" xml:space="preserve"><value>App preferences</value></data>
   <data name="诊断日志" xml:space="preserve"><value>Diagnostic logs</value></data>
   <data name="游戏和设备" xml:space="preserve"><value>Game and devices</value></data>
