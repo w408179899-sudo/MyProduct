@@ -18,8 +18,12 @@ internal sealed class NavigationRadarCanvas : Control
     private double _x;
     private double _y;
     private double _scale = 7;
-    private Point? _drag;
+    private MouseButtons _panButton;
+    private Point _panPoint;
+    private bool _panning;
     private HuntRoutePoint? _hover;
+    private Bitmap? _mapLayer;
+    private MapLayerKey _mapLayerKey;
 
     public NavigationRadarCanvas()
     {
@@ -44,6 +48,7 @@ internal sealed class NavigationRadarCanvas : Control
     public RadarDoor[] Doors { get; set; } = [];
     public NearbyMonster[] Monsters { get; set; } = [];
     public HuntRoutePoint[] Route { get; set; } = [];
+    public HuntRoutePoint? RouteStart { get; set; }
     public bool Reached { get; set; }
     public decimal Floor { get; set; }
     public RadarWall? SelectedWall { get; set; }
@@ -104,6 +109,7 @@ internal sealed class NavigationRadarCanvas : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
+        if (Width < 1 || Height < 1) return;
         var g = e.Graphics;
         using var grid = new Pen(Color.FromArgb(37, 54, 72));
         using var collision = new Pen(Color.FromArgb(138, 167, 188));
@@ -122,28 +128,9 @@ internal sealed class NavigationRadarCanvas : Control
         var step = _scale < 3 ? 20 : 10;
         while (step * _scale < 32) step *= 2;
         var visible = VisibleTerrain.Bounds;
-        if (Terrain is { } terrain) DrawTerrain(g, terrain, visible);
-        for (var x = Math.Floor((double)min.X / step) * step; x < (double)max.X; x += step)
-        {
-            var px = Project(new((decimal)x, 0, 0)).X;
-            g.DrawLine(grid, px, 0, px, Height);
-        }
-        for (var y = Math.Floor((double)min.Y / step) * step; y < (double)max.Y; y += step)
-        {
-            var py = Project(new(0, (decimal)y, 0)).Y;
-            g.DrawLine(grid, 0, py, Width, py);
-        }
+        DrawMapLayer(g, grid, collision, min, max, step, visible);
         if (Scene is { } scene)
         {
-            using var fill = new SolidBrush(BackColor);
-            foreach (var polygon in scene.Polygons)
-            {
-                fill.Color = Color.FromArgb(Terrain is null ? 255 : 125, Components[(polygon.Component - 1) % Components.Length]);
-                var points = polygon.Boundary.Select(Project).ToArray();
-                g.FillPolygon(fill, points);
-                g.DrawPolygon(grid, points);
-            }
-            foreach (var edge in scene.Collision) Draw(collision, edge.Start, edge.End);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             foreach (var candidate in scene.Candidates)
             {
@@ -170,10 +157,10 @@ internal sealed class NavigationRadarCanvas : Control
             Dot(Color.FromArgb(226, 148, 224), point, 3);
             if (_scale >= 9) Label(monster.Name, point);
         }
+        if (Route.Length > 0 && (RouteStart ?? Player) is { } routeStart)
+            g.DrawLines(Reached ? preview : incomplete, Route.Prepend(routeStart).Select(Project).ToArray());
         if (Player is { } player)
         {
-            if (Route.Length > 0)
-                g.DrawLines(Reached ? preview : incomplete, Route.Prepend(player).Select(Project).ToArray());
             Dot(Color.FromArgb(110, 198, 255), player, 5);
             Label(UiText.Get("角色"), player);
         }
@@ -215,25 +202,20 @@ internal sealed class NavigationRadarCanvas : Control
     {
         base.OnMouseDown(e);
         Focus();
-        if (e.Button == MouseButtons.Middle)
+        if (e.Button is MouseButtons.Left or MouseButtons.Middle && _panButton == MouseButtons.None)
         {
-            _drag = e.Location;
+            _panButton = e.Button;
+            _panPoint = e.Location;
+            _panning = e.Button == MouseButtons.Middle;
             Capture = true;
         }
-        else if (e.Button == MouseButtons.Left) PointPicked?.Invoke(World(e.Location));
         else if (e.Button == MouseButtons.Right) ToolFinished?.Invoke();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (_drag is { } drag)
-        {
-            _x -= (e.X - drag.X) / _scale;
-            _y += (e.Y - drag.Y) / _scale;
-            _drag = e.Location;
-            ViewChanged();
-        }
+        PanTo(e.Location);
         _hover = World(e.Location);
         Invalidate();
     }
@@ -241,9 +223,12 @@ internal sealed class NavigationRadarCanvas : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.Button != MouseButtons.Middle) return;
-        _drag = null;
+        if (e.Button != _panButton) return;
+        PanTo(e.Location);
+        var pick = e.Button == MouseButtons.Left && !_panning && ClientRectangle.Contains(e.Location);
+        EndPan();
         Capture = false;
+        if (pick) PointPicked?.Invoke(World(e.Location));
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -256,7 +241,32 @@ internal sealed class NavigationRadarCanvas : Control
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if (!Capture) _drag = null;
+        if (!Capture) EndPan();
+    }
+
+    private void PanTo(Point location)
+    {
+        if (_panButton == MouseButtons.None || _panPoint == location) return;
+        var dx = location.X - _panPoint.X;
+        var dy = location.Y - _panPoint.Y;
+        if (!_panning)
+        {
+            var dragSize = SystemInformation.DragSize;
+            if (Math.Abs(dx) < dragSize.Width / 2 && Math.Abs(dy) < dragSize.Height / 2) return;
+            _panning = true;
+            Cursor = Cursors.Hand;
+        }
+        _x -= dx / _scale;
+        _y += dy / _scale;
+        _panPoint = location;
+        ViewChanged();
+    }
+
+    private void EndPan()
+    {
+        if (_panning) Cursor = Cursors.Default;
+        _panning = false;
+        _panButton = MouseButtons.None;
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -269,6 +279,60 @@ internal sealed class NavigationRadarCanvas : Control
         _y += (double)(before.Y - after.Y);
         ViewChanged();
     }
+
+    private void DrawMapLayer(Graphics target, Pen grid, Pen collision, HuntRoutePoint min, HuntRoutePoint max,
+        int step, RadarBounds visible)
+    {
+        var key = new MapLayerKey(ClientSize, _x, _y, _scale, Floor, BackColor, Terrain, Scene);
+        if (_mapLayer is null || _mapLayerKey != key)
+        {
+            if (_mapLayer?.Size != ClientSize)
+            {
+                _mapLayer?.Dispose();
+                _mapLayer = new Bitmap(Width, Height);
+            }
+            using var graphics = Graphics.FromImage(_mapLayer);
+            graphics.Clear(BackColor);
+            if (Terrain is { } terrain) DrawTerrain(graphics, terrain, visible);
+            for (var x = Math.Floor((double)min.X / step) * step; x < (double)max.X; x += step)
+            {
+                var px = Project(new((decimal)x, 0, 0)).X;
+                graphics.DrawLine(grid, px, 0, px, Height);
+            }
+            for (var y = Math.Floor((double)min.Y / step) * step; y < (double)max.Y; y += step)
+            {
+                var py = Project(new(0, (decimal)y, 0)).Y;
+                graphics.DrawLine(grid, 0, py, Width, py);
+            }
+            if (Scene is { } scene)
+            {
+                using var fill = new SolidBrush(BackColor);
+                foreach (var polygon in scene.Polygons)
+                {
+                    fill.Color = Color.FromArgb(Terrain is null ? 255 : 125, Components[(polygon.Component - 1) % Components.Length]);
+                    var points = polygon.Boundary.Select(Project).ToArray();
+                    graphics.FillPolygon(fill, points);
+                    graphics.DrawPolygon(grid, points);
+                }
+                foreach (var edge in scene.Collision) graphics.DrawLine(collision, Project(edge.Start), Project(edge.End));
+            }
+            _mapLayerKey = key;
+        }
+        target.DrawImageUnscaled(_mapLayer, Point.Empty);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _mapLayer?.Dispose();
+            _mapLayer = null;
+        }
+        base.Dispose(disposing);
+    }
+
+    private readonly record struct MapLayerKey(Size Size, double X, double Y, double Scale, decimal Floor, Color Background,
+        RadarTerrainScene? Terrain, RadarScene? Scene);
 
     private void DrawTerrain(Graphics graphics, RadarTerrainScene terrain, RadarBounds visible)
     {

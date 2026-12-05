@@ -60,12 +60,14 @@ internal interface IWowCarriedArrowObservationSource
 }
 
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
-    IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null) : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
+    IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null, Action<SkillGameSession, HuntLife>? observePlayerLife = null)
+    : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
     private static readonly Channel<CharacterIdentity> Character = new("character",
-        (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token));
+        (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token),
+        (now, prior) => now.Value with { Level = now.Value.Level ?? prior.Level, ClassId = now.Value.ClassId ?? prior.ClassId });
     private static readonly Channel<SkillCombatFrame> Combat = new("combat", (source, session, _, token) => source.ObserveCombat(session, token), MergeCombat);
     private static readonly Channel<HuntWorld> World = new("hunt.world",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntWorld(session, token), MergeWorld);
@@ -99,9 +101,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private readonly Dictionary<(object Channel, Guid Partition), object> _pending = [];
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastHuntRead = new();
     private static readonly TimeSpan HuntReadTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan RadarPositionReuse = TimeSpan.FromMilliseconds(180);
     private readonly SemaphoreSlim _gate = new(1);
     private SkillCatalog? _initialCatalog = initialCatalog;
     private SkillGameSession? _session;
+    private RoutePosition? _radarPosition;
     private volatile bool _sessionAvailable;
     private Guid _lootPartition;
     private long? _lastIssue;
@@ -110,6 +114,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
     internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
+    public async Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token)
+    {
+        if (!await _gate.WaitAsync(TimeSpan.FromMilliseconds(300), token).ConfigureAwait(false)) return null;
+        try { return Capture(Character, token) ?? _published.GetValueOrDefault((Character, Guid.Empty)) as CharacterIdentity; }
+        finally { _gate.Release(); }
+    }
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
     internal Task<SkillCombatFrame> ReadHuntCombatAsync(CancellationToken token) => ReadForHuntAsync(Combat, token);
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool forHunt = false) =>
@@ -145,6 +155,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (await (forHunt ? ReadForHuntAsync(MaintenanceSupplies, token, requireCurrent: requireCurrent) : ReadAsync(MaintenanceSupplies, token))
             .ConfigureAwait(false)).Snapshot!;
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
+    public async Task<RoutePosition?> TryReadRadarPositionAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (CurrentRadarPosition() is { } current) return current;
+        if (!await _gate.WaitAsync(0, token).ConfigureAwait(false)) return null;
+        try { return CurrentRadarPosition() ?? Capture(Position, token); }
+        finally { _gate.Release(); }
+
+        RoutePosition? CurrentRadarPosition()
+        {
+            var published = Volatile.Read(ref _radarPosition);
+            return published is not null && DateTimeOffset.UtcNow - published.CapturedAt <= RadarPositionReuse
+                ? published : null;
+        }
+    }
     internal Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token, bool forHunt = false)
     {
         if (id == Guid.Empty) throw new ArgumentException("拾取目标 GUID 不能为空。", nameof(id));
@@ -385,6 +410,18 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             _published[key] = value;
+            var radarPosition = value switch
+            {
+                HuntWorld frame => frame.Position,
+                HuntPoseObservation pose => pose.Fields.Position,
+                RoutePosition position => position,
+                _ => null
+            };
+            if (radarPosition is not null) Volatile.Write(ref _radarPosition, radarPosition);
+            if (value is HuntWorld publishedWorld)
+                observePlayerLife?.Invoke(scope, publishedWorld.Life);
+            else if (value is SkillCombatFrame { PlayerLife: { } life })
+                observePlayerLife?.Invoke(scope, life);
             return mayDispatch?.Invoke(observed) == false ? null : value;
         }
         catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
@@ -462,6 +499,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         if (_session == current) return;
         _published.Clear();
         _pending.Clear();
+        Volatile.Write(ref _radarPosition, null);
         _session = current;
         _sessionAvailable = current.HasValue;
     }

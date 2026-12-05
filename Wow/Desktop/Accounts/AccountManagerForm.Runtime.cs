@@ -121,18 +121,25 @@ internal sealed partial class AccountManagerForm
     {
         foreach (DataGridViewRow row in _grid.Rows)
             if (row.Tag is AccountProfile account)
-                UpdateWorkerRow(row, account.Id);
+                UpdateWorkerRow(row, account);
     }
 
-    private void UpdateWorkerRow(DataGridViewRow row, Guid accountId)
+    private void UpdateWorkerRow(DataGridViewRow row, AccountProfile account)
     {
-        var worker = _workspace.Runtime.Get(accountId);
+        var worker = _workspace.Runtime.Get(account.Id);
+        var character = worker.Active ? worker.Character : null;
         var kills = worker.Active ? worker.KillCount : null;
-        var elapsedHours = worker.Started is { } started ? (DateTimeOffset.UtcNow - started).TotalHours : 0;
+        var deaths = worker.Active ? worker.DeathCount : null;
+        TimeSpan? elapsed = worker.Active && worker.Started is { } started ? DateTimeOffset.UtcNow - started : null;
+        var level = character?.Level?.ToString(CultureInfo.InvariantCulture) ?? "—";
+        var name = character?.Name ?? account.CharacterName;
+        SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
         SetValue("state", UiText.Get(worker.Status));
         SetValue(KillCountColumn, kills?.ToString(CultureInfo.InvariantCulture) ?? "—");
-        SetValue(KillsPerHourColumn, kills is { } count && elapsedHours > 0
-            ? (count / elapsedHours).ToString("0", CultureInfo.InvariantCulture) : "—");
+        SetValue(KillsPerHourColumn, kills is { } count && elapsed is { TotalHours: > 0 } running
+            ? (count / running.TotalHours).ToString("0", CultureInfo.InvariantCulture) : "—");
+        SetValue(RunDurationColumn, FormatRunDuration(elapsed));
+        SetValue(DeathCountColumn, deaths?.ToString(CultureInfo.InvariantCulture) ?? "—");
         SetValue(WorkerToggleColumn, worker.Active);
 
         void SetValue(string name, object value)
@@ -141,6 +148,31 @@ internal sealed partial class AccountManagerForm
             if (!Equals(cell.Value, value)) cell.Value = value;
         }
     }
+
+    private static string FormatRunDuration(TimeSpan? elapsed)
+    {
+        if (elapsed is not { } duration) return "—";
+        if (duration < TimeSpan.Zero) duration = TimeSpan.Zero;
+        return string.Create(CultureInfo.InvariantCulture, $"{(long)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}");
+    }
+
+    private static string CharacterClassName(byte? classId) => UiText.Get(classId switch
+    {
+        1 => "战士",
+        2 => "圣骑士",
+        3 => "猎人",
+        4 => "潜行者",
+        5 => "牧师",
+        6 => "死亡骑士",
+        7 => "萨满祭司",
+        8 => "法师",
+        9 => "术士",
+        10 => "武僧",
+        11 => "德鲁伊",
+        12 => "恶魔猎手",
+        13 => "唤魔师",
+        _ => "—"
+    });
 
     private async Task RunUiAsync(Func<CancellationToken, Task> action)
     {

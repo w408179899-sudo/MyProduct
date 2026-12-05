@@ -10,7 +10,7 @@ internal sealed class RoutePoseStream : IAsyncDisposable
 {
     private readonly Process _process;
     private readonly Task<string> _diagnostics;
-    private bool _receivedPose;
+    private bool _receivedSample;
 
     public RoutePoseStream(string executable, string endpoint)
     {
@@ -22,19 +22,23 @@ internal sealed class RoutePoseStream : IAsyncDisposable
         _diagnostics = _process.StandardError.ReadToEndAsync();
     }
 
-    public async Task<RouteFollowPose> ReadAsync(CancellationToken token)
+    public Task<RouteFollowPose> ReadAsync(CancellationToken token) => ReadAsync<RouteFollowPose>("pose", token);
+
+    public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync<RoutePosition>("position", token);
+
+    private async Task<T> ReadAsync<T>(string command, CancellationToken token) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(_receivedPose ? 850 : 8000));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(_receivedSample ? 850 : 8000));
         try
         {
-            await _process.StandardInput.WriteLineAsync("pose".AsMemory(), deadline.Token).ConfigureAwait(false);
+            await _process.StandardInput.WriteLineAsync(command.AsMemory(), deadline.Token).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(deadline.Token).ConfigureAwait(false);
             var response = await _process.StandardOutput.ReadLineAsync(deadline.Token).ConfigureAwait(false);
             if (response is null) throw new IOException("坐标读取进程已退出。");
-            var pose = JsonSerializer.Deserialize<RouteFollowPose>(response)
+            var pose = JsonSerializer.Deserialize<T>(response)
                 ?? throw new InvalidDataException("路径坐标读取进程没有返回角色数据。");
-            _receivedPose = true;
+            _receivedSample = true;
             return pose;
         }
         catch (IOException error)

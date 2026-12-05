@@ -190,6 +190,16 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         static ulong Offset(string field) => Entities.RequireObserved(field).Value;
     }
 
+    internal HuntLife ReadPlayerLife(SkillGameSession session, WowHuntLayout layout, CancellationToken token)
+    {
+        var managerAddress = memory.Layout.World.ObjectManagerRva;
+        var manager = Pointer(memory.Relative(managerAddress, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var life = Life(player, layout);
+        Require(Valid(player) && Pointer(memory.Relative(managerAddress, 8)) == manager, "读取角色生死期间对象已变化。");
+        return life;
+    }
+
     private HuntLife Life(UnitRef player, WowHuntLayout hunt) => IsGhost(player.Object, hunt)
         ? HuntLife.Ghost : Health(player.Object).Alive ? HuntLife.Alive : HuntLife.Dead;
 

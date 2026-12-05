@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Core.Hunting;
 
 namespace Wow.Core.Skills;
 
@@ -53,6 +54,7 @@ internal sealed record SkillCombatFrame(
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
         ImmutableDictionary<uint, SkillReadiness>.Empty;
     internal float? MeleeDistance { get; init; }
+    internal HuntLife? PlayerLife { get; init; }
     public bool Busy => BusyReason.HasValue;
     internal SkillReadiness? BusyReason => CastingSpell != 0 ? SkillReadiness.Casting :
         ChannelSpell != 0 ? SkillReadiness.Channeling : GlobalCooldown ? SkillReadiness.GlobalCooldown : null;

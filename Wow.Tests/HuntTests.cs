@@ -763,7 +763,7 @@ internal static partial class HuntTests
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
             Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name == "Loot"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "Care", "Catalog", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
+            var partialChannels = new[] { "Care", "Catalog", "Character", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
         }
@@ -1095,6 +1095,7 @@ internal static partial class HuntTests
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
         internal Func<SkillObservation<HuntCareSnapshot>>? CareRead;
         internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
+        internal int PositionReads;
         public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token) =>
             Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
         public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
@@ -1117,8 +1118,11 @@ internal static partial class HuntTests
             Observe(new SkillObservation<SpiritHealerObservation>(new(session, Healer), true));
         public SkillObservation<HuntRecoveryUi> ObserveSpiritHealerUi(SkillGameSession session, CancellationToken token) =>
             ObserveRecoveryUi(session, token);
-        public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
-            Observe(new SkillObservation<RoutePosition>(World.Position, true));
+        public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token)
+        {
+            PositionReads++;
+            return Observe(new SkillObservation<RoutePosition>(World.Position, true));
+        }
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
     }
 

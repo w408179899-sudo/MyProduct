@@ -567,6 +567,42 @@
   <data name="猎人" xml:space="preserve">
     <value>Hunter</value>
   </data>
+  <data name="战士" xml:space="preserve">
+    <value>Warrior</value>
+  </data>
+  <data name="圣骑士" xml:space="preserve">
+    <value>Paladin</value>
+  </data>
+  <data name="潜行者" xml:space="preserve">
+    <value>Rogue</value>
+  </data>
+  <data name="牧师" xml:space="preserve">
+    <value>Priest</value>
+  </data>
+  <data name="死亡骑士" xml:space="preserve">
+    <value>Death Knight</value>
+  </data>
+  <data name="萨满祭司" xml:space="preserve">
+    <value>Shaman</value>
+  </data>
+  <data name="法师" xml:space="preserve">
+    <value>Mage</value>
+  </data>
+  <data name="术士" xml:space="preserve">
+    <value>Warlock</value>
+  </data>
+  <data name="武僧" xml:space="preserve">
+    <value>Monk</value>
+  </data>
+  <data name="德鲁伊" xml:space="preserve">
+    <value>Druid</value>
+  </data>
+  <data name="恶魔猎手" xml:space="preserve">
+    <value>Demon Hunter</value>
+  </data>
+  <data name="唤魔师" xml:space="preserve">
+    <value>Evoker</value>
+  </data>
   <data name="召唤宠物" xml:space="preserve">
     <value>Call Pet</value>
   </data>
@@ -769,6 +805,15 @@
   <data name="定位角色" xml:space="preserve">
     <value>Locate Character</value>
   </data>
+  <data name="实时位置" xml:space="preserve">
+    <value>Live Position</value>
+  </data>
+  <data name="实时位置已暂停。" xml:space="preserve">
+    <value>Live position paused.</value>
+  </data>
+  <data name="正在等待实时坐标…" xml:space="preserve">
+    <value>Waiting for live coordinates…</value>
+  </data>
   <data name="定时时间必须为 HH:mm（00:00 至 23:59）。" xml:space="preserve">
     <value>Enter the schedule time as HH:mm (00:00 to 23:59).</value>
   </data>
@@ -835,8 +880,8 @@
   <data name="左键画墙或记录脚下，右键结束一条线。" xml:space="preserve">
     <value>Left-click to draw a wall or mark your position. Right-click to end a wall.</value>
   </data>
-  <data name="左键选择，滚轮缩放，按住中键平移。" xml:space="preserve">
-    <value>Left-click to select, scroll to zoom, and drag with the middle button to pan.</value>
+  <data name="左键轻点选择，按住拖动地图，滚轮缩放。" xml:space="preserve">
+    <value>Left-click to select, hold and drag to pan, and scroll to zoom.</value>
   </data>
   <data name="已从雷达填入目标坐标。" xml:space="preserve">
     <value>Target coordinates copied from radar.</value>
@@ -2764,6 +2809,8 @@
   <data name="打怪模式" xml:space="preserve"><value>Hunt mode</value></data>
   <data name="累计击杀" xml:space="preserve"><value>Total kills</value></data>
   <data name="杀怪/h" xml:space="preserve"><value>Kills / h</value></data>
+  <data name="运行时长" xml:space="preserve"><value>Run Time</value></data>
+  <data name="死亡次数" xml:space="preserve"><value>Deaths</value></data>
   <data name="软件偏好" xml:space="preserve"><value>App preferences</value></data>
   <data name="诊断日志" xml:space="preserve"><value>Diagnostic logs</value></data>
   <data name="游戏和设备" xml:space="preserve"><value>Game and devices</value></data>

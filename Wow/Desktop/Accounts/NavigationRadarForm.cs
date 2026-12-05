@@ -7,7 +7,7 @@ using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
 
-internal sealed class NavigationRadarForm : Form
+internal sealed partial class NavigationRadarForm : Form
 {
     private readonly NavigationRadarCanvas _canvas = new();
     private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
@@ -56,10 +56,11 @@ internal sealed class NavigationRadarForm : Form
         InspectNavigationRadar? inspect, ValidateRadarDoor? validate, string clientDirectory, ObstacleSettings obstacle,
         RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setDestination = null,
         Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null, Action<FreeHuntStart>? setFreeStart = null,
-        ReadRadarTerrain? readTerrain = null)
+        ReadRadarTerrain? readTerrain = null, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchPosition = null)
     {
         _store = store;
         _readPosition = readPosition;
+        _watchPosition = watchPosition;
         _readMonsters = readMonsters;
         _inspect = inspect;
         _validate = validate;
@@ -93,23 +94,55 @@ internal sealed class NavigationRadarForm : Form
         _monsters.Visible = readMonsters is not null;
         _fullTerrain.Visible = readTerrain is not null;
         root.Controls.Add(Row(_reload, Caption(UiText.Get("楼层 Z")), _floor, _scan, _fullTerrain, _monsters, _tools, _record, _useCandidate), 0, 0);
-        root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel), 0, 1);
+        _live.Visible = watchPosition is not null;
+        root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live), 0, 1);
         root.Controls.Add(_canvas, 0, 2);
         root.Controls.Add(Caption(UiText.Get("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线")), 0, 3);
-        root.Controls.Add(_status, 0, 4);
+        if (watchPosition is null) root.Controls.Add(_status, 0, 4);
+        else
+        {
+            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            footer.ColumnStyles.Add(new(SizeType.Percent, 100));
+            footer.ColumnStyles.Add(new(SizeType.Absolute, 350));
+            footer.Controls.Add(_status, 0, 0);
+            footer.Controls.Add(_livePosition, 1, 0);
+            root.Controls.Add(footer, 0, 4);
+        }
         DesktopTheme.Apply(this);
 
-        Shown += async (_, _) => await RunAsync(async token =>
+        Shown += async (_, _) =>
         {
-            await LocateAsync(true, token);
-            if (CanScan) await ScanAsync(token);
-        });
-        _reload.Click += async (_, _) => await RunAsync(token => LocateAsync(true, token));
-        _record.Click += async (_, _) => await RunAsync(async token =>
+            if (_watchPosition is not null) StartLivePosition();
+            else await RunAsync(async token =>
+            {
+                await LocateAsync(true, token);
+                if (CanScan) await ScanAsync(token);
+            });
+        };
+        _live.CheckedChanged += async (_, _) =>
         {
-            await LocateAsync(false, token);
-            if (_position is { } position) await PickAsync(position.Point, token);
-        });
+            if (!_live.Checked)
+            {
+                _livePosition.Text = UiText.Get("实时位置已暂停。");
+                await StopLivePositionAsync();
+            }
+            StartLivePosition();
+        };
+        _reload.Click += async (_, _) =>
+        {
+            if (RecentLivePosition() is { } position)
+                await RunAsync(_ => { ApplyLocatedPosition(position, center: true); return Task.CompletedTask; });
+            else await RunAsync(token => LocateAsync(true, token), pauseLive: true);
+        };
+        _record.Click += async (_, _) =>
+        {
+            var livePosition = RecentLivePosition();
+            await RunAsync(async token =>
+            {
+                if (livePosition is null) await LocateAsync(false, token);
+                if (_position is { } position) await PickAsync(position.Point, token);
+            }, pauseLive: livePosition is null);
+        };
         _scan.Click += async (_, _) =>
         {
             QueueTerrain();
@@ -129,6 +162,7 @@ internal sealed class NavigationRadarForm : Form
         {
             _terrainRefresh.Dispose();
             _terrainLoad?.Cancel();
+            _liveRead?.Cancel();
         };
         _monsters.Click += async (_, _) => await RunAsync(async token =>
         {
@@ -140,7 +174,7 @@ internal sealed class NavigationRadarForm : Form
             _canvas.Monsters = nearby.Where(monster => monster.Position.HasValue).ToArray();
             _tools.SelectedIndex = (int)Tool.Goal;
             _status.Text = UiText.Format("已标出 {0} 个怪物。点击粉色标记可预览过去的路线。", _canvas.Monsters.Length);
-        });
+        }, pauseLive: true);
         _tools.SelectedIndexChanged += (_, _) => ClearSelection(ToolHint());
         _previewMode.SelectedIndexChanged += (_, _) => InvalidatePreview();
         _canvas.PointPicked += async point => await RunAsync(token => PickAsync(point, token));
@@ -201,6 +235,12 @@ internal sealed class NavigationRadarForm : Form
         var next = await _readPosition(token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
+        ApplyLocatedPosition(next, center);
+        _status.Text = UiText.Format("角色 X {0:F2}  Y {1:F2}  Z {2:F2}。{3}", next.Point.X, next.Point.Y, next.Point.Z, ToolHint());
+    }
+
+    private void ApplyLocatedPosition(RoutePosition next, bool center)
+    {
         if (_map?.MapId != next.MapId)
         {
             if (HasChanges) throw new InvalidOperationException(UiText.Get("角色已换地图，请先保存当前的雷达地图。"));
@@ -213,6 +253,7 @@ internal sealed class NavigationRadarForm : Form
             center = true;
         }
         _position = next;
+        UpdatePlayerMarker(next.Point);
         if (center)
         {
             _settingFloor = true;
@@ -226,7 +267,6 @@ internal sealed class NavigationRadarForm : Form
         InvalidatePreview();
         UpdateControls();
         Text = UiText.Format("导航雷达 · 地图 {0}", next.MapId);
-        _status.Text = UiText.Format("角色 X {0:F2}  Y {1:F2}  Z {2:F2}。{3}", next.Point.X, next.Point.Y, next.Point.Z, ToolHint());
     }
 
     private void QueueTerrain()
@@ -245,7 +285,7 @@ internal sealed class NavigationRadarForm : Form
             if (_terrainLoad is { IsCancellationRequested: false } &&
                 _loadingTerrain is { } pending && pending.MapId == map.MapId && pending.View.Covers(visible)) return;
             _terrainLoad?.Cancel();
-            _terrainRefresh.Stop();
+            // Repeated mouse moves keep the next terrain refresh scheduled.
             _terrainRefresh.Start();
             _canvas.TerrainStatus = UiText.Get("正在加载当前视野地形…");
         }
@@ -298,6 +338,7 @@ internal sealed class NavigationRadarForm : Form
         _selectedCandidate = null;
         if ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.ClientMesh && _target.HasValue)
         {
+            _canvas.RouteStart = position.Point;
             _canvas.Route = scene.Route;
             _canvas.Reached = scene.Reached;
             _status.Text = scene.Reached ? UiText.Get("局部客户端 A* 路线已生成。") :
@@ -439,6 +480,7 @@ internal sealed class NavigationRadarForm : Form
         var plan = await Task.Run(() => _planner.Plan(start.Point, target, map, _obstacle, token), token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
+        _canvas.RouteStart = start.Point;
         _canvas.Route = plan.Points.Skip(1).Select(point => new HuntRoutePoint((decimal)point.X, (decimal)point.Y, start.Point.Z)).ToArray();
         _canvas.Reached = plan.Success;
         _status.Text = plan.Success ? plan.Direct ? UiText.Get("可直接到达目标。") : UiText.Format("绕障路线已生成 · {0} 个航点。", _canvas.Route.Length) :
@@ -486,24 +528,36 @@ internal sealed class NavigationRadarForm : Form
             _operation.Cancel();
             return;
         }
-        if (!HasChanges || _closeAfterSave) return;
-        var answer = ThemedMessage.Show(this, UiText.Get("要保存这张雷达地图的修改吗？"), UiText.Get("导航雷达"), MessageBoxButtons.YesNoCancel);
-        e.Cancel = answer != DialogResult.No;
-        if (answer != DialogResult.Yes) return;
-        BeginInvoke(async () => await RunAsync(async token =>
+        if (HasChanges && !_closeAfterSave && !_closeApproved)
         {
-            await SaveAsync(token);
-            _closeAfterSave = true;
-        }));
+            var answer = ThemedMessage.Show(this, UiText.Get("要保存这张雷达地图的修改吗？"), UiText.Get("导航雷达"), MessageBoxButtons.YesNoCancel);
+            if (answer != DialogResult.No)
+            {
+                e.Cancel = true;
+                if (answer == DialogResult.Yes)
+                    BeginInvoke(async () => await RunAsync(async token =>
+                    {
+                        await SaveAsync(token);
+                        _closeAfterSave = true;
+                    }));
+                return;
+            }
+        }
+        ConfirmLivePositionClose(e);
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task> action)
+    private async Task RunAsync(Func<CancellationToken, Task> action, bool pauseLive = false)
     {
         if (_operation is not null) return;
         using var operation = new CancellationTokenSource();
         _operation = operation;
         UpdateControls();
-        try { await action(operation.Token); }
+        try
+        {
+            if (pauseLive) await StopLivePositionAsync();
+            operation.Token.ThrowIfCancellationRequested();
+            await action(operation.Token);
+        }
         catch (OperationCanceledException) { if (!IsDisposed) _status.Text = UiText.Get("本次读取已取消。"); }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
@@ -516,6 +570,7 @@ internal sealed class NavigationRadarForm : Form
             {
                 UpdateControls();
                 if (_closeAfterSave) Close();
+                else StartLivePosition();
             }
         }
     }
@@ -533,6 +588,7 @@ internal sealed class NavigationRadarForm : Form
     private void InvalidatePreview()
     {
         _canvas.Route = [];
+        _canvas.RouteStart = null;
         _canvas.Reached = false;
         _canvas.Invalidate();
     }
@@ -553,7 +609,6 @@ internal sealed class NavigationRadarForm : Form
         _applyGoal.Enabled = ready && _target.HasValue;
         _save.Enabled = ready && HasChanges;
         _canvas.Floor = _floor.Value;
-        _canvas.Player = _position?.Point;
         _canvas.Goal = _target;
         _canvas.StrokeStart = _anchor;
         _canvas.Walls = _map?.Walls ?? [];
@@ -580,7 +635,7 @@ internal sealed class NavigationRadarForm : Form
         Tool.Gap => UiText.Get("点击橙色墙，再点出缺口的两端。"),
         Tool.MarkDoor => UiText.Get("分别选择门外和门内的地面，也可记录脚下。"),
         Tool.Goal => UiText.Get("在雷达上选择目标，Z 取当前楼层。"),
-        _ => UiText.Get("左键选择，滚轮缩放，按住中键平移。")
+        _ => UiText.Get("左键轻点选择，按住拖动地图，滚轮缩放。")
     };
 
     private static FlowLayoutPanel Row(params Control[] controls)

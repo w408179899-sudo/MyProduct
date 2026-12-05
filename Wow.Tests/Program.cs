@@ -30,6 +30,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args is ["--stream-route-pose", "fpga://devindex=12"])
+            return WorkerSnapshotTests.RunRadarPositionProbeFixture();
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
         if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
@@ -57,6 +59,9 @@ internal static class Program
             ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
             ("雷达地形随视野补读、全图查看、切楼层和切地图", NavigationRadarTests.TerrainFollowsViewport),
+            ("雷达左键拖动时补读地形，轻点保留编辑", NavigationRadarTests.LeftDragPansAndLoadsTerrain),
+            ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
+            ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
@@ -220,6 +225,7 @@ internal static class Program
             ("技能簿单节点短读保留已校验技能并隔离角色", () => SkillTests.ShortSpellBookChainAsync().GetAwaiter().GetResult()),
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
             ("击杀统计 只累计确认死亡且不依赖拾取", () => HuntTests.CountsConfirmedKillsWithoutLootAsync().GetAwaiter().GetResult()),
+            ("死亡统计 只累计本轮已核实的生死转换", () => HuntTests.CountsPlayerDeathsFromPublishedSnapshotsAsync().GetAwaiter().GetResult()),
             ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
             ("跑尸无路时短步脱困，重算尸体周边落脚点再复活", () => HuntTests.GhostReachesCorpseFromProjectedGoalAsync().GetAwaiter().GetResult()),
@@ -449,6 +455,7 @@ internal static class Program
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
             ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
+            ("账号角色列显示等级、职业和名字", AccountCharacterColumn),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
             ("日志配置兼容、隔离及最近有效值", ServiceSettingsTests.LoggingPolicy),
@@ -460,6 +467,7 @@ internal static class Program
             ("运行中账号通过后台遍历怪物、技能、坐标和清包 NPC", () => WorkerSnapshotTests.AccountReadsThroughRunningWorkerAsync().GetAwaiter().GetResult()),
             ("后台快照并发读取、退出取消和会话回收", () => WorkerSnapshotTests.SnapshotRequestsCancelAndDrainAsync().GetAwaiter().GetResult()),
             ("空闲后台读取保留实际 DMA 租约与路径输入互斥", () => WorkerSnapshotTests.IdleWorkerReadRetainsPhysicalLeaseGuardAsync().GetAwaiter().GetResult()),
+            ("雷达空闲时复用坐标子进程并在关闭后释放 DMA", () => WorkerSnapshotTests.IdleRadarKeepsOneProbeAndReleasesLeaseAsync().GetAwaiter().GetResult()),
             ("后台重试和退出清理", () => RuntimeTests.PeriodicWorkAsync().GetAwaiter().GetResult()),
             ("后台进程启动、重复启动、接管和退出", () => RuntimeTests.WorkerProcessesAsync().GetAwaiter().GetResult()),
             ("所有后台即时应用全局日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),
@@ -1309,8 +1317,7 @@ internal static class Program
             Require(scannedDirectory == globalDirectory);
             var apply = Find<Button>(dialog, "radarApplyGoal");
             Require(!apply.Enabled);
-            typeof(NavigationRadarCanvas).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, canvas.Width / 2 + 35, canvas.Height / 2, 0)]);
+            NavigationRadarTests.Click(canvas, new(canvas.Width / 2 + 35, canvas.Height / 2));
             PumpUntil(() => apply.Enabled);
             selectedPoint = canvas.Goal;
             Require(selectedPoint is { } selected && selected.X > location.Point.X);
@@ -2076,30 +2083,48 @@ internal static class Program
         form.Show();
         var grid = Find<DataGridView>(form, "accountList");
         PumpUntil(() => grid.Rows.Count == 2);
-        Require(grid.Columns.Contains("killCount") && grid.Columns.Contains("killsPerHour"));
+        Require(grid.Columns.Contains("killCount") && grid.Columns.Contains("killsPerHour") &&
+            grid.Columns.Contains("runDuration") && grid.Columns.Contains("deathCount"));
         Require(grid.Columns["killCount"].HeaderText == "累计击杀" && grid.Columns["killsPerHour"].HeaderText == "杀怪/h" &&
             grid.Columns["killCount"].Index == grid.Columns["state"].Index + 1 &&
             grid.Columns["killsPerHour"].Index == grid.Columns["killCount"].Index + 1 &&
             grid.Columns["killCount"].ReadOnly && grid.Columns["killsPerHour"].ReadOnly &&
             Stats(first) == ("—", "—") && Stats(second) == ("—", "—"));
+        Require(grid.Columns["runDuration"].HeaderText == "运行时长" && grid.Columns["deathCount"].HeaderText == "死亡次数" &&
+            grid.Columns["runDuration"].ReadOnly && grid.Columns["deathCount"].ReadOnly && SessionStats(first) == ("—", "—"));
 
         runtime.StartAsync(first, default).GetAwaiter().GetResult();
         runtime.StartAsync(second, default).GetAwaiter().GetResult();
         runtime.SetKills(first, 4, DateTimeOffset.UtcNow.AddMinutes(-30));
         runtime.SetKills(second, 9, DateTimeOffset.UtcNow.AddHours(-1));
-        PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9"));
+        runtime.SetDeaths(second, 3);
+        PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9") &&
+            SessionStats(first).Deaths == "0" && SessionStats(second).Deaths == "3");
         Require(grid.Rows[0].Cells["workerToggle"] is { Visible: true } &&
             grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, 0, false).Right <= grid.ClientSize.Width);
         runtime.StopAsync(first, default).GetAwaiter().GetResult();
-        PumpUntil(() => Stats(first) == ("—", "—") && Stats(second) == ("9", "9"));
+        PumpUntil(() => Stats(first) == ("—", "—") && Stats(second) == ("9", "9") &&
+            SessionStats(first) == ("—", "—") && SessionStats(second).Deaths == "3");
         runtime.StartAsync(first, default).GetAwaiter().GetResult();
-        PumpUntil(() => Stats(first) == ("0", "0") && Stats(second) == ("9", "9"));
+        PumpUntil(() => Stats(first) == ("0", "0") && Stats(second) == ("9", "9") &&
+            SessionStats(first) is { Duration: var duration, Deaths: "0" } &&
+            duration?.StartsWith("00:00:", StringComparison.Ordinal) == true && SessionStats(second).Deaths == "3");
+        runtime.SetKills(first, 0, DateTimeOffset.UtcNow.AddHours(-26).AddMinutes(-31).AddSeconds(-15));
+        PumpUntil(() => SessionStats(first).Duration?.StartsWith("26:31:", StringComparison.Ordinal) == true);
 
         (string? Total, string? Rate) Stats(Guid id)
         {
-            var row = grid.Rows.Cast<DataGridViewRow>().Single(item => ((AccountProfile)item.Tag!).Id == id);
+            var row = Row(id);
             return (row.Cells["killCount"].Value as string, row.Cells["killsPerHour"].Value as string);
         }
+
+        (string? Duration, string? Deaths) SessionStats(Guid id)
+        {
+            var row = Row(id);
+            return (row.Cells["runDuration"].Value as string, row.Cells["deathCount"].Value as string);
+        }
+
+        DataGridViewRow Row(Guid id) => grid.Rows.Cast<DataGridViewRow>().Single(item => ((AccountProfile)item.Tag!).Id == id);
     }
 
     private static void AccountLogsFlow()
@@ -2203,7 +2228,7 @@ internal static class Program
         });
         PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(form, "accountStatus").Text == "账号已添加。");
         Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["account"].Value is "主界面实测"
-            && grid.Rows[0].Cells["role"].Value is "初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
+            && grid.Rows[0].Cells["role"].Value is "— | — | 初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
         var actions = new[] { "settings", "deviceRole", "workerToggle" };
         Require(!grid.Columns.Contains("schedule") &&
             grid.Columns.OfType<DataGridViewButtonColumn>().Select(column => column.Name).SequenceEqual(actions));
@@ -2280,7 +2305,7 @@ internal static class Program
         });
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "设备与角色配置已保存。");
         Require(grid.Rows[0].Cells["account"].Value is "修改账号"
-            && grid.Rows[0].Cells["role"].Value is "角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
+            && grid.Rows[0].Cells["role"].Value is "— | — | 角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
         var editedAccount = accounts.Load().Single();
         var editedHardware = accounts.ListHardware().Single();
         Require(SameAccount(editedAccount, savedAccount with { Name = "修改账号", CharacterName = "角色甲" })
@@ -2353,6 +2378,29 @@ internal static class Program
         }
     }
 
+    private static void AccountCharacterColumn()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "已保存角色", fixture.Online);
+        var runtime = new FakeAccountRuntime();
+        var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
+        using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var grid = Find<DataGridView>(form, "accountList");
+        PumpUntil(() => grid.Rows.Count == 1);
+        var role = grid.Rows[0].Cells["role"];
+        Require(role.Value is "— | — | 已保存角色");
+        runtime.StartAsync(id, default).GetAwaiter().GetResult();
+        runtime.SetCharacter(id, new(default, "Mccrea", 25, 3));
+        PumpUntil(() => role.Value is "25 | 猎人 | Mccrea");
+        runtime.SetCharacter(id, new(default, "Mccrea", 26, 3));
+        PumpUntil(() => role.Value is "26 | 猎人 | Mccrea");
+        runtime.StopAsync(id, default).GetAwaiter().GetResult();
+        PumpUntil(() => role.Value is "— | — | 已保存角色");
+    }
+
     private static void LanguageSettingsFlow()
     {
         using var fixture = new Fixture();
@@ -2369,6 +2417,7 @@ internal static class Program
         var id = accounts.Add(Profile(1), "测试角色", fixture.Online);
         var runtime = new FakeAccountRuntime();
         runtime.StartAsync(id, CancellationToken.None).GetAwaiter().GetResult();
+        runtime.SetCharacter(id, new(default, "测试角色", 25, 6));
         var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), runtime);
         using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
         using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
@@ -2388,9 +2437,10 @@ internal static class Program
             ChangeLanguage(expected: 0, select: 1, save: true);
             Require(form.Text == "WOW · Account Manager");
             Require(global.Text == "Global Settings" && grid.Columns["role"].HeaderText == "Character");
+            Require(grid.Columns["runDuration"].HeaderText == "Run Time" && grid.Columns["deathCount"].HeaderText == "Deaths");
             Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
                 grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&
-                grid.Rows[0].Cells["role"].Value is "测试角色" && runtime.StopAllCalls == 0);
+                grid.Rows[0].Cells["role"].Value is "25 | Death Knight | 测试角色" && runtime.StopAllCalls == 0);
             Require(!grid.Columns.Contains("schedule") && grid.Columns["workerToggle"].HeaderText == "Action" &&
                 grid.Rows[0].Cells["workerToggle"].FormattedValue is "Stop");
             Require(new JsonManagerSettingsStore(paths.Settings).Load() is { UiLanguage: UiText.English, LogRetentionHours: 48 });
@@ -2623,11 +2673,13 @@ internal static class Program
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
         public Task StartAsync(Guid id, CancellationToken token)
         {
-            _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0));
+            _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0, DeathCount: 0));
             return Task.CompletedTask;
         }
         internal void SetKills(Guid id, long count, DateTimeOffset started) =>
             _active[id] = _active[id] with { KillCount = count, Started = started };
+        internal void SetDeaths(Guid id, long count) => _active[id] = _active[id] with { DeathCount = count };
+        internal void SetCharacter(Guid id, CharacterIdentity character) => _active[id] = _active[id] with { Character = character };
         public Task StopAsync(Guid id, CancellationToken token) { _active.Remove(id); return Task.CompletedTask; }
         public Task StopAllAsync(CancellationToken token)
         {

@@ -33,7 +33,9 @@ public static class AtomicJsonFile
         return false;
     }
 
-    public static FileStream OpenRead(string path)
+    public static FileStream OpenRead(string path) => OpenRead(path, retryMissing: true);
+
+    internal static FileStream OpenRead(string path, bool retryMissing)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -42,7 +44,12 @@ public static class AtomicJsonFile
                 return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
                     bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
             }
-            catch (IOException exception) when (attempt < 20 && (exception.HResult & 0xffff) is 2 or 32 or 33)
+            catch (IOException exception) when (attempt < 20 && ((exception.HResult & 0xffff) switch
+            {
+                2 => retryMissing,
+                32 or 33 => true,
+                _ => false
+            }))
             {
                 // ReplaceFile briefly owns a metadata handle. A reader arriving
                 // inside that window retries missing/sharing errors, never a partial document.

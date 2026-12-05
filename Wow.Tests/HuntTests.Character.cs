@@ -69,22 +69,26 @@ internal static partial class HuntTests
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var reads = 0;
-        var first = new CharacterIdentity(Scope, "第一个角色");
+        var first = new CharacterIdentity(Scope, "第一个角色", 24, 3);
         var available = first;
         var reader = new FakeReader
         {
-            CharacterRead = () => ++reads == 1 ? throw new IOException("首读短读") : new(available, true)
+            CharacterRead = () => ++reads == 1 ? throw new IOException("首读短读") :
+                new(available, available.Level.HasValue && available.ClassId.HasValue)
         };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         Check(await provider.ReadCharacterAsync(deadline.Token) == first && reads == 2, "首次短读在提供层等待正式角色名。");
+        available = first with { Level = 25, ClassId = null };
+        var leveled = first with { Level = 25 };
+        Check(await provider.TryReadCharacterAsync(deadline.Token) == leveled, "升级时仍保留同一角色上次核实的职业。");
         reader.Fail = true;
-        Check(await provider.ReadCharacterAsync(deadline.Token) == first, "同会话暂时读不到仍返回已发布的名字。");
+        Check(await provider.ReadCharacterAsync(deadline.Token) == leveled, "同会话暂时读不到仍返回已发布的角色资料。");
         var next = Scope with { Player = Guid.NewGuid() };
         reader.Scope = next;
         var pending = provider.ReadCharacterAsync(deadline.Token);
         Check(!pending.IsCompleted, "切换角色后不会返回旧会话名字。");
         available = new(next, "新角色");
         reader.Fail = false;
-        Check(await pending == available, "下一会话首次有效名字立即发布。");
+        Check(await pending == available, "换角时单独发布新角色名字，旧角色的等级和职业不继承。");
     }
 }

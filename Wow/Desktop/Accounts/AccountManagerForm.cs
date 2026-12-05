@@ -25,6 +25,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? _sellInventory;
     private readonly Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? _navigate;
     private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readNavigationPosition;
+    private readonly Func<AccountProfile, CancellationToken, IAsyncEnumerable<RoutePosition?>>? _watchRadarPosition;
     private readonly INavigationRadarStore? _radarMaps;
     private readonly InspectNavigationRadar? _inspectRadar;
     private readonly ValidateRadarDoor? _validateRadarDoor;
@@ -32,6 +33,8 @@ internal sealed partial class AccountManagerForm : Form
     private const string WorkerToggleColumn = "workerToggle";
     private const string KillCountColumn = "killCount";
     private const string KillsPerHourColumn = "killsPerHour";
+    private const string RunDurationColumn = "runDuration";
+    private const string DeathCountColumn = "deathCount";
 
     private readonly AccountSetup _accounts;
     private readonly HardwareSetup _hardware;
@@ -80,7 +83,8 @@ internal sealed partial class AccountManagerForm : Form
         INavigationRadarStore? radarMaps = null, InspectNavigationRadar? inspectRadar = null,
         ValidateRadarDoor? validateRadarDoor = null, Func<AccountProfile, CancellationToken, Task<BagInventory>>? readInventory = null,
         Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
-        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null)
+        Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null,
+        Func<AccountProfile, CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null)
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -89,6 +93,7 @@ internal sealed partial class AccountManagerForm : Form
         _readRoutePosition = readRoutePosition;
         _navigate = navigate;
         _readNavigationPosition = readNavigationPosition;
+        _watchRadarPosition = watchRadarPosition;
         _radarMaps = radarMaps;
         _inspectRadar = inspectRadar;
         _validateRadarDoor = validateRadarDoor;
@@ -183,11 +188,13 @@ internal sealed partial class AccountManagerForm : Form
         _grid.Columns.Add(checkedColumn);
         _selectionHeader = new GridSelectionHeader(checkedColumn) { Name = "selectAllAccounts" };
         AddText("account", 110);
-        AddText("role", 86);
+        AddText("role", 122);
         AddText("endpoint", 108);
         AddText("state", 78);
         AddStatistic(KillCountColumn, 92);
         AddStatistic(KillsPerHourColumn, 86);
+        AddStatistic(RunDurationColumn, 94);
+        AddStatistic(DeathCountColumn, 82);
         AddAction("settings", 70);
         AddAction("deviceRole", 97);
         AddAction(WorkerToggleColumn, 64, useColumnText: false);
@@ -254,6 +261,8 @@ internal sealed partial class AccountManagerForm : Form
         SetColumnText("state", "状态");
         SetColumnText(KillCountColumn, "累计击杀");
         SetColumnText(KillsPerHourColumn, "杀怪/h");
+        SetColumnText(RunDurationColumn, "运行时长");
+        SetColumnText(DeathCountColumn, "死亡次数");
         SetColumnText("settings", "设置");
         SetColumnText("deviceRole", "设备/角色");
         SetColumnText(WorkerToggleColumn, "操作");
@@ -289,11 +298,10 @@ internal sealed partial class AccountManagerForm : Form
             {
                 var endpoint = account.HardwareProfileId is Guid id && devices.TryGetValue(id, out var device)
                     ? device.DmaReadEndpoint : null;
-                var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name,
-                    string.IsNullOrWhiteSpace(account.CharacterName) ? "—" : account.CharacterName, endpoint);
+                var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name, null, endpoint);
                 var row = _grid.Rows[index];
                 row.Tag = account;
-                UpdateWorkerRow(row, account.Id);
+                UpdateWorkerRow(row, account);
                 if (account.Id == focus)
                     _grid.CurrentCell = row.Cells["account"];
             }
@@ -326,7 +334,8 @@ internal sealed partial class AccountManagerForm : Form
                     _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
                     _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
                     readInventory: _readInventory is null ? null : token => _readInventory(account, token),
-                    sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token));
+                    sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token),
+                    watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token));
                 OwnedDialogs.Show(form, this);
                 if (!form.HasSaved)
                     return null;

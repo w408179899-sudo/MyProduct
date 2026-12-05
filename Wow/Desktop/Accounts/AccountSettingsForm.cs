@@ -62,7 +62,7 @@ internal sealed partial class AccountSettingsForm : Form
         ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null,
         Func<CancellationToken, Task<BagInventory>>? readInventory = null,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
-        bool showManualNavigation = false)
+        bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null)
     {
         _account = account;
         _accounts = accounts;
@@ -89,7 +89,7 @@ internal sealed partial class AccountSettingsForm : Form
                 runRoute: runRoute, readSkills: readSkills, readCleanupNpc: readCleanupNpc, navigate: navigate,
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
                 validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory,
-                readInventory: readInventory, showManualNavigation: showManualNavigation);
+                readInventory: readInventory, showManualNavigation: showManualNavigation, watchRadarPosition: watchRadarPosition);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -258,7 +258,7 @@ internal sealed partial class AccountSettingsForm : Form
                 await using var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory);
                 using var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
                     directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
-                    terrain is null ? null : terrain.ReadAsync);
+                    terrain is null ? null : terrain.ReadAsync, watchRadarPosition);
                 OwnedDialogs.Show(radar, this);
             }
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error))

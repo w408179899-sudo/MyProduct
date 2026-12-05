@@ -12,7 +12,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uint>? configuredSpells = null,
     bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null,
-    bool limitHuntSkillReach = false, HuntCareSettings? care = null)
+    bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
         IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
@@ -31,6 +31,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     private WowSkillBook _book = null!;
     private WowSkillUnits _units = null!;
     private WowSkillRanges _ranges = null!;
+    private WowHuntLayout? _combatLifeLayout;
     private readonly Dictionary<uint, uint> _cooldownCategories = [];
 
     public SkillGameSession? GetSession()
@@ -75,6 +76,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             _recoveryUi = null;
             _equipmentMemory = null;
             _characterName = null;
+            _combatLifeLayout = null;
             _cooldownCategories.Clear();
             _session = session;
         }
@@ -208,9 +210,16 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
             approachRange > 0 ? approachRange : null)
         {
             MeleeReadiness = meleeReadiness?.ToImmutable() ?? ImmutableDictionary<uint, SkillReadiness>.Empty,
-            MeleeDistance = _hunterMelee.Count != 0 && units.CanFight ? units.Distance : null
+            MeleeDistance = _hunterMelee.Count != 0 && units.CanFight ? units.Distance : null,
+            PlayerLife = observeCombatLife ? ReadCombatLife(session, token) : null
         };
         return new(frame, complete);
+    }
+
+    private HuntLife? ReadCombatLife(SkillGameSession session, CancellationToken token)
+    {
+        try { return _units.ReadPlayerLife(session, _combatLifeLayout ??= WowHuntLayout.Resolve(_memory.Relative), token); }
+        catch (Exception error) when (IsReadIssue(error)) { return null; }
     }
 
     private (string? Key, SkillReadiness Readiness) FindKey(uint id, int page, byte[] actions, byte[] requirements, byte[] resources, CancellationToken token,

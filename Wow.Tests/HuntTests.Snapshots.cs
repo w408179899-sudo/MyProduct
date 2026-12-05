@@ -1,11 +1,106 @@
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task RadarReusesPublishedPoseWithoutWaitingForCombatAsync()
+    {
+        var world = FrameWorld();
+        var reader = new FakeReader { World = world with { Position = world.Position with { CapturedAt = DateTimeOffset.UtcNow } } };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        await provider.ReadWorldAsync(token);
+        Check(await provider.TryReadRadarPositionAsync(token) == reader.World.Position && reader.PositionReads == 0,
+            "仍新鲜的挂机坐标直接供雷达使用，无额外 DMA 读取。");
+
+        reader.World = world with { Position = world.Position with { CapturedAt = DateTimeOffset.UtcNow.AddSeconds(-2) } };
+        await provider.ReadWorldAsync(token);
+        using var unblock = new ManualResetEventSlim();
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        reader.WorldRead = () =>
+        {
+            reading.TrySetResult();
+            unblock.Wait(token);
+            return new(reader.World, true);
+        };
+        var combatRead = Task.Run(() => provider.ReadWorldAsync(token), token);
+        try
+        {
+            await reading.Task.WaitAsync(token);
+            Check(await provider.TryReadRadarPositionAsync(token) is null && reader.PositionReads == 0,
+                "已有读取占用提供层时，过期坐标不再显示，雷达也不排队抢 DMA。");
+        }
+        finally
+        {
+            unblock.Set();
+            await combatRead;
+        }
+
+        reader.World = world with { Position = world.Position with { Point = Point2, CapturedAt = DateTimeOffset.UtcNow } };
+        Check(await provider.TryReadRadarPositionAsync(token) == reader.World.Position && reader.PositionReads == 1,
+            "空闲且没有新坐标时，仅补读一次已验证的位置。");
+    }
+
+    internal static async Task CountsPlayerDeathsFromPublishedSnapshotsAsync()
+    {
+        var deaths = new HuntDeathCounter();
+        var reader = new FakeReader();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, observePlayerLife: deaths.Observe);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = deadline.Token;
+        await World(HuntLife.Dead);
+        await World(HuntLife.Ghost);
+        Check(deaths.Count == 0, "后台启动时已经死亡不计入本轮。");
+
+        await World(HuntLife.Alive);
+        await World(HuntLife.Dead);
+        await World(HuntLife.Dead);
+        reader.Fail = true;
+        await World(HuntLife.Alive);
+        reader.Fail = false;
+        reader.Scope = reader.Scope with { World = reader.Scope.World + 1, Map = reader.Scope.Map + 1 };
+        await World(HuntLife.Ghost);
+        Check(deaths.Count == 1, "尸体、短读和切图后的鬼魂属于同一次死亡。");
+
+        await World(HuntLife.Alive);
+        await World(HuntLife.Ghost);
+        Check(deaths.Count == 2, "上次确认存活后直接观察到鬼魂也计一次。");
+
+        reader.Scope = reader.Scope with { Player = Guid.NewGuid() };
+        await World(HuntLife.Ghost);
+        Check(deaths.Count == 2, "另一角色的初始死亡状态不算作一次新死亡。");
+        await Combat(HuntLife.Alive);
+        await Combat(null);
+        await Combat(HuntLife.Dead);
+        await Combat(HuntLife.Ghost);
+        Check(deaths.Count == 3, "只运行技能释放时，无锁怪目标也可以统计已确认的死亡。");
+
+        async Task World(HuntLife life)
+        {
+            reader.World = reader.World with
+            {
+                Session = reader.Scope, Life = life, Position = reader.World.Position with { MapId = reader.Scope.Map }
+            };
+            await provider.ReadWorldAsync(token);
+        }
+
+        async Task Combat(HuntLife? life)
+        {
+            var combat = new SkillCombatFrame(reader.Scope, Guid.Empty, false, 0, 0, 0, 0, 0, 0, 0, false, [],
+                System.Collections.Immutable.ImmutableDictionary<uint, string?>.Empty)
+            {
+                PlayerLife = life
+            };
+            reader.CombatRead = () => new(combat, true);
+            await provider.ReadAsync(token);
+        }
+    }
+
     internal static async Task StableSnapshotScopeAndAtomicChannelsAsync()
     {
         var world = FrameWorld() with { Life = HuntLife.Dead };

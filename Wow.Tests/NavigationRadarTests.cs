@@ -1,5 +1,8 @@
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
@@ -107,8 +110,7 @@ internal static class NavigationRadarTests
             Check(conflicted && other.Load(1).Revision == saved.Revision, "阻止另一窗口覆盖已保存修改。");
 
             T Find<T>(string name) where T : Control => (T)radar.Controls.Find(name, true).Single();
-            void Pick(Point point) => typeof(NavigationRadarCanvas).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, point.X, point.Y, 0)]);
+            void Pick(Point point) => Click(canvas, point);
         }
         finally
         {
@@ -180,6 +182,190 @@ internal static class NavigationRadarTests
         void Mouse(string method, MouseButtons button, int x, int y, int delta = 0) =>
             typeof(NavigationRadarCanvas).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(canvas, [new MouseEventArgs(button, 1, x, y, delta)]);
+    }
+
+    public static void LeftDragPansAndLoadsTerrain()
+    {
+        const uint mouseMove = 0x0200, leftDown = 0x0201, leftUp = 0x0202;
+        var position = new RoutePosition(1, new(-750, -2700, 94), DateTimeOffset.UtcNow);
+        var extent = new RadarBounds(-12000, -9000, 10000, 11000);
+        var reads = 0;
+        using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71139, []),
+            _ => Task.FromResult(position), null, null, "", new(), RadarPreviewKind.HandDrawn,
+            readTerrain: (map, view, _) =>
+            {
+                reads++;
+                return Task.FromResult(new RadarTerrainScene(map, view, extent, [extent], []));
+            });
+        radar.Show();
+        var tool = (ComboBox)radar.Controls.Find("radarTool", true).Single();
+        var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
+        Wait(() => canvas.Terrain is not null);
+
+        tool.SelectedIndex = 4;
+        var x = canvas.Width / 2;
+        var y = canvas.Height / 2;
+        var initial = canvas.VisibleTerrain;
+        var initialTerrain = canvas.Terrain;
+        Mouse(leftDown, x, y, pressed: true);
+        Check(canvas.Goal is null, "左键按下时等待区分轻点和拖动。");
+        Mouse(mouseMove, x + 420, y, pressed: true);
+        Check(canvas.VisibleTerrain.Bounds.MinX < initial.Bounds.MinX && ReferenceEquals(canvas.Terrain, initialTerrain),
+            "按着左键时地图跟随光标，保留已画出的底图。");
+        for (var index = 0; index < 25 && reads == 1; index++)
+        {
+            Mouse(mouseMove, x + 421 + index * 2, y, pressed: true);
+            var frame = System.Diagnostics.Stopwatch.StartNew();
+            Wait(() => frame.ElapsedMilliseconds >= 18);
+        }
+        Check(reads > 1 && canvas.Capture && canvas.Terrain!.Covers(canvas.VisibleTerrain),
+            "持续拖动且还未松手时，底图已按当前视野补读。");
+        Mouse(leftUp, x + 470, y);
+        Check(canvas.Goal is null && !canvas.Capture, "松开拖动的左键不设置目标并释放鼠标捕获。");
+
+        var view = canvas.VisibleTerrain;
+        Mouse(leftDown, x, y, pressed: true);
+        Mouse(mouseMove, x + 1, y, pressed: true);
+        Mouse(leftUp, x + 1, y);
+        Check(canvas.Goal.HasValue && canvas.VisibleTerrain == view, "轻点有一像素抖动时仍选择目标。");
+
+        tool.SelectedIndex = 1;
+        Mouse(leftDown, x, y, pressed: true);
+        Mouse(leftUp, x, y);
+        var anchor = canvas.StrokeStart;
+        Mouse(leftDown, x, y, pressed: true);
+        Mouse(mouseMove, x + 80, y, pressed: true);
+        Mouse(leftUp, x + 80, y);
+        Check(anchor.HasValue && canvas.StrokeStart == anchor && canvas.Walls.Length == 0,
+            "画墙时可拖动视野，原来的墙起点不动也不追加墙段。");
+        Mouse(leftDown, x, y, pressed: true);
+        canvas.Capture = false;
+        Mouse(leftUp, x, y);
+        Check(canvas.StrokeStart == anchor && canvas.Walls.Length == 0, "鼠标捕获丢失时取消待提交的轻点。");
+        radar.Close();
+
+        void Mouse(uint message, int px, int py, bool pressed = false) =>
+            SendMessage(canvas.Handle, message, pressed ? 1 : 0, (py << 16) | (px & 0xffff));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern nint SendMessage(nint window, uint message, nint flags, nint point);
+
+    public static void LivePositionFollowsMovement()
+    {
+        var position = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
+        var store = new CloudNavigationRadarStore(WowNavigationMaps.DataBuild.Revision, []);
+        var samples = Channel.CreateUnbounded<RoutePosition?>();
+        var active = 0;
+        var oneShotReads = 0;
+        var terrainReads = 0;
+        var mapScans = 0;
+        var monsterReads = 0;
+        var mapExtent = new RadarBounds(-400, -400, 400, 400);
+        using var radar = new NavigationRadarForm(store, _ =>
+            {
+                Check(active == 0, "手动 DMA 读取前释放实时会话。");
+                oneShotReads++;
+                return Task.FromResult(position);
+            }, (_, origin, _, _, _, _) =>
+            {
+                mapScans++;
+                return Task.FromResult(new RadarScene(origin.MapId, [], [], [], [], false));
+            }, null, "fixture", new(), RadarPreviewKind.HandDrawn,
+            readMonsters: _ =>
+            {
+                Check(active == 0, "读取怪物前等待实时 DMA 会话退出。");
+                monsterReads++;
+                return Task.FromResult(Array.Empty<NearbyMonster>());
+            },
+            readTerrain: (map, view, _) =>
+            {
+                terrainReads++;
+                return Task.FromResult(new RadarTerrainScene(map, view, mapExtent, [mapExtent], []));
+            }, watchPosition: Watch);
+        radar.Show();
+        var canvas = Find<NavigationRadarCanvas>("navigationRadarCanvas");
+        var live = Find<CheckBox>("radarLivePosition");
+        var floor = Find<NumericUpDown>("radarFloor");
+        var label = Find<Label>("radarPositionStatus");
+        Wait(() => active == 1);
+        Publish(1, position.Point);
+        Wait(() => canvas.Player == position.Point && canvas.Terrain is not null && mapScans == 1);
+        var terrain = canvas.Terrain;
+        var route = new HuntRoutePoint[] { new(-38, -47, 20) };
+        canvas.RouteStart = position.Point;
+        canvas.Route = route;
+        var capturedStart = canvas.RouteStart;
+        var terrainView = canvas.VisibleTerrain;
+        floor.Value = 21;
+        using var frame = new Bitmap(canvas.Width, canvas.Height);
+        canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+        var layer = MapLayer();
+        Publish(1, new(-42, -54, 22));
+        Wait(() => canvas.Player == position.Point);
+        canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+        Check(oneShotReads == 0 && mapScans == 1 && terrainReads == 1 &&
+            ReferenceEquals(terrain, canvas.Terrain) && ReferenceEquals(layer, MapLayer()) &&
+            canvas.VisibleTerrain == terrainView && floor.Value == 21 && ReferenceEquals(canvas.Route, route) &&
+            canvas.RouteStart == capturedStart && label.Text.Contains($"{position.Point.X:F2}", StringComparison.Ordinal),
+            "角色移动只刷新蓝点和坐标，复用底图、楼层、视野与预览路径。");
+        samples.Writer.TryWrite(position with { Point = new(-30, -40, 20), CapturedAt = position.CapturedAt.AddMilliseconds(-50) });
+        System.Windows.Forms.Application.DoEvents();
+        Check(canvas.Player == position.Point, "迟到的旧坐标不会覆盖当前蓝点。");
+
+        var tools = Find<ComboBox>("radarTool");
+        tools.SelectedIndex = 1;
+        var midpoint = new Point(canvas.Width / 2, canvas.Height / 2);
+        Pick(midpoint);
+        Pick(midpoint with { X = midpoint.X + 24 });
+        Check(canvas.Walls.Length == 1, "已添加未保存的墙。");
+        Publish(0, new(100, 100, 15));
+        Wait(() => canvas.Player is null);
+        Check(canvas.Walls.Length == 1 && canvas.Terrain?.MapId == 1, "换图时保留未保存的旧地图编辑。");
+        var save = Find<Button>("radarSave");
+        save.PerformClick();
+        Wait(() => !save.Enabled);
+        Publish(0, position.Point);
+        Wait(() => canvas.Player == position.Point && canvas.Terrain?.MapId == 0);
+        Check(floor.Value == 15 && canvas.Walls.Length == 0 && canvas.Route.Length == 0, "切换到新地图并加载地形和楼层。");
+
+        live.Checked = false;
+        Wait(() => active == 0);
+        Publish(0, new(103, 104, 15));
+        Check(canvas.Player != position.Point, "暂停时不消费后续位置。");
+        live.Checked = true;
+        Wait(() => active == 1 && canvas.Player == position.Point);
+        Find<Button>("radarReadMonsters").PerformClick();
+        Wait(() => monsterReads == 1 && oneShotReads == 1 && active == 1);
+        radar.Close();
+        Wait(() => active == 0 && !radar.Visible);
+
+        void Publish(uint map, HuntRoutePoint point)
+        {
+            position = new(map, point, DateTimeOffset.UtcNow);
+            samples.Writer.TryWrite(position);
+        }
+
+        async IAsyncEnumerable<RoutePosition?> Watch([EnumeratorCancellation] CancellationToken token)
+        {
+            active++;
+            try
+            {
+                await foreach (var sample in samples.Reader.ReadAllAsync(token)) yield return sample;
+            }
+            finally { active--; }
+        }
+
+        T Find<T>(string name) where T : Control => (T)radar.Controls.Find(name, true).Single();
+        object? MapLayer() => typeof(NavigationRadarCanvas).GetField("_mapLayer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(canvas);
+        void Pick(Point point) => Click(canvas, point);
+    }
+
+    internal static void Click(NavigationRadarCanvas canvas, Point point)
+    {
+        var position = (point.Y << 16) | (point.X & 0xffff);
+        SendMessage(canvas.Handle, 0x0201, 1, position);
+        SendMessage(canvas.Handle, 0x0202, 0, position);
     }
 
     private static void Wait(Func<bool> ready)

@@ -14,7 +14,7 @@ using Wow.Infrastructure.WorkerProcesses;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeGuard guard, string executable,
+internal sealed partial class DmaGameSnapshotReader(HardwareSetup hardware, DeviceProbeGuard guard, string executable,
     WorkerProcessManager? workers = null)
 {
     private readonly ConcurrentDictionary<Guid, (HardwareProfile Hardware, SkillCatalog Catalog)> _skillPreviews = new();

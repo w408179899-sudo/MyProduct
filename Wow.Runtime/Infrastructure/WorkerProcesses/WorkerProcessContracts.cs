@@ -7,6 +7,7 @@ namespace Wow.Infrastructure.WorkerProcesses;
 public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed)
 {
     public long? KillCount { get; init; }
+    public long? DeathCount { get; init; }
 }
 
 internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,
@@ -21,11 +22,11 @@ internal static class WorkerProcessFiles
         SHA256.HashData(Encoding.UTF8.GetBytes(value.ToUpperInvariant())));
     internal static Dictionary<string, object?> Fields(Guid id) => new() { ["workerId"] = id };
 
-    internal static T? Read<T>(string path) where T : class
+    internal static T? Read<T>(string path, bool retryMissing = true) where T : class
     {
         try
         {
-            using var stream = Config.AtomicJsonFile.OpenRead(path);
+            using var stream = Config.AtomicJsonFile.OpenRead(path, retryMissing);
             return JsonSerializer.Deserialize<T>(stream, Json) ?? throw new InvalidDataException("后台状态文件为空。");
         }
         catch (FileNotFoundException) { return null; }

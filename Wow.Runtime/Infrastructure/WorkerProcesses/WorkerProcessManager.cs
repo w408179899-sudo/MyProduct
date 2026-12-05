@@ -76,10 +76,11 @@ public sealed class WorkerProcessManager
         finally { _lifecycle.Release(); }
     }
 
-    internal async Task<WorkerSnapshotReply<T>?> ReadSnapshotAsync<T>(Guid id, string method, CancellationToken token) where T : class
+    internal async Task<WorkerSnapshotReply<T>?> ReadSnapshotAsync<T>(Guid id, string method, CancellationToken token,
+        bool retryMissing = true) where T : class
     {
         if (!method.StartsWith("snapshot.", StringComparison.Ordinal)) throw new ArgumentException(nameof(method));
-        var descriptor = await FindAsync(id, token).ConfigureAwait(false);
+        var descriptor = await FindAsync(id, token, retryMissing: retryMissing).ConfigureAwait(false);
         if (descriptor is null) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
@@ -99,7 +100,7 @@ public sealed class WorkerProcessManager
         }
         catch (IOException) when (!token.IsCancellationRequested)
         {
-            if (await FindAsync(id, token).ConfigureAwait(false) is null) return null;
+            if (await FindAsync(id, token, retryMissing: retryMissing).ConfigureAwait(false) is null) return null;
             throw;
         }
     }
@@ -154,23 +155,37 @@ public sealed class WorkerProcessManager
         _logger.Info("worker.stopped", WorkerProcessFiles.Fields(id));
     }
 
-    private async Task<WorkerDescriptor?> FindAsync(Guid id, CancellationToken token, bool waitForPending = true)
-    {
-        var state = StateFile(id);
-        var descriptor = ReadDescriptor(id, state);
-        if (descriptor is not null)
-        {
-            using var process = OpenOwnedProcess(descriptor);
-            if (process is not null) return descriptor;
-        }
+    internal bool HasStartingOrRunningWorker(Guid id) =>
+        ReadPendingLaunch(id, retryMissing: false) is not null || FindRunningWorker(id, retryMissing: false) is not null;
 
-        var pending = WorkerProcessFiles.Read<WorkerLaunch>(LaunchFile(id));
-        if (pending is not null && pending.CreatedAt + _startupTimeout > DateTimeOffset.UtcNow && pending.Id == id)
-            return waitForPending ? await WaitForDescriptorAsync(pending, null, token).ConfigureAwait(false) : null;
-        return null;
+    private async Task<WorkerDescriptor?> FindAsync(Guid id, CancellationToken token, bool waitForPending = true,
+        bool retryMissing = true)
+    {
+        var descriptor = FindRunningWorker(id, retryMissing);
+        if (descriptor is not null) return descriptor;
+        var pending = ReadPendingLaunch(id, retryMissing);
+        return waitForPending && pending is not null
+            ? await WaitForDescriptorAsync(pending, null, token, retryMissing).ConfigureAwait(false)
+            : null;
     }
 
-    private async Task<WorkerDescriptor?> WaitForDescriptorAsync(WorkerLaunch launch, Process? started, CancellationToken token)
+    private WorkerDescriptor? FindRunningWorker(Guid id, bool retryMissing)
+    {
+        var descriptor = ReadDescriptor(id, StateFile(id), retryMissing);
+        if (descriptor is null) return null;
+        using var process = OpenOwnedProcess(descriptor);
+        return process is null ? null : descriptor;
+    }
+
+    private WorkerLaunch? ReadPendingLaunch(Guid id, bool retryMissing)
+    {
+        var pending = WorkerProcessFiles.Read<WorkerLaunch>(LaunchFile(id), retryMissing);
+        return pending is not null && pending.CreatedAt + _startupTimeout > DateTimeOffset.UtcNow && pending.Id == id
+            ? pending : null;
+    }
+
+    private async Task<WorkerDescriptor?> WaitForDescriptorAsync(WorkerLaunch launch, Process? started, CancellationToken token,
+        bool retryMissing = true)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         var remaining = launch.CreatedAt + _startupTimeout - DateTimeOffset.UtcNow;
@@ -182,7 +197,7 @@ public sealed class WorkerProcessManager
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 if (started is not null && ChildProcess.HasExited(started)) return null;
-                var descriptor = ReadDescriptor(launch.Id, StateFile(launch.Id));
+                var descriptor = ReadDescriptor(launch.Id, StateFile(launch.Id), retryMissing);
                 if (descriptor is not null && descriptor.PipeName == launch.PipeName && descriptor.Token == launch.Token &&
                     (started is null || started.Id == descriptor.ProcessId))
                 {
@@ -199,9 +214,9 @@ public sealed class WorkerProcessManager
         }
     }
 
-    private static WorkerDescriptor? ReadDescriptor(Guid id, string state)
+    private static WorkerDescriptor? ReadDescriptor(Guid id, string state, bool retryMissing)
     {
-        var descriptor = WorkerProcessFiles.Read<WorkerDescriptor>(state);
+        var descriptor = WorkerProcessFiles.Read<WorkerDescriptor>(state, retryMissing);
         if (descriptor is not null && (descriptor.Id != id || descriptor.ProcessId <= 0 ||
             descriptor.StartedAt == default || descriptor.Token is not { Length: 64 } || string.IsNullOrWhiteSpace(descriptor.PipeName)))
             throw new InvalidDataException("后台进程身份文件无效。");
