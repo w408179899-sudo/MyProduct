@@ -407,6 +407,7 @@ internal static class Program
             ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
             ("挂机恢复 猎人低蓝延后复活并继续选怪", () => HuntTests.HunterWaitsForReviveManaAsync().GetAwaiter().GetResult()),
             ("猎人复活发键复核蓝量并隔离角色会话", () => HuntTests.HunterReviveDispatchRechecksManaAsync().GetAwaiter().GetResult()),
+            ("猎人复活蓝量按最大值的 80% 计算", () => HuntTests.HunterReviveUsesManaPercentageAsync().GetAwaiter().GetResult()),
             ("猎人蓝量特征解析及读取故障隔离", HuntTests.HunterManaLayoutAndRead),
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),

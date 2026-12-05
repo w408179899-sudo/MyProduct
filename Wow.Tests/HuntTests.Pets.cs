@@ -327,7 +327,7 @@ internal static partial class HuntTests
         var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, HunterEnabled = true });
         await bot.TickAsync(default);
         clock.Advance(2000);
-        foreach (int? mana in new int?[] { null, 0, 399, 399 })
+        foreach (var mana in new CareResource?[] { null, new(0, 600), new(479, 600), new(479, 600) })
         {
             game.World = game.World with { PlayerMana = mana };
             await bot.TickAsync(default);
@@ -336,19 +336,19 @@ internal static partial class HuntTests
         Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]) && game.Inputs.Contains(HuntInput.SelectEnemy),
             "蓝量未知或不足时只执行过初次召唤，期间允许选怪。");
 
-        game.World = game.World with { PlayerMana = 400 };
-        game.OnRevive = () => game.World = game.World with { PlayerMana = 399 };
+        game.World = game.World with { PlayerMana = new(480, 600) };
+        game.OnRevive = () => game.World = game.World with { PlayerMana = new(479, 600) };
         await bot.TickAsync(default);
         Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "发键复核时蓝量掉下去，延后复活。");
 
         game.OnRevive = null;
-        game.World = game.World with { PlayerMana = 400 };
+        game.World = game.World with { PlayerMana = new(480, 600) };
         clock.Advance(500);
         await bot.TickAsync(default);
-        game.World = game.World with { PlayerMana = 0, PlayerCastingOrChanneling = true };
+        game.World = game.World with { PlayerMana = new(0, 600), PlayerCastingOrChanneling = true };
         clock.Advance(10_000);
         await bot.TickAsync(default);
-        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]), "恰好 400 放行一次，耗蓝开始读条后继续等。");
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]), "恰好达到 80% 放行一次，耗蓝开始读条后继续等。");
         game.World = game.World with { HasActivePet = true, PlayerCastingOrChanneling = false };
         await bot.TickAsync(default);
         Check(game.Inputs.Contains(HuntInput.SelectEnemy), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
@@ -356,14 +356,14 @@ internal static partial class HuntTests
 
     internal static async Task HunterReviveDispatchRechecksManaAsync()
     {
-        var expected = FrameWorld() with { PlayerMana = 400, PlayerLevel = 15 };
+        var expected = FrameWorld() with { PlayerMana = new(480, 600), PlayerLevel = 15 };
         var reader = new FakeReader { World = expected };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
         var game = new DmaHuntSession(provider, input, input);
-        Check((await game.ReadWorldAsync(default)).PlayerMana == 400, "先发布已确认的 400 点蓝量。");
+        Check((await game.ReadWorldAsync(default)).PlayerMana == new CareResource(480, 600), "同时发布当前和最大蓝量。");
         reader.World = expected with { PlayerMana = null };
-        Check((await game.ReadWorldAsync(default)).PlayerMana == 400 &&
+        Check((await game.ReadWorldAsync(default)).PlayerMana == expected.PlayerMana &&
             !await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
             "蓝量短读维持正式快照，发 0 必须本轮读到蓝量。");
 
@@ -371,17 +371,43 @@ internal static partial class HuntTests
         reader.Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true);
         Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
             "模拟复活前需要松开视角右键。");
-        input.OnRightUp = () => reader.World = expected with { PlayerMana = 399 };
+        input.OnRightUp = () => reader.World = expected with { PlayerMana = new(479, 600) };
         Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0 &&
-            (await game.ReadWorldAsync(default)).PlayerMana == 399, "松开视角右键后复核到 399，立即发布新蓝量并拦截。");
+            (await game.ReadWorldAsync(default)).PlayerMana == new CareResource(479, 600),
+            "松开视角右键后复核到 479/600，立即发布新蓝量并拦截。");
         input.OnRightUp = null;
 
         reader.World = expected;
-        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["D0"]), "蓝量恢复到 400 后允许按 0。");
+        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["D0"]), "蓝量恢复到 80% 后允许按 0。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope, PlayerMana = null };
         Check((await game.ReadWorldAsync(default)).PlayerMana is null && !await game.TryRevivePetAsync(expected, default) &&
             input.Keys.Count == 1, "换角色后不沿用旧角色的蓝量。");
+    }
+
+    internal static async Task HunterReviveUsesManaPercentageAsync()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.SetPetCount(0);
+        memory.SetPlayerLevel(10);
+        memory.SetMana(2, 480, 600);
+        var reader = new FakeReader { WorldRead = () => memory.ObserveWorld(checkPetSummon: true) };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+        var expected = await game.ReadWorldAsync(default);
+        Check(expected.CanRevivePet, "480/600 恰好达到 80%。");
+
+        memory.SetMana(2, 480, 601);
+        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
+            "发键前当前蓝量相同，但最大蓝量升到 601，480/601 不足 80%。");
+
+        memory.SetMana(2, 319, 400);
+        Check(!(await game.ReadWorldAsync(default)).CanRevivePet, "319/400 低于 80%。");
+        memory.SetMana(2, 320, 400);
+        var recovered = await game.ReadWorldAsync(default);
+        Check(await game.TryRevivePetAsync(recovered, default) && input.Keys.SequenceEqual(["D0"]),
+            "320/400 恰好达到 80%，允许按复活键。");
     }
 
     internal static async Task HunterSummonDispatchAsync()
@@ -732,16 +758,18 @@ internal static partial class HuntTests
             "蓝量特征码不匹配时照常发布缺宠状态，并禁止复活。");
 
         memory.InvalidManaSignature = false;
-        Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: 399 },
-            "从 71309 的两处取值和共用索引签名解析职业蓝量槽，读取实际 399。");
+        Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: { Current: 399, Maximum: 500 } },
+            "从 71309 的两处取值和共用索引签名解析职业蓝量槽，读取当前和最大蓝量。");
         memory.SetMana(2, 400, 500);
-        Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: 400 }, "同一蓝量槽的新值立即可用。");
+        Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: { Current: 400, Maximum: 500 } },
+            "同一蓝量槽的新值立即可用。");
         memory.SetMana(2, 0, 500);
-        Check(memory.World(checkPetSummon: true) is { PlayerMana: 0 }, "零蓝是有效值。");
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: { Current: 0, Maximum: 500 } }, "零蓝是有效值。");
         memory.SetMana(2, 501, 500);
         Check(memory.World(checkPetSummon: true) is { PlayerMana: null }, "当前蓝量超过最大值时拒绝该字段。");
         memory.SetMana(-1, 400, 500);
-        Check(memory.World(checkPetSummon: true) is { PlayerMana: null }, "索引为 -1 时该职业没有蓝量槽。");
+        Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: { Current: 0, Maximum: 0 } },
+            "索引为 -1 时该职业没有蓝量槽，不能复活。");
         memory.SetMana(2, 400, 500);
         memory.ShortMana = true;
         Check(memory.World(checkPetSummon: true) is { PlayerMana: null, CanSummonPet: true },

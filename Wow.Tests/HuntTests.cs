@@ -899,7 +899,7 @@ internal static partial class HuntTests
         new(settings, game, NoOpAppLogger.Instance, [], [], clock);
     private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null)
     {
-        PlayerMana = 500
+        PlayerMana = new(500, 500)
     };
     private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
     private static HuntLoot LootFrame(Guid id, HuntRoutePoint player, HuntLootCorpse? corpse) =>

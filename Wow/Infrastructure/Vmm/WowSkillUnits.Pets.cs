@@ -9,13 +9,6 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillUnits
 {
     private readonly Dictionary<Guid, UnitRef> _petUnits = [];
-    private WowPlayerManaLayout? _playerMana;
-
-    private int? ObservePlayerMana(ulong player)
-    {
-        try { return (_playerMana ??= WowPlayerManaLayout.Resolve(memory.Relative)).Read(player, memory); }
-        catch (Exception error) when (IsReadIssue(error)) { return null; }
-    }
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
         WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet)

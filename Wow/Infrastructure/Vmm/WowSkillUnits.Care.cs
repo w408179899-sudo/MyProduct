@@ -9,6 +9,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillUnits
 {
+    private WowPlayerManaLayout? _playerMana;
     private bool _careAuraLayoutVerified;
 
     internal HuntCareSnapshot ReadCare(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout petLayout,
@@ -31,7 +32,7 @@ internal sealed partial class WowSkillUnits
         carePlayer = carePlayer with
         {
             Mana = rest is { IsConfigured: true, BelowMana: > 0 } || rules.Any(rule => rule.Subject == CareSubject.PlayerMana)
-                ? Observe<CareResource?>(() => ManaLayout.ReadPlayerMana(player.Object, memory), null)
+                ? ObservePlayerMana(player.Object)
                 : default(CareResource),
             Auras = rules.Any(rule => rule.Subject == CareSubject.PlayerAura)
                 ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(player.Object, clock), null) : []
@@ -63,6 +64,9 @@ internal sealed partial class WowSkillUnits
         Valid(target) && Health(target.Object).Alive;
 
     private WowPlayerManaLayout ManaLayout => _playerMana ??= WowPlayerManaLayout.Resolve(memory.Relative);
+
+    private CareResource? ObservePlayerMana(ulong player) =>
+        Observe<CareResource?>(() => ManaLayout.ReadPlayerMana(player, memory), null);
 
     private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock)
     {

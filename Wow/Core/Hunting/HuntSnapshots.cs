@@ -56,15 +56,15 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal const int SkillReach = 35;
     internal const int RangedStopDistance = 32;
     internal const int PetMinimumLevel = 10;
-    internal const int PetReviveManaCost = 400;
+    private const int PetReviveManaPercent = 80;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
-    public int? PlayerMana { get; init; }
+    public CareResource? PlayerMana { get; init; }
     internal double? ForwardYaw { get; init; }
     internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;
     internal bool CanSummonPet => MeetsPetLevelRequirement && Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
-    internal bool CanRevivePet => CanSummonPet && PlayerMana is >= PetReviveManaCost;
+    internal bool CanRevivePet => CanSummonPet && PlayerMana is { Maximum: > 0 } mana && !mana.Below(PetReviveManaPercent);
     internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
         Target is { Eligible: true, Health: > 0 };
     internal double? TargetDistance => Target.Position is { } point ? PathRecordingBuffer.Distance(Position.Point, point) : null;

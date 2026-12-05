@@ -34,13 +34,6 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
         }
     }
 
-    internal int Read(ulong player, WowSkillMemory memory)
-    {
-        var mana = ReadPlayerMana(player, memory);
-        Require(mana.Maximum > 0, "该职业没有可用的蓝量。");
-        return (int)mana.Current;
-    }
-
     internal CareResource ReadPlayerMana(ulong player, WowSkillMemory memory)
     {
         const int manaPowerType = 0;

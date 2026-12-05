@@ -230,7 +230,7 @@ internal static partial class HuntTests
 
     internal static async Task CareRecoversManaBeforePetReviveAsync()
     {
-        var game = new Fake { World = FrameWorld() with { PlayerLevel = 15, PlayerMana = 150 }, Care = CareFrame(inCombat: false) };
+        var game = new Fake { World = FrameWorld() with { PlayerLevel = 15, PlayerMana = new(150, 500) }, Care = CareFrame(inCombat: false) };
         var clock = new Clock();
         var controller = NewBot(game, clock, Settings with
         {
@@ -243,7 +243,7 @@ internal static partial class HuntTests
         Check(game.PetSummonKeys.Count == 1 && game.CarePosture.SequenceEqual([true]),
             "召唤超时后设置了坐地回蓝，先恢复再按复活键。");
 
-        game.World = game.World with { PlayerMana = 430 };
+        game.World = game.World with { PlayerMana = new(430, 500) };
         game.Care = game.Care with { Player = game.Care.Player with { Mana = new(86, 100) } };
         await controller.TickAsync(default);
         Check(game.CarePosture.SequenceEqual([true, false]) && game.PetSummonKeys.Count == 1, "蓝量恢复达标后先起身。");
