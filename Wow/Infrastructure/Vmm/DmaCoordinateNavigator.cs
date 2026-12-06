@@ -12,6 +12,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, DmaRouteExecutor executor, IAppLogger? logger = null,
     INavigationRadarStore? radarMaps = null, NavigationMeshCache? cache = null)
 {
+    private static readonly TimeSpan PositionProgressInterval = TimeSpan.FromMilliseconds(100);
     public async Task<RoutePosition> ReadCurrentAsync(AccountProfile account, CancellationToken token)
     {
         var started = Stopwatch.StartNew();
@@ -41,13 +42,15 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         var fields = OperationFields(account, request.Walk ? "walk" : "preview");
         AddPoint(fields, "target", request.Destination);
         var stage = request.Walk ? "acquire_devices" : "read_position";
+        long lastPositionReport = 0;
         RouteExecutionProgress? lastWaypoint = null;
         logger?.Info("coordinate_navigation.started", LogFields());
         try
         {
             if (request.Walk)
                 await executor.ExecutePreparedAsync(account, PrepareWalkAsync,
-                    new NavigationMovementProgress(progress, point => lastWaypoint = point), token).ConfigureAwait(false);
+                    new NavigationMovementProgress(progress, point => lastWaypoint = point), token,
+                    request.ExpectedMapId.HasValue ? ReportPosition : null).ConfigureAwait(false);
             else
                 Plan(await snapshots.ReadPositionAsync(account, token).ConfigureAwait(false), token);
             logger?.Info("coordinate_navigation.completed", LogFields());
@@ -62,6 +65,13 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             logger?.Error(stage == "plan" ? "coordinate_navigation.plan_failed" : "coordinate_navigation.failed",
                 error, LogFields());
             throw;
+        }
+
+        void ReportPosition(RoutePosition position)
+        {
+            if (position.MapId != request.ExpectedMapId || Stopwatch.GetElapsedTime(lastPositionReport) < PositionProgressInterval) return;
+            lastPositionReport = Stopwatch.GetTimestamp();
+            progress.Report(new("", CurrentPosition: position));
         }
 
         async Task<RouteExecutionRequest?> PrepareWalkAsync(Func<CancellationToken, Task<RouteFollowPose>> read, CancellationToken exclusive)
@@ -88,8 +98,9 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["mapId"] = position.MapId;
             AddPoint(fields, "start", position.Point);
             fields["startCapturedAt"] = position.CapturedAt;
-            var doors = radarMaps?.Load(position.MapId).Doors;
-            fields["savedDoors"] = doors?.Length ?? 0;
+            request.EnsureStart(position);
+            var doors = request.RadarDoors ?? radarMaps?.Load(position.MapId).Doors;
+            fields["savedDoors"] = doors?.Count ?? 0;
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", position.MapId), PlanningStart: position));
             logger?.Info("coordinate_navigation.plan_started", LogFields());
             var planning = Stopwatch.StartNew();

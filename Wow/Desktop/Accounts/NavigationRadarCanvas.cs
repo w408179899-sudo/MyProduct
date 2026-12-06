@@ -64,9 +64,9 @@ internal sealed class NavigationRadarCanvas : Control
     {
         get
         {
-            var min = World(new(0, Height));
-            var max = World(new(Width, 0));
-            var bounds = new RadarBounds((float)min.X, (float)min.Y, (float)max.X, (float)max.Y);
+            var northWest = World(Point.Empty);
+            var southEast = World(new(Width, Height));
+            var bounds = new RadarBounds((float)southEast.X, (float)southEast.Y, (float)northWest.X, (float)northWest.Y);
             var step = _scale switch { < .28 => 0, < .45 => 8, < .9 => 4, < 1.8 => 2, _ => 1 };
             if (Math.Max(bounds.Width, bounds.Height) > 4100) step = 0;
             return new(bounds, step);
@@ -85,9 +85,9 @@ internal sealed class NavigationRadarCanvas : Control
         }
         _x = (double)((start.X + end.X) / 2);
         _y = (double)((start.Y + end.Y) / 2);
-        var fitX = Math.Max(60, Width - 120) / Math.Max(10, (double)Math.Abs(start.X - end.X));
-        var fitY = Math.Max(60, Height - 120) / Math.Max(10, (double)Math.Abs(start.Y - end.Y));
-        _scale = Math.Clamp(Math.Min(fitX, fitY), 1.5, 12);
+        var horizontal = Math.Max(60, Width - 120) / Math.Max(10, (double)Math.Abs(start.Y - end.Y));
+        var vertical = Math.Max(60, Height - 120) / Math.Max(10, (double)Math.Abs(start.X - end.X));
+        _scale = Math.Clamp(Math.Min(horizontal, vertical), 1.5, 12);
         ViewChanged();
     }
 
@@ -95,9 +95,9 @@ internal sealed class NavigationRadarCanvas : Control
     {
         _x = (extent.MinX + extent.MaxX) / 2d;
         _y = (extent.MinY + extent.MaxY) / 2d;
-        var fitX = Math.Max(1, Width - 56) / Math.Max(1d, extent.Width);
-        var fitY = Math.Max(1, Height - 56) / Math.Max(1d, extent.Height);
-        _scale = Math.Clamp(Math.Min(fitX, fitY), MinimumScale, MaximumScale);
+        var horizontal = Math.Max(1, Width - 56) / Math.Max(1d, extent.Height);
+        var vertical = Math.Max(1, Height - 56) / Math.Max(1d, extent.Width);
+        _scale = Math.Clamp(Math.Min(horizontal, vertical), MinimumScale, MaximumScale);
         ViewChanged();
     }
 
@@ -124,12 +124,9 @@ internal sealed class NavigationRadarCanvas : Control
         using var incomplete = new Pen(Color.FromArgb(246, 210, 107), 2.5f) { DashStyle = DashStyle.Dash };
         using var hint = new Pen(ForeColor) { DashStyle = DashStyle.Dot };
 
-        var min = World(new(0, Height));
-        var max = World(new(Width, 0));
         var step = _scale < 3 ? 20 : 10;
         while (step * _scale < 32) step *= 2;
-        var visible = VisibleTerrain.Bounds;
-        DrawMapLayer(g, grid, collision, min, max, step, visible);
+        DrawMapLayer(g, grid, collision, step, VisibleTerrain.Bounds);
         if (Scene is { } scene)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -258,8 +255,9 @@ internal sealed class NavigationRadarCanvas : Control
             _panning = true;
             Cursor = Cursors.Hand;
         }
-        _x -= dx / _scale;
-        _y += dy / _scale;
+        var (worldX, worldY) = WorldOffset(dx, dy);
+        _x -= worldX;
+        _y -= worldY;
         _panPoint = location;
         ViewChanged();
     }
@@ -282,8 +280,7 @@ internal sealed class NavigationRadarCanvas : Control
         ViewChanged();
     }
 
-    private void DrawMapLayer(Graphics target, Pen grid, Pen collision, HuntRoutePoint min, HuntRoutePoint max,
-        int step, RadarBounds visible)
+    private void DrawMapLayer(Graphics target, Pen grid, Pen collision, int step, RadarBounds visible)
     {
         var key = new MapLayerKey(ClientSize, _x, _y, _scale, Floor, BackColor, Terrain, Scene);
         if (_mapLayer is null || _mapLayerKey != key)
@@ -296,15 +293,15 @@ internal sealed class NavigationRadarCanvas : Control
             using var graphics = Graphics.FromImage(_mapLayer);
             graphics.Clear(BackColor);
             if (Terrain is { } terrain) DrawTerrain(graphics, terrain, visible);
-            for (var x = Math.Floor((double)min.X / step) * step; x < (double)max.X; x += step)
+            for (var x = Math.Floor((double)visible.MinX / step) * step; x < visible.MaxX; x += step)
             {
-                var px = Project(new((decimal)x, 0, 0)).X;
-                graphics.DrawLine(grid, px, 0, px, Height);
+                var screenY = Project(x, _y).Y;
+                graphics.DrawLine(grid, 0, screenY, Width, screenY);
             }
-            for (var y = Math.Floor((double)min.Y / step) * step; y < (double)max.Y; y += step)
+            for (var y = Math.Floor((double)visible.MinY / step) * step; y < visible.MaxY; y += step)
             {
-                var py = Project(new(0, (decimal)y, 0)).Y;
-                graphics.DrawLine(grid, 0, py, Width, py);
+                var screenX = Project(_x, y).X;
+                graphics.DrawLine(grid, screenX, 0, screenX, Height);
             }
             if (Scene is { } scene)
             {
@@ -344,8 +341,8 @@ internal sealed class NavigationRadarCanvas : Control
             foreach (var region in terrain.Coverage)
             {
                 if (!region.Intersects(visible)) continue;
-                var a = Project(region.MinX, region.MaxY);
-                var b = Project(region.MaxX, region.MinY);
+                var a = Project(region.MaxX, region.MaxY);
+                var b = Project(region.MinX, region.MinY);
                 graphics.FillRectangle(fill, a.X, a.Y, b.X - a.X + .5f, b.Y - a.Y + .5f);
             }
             return;
@@ -379,9 +376,15 @@ internal sealed class NavigationRadarCanvas : Control
 
     private PointF Project(HuntRoutePoint p) => Project((double)p.X, (double)p.Y);
 
-    private PointF Project(double x, double y) => new((float)(Width / 2d + (x - _x) * _scale),
-        (float)(Height / 2d - (y - _y) * _scale));
+    // Increasing world X is north. Decreasing world Y is east.
+    private PointF Project(double x, double y) => new((float)(Width / 2d + (_y - y) * _scale),
+        (float)(Height / 2d + (_x - x) * _scale));
 
-    private HuntRoutePoint World(Point p) => new(decimal.Round((decimal)(_x + (p.X - Width / 2d) / _scale), 3),
-        decimal.Round((decimal)(_y - (p.Y - Height / 2d) / _scale), 3), Floor);
+    private (double X, double Y) WorldOffset(double horizontal, double vertical) => (-vertical / _scale, -horizontal / _scale);
+
+    private HuntRoutePoint World(Point p)
+    {
+        var (x, y) = WorldOffset(p.X - Width / 2d, p.Y - Height / 2d);
+        return new(decimal.Round((decimal)(_x + x), 3), decimal.Round((decimal)(_y + y), 3), Floor);
+    }
 }

@@ -17,8 +17,7 @@ internal sealed partial class NavigationRadarForm
         Name = "radarPositionStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true
     };
     private readonly Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? _watchPosition;
-    private CancellationTokenSource? _liveRead;
-    private Task? _liveTask;
+    private LivePositionRead? _liveRead;
     private bool _closeApproved;
 
     private static bool IsRecent(RoutePosition? position) =>
@@ -31,16 +30,17 @@ internal sealed partial class NavigationRadarForm
     {
         if (_watchPosition is null || _liveRead is not null || !_live.Checked || _operation is not null || _closeApproved || !Visible || IsDisposed)
             return;
-        var read = new CancellationTokenSource();
+        var read = new LivePositionRead();
         _liveRead = read;
         _livePosition.Text = UiText.Get("正在等待实时坐标…");
-        _liveTask = ReadLivePositionAsync(read);
+        _ = ReadLivePositionAsync(read);
     }
 
     private async Task StopLivePositionAsync()
     {
-        _liveRead?.Cancel();
-        if (_liveTask is { } task) await task;
+        if (_liveRead is not { } read) return;
+        read.Cancel();
+        await read.Completion.Task;
     }
 
     private void ConfirmLivePositionClose(FormClosingEventArgs e)
@@ -56,25 +56,30 @@ internal sealed partial class NavigationRadarForm
         });
     }
 
-    private async Task ReadLivePositionAsync(CancellationTokenSource read)
+    private async Task ReadLivePositionAsync(LivePositionRead read)
     {
+        var token = read.Cancellation.Token;
+        Exception? failure = null;
         try
         {
-            await foreach (var sample in _watchPosition!(read.Token).WithCancellation(read.Token))
+            await foreach (var sample in _watchPosition!(token).WithCancellation(token))
             {
-                if (read.IsCancellationRequested || IsDisposed) return;
+                if (token.IsCancellationRequested || IsDisposed) return;
                 ApplyLivePosition(sample);
             }
         }
-        catch (OperationCanceledException) when (read.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
-            if (!IsDisposed && !read.IsCancellationRequested) _livePosition.Text = UiText.Get(error.Message);
+            if (!IsDisposed && !token.IsCancellationRequested) _livePosition.Text = UiText.Get(error.Message);
         }
+        catch (Exception error) { failure = error; }
         finally
         {
             _liveRead = null;
-            read.Dispose();
+            read.Cancellation.Dispose();
+            if (failure is null) read.Completion.SetResult();
+            else read.Completion.SetException(failure);
         }
     }
 
@@ -114,5 +119,17 @@ internal sealed partial class NavigationRadarForm
         if (_canvas.Player == point) return;
         _canvas.Player = point;
         _canvas.Invalidate();
+    }
+
+    private sealed class LivePositionRead
+    {
+        public CancellationTokenSource Cancellation { get; } = new();
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Cancel()
+        {
+            try { Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 }

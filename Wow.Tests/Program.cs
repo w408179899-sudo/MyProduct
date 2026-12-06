@@ -59,12 +59,19 @@ internal static class Program
             ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
             ("雷达地形随视野补读、全图查看、切楼层和切地图", NavigationRadarTests.TerrainFollowsViewport),
+            ("雷达上北右东，缩放、拖动和取点按同一坐标", NavigationRadarTests.NorthUpEastRight),
             ("雷达左键拖动时补读地形，轻点保留编辑", NavigationRadarTests.LeftDragPansAndLoadsTerrain),
             ("雷达拖出角色附近后补读可走区域与碰撞", NavigationRadarTests.CollisionFollowsPannedViewport),
+            ("雷达拖回已加载区域时直接复用地图图层", NavigationRadarTests.ReturningToLoadedAreaReusesLayers),
+            ("雷达视野缓存跨账号复用，重启后按数据版本和楼层恢复", NavigationRadarTests.RadarViewsSurviveClosingAndRestart),
+            ("雷达视野缓存超出预算时释放最久未使用的区域", NavigationRadarTests.RadarViewportCacheRespectsBudget),
             ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
+            ("雷达 A* 走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
+            ("雷达走路距离默认 3000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
             ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
+            ("雷达远距离预览与走路规划使用相同航点", NavigationBundleTests.RadarPreviewsDistantClientRoute),
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
@@ -1286,11 +1293,19 @@ internal static class Program
         var location = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
         var globalDirectory = Path.Combine(fixture.Root, "shared-game");
         string? scannedDirectory = null;
+        CoordinateNavigationRequest? walked = null;
         var wall = new Wow.Core.Radar.RadarWall(new(-44, -50, 20), new(-44, -48, 20));
         store.SaveAsync(store.Load(1) with { Walls = [wall] }, default).GetAwaiter().GetResult();
         using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
             new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
-            navigate: (_, _, _) => Task.CompletedTask,
+            navigate: (request, progress, _) =>
+            {
+                walked = request;
+                progress.Report(new("规划完成", Route: new(location.MapId, location.Point, [request.Destination], 5)));
+                progress.Report(new("已确认角色停稳。", Movement: new(1, 1, 0,
+                    new(location.MapId, request.Destination, DateTimeOffset.UtcNow))));
+                return Task.CompletedTask;
+            },
             inspectRadar: (directory, center, _, _, _, _, _) =>
             {
                 scannedDirectory = directory;
@@ -1317,16 +1332,23 @@ internal static class Program
             PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
             Require(scannedDirectory == globalDirectory);
             var apply = Find<Button>(dialog, "radarApplyGoal");
-            Require(!apply.Enabled);
+            var walk = Find<Button>(dialog, "radarWalk");
+            Require(!apply.Enabled && walk.Visible && !walk.Enabled);
             NavigationRadarTests.Click(canvas, new(canvas.Width / 2 + 35, canvas.Height / 2));
-            PumpUntil(() => apply.Enabled);
+            PumpUntil(() => apply.Enabled && walk.Enabled);
             selectedPoint = canvas.Goal;
-            Require(selectedPoint is { } selected && selected.X > location.Point.X);
+            Require(selectedPoint is { } selected && selected.Y < location.Point.Y && walked is null);
+            walk.PerformClick();
+            PumpUntil(() => walked is { Walk: true } && canvas.Player == selectedPoint && walk.Enabled);
+            Require(walked is { } request && request.Destination == selectedPoint && request.ClientDirectory == globalDirectory &&
+                request.ExpectedMapId == location.MapId &&
+                canvas.Route.SequenceEqual([selectedPoint!.Value]));
             apply.PerformClick();
         });
         Require(Find<Button>(settings, "clearFreeHuntStart").Enabled);
-        Find<Button>(settings, "saveAccountSettings").PerformClick();
-        PumpUntil(() => settings.HasSaved);
+        var save = Find<Button>(settings, "saveAccountSettings");
+        save.PerformClick();
+        PumpUntil(() => settings.HasSaved && save.Enabled);
         Require(accounts.Load().Single(account => account.Id == accountId).Automation is
             { Mode: HuntMode.Free, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start } &&
             start.MapId == location.MapId && start.Point == selectedPoint);

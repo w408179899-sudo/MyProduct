@@ -23,6 +23,12 @@ internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoin
 internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall[] Collision,
     RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached);
 
+internal readonly record struct RadarSceneView(uint MapId, decimal Floor, RadarBounds Bounds, RadarDoor[] Doors)
+{
+    internal bool Covers(RadarSceneView view) => MapId == view.MapId && Floor == view.Floor && Bounds.Contains(view.Bounds) &&
+        Doors.AsSpan().SequenceEqual(view.Doors);
+}
+
 internal readonly record struct RadarBounds(float MinX, float MinY, float MaxX, float MaxY)
 {
     private const float MaxSceneSpan = 448;

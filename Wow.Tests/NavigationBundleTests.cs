@@ -140,6 +140,22 @@ internal static class NavigationBundleTests
         }
     }
 
+    public static void RadarPreviewsDistantClientRoute()
+    {
+        WithHuntPlatforms([(0, 340, 0, 45, 7)], (directory, cache) =>
+        {
+            var start = new RoutePosition(34, new(-10, -20, 7), DateTimeOffset.UnixEpoch);
+            var target = new HuntRoutePoint(-310, -20, 7);
+            var route = ClientGroundNavigation.Plan(directory, start, target, default, cache: cache);
+            Check(route is { Length: > 290, Waypoints.Count: > 0 }, "测试地面必须支持约 300 码的路线。");
+
+            var preview = ClientGroundNavigation.Inspect(directory, start, target.Z, target, [], default, cache);
+            Check(preview.Reached && preview.Route.SequenceEqual(route.Waypoints),
+                "雷达应能预览约 300 码的可走路线，显示与执行规划一致的航点。");
+            Check(preview.Polygons.Length > 0, "远距离预览保留角色附近的可走区域。");
+        });
+    }
+
     public static void FreeHuntLocalNavigation()
     {
         WithHuntPlatforms([

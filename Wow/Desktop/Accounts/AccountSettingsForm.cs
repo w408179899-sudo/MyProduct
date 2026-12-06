@@ -169,6 +169,8 @@ internal sealed partial class AccountSettingsForm : Form
                     (navigationPage is not null && args.TabPage == navigationPage) ||
                     args.TabPage == _maintenancePage || args.TabPage == _carePage));
         var radarPosition = readNavigationPosition ?? readRoutePosition;
+        NavigateToCoordinate? navigateWithCalibration = navigate is null ? null : (request, progress, token) =>
+            navigate(request.Walk ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token);
         var canOpenRadar = radarPosition is not null && radarMaps is not null;
         _pickFreeStart.Enabled = canOpenRadar;
         _pickFreeStart.Click += (_, _) =>
@@ -186,8 +188,7 @@ internal sealed partial class AccountSettingsForm : Form
         {
             BuildOnSelection(_tabs, navigationPage, () =>
             {
-                _navigation = new(navigate is null ? null : (request, progress, token) => navigate(request.Walk
-                        ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token),
+                _navigation = new(navigateWithCalibration,
                     radarPosition, canOpenRadar ? (target, setTarget) =>
                         OpenRadar(RadarPreviewKind.ClientMesh, target, setTarget) : null,
                     workspace is null ? null : position => workspace.WarmNavigation(position), ReadNavigationDirectory);
@@ -255,11 +256,13 @@ internal sealed partial class AccountSettingsForm : Form
             try
             {
                 var directory = ReadNavigationDirectory();
-                await using var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory);
-                using var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
+                var views = workspace?.RadarViews;
+                await using (var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory))
+                using (var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
                     directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
-                    terrain is null ? null : terrain.ReadAsync, watchRadarPosition);
-                OwnedDialogs.Show(radar, this);
+                    terrain is null ? null : terrain.ReadAsync, watchRadarPosition, views, navigateWithCalibration))
+                    OwnedDialogs.Show(radar, this);
+                if (views is not null) await views.SaveAsync();
             }
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
             {

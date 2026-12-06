@@ -26,6 +26,7 @@ internal sealed class WowDataPaths(string root)
     public string NavigationSettings => SharedNavigationSettingsFile ?? Path.Combine(Config, "navigation-client.json");
     public string Logs => LogDirectory ?? Path.Combine(Root, "logs");
     public string RadarMaps => Path.Combine(Config, "radar-maps");
+    public string RadarViewportCache => Path.Combine(Root, "radar-viewport-cache.v1.json");
     public string NavigationCache => Path.Combine(Root, "navigation-mesh-cache");
     public string Workers => Path.Combine(Root, "workers");
     public string LicenseCredential => LicenseFile ?? Path.Combine(Config, "license.dat");

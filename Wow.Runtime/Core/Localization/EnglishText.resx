@@ -874,8 +874,8 @@
   <data name="尸体动态标志布局不一致。" xml:space="preserve">
     <value>The corpse dynamic flag layout did not match.</value>
   </data>
-  <data name="局部客户端 A* 路线已生成。" xml:space="preserve">
-    <value>Local client A* route ready.</value>
+  <data name="客户端 A* 路线已生成。" xml:space="preserve">
+    <value>Client A* route ready.</value>
   </data>
   <data name="左键画墙或记录脚下，右键结束一条线。" xml:space="preserve">
     <value>Left-click to draw a wall or mark your position. Right-click to end a wall.</value>
@@ -1060,8 +1060,8 @@
   <data name="当前扫描范围只找到部分路线，虚线到达可走边界。" xml:space="preserve">
     <value>The scan found a partial route. The dashed line ends at the reachable boundary.</value>
   </data>
-  <data name="当前扫描范围没有路线。可在 A* 页预览更大范围。" xml:space="preserve">
-    <value>No route was found in the scanned area. Preview a larger area in A* Navigation.</value>
+  <data name="未找到路线，请检查目标地面和楼层 Z。" xml:space="preserve">
+    <value>No route found. Check that the target is on walkable ground and verify the floor Z.</value>
   </data>
   <data name="当前技能会话世界指针无效。" xml:space="preserve">
     <value>The current skill session world pointer is invalid.</value>
@@ -1891,8 +1891,26 @@
   <data name="读取当前视野碰撞失败：{0}" xml:space="preserve">
     <value>Could not load collision in this view: {0}</value>
   </data>
-  <data name="正在生成局部客户端 A* 路线…" xml:space="preserve">
-    <value>Calculating the local client A* route…</value>
+  <data name="正在生成客户端 A* 路线…" xml:space="preserve">
+    <value>Calculating the client A* route…</value>
+  </data>
+  <data name="A* 走过去" xml:space="preserve">
+    <value>Walk there (A*)</value>
+  </data>
+  <data name="停止走路" xml:space="preserve">
+    <value>Stop walking</value>
+  </data>
+  <data name="正在准备 A* 走路…" xml:space="preserve">
+    <value>Preparing A* navigation…</value>
+  </data>
+  <data name="走路上限（码）" xml:space="preserve">
+    <value>Walk limit (yd)</value>
+  </data>
+  <data name="目标距角色 {0:F1} 码，超过走路上限 {1:0} 码。请选择中途点或调高上限。" xml:space="preserve">
+    <value>The target is {0:F1} yd away, beyond the {1:0} yd walking limit. Select an intermediate point or raise the limit.</value>
+  </data>
+  <data name="角色已换地图，请在当前地图重新选择目标。" xml:space="preserve">
+    <value>The character changed maps. Select a destination on the current map.</value>
   </data>
   <data name="正在读取已连接的 USB 设备…" xml:space="preserve">
     <value>Reading connected USB devices…</value>

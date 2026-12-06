@@ -119,7 +119,7 @@ internal sealed class CoordinateNavigationPage : UserControl
         var destination = new HuntRoutePoint(ParseAxis(_x, "X"), ParseAxis(_y, "Y"), ParseAxis(_z, "Z"));
         CoordinateRoute? planned = null;
         RouteExecutionProgress? stoppedAt = null;
-        var updates = new NavigationPageProgress(this, update =>
+        var updates = new CoordinateNavigationUiProgress(this, update =>
         {
             if (IsDisposed || _operation?.Token != token || token.IsCancellationRequested) return;
             _status.Text = UiText.Get(update.Message);
@@ -202,15 +202,15 @@ internal sealed class CoordinateNavigationPage : UserControl
         row.Controls.AddRange(controls);
         return row;
     }
+}
 
-    private sealed class NavigationPageProgress(Control owner, Action<CoordinateNavigationProgress> update)
-        : IProgress<CoordinateNavigationProgress>
+internal sealed class CoordinateNavigationUiProgress(Control owner, Action<CoordinateNavigationProgress> update)
+    : IProgress<CoordinateNavigationProgress>
+{
+    public void Report(CoordinateNavigationProgress value)
     {
-        public void Report(CoordinateNavigationProgress value)
-        {
-            if (owner.IsDisposed) return;
-            if (owner.InvokeRequired) owner.Invoke(() => update(value));
-            else update(value);
-        }
+        if (owner.IsDisposed) return;
+        if (owner.InvokeRequired) owner.Invoke(() => update(value));
+        else update(value);
     }
 }

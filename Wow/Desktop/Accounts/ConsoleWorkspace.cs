@@ -43,6 +43,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         catch { Logger.Dispose(); throw; }
         CloudPlans = new(paths, serviceEnvironment);
         NavigationCache = new(paths.NavigationCache, Path.Combine(InstallRoot, "navigation-mesh"));
+        RadarViews = new(paths.RadarViewportCache);
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);
         Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger);
@@ -63,6 +64,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
     public LicenseCoordinator License { get; }
     public Wow.Infrastructure.Accounts.CloudPlanClient CloudPlans { get; }
     public NavigationMeshCache NavigationCache { get; }
+    internal RadarViewportCache RadarViews { get; }
     public NavigationClientSettings NavigationClient { get; }
     public string AssemblyVersion { get; }
 

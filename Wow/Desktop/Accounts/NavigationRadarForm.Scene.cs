@@ -7,10 +7,10 @@ internal sealed partial class NavigationRadarForm
 {
     private readonly System.Windows.Forms.Timer _sceneRefresh = new() { Interval = 220 };
     private CancellationTokenSource? _sceneLoad;
-    private SceneView? _scenePending;
-    private SceneView? _sceneLoaded;
+    private RadarSceneView? _scenePending;
+    private RadarSceneView? _sceneLoaded;
 
-    private SceneView? CurrentSceneView()
+    private RadarSceneView? CurrentSceneView()
     {
         if (Disposing || IsDisposed || !CanScan || _map is not { } map || _position is null) return null;
         var view = _canvas.VisibleTerrain;
@@ -28,17 +28,22 @@ internal sealed partial class NavigationRadarForm
             _canvas.SelectedCandidate = null;
             _canvas.SceneStatus = CanScan && _map is not null ? UiText.Get("放大地图查看碰撞与可走区域。") : "";
         }
-        else if (_canvas.Scene is null || _sceneLoaded?.Covers(view) != true)
+        else if (_canvas.Scene is { } shown && _sceneLoaded?.Covers(view) == true)
+        {
+            StopSceneRefresh();
+            ShowSceneStatus(shown);
+        }
+        else if (_viewportCache.FindScene(_radarSource, view) is { } cached)
+        {
+            StopSceneRefresh();
+            ApplyScene(cached.View, cached.Scene);
+        }
+        else
         {
             if (_sceneLoad is { IsCancellationRequested: false } && _scenePending?.Covers(view) == true) return;
             _sceneLoad?.Cancel();
             _sceneRefresh.Start();
             _canvas.SceneStatus = UiText.Get("正在加载当前视野碰撞与可走区域…");
-        }
-        else
-        {
-            StopSceneRefresh();
-            ShowSceneStatus(_canvas.Scene);
         }
         UpdateTerrainControls();
     }
@@ -65,10 +70,8 @@ internal sealed partial class NavigationRadarForm
             var scene = await _inspect!(_clientDirectory, position, area.Floor, null, area.Doors, area.Bounds, load.Token);
             if (load.IsCancellationRequested || scene.MapId != area.MapId || CurrentSceneView() is not { } current ||
                 !area.Covers(current)) return;
-            _sceneLoaded = area;
-            _canvas.Scene = scene;
-            ShowSceneStatus(scene);
-            if (_selectedCandidate is { } selected && !scene.Candidates.Contains(selected)) _selectedCandidate = null;
+            _viewportCache.Remember(_radarSource, area, scene);
+            ApplyScene(area, scene);
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested) { }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
@@ -84,12 +87,18 @@ internal sealed partial class NavigationRadarForm
         }
     }
 
+    private void ApplyScene(RadarSceneView area, RadarScene scene)
+    {
+        _sceneLoaded = area;
+        _canvas.Scene = scene;
+        if (_selectedCandidate is { } selected && !scene.Candidates.Contains(selected))
+        {
+            _selectedCandidate = null;
+            _canvas.SelectedCandidate = null;
+        }
+        ShowSceneStatus(scene);
+    }
+
     private void ShowSceneStatus(RadarScene scene) => _canvas.SceneStatus = scene.Polygons.Length == 0 && scene.Collision.Length == 0
         ? UiText.Get("当前视野在所选楼层没有可走区域或碰撞。") : "";
-
-    private readonly record struct SceneView(uint MapId, decimal Floor, RadarBounds Bounds, RadarDoor[] Doors)
-    {
-        internal bool Covers(SceneView view) => MapId == view.MapId && Floor == view.Floor && Bounds.Contains(view.Bounds) &&
-            Doors.AsSpan().SequenceEqual(view.Doors);
-    }
 }

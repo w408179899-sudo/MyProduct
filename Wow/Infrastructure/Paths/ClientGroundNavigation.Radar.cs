@@ -18,6 +18,9 @@ internal static partial class ClientGroundNavigation
         var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
         var start = ToMesh(position.Point);
         var nearbyTarget = viewport is null && goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
+        var distantRoute = !nearbyTarget && viewport is null && goal is { } destination
+            ? Plan(archive, position, destination, token, doors: doors, cache: cache)
+            : null;
         var end = nearbyTarget ? ToMesh(goal!.Value) : start;
         const float margin = 72;
         var (minX, minY, maxX, maxY) = viewport ?? new RadarBounds(Math.Min(start.X, end.X) - margin,
@@ -42,7 +45,7 @@ internal static partial class ClientGroundNavigation
             outcome = FindPath(nav, start, end, out route, [], allowPartial: true);
         var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
         return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
-            route.Select(ToWorld).ToArray(), outcome == SearchOutcome.Reached);
+            distantRoute?.Waypoints.ToArray() ?? route.Select(ToWorld).ToArray(), distantRoute is not null || outcome == SearchOutcome.Reached);
     }
 
     private static IEnumerable<(int X, int Z)> RadarViewTiles(RadarBounds bounds)

@@ -15,7 +15,7 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
 
     internal async Task ExecutePreparedAsync(AccountProfile account,
         Func<Func<CancellationToken, Task<RouteFollowPose>>, CancellationToken, Task<RouteExecutionRequest?>> prepare,
-        IProgress<RouteExecutionProgress>? progress, CancellationToken token)
+        IProgress<RouteExecutionProgress>? progress, CancellationToken token, Action<RoutePosition>? observePosition = null)
     {
         var binding = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
         var address = binding.KmBox;
@@ -32,7 +32,13 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
                     Mac = address.Mac
                 });
                 var calibration = request.CameraCalibration ?? account.Automation.CameraCalibration;
-                await new RouteFollower(stream.ReadAsync, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
+                Func<CancellationToken, Task<RouteFollowPose>> read = observePosition is null ? stream.ReadAsync : async readToken =>
+                {
+                    var pose = await stream.ReadAsync(readToken).ConfigureAwait(false);
+                    observePosition(pose.Position);
+                    return pose;
+                };
+                await new RouteFollower(read, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
                     .ExecuteAsync(request, exclusive).ConfigureAwait(false);
                 return true;
             }, cancellation), token).ConfigureAwait(false);

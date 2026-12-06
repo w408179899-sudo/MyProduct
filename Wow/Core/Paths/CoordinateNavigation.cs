@@ -1,11 +1,32 @@
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
+using Wow.Core.Radar;
 
 namespace Wow.Core.Paths;
 
 internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message);
 
 internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk,
-    CameraTurnCalibration? CameraCalibration = null);
+    CameraTurnCalibration? CameraCalibration = null)
+{
+    internal uint? ExpectedMapId { get; init; }
+    internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }
+    internal decimal? WalkDistanceLimit { get; init; }
+
+    internal void EnsureStart(RoutePosition current)
+    {
+        if (ExpectedMapId is { } expected && current.MapId != expected)
+            throw new InvalidOperationException(UiText.Get("角色已换地图，请在当前地图重新选择目标。"));
+        if (!Walk || WalkDistanceLimit is not { } limit) return;
+
+        var dx = (double)(Destination.X - current.Point.X);
+        var dy = (double)(Destination.Y - current.Point.Y);
+        var distance = Math.Sqrt(dx * dx + dy * dy);
+        if (distance > (double)limit)
+            throw new InvalidOperationException(UiText.Format(
+                "目标距角色 {0:F1} 码，超过走路上限 {1:0} 码。请选择中途点或调高上限。", distance, limit));
+    }
+}
 
 internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOnlyList<HuntRoutePoint> Waypoints, double Length,
     bool ThroughDoor = false)
@@ -18,7 +39,7 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
 }
 
 internal sealed record CoordinateNavigationProgress(string Message, CoordinateRoute? Route = null,
-    RouteExecutionProgress? Movement = null, RoutePosition? PlanningStart = null);
+    RouteExecutionProgress? Movement = null, RoutePosition? PlanningStart = null, RoutePosition? CurrentPosition = null);
 
 internal delegate Task NavigateToCoordinate(CoordinateNavigationRequest request,
     IProgress<CoordinateNavigationProgress> progress, CancellationToken token);
