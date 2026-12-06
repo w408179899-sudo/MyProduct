@@ -30,7 +30,11 @@ internal static partial class GroceryShopTests
             var deadAtDue = scenario == "dead_at_due";
             using var trip = new Trip(expectedUnitPrice: manualTransfer ? 1UL : 500UL)
                 { Now = At(11, 59), ExpectBagMouseReset = !manualTransfer };
-            if (npcReturn) AddNpcStages(trip);
+            if (npcReturn)
+            {
+                AddNpcStages(trip);
+                trip.Config.ScriptSettings!.Maintenance.BagCleanupStallItems.Clear();
+            }
             trip.Stop.CancelAfter(TimeSpan.FromSeconds(40));
             var settings = trip.Config.ScriptSettings!;
             settings.MainMode = trip.Config.MainMode = AccountMainMode.CustomCombat;

@@ -48,7 +48,7 @@ public sealed class TradingActions(IKeyboardInput input, IRoadhogSnapshotReader 
         finally { deadline.Cancel(); }
     }
     public async Task Click<T>(Func<Task<T>> read, Func<T, GameUiPoint?> locate, Func<T, bool> guard,
-        RoadhogMouseButton button = RoadhogMouseButton.Left, bool shift = false)
+        RoadhogMouseButton button = RoadhogMouseButton.Left, bool shift = false, Action? beforeMouseDown = null)
     {
         await Alive();
         var state = await read(); var point = locate(state);
@@ -72,6 +72,7 @@ public sealed class TradingActions(IKeyboardInput input, IRoadhogSnapshotReader 
                 Require(guard(state) && locate(state) == point && Math.Abs(cursor.X - point!.X) <= 1 && Math.Abs(cursor.Y - point.Y) <= 1,
                     "组合点击前交易对象或光标改变。");
             }
+            beforeMouseDown?.Invoke();
             Check(await input.MouseDownAsync(button, token)); await Pause(35);
         }
         finally
@@ -175,9 +176,10 @@ public sealed class TradingActions(IKeyboardInput input, IRoadhogSnapshotReader 
         await Wait(Bag, s => s.IsOpen);
     }
     public async Task RightClickBag(InventoryItemSnapshot item, Func<Task<bool>> guard, bool viaResetPoint = true,
-        bool refreshScrollHover = false)
+        bool refreshScrollHover = false, Action? beforeMouseDown = null, bool confirmNewHover = false)
     {
-        async Task<InventoryInteractionSnapshot> Bag() => (await snapshots.ReadInventoryInteractionAsync().WaitAsync(token)).Value;
+        var beforeHover = confirmNewHover ? (await snapshots.ReadInventoryInteractionAsync().WaitAsync(token)).Version : 0;
+        async Task<InventoryInteractionSnapshot> Bag() => (await snapshots.ReadInventoryInteractionAsync(beforeHover).WaitAsync(token)).Value;
         Require((await Bag()).IsOpen, "登记前背包未打开，请先准备背包窗口。");
         Require(await guard(), "登记前交易页面变化。");
         GameUiPoint? Locate(InventoryInteractionSnapshot s) => s.Items.SingleOrDefault(i => i.InstanceId == item.InstanceId && i.TemplateId == item.TemplateId && i.Quantity == item.Count)?.Point;
@@ -210,7 +212,7 @@ public sealed class TradingActions(IKeyboardInput input, IRoadhogSnapshotReader 
             return await Bag();
         }
         await Click(GuardedBag, Locate, s => s.IsOpen && !s.OtherModalOpen && s.DiscardDialog == null &&
-            !s.ShopIsOpen && !s.IsSelling && s.HoveredInstanceId == item.InstanceId, RoadhogMouseButton.Right);
+            !s.ShopIsOpen && !s.IsSelling && s.HoveredInstanceId == item.InstanceId, RoadhogMouseButton.Right, beforeMouseDown: beforeMouseDown);
     }
     public static void Require(bool condition, string error) { if (!condition) throw new InvalidOperationException(error); }
     public static void Check(OperationResult result) { if (!result.Success) throw new InvalidOperationException(result.Error); }

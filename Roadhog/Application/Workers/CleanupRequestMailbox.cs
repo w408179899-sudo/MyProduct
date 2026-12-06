@@ -22,6 +22,7 @@ public sealed record CleanupRequest(ScriptSettings Settings, bool Manual, bool R
     public bool SoldOutConfirmed { get; internal set; }
     public bool GroceryProcessingCompleted { get; internal set; }
     internal bool GroceryNpcStageStarted { get; set; }
+    internal GroceryNpcStallProgress? GroceryNpcStall { get; set; }
     internal GroceryReturnSequence.CombatResume? ItemTransferReturn { get; set; }
     internal GroceryReturnSequence.CombatResume? ScheduledGroceryReturn { get; set; }
     public bool RequestsRestart => StandaloneShop || ItemTransfer && SoldOutConfirmed || GroceryShop && (SoldOutConfirmed || GroceryProcessingCompleted);

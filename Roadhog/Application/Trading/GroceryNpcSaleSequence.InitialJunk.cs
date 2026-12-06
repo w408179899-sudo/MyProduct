@@ -8,14 +8,14 @@ namespace Roadhog.Application.Trading;
 public sealed partial class GroceryNpcSaleSequence
 {
     private async Task<NpcSaleOutcome?> RunInitialJunkAsync(AccountWorkerContext context, string npcName,
-        BagCleanupState state, GroceryStageContinuation continuation, Action<string> report)
+        BagCleanupState state, GroceryStageContinuation continuation, Action<string> report, NpcSaleProgress? progress)
     {
         try
         {
-            return await new NpcSaleSequence(input, delay).RunAsync(context, npcName, state,
+            return await new NpcSaleSequence(input, delay).RunWithProgressAsync(context, npcName, state, progress,
                 selectCandidates: static _ => Array.Empty<InventoryItemSnapshot>(), registerAllJunkFirst: true);
         }
-        catch (Exception ex) when (!context.StopToken.IsCancellationRequested &&
+        catch (Exception ex) when (!context.StopToken.IsCancellationRequested && progress?.Pending is null &&
             ex is ClickNotSentException or NpcJunkRegistrationNotConfirmedException)
         {
             // Both failures precede sale submission. Never replay an uncertain

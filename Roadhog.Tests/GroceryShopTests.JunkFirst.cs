@@ -26,8 +26,8 @@ internal static partial class GroceryShopTests
             trip.NpcSubmittedItems.Skip(1).SelectMany(i => i).SequenceEqual(new ulong[] { 100, 101, 102 }),
             "junk first, then fresh discard equipment, discard other, and ordinary sale; never resell overlapping items");
         Check(trip.Events.Count(e => e == "npc_junk_register") == 1 &&
-            trip.Events.IndexOf("npc_junk_register") < trip.Events.IndexOf("npc_submit") && request.RequestsRestart && trip.ShopStarts == 0,
-            "junk registration occurs exactly once before any sale and NPC completion skips stall");
+            trip.Events.IndexOf("npc_junk_register") < trip.Events.IndexOf("npc_submit") && request.SoldOutConfirmed && trip.ShopStarts == 1,
+            "junk registration occurs exactly once before any sale, followed by independent stall sales");
     }
 
     public static async Task JunkFirstRejectedAsync()
@@ -50,6 +50,7 @@ internal static partial class GroceryShopTests
         foreach (var hasJunk in new[] { false, true })
         {
             using var trip = new Trip(); NpcMode(trip);
+            trip.Config.ScriptSettings!.Maintenance.BagCleanupStallItems.Clear();
             if (hasJunk) AddAutomaticJunk(trip, 200);
             var request = new CleanupRequest(trip.Config.ScriptSettings!, true) { GroceryTrigger = GroceryShopTrigger.Manual };
             await trip.Runner().RunAsync(trip.Context, request);
@@ -82,11 +83,12 @@ internal static partial class GroceryShopTests
             }
             var before = trip.Api.InventoryItems.ToArray();
             var request = new CleanupRequest(settings, true) { GroceryTrigger = GroceryShopTrigger.Manual };
-            try { await trip.Runner().RunAsync(trip.Context, request); throw new Exception("unsafe junk batch was accepted: " + scenario); }
-            catch (InvalidOperationException) when (scenario != "stop") { }
+            try { await trip.Runner().RunAsync(trip.Context, request); }
             catch (OperationCanceledException) when (scenario == "stop" && trip.Stop.IsCancellationRequested) { }
-            Check(before.SequenceEqual(trip.Api.InventoryItems) && !request.RequestsRestart && trip.ShopStarts == 0 && trip.Discards == 0,
-                "protected or uncertain junk sale cannot advance to manual sales, stall or restart: " + scenario);
+            var stopped = scenario == "stop";
+            Check(before.Where(i => stopped || i.InstanceId != 12).SequenceEqual(trip.Api.InventoryItems) &&
+                request.SoldOutConfirmed == !stopped && trip.ShopStarts == (stopped ? 0 : 1) && trip.Discards == 0,
+                "keep protected and uncertain junk while processing independent stall goods, unless explicitly stopped: " + scenario);
             Check(trip.NpcBatches.Count == (scenario == "submit_failure" ? 1 : 0) && trip.Events.Count(e => e == "npc_junk_register") == 1,
                 "submit at most once, and never submit protected or cancelled junk");
             if (scenario != "stop") Check(!trip.BagOpen && !trip.Api.NpcTradeRead!().IsOpen, "failure still closes NPC and bag");

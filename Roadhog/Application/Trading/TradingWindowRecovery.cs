@@ -10,7 +10,7 @@ internal sealed class TradingWindowRecovery(IKeyboardInput input, IRoadhogSnapsh
     Func<int, CancellationToken, Task>? delay = null)
 {
     public async Task<bool> TryCloseAsync(Action<string> report, CancellationToken token, bool includeNpc = true,
-        TimeSpan? timeout = null, bool includeShop = true)
+        TimeSpan? timeout = null, bool includeShop = true, bool confirmNewState = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(12));
@@ -20,13 +20,13 @@ internal sealed class TradingWindowRecovery(IKeyboardInput input, IRoadhogSnapsh
         {
             await actions.Reset();
             if (includeShop) await CloseShopAsync(actions, deadline.Token).WaitAsync(deadline.Token);
-            if (includeNpc) await CloseNpcAsync(actions, deadline.Token).WaitAsync(deadline.Token);
-            await CloseBagAsync(actions, deadline.Token).WaitAsync(deadline.Token);
+            if (includeNpc) await CloseNpcAsync(actions, deadline.Token, confirmNewState).WaitAsync(deadline.Token);
+            await CloseBagAsync(actions, deadline.Token, confirmNewState).WaitAsync(deadline.Token);
             return true;
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
-            report("交易界面收尾未完成，放弃本次交易并交回主流程：" + ex.Message);
+            report("交易界面收尾未完成：" + ex.Message);
             return false;
         }
         finally { deadline.Cancel(); }
@@ -61,10 +61,16 @@ internal sealed class TradingWindowRecovery(IKeyboardInput input, IRoadhogSnapsh
         }
     }
 
-    private async Task CloseNpcAsync(TradingActions actions, CancellationToken token)
+    private async Task CloseNpcAsync(TradingActions actions, CancellationToken token, bool confirmNewState)
     {
-        async Task<NpcTradeSnapshot> Ui() => (await snapshots.ReadNpcTradeAsync().WaitAsync(token)).Value;
-        static bool Closed(NpcTradeSnapshot s) => !s.IsOpen && !s.DialogOpen && !s.OtherModalOpen;
+        var checkpoint = confirmNewState ? (await snapshots.ReadNpcTradeAsync().WaitAsync(token)).Version : 0;
+        async Task<NpcTradeSnapshot> Ui()
+        {
+            var observed = await snapshots.ReadNpcTradeAsync(checkpoint).WaitAsync(token);
+            if (confirmNewState) checkpoint = observed.Version;
+            return observed.Value;
+        }
+        bool Closed(NpcTradeSnapshot s) => !s.IsOpen && !s.DialogOpen && !s.OtherModalOpen && (!confirmNewState || s.Basket.Count == 0);
         if (Closed(await Ui())) return;
         await actions.Key("Space");
         try { await actions.Wait(Ui, Closed, 2000); }
@@ -76,10 +82,15 @@ internal sealed class TradingWindowRecovery(IKeyboardInput input, IRoadhogSnapsh
         }
     }
 
-    private async Task CloseBagAsync(TradingActions actions, CancellationToken token)
+    private async Task CloseBagAsync(TradingActions actions, CancellationToken token, bool confirmNewState)
     {
-        async Task<InventoryInteractionSnapshot> Bag() =>
-            (await snapshots.ReadInventoryInteractionAsync().WaitAsync(token)).Value;
+        var checkpoint = confirmNewState ? (await snapshots.ReadInventoryInteractionAsync().WaitAsync(token)).Version : 0;
+        async Task<InventoryInteractionSnapshot> Bag()
+        {
+            var observed = await snapshots.ReadInventoryInteractionAsync(checkpoint).WaitAsync(token);
+            if (confirmNewState) checkpoint = observed.Version;
+            return observed.Value;
+        }
         var bag = await Bag();
         Require(!bag.ShopIsOpen && !bag.IsSelling, "仍有交易占用背包，不能切换背包窗口。");
         if (bag.DiscardDialog != null || bag.OtherModalOpen || bag.PendingDiscardInstanceId != 0)

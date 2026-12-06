@@ -28,6 +28,7 @@ internal static partial class GroceryShopTests
             settings.MainMode = trip.Config.MainMode = AccountMainMode.SemiAuto;
             settings.Maintenance.BagCleanupEnabled = false;
             settings.Maintenance.CleanupWorkflow.GroceryScheduleEnabled = false;
+            if (failure is "sale_submit" or "final_release") settings.Maintenance.BagCleanupStallItems.Clear();
             trip.FailNpcSubmit = failure == "sale_submit";
             trip.Success.FailSave = failure == "save_record";
             if (failure is "save_record" or "stall_open" or "stall_editor" or "stall_selling") trip.RejectNpcBatch = 1;

@@ -30,7 +30,7 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
 
     internal async Task<(GroceryNpcSaleOutcome Outcome, uint? MerchantServerObjectId)> RunWithMerchantAsync(
         AccountWorkerContext context, Action<string> report, GroceryReturnSequence.CombatResume? scheduledReturn = null,
-        Action? onTravelStarting = null)
+        Action? onTravelStarting = null, NpcSaleProgress? progress = null)
     {
         var settings = context.Config.ScriptSettings!;
         var token = context.StopToken;
@@ -73,7 +73,7 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
                 // Keep the game's initial junk registration/sale even when both configured
                 // sets are empty. Re-read the bag afterwards so overlapping goods are not sold twice.
                 report("先执行杂货全部登录并出售，再处理丢弃集合和出售集合");
-                var junk = await RunInitialJunkAsync(context, route.CleanupNpcName, state, continuation, report);
+                var junk = await RunInitialJunkAsync(context, route.CleanupNpcName, state, continuation, report, progress);
                 if (junk == NpcSaleOutcome.NoSale)
                 {
                     Reject("AutomaticJunk");
@@ -104,7 +104,8 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
                     context.Logger.Info("grocery_shop.npc_sale.stage", new Dictionary<string, object?>
                         { ["account"] = context.Config.AccountName, ["stage"] = stage.ToString(), ["count"] = candidates.Count });
                     // Separate stages prevent the normal price sort from mixing the two discard groups.
-                    var result = await new NpcSaleSequence(input, delay).RunAsync(context, route.CleanupNpcName, state, Candidates, batchSize);
+                    var result = await new NpcSaleSequence(input, delay).RunWithProgressAsync(context, route.CleanupNpcName, state,
+                        progress, Candidates, batchSize);
                     if (result == NpcSaleOutcome.NoSale)
                     {
                         Reject(stage.ToString());
@@ -116,7 +117,7 @@ public sealed partial class GroceryNpcSaleSequence(IKeyboardInput input, IShared
                 outcome = remaining.Count == 0 ? GroceryNpcSaleOutcome.AllItemsSold : GroceryNpcSaleOutcome.ItemsRemain;
             });
             await continuation.CloseWindowsAsync();
-            if (arrived)
+            if (arrived && progress?.Pending is null)
             {
                 var purchased = await continuation.TryAsync("arrow_purchase", async () =>
                 {

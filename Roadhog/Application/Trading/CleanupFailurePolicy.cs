@@ -22,6 +22,9 @@ internal static class CleanupFailurePolicy
             return CleanupFailureDisposition.ResumeAfterCombat;
         if (request.ScheduledGroceryReturn is not null && error is (GroceryTripInterruptedException or CleanupDeathInterruptionException))
             return CleanupFailureDisposition.ResumeAfterCombat;
+        if (request.GroceryNpcStall?.NpcOutcome is not null && error is
+            (GroceryTripInterruptedException or GroceryTripDepartureNotReadyException or CleanupCombatInterruptionException or CleanupDeathInterruptionException))
+            return CleanupFailureDisposition.ResumeAfterCombat;
         if (request.GroceryShop && !request.GroceryNpcStageStarted && error is
             GroceryTripInterruptedException or GroceryTripDepartureFailedException or
             CleanupCombatInterruptionException or CleanupDeathInterruptionException)

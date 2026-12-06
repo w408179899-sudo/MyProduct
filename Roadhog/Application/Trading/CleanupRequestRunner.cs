@@ -125,12 +125,19 @@ internal static class CleanupRequestRunner
         catch (Exception ex) when (CleanupFailurePolicy.Classify(cleanup, ex, context.StopToken) == CleanupFailureDisposition.ResumeAfterCombat)
         {
             progress.OperationActive = false;
+            if (cleanup.GroceryNpcStall is { } stall) stall.StallReached = false;
             if (ex is CleanupDeathInterruptionException)
             {
                 cleanup.TownReturnCompleted = false;
                 cleanup.ScheduledGroceryReturn = null;
+                if (cleanup.GroceryNpcStall is { } afterDeath)
+                {
+                    afterDeath.Return.Pending = null;
+                    afterDeath.ReturnCompleted = false;
+                }
             }
             var continuation = cleanup.ItemTransfer ? "；脱战后继续倒货" :
+                cleanup.GroceryNpcStall?.NpcOutcome is not null ? "；角色就绪后继续摆摊" :
                 cleanup.GroceryTrigger == GroceryShopTrigger.Scheduled ? "；脱战后继续定时清包" : string.Empty;
             var message = ex.Message + continuation;
             if (ex is GroceryTripDepartureNotReadyException && cleanup.ItemTransferReturn is { } itemTransferReturn)

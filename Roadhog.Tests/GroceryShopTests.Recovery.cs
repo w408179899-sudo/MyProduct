@@ -22,9 +22,9 @@ internal static partial class GroceryShopTests
                 var click = trip.Input.AfterMouseUp;
                 trip.Input.AfterMouseUp = button =>
                 {
+                    click?.Invoke(button);
                     if (!injected && button == RoadhogMouseButton.Left && trip.Api.InventoryUiCursor == new GameUiPoint(280, 400))
                     { injected = true; throw new SnapshotReadBudgetExceededException("npc-trade"); }
-                    click?.Invoke(button);
                 };
             }
             else
@@ -49,6 +49,14 @@ internal static partial class GroceryShopTests
                 };
             }
             var request = new CleanupRequest(trip.Config.ScriptSettings!, true) { GroceryTrigger = GroceryShopTrigger.Manual };
+            if (phase == "npc_budget")
+            {
+                await trip.Runner().RunAsync(trip.Context, request);
+                Check(injected && trip.NpcBatches.Count == 1 && !trip.Api.NpcTradeRead!().IsOpen &&
+                    trip.ShopStarts == 1 && request.SoldOutConfirmed && trip.Success.Saves == 1,
+                    "an NPC read budget error closes the NPC interface and never prevents an independent stall sale");
+                continue;
+            }
             try { await trip.Runner().RunAsync(trip.Context, request); throw new Exception("injected trade fault disappeared: " + phase); }
             catch (SnapshotReadBudgetExceededException) { }
             Check(injected && !trip.BagOpen && !trip.ShopState.IsOpen && !trip.ShopState.IsSelling && trip.ShopState.Editor == null,
@@ -189,6 +197,7 @@ internal static partial class GroceryShopTests
             if (button != RoadhogMouseButton.Right || trip.BagOpen) mouseUp?.Invoke(button);
         };
         var settings = trip.Config.ScriptSettings!;
+        settings.Maintenance.BagCleanupStallItems.Clear();
         settings.MainMode = trip.Config.MainMode = AccountMainMode.CustomCombat;
         settings.CombatMode = AccountCombatMode.Stationary;
         settings.Maintenance.BagCleanupEnabled = false;

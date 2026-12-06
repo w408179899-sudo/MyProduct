@@ -23,7 +23,8 @@ internal static partial class GroceryShopTests
     {
         using var trip = new Trip(); AddNpcStages(trip);
         var settings = trip.Config.ScriptSettings!;
-        // A successful NPC sale must not need the unused stall route or its return item.
+        // With no eligible stall items, a successful NPC sale needs no stall route.
+        settings.Maintenance.BagCleanupStallItems.Clear();
         settings.Paths.GroceryStallPathName = "unused missing stall route";
         settings.Maintenance.BagCleanupSellItemNameKeywords.Add("卷轴");
         trip.Api.InventoryItems = trip.Api.InventoryItems.Concat(new[]
@@ -45,7 +46,7 @@ internal static partial class GroceryShopTests
         Check(trip.ShopStarts == 0 && trip.Follows == 1 && trip.Discards == 0 && request.RequestsRestart && !request.SoldOutConfirmed,
             "NPC sold-out skips stall and discard, then uses existing restart handoff");
         Check(trip.Api.InventoryItems.Select(i => i.InstanceId).Order().SequenceEqual(new ulong[] { 11, 12 }) && trip.Success.Saves == 0,
-            "protect return item even when it matches sell list; unrelated stall goods do not force a trip or fake stall sellout");
+            "protect the return item and leave unlisted goods without recording a stall sale");
     }
 
     public static async Task NpcFirstSaleRejectedAsync()
@@ -135,6 +136,7 @@ internal static partial class GroceryShopTests
     {
         using var trip = new Trip(); AddNpcStages(trip);
         var settings = trip.Config.ScriptSettings!;
+        settings.Maintenance.BagCleanupStallItems.Clear();
         settings.Maintenance.CleanupWorkflow.GroceryScheduleEnabled = true;
         settings.Maintenance.CleanupWorkflow.GroceryScheduleTimes = ["12:00"];
         var context = trip.Context;
@@ -160,6 +162,7 @@ internal static partial class GroceryShopTests
         {
             using var trip = new Trip { AllowPreDiscard = true }; AddNpcStages(trip);
             var settings = trip.Config.ScriptSettings!;
+            settings.Maintenance.BagCleanupStallItems.Clear();
             settings.Maintenance.BagCleanupEnabled = scenario != "disabled";
             settings.Maintenance.BagCleanupReturnWhenFull = scenario != "return_disabled";
             settings.Maintenance.BagCleanupDiscardItemNameKeywords.Add("卷轴");
@@ -208,6 +211,7 @@ internal static partial class GroceryShopTests
             trip.RejectNpcBatch = scenario == "sale_failure" ? 0 : 1;
             trip.FailNpcSubmit = scenario == "sale_failure";
             var settings = trip.Config.ScriptSettings!;
+            if (scenario == "sale_failure") settings.Maintenance.BagCleanupStallItems.Clear();
             if (scenario == "no_stall")
             {
                 settings.Maintenance.BagCleanupStallItems.Clear();

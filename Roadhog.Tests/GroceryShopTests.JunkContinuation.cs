@@ -51,6 +51,7 @@ internal static partial class GroceryShopTests
         foreach (var lateBasket in new[] { false, true })
         {
             using var trip = new Trip(); AddNpcStages(trip);
+            trip.Config.ScriptSettings!.Maintenance.BagCleanupStallItems.Clear();
             if (lateBasket) trip.BulkJunkIds.Add(100);
             var read = trip.Api.NpcTradeRead!;
             trip.Api.NpcTradeRead = () =>
@@ -105,6 +106,7 @@ internal static partial class GroceryShopTests
             if (hasBasket) trip.BulkJunkIds.Add(100); // Overlap: must cancel registration, then sell exactly once.
             var failed = FailInitialJunkClick(trip, scenario == "register");
             var settings = trip.Config.ScriptSettings!;
+            settings.Maintenance.BagCleanupStallItems.Clear();
             settings.Paths.TownReturnKey = "F7";
             var context = trip.Context;
             if (scenario == "worker")
@@ -157,22 +159,24 @@ internal static partial class GroceryShopTests
         {
             using var trip = new Trip(); AddNpcStages(trip); trip.BulkJunkIds.Add(100);
             var failed = FailInitialJunkClick(trip, registration: false);
+            var blockedCloseCount = 0;
             trip.Input.PressResult = key =>
             {
                 if (key == "Space" && failed())
                 {
                     if (scenario == "stop") { trip.Stop.Cancel(); trip.Stop.Token.ThrowIfCancellationRequested(); }
-                    return OperationResult.Fail("injected NPC closure failure");
+                    if (++blockedCloseCount <= 3) return OperationResult.Fail("injected NPC closure failure");
                 }
                 return OperationResult.Ok();
             };
             var request = new CleanupRequest(trip.Config.ScriptSettings!, true) { GroceryTrigger = GroceryShopTrigger.Manual };
             Exception? failure = null;
             try { await trip.Runner().RunAsync(trip.Context, request); } catch (Exception ex) { failure = ex; }
-            Check(failed() && (scenario == "stop" ? failure is OperationCanceledException : failure is InvalidOperationException),
-                "stop and failed basket cancellation cannot fall through to later sales");
-            Check(trip.NpcBatches.Count == 0 && trip.ShopStarts == 0 && !request.RequestsRestart &&
-                trip.Api.InventoryItems.Any(i => i.InstanceId == 100), "never submit a residual basket during failed recovery");
+            var stopped = scenario == "stop";
+            Check(failed() && (stopped ? failure is OperationCanceledException : failure is null && blockedCloseCount > 3),
+                "stop cancels immediately; a transient cancellation fault later hands off to the stall");
+            Check(trip.NpcBatches.Count == 0 && trip.ShopStarts == (stopped ? 0 : 1) && request.RequestsRestart == !stopped &&
+                trip.Api.InventoryItems.Any(i => i.InstanceId == 100), "never submit a residual basket during recovery");
         }
     }
 }

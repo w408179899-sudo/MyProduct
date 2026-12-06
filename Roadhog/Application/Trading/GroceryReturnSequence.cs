@@ -11,6 +11,8 @@ namespace Roadhog.Application.Trading;
 public sealed class GroceryTripInterruptedException(string reason) : Exception(reason);
 public sealed class GroceryTripDepartureFailedException(string reason) : Exception(reason);
 internal sealed class GroceryTripDepartureNotReadyException(string reason) : InvalidOperationException(reason);
+internal sealed class GroceryReturnInputUnconfirmedException(Exception cause) :
+    Exception("回程输入结果未确认，继续核对是否已出发。", cause);
 
 public sealed class GroceryReturnSequence(IKeyboardInput input,
     Func<int, CancellationToken, Task>? delay = null, Func<DateTimeOffset>? clock = null)
@@ -37,7 +39,7 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
 
     internal async Task RunAsync(AccountWorkerContext context, SharedPathDocument destination, string itemName, Action<string> report,
         string tripName, string retryEventName, bool viaResetPoint, CombatResume? resume, uint? merchantServerObjectId = null,
-        bool refreshScrollHover = false)
+        bool refreshScrollHover = false, bool retainCastProgress = false)
     {
         var token = context.StopToken;
         var actions = new TradingActions(input, context.Snapshots, token, delay);
@@ -54,6 +56,17 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
         var lastCheckedScene = departure;
         var clicks = pending?.Clicks ?? 0;
         var clickedAt = pending?.ClickedAt ?? default;
+        void RecordClick()
+        {
+            clickedAt = Now();
+            if (clicks == 0)
+            {
+                departure = lastCheckedScene;
+                transition.Start(departure, destination, clickedAt);
+            }
+            clicks++;
+            if (retainCastProgress && resume is not null) resume.Pending = new(transition, clicks, clickedAt);
+        }
         async Task<bool> BeforeClick()
         {
             var scene = await Scene();
@@ -93,6 +106,21 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
             }
             hp = scene.Player!.CurrentHp;
         }
+        async Task ClickReturnItemAsync(InventoryItemSnapshot item)
+        {
+            var attempted = false;
+            try
+            {
+                await actions.RightClickBag(item, BeforeClick, viaResetPoint, refreshScrollHover,
+                    beforeMouseDown: retainCastProgress ? () => { RecordClick(); attempted = true; } : null,
+                    confirmNewHover: retainCastProgress);
+                if (!retainCastProgress) RecordClick();
+            }
+            catch (Exception ex) when (attempted && !token.IsCancellationRequested)
+            {
+                throw new GroceryReturnInputUnconfirmedException(ex);
+            }
+        }
         try
         {
             await actions.Reset();
@@ -119,11 +147,7 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
                     await actions.Wait(Bag, s => s.IsOpen && !s.OtherModalOpen);
                 }
                 report("准备右键回程卷轴：" + item.Name);
-                await actions.RightClickBag(item, BeforeClick, viaResetPoint, refreshScrollHover);
-                clickedAt = Now();
-                departure = lastCheckedScene;
-                transition.Start(departure, destination, clickedAt);
-                clicks = 1;
+                await ClickReturnItemAsync(item);
                 report("回程卷轴已右键，等待读条和落点确认");
             }
             var tripStartedAt = pending is null ? clickedAt : Now();
@@ -142,6 +166,7 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
                     var bag = await Bag();
                     Require(!bag.OtherModalOpen && bag.DiscardDialog == null && !bag.ShopIsOpen && !bag.IsSelling, "回程后背包操作状态改变。");
                     if (bag.IsOpen) { await actions.Key("I"); await actions.Wait(Bag, s => !s.IsOpen); }
+                    if (retainCastProgress && resume is not null) resume.Pending = null;
                     report("卷轴回程落点已确认");
                     return;
                 }
@@ -184,11 +209,9 @@ public sealed class GroceryReturnSequence(IKeyboardInput input,
                             }
                             report($"回程尚未出发，重新右键卷轴（{clicks + 1}/{MaxScrollClicks}）");
                             // Recheck the transition immediately before the input, including delayed loading.
-                            try { await actions.RightClickBag(item, BeforeClick, viaResetPoint, refreshScrollHover); }
+                            try { await ClickReturnItemAsync(item); }
                             catch (InvalidOperationException) when (transition.Phase is TownReturnPhase.Loading or TownReturnPhase.WaitingForDestination or TownReturnPhase.Arrived)
                             { continue; }
-                            clicks++;
-                            clickedAt = Now();
                             context.Logger.Info(retryEventName, new Dictionary<string, object?>
                                 { ["account"] = context.Config.AccountName, ["clicks"] = clicks, ["instanceId"] = item.InstanceId });
                         }
