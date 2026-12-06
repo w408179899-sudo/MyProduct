@@ -1393,7 +1393,9 @@ internal static partial class Program
             freeStartLabel.PointToScreen(Point.Empty).Y >= radarStart.PointToScreen(new Point(0, radarStart.Height)).Y);
         Require(new[] { "petSummonKey", "petAttackKey", "petReviveKey" }.Select(key => Find<Button>(settings, key))
             .All(button => button.Visible && button.Parent == hunterRow && button.Right <= hunterRow.ClientSize.Width));
-        var presetName = SettingsFieldFrame(Find<TextBox>(settings, "freeHuntPresetName"));
+        var nameInput = Find<TextBox>(settings, "freeHuntPresetName");
+        Require(nameInput.TextAlign == HorizontalAlignment.Center && nameInput.PlaceholderText == UiText.Get("挂机点名称"));
+        var presetName = SettingsFieldFrame(nameInput);
         var savePreset = Find<Button>(settings, "saveFreeHuntPreset");
         Require(presetName.Parent == savePreset.Parent && presetName.Right <= savePreset.Left &&
             savePreset.Right <= savePreset.Parent!.ClientSize.Width && presetName.Top < savePreset.Bottom && savePreset.Top < presetName.Bottom);
@@ -1937,8 +1939,8 @@ internal static partial class Program
                 var keepMode = Find<RadioButton>(dialog, "maintenanceBagKeepMode");
                 var sellMode = Find<RadioButton>(dialog, "maintenanceBagSellMode");
                 var discardMode = Find<RadioButton>(dialog, "maintenanceBagDiscardMode");
-                var bagKeep = Find<TextBox>(dialog, "maintenanceBagKeep");
-                var bagDiscard = Find<TextBox>(dialog, "maintenanceBagDiscard");
+                var bagKeep = Find<DataGridView>(dialog, "maintenanceBagKeep");
+                var bagDiscard = Find<DataGridView>(dialog, "maintenanceBagDiscard");
                 var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
                 var grid = Find<DataGridView>(dialog, "maintenanceInventory");
                 var keyword = dialog.Controls.Find("maintenanceBagKeyword", true).OfType<TextBox>().SingleOrDefault()
@@ -1996,7 +1998,7 @@ internal static partial class Program
                 Require(arrowField.Text == "未绑定");
                 bindArrows.PerformClick();
                 Require(arrowField.Text.Contains(arrows.Name));
-                bagKeep.Lines = ["弓箭"];
+                bagKeep.Rows.Add("弓箭");
                 Require(saleList.Rows.Count == 0);
                 saleList.Rows.Add("零件");
                 saleList.Rows.Add("删除项");
@@ -2004,22 +2006,18 @@ internal static partial class Program
                 keyword.Text = "  ";
                 Require(!addKeyword.Enabled);
                 AddKeyword("  待编辑  ");
-                Require(SaleEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "待编辑"]));
+                Require(BagEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "待编辑"]));
                 saleList.CurrentCell = saleList.Rows[3].Cells["item"];
                 Require(saleList.BeginEdit(true));
                 Require(saleList.EditingControl is TextBox);
                 ((TextBox)saleList.EditingControl!).Text = "删除末行";
-                Require(saleList.EndEdit() && SaleEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "删除末行"]));
-                var remove = saleList.Columns["remove"].Index;
-                Require(saleList.Rows.Cast<DataGridViewRow>().All(row => row.Cells[remove] is DataGridViewButtonCell { FormattedValue: "×" }) &&
-                    saleList.GetCellDisplayRectangle(remove, 0, false).Left >= saleList.GetCellDisplayRectangle(0, 0, false).Right);
-                var clickCell = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                Require(saleList.EndEdit() && BagEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "删除末行"]));
                 saleList.CurrentCell = saleList.Rows[0].Cells["item"];
-                clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 1)]);
-                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "删除末行"]));
-                clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 2)]);
-                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]) && status.Text.Contains("未保存修改"));
-                bagDiscard.Lines = ["破布"];
+                RemoveKeyword(saleList, 1);
+                Require(BagEntries(saleList).SequenceEqual(["零件", "弓箭", "删除末行"]));
+                RemoveKeyword(saleList, 2);
+                Require(BagEntries(saleList).SequenceEqual(["零件", "弓箭"]) && status.Text.Contains("有未保存修改"));
+                bagDiscard.Rows.Add("破布");
                 var refresh = Find<Button>(dialog, "maintenanceRefreshInventory");
                 refresh.PerformClick();
                 Require(grid.Rows.Count == 5 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
@@ -2053,20 +2051,20 @@ internal static partial class Program
                 Toggle(3);
                 grid.Rows[4].Selected = true;
                 sell.PerformClick();
-                Require(sellMode.Checked && SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "轻皮", "亚麻布"]));
+                Require(sellMode.Checked && BagEntries(saleList).SequenceEqual(["零件", "弓箭", "轻皮", "亚麻布"]));
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
 
                 Toggle(0);
                 Toggle(1);
                 discard.PerformClick();
-                Require(discardMode.Checked && bagDiscard.Lines.SequenceEqual(["破布", "轻皮", "亚麻布"]) &&
-                    SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]));
+                Require(discardMode.Checked && BagEntries(bagDiscard).SequenceEqual(["破布", "轻皮", "亚麻布"]) &&
+                    BagEntries(saleList).SequenceEqual(["零件", "弓箭"]));
 
                 Toggle(0);
                 Toggle(1);
                 keep.PerformClick();
-                Require(keepMode.Checked && bagKeep.Lines.SequenceEqual(["弓箭", "轻皮", "亚麻布"]) &&
-                    bagDiscard.Lines.SequenceEqual(["破布"]));
+                Require(keepMode.Checked && BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布"]) &&
+                    BagEntries(bagDiscard).SequenceEqual(["破布"]));
 
                 Toggle(4);
                 refresh.PerformClick();
@@ -2075,17 +2073,26 @@ internal static partial class Program
                 sellMode.PerformClick();
                 AddKeyword("  Cloth  ");
                 AddKeyword("cloth");
-                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "Cloth"]));
+                Require(BagEntries(saleList).SequenceEqual(["零件", "弓箭", "Cloth"]));
                 keepMode.PerformClick();
                 keyword.Text = " 精制 ";
                 var preview = new PreviewKeyDownEventArgs(Keys.Enter);
                 typeof(Control).GetMethod("OnPreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(keyword, [preview]);
                 var enter = new KeyEventArgs(Keys.Enter);
                 typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(keyword, [enter]);
-                Require(preview.IsInputKey && enter.SuppressKeyPress && keyword.Text.Length == 0 && bagKeep.Lines.Contains("精制"));
+                Require(preview.IsInputKey && enter.SuppressKeyPress && keyword.Text.Length == 0 && BagEntries(bagKeep).Contains("精制"));
+                AddKeyword("  Wool  ");
+                AddKeyword("wool");
+                Require(BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制", "Wool"]));
+                RemoveKeyword(bagKeep, 4);
+                Require(BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]));
                 discardMode.PerformClick();
                 AddKeyword(" 破损 ");
-                Require(bagDiscard.Lines.Contains("破损"));
+                AddKeyword("  Silk  ");
+                AddKeyword("silk");
+                Require(BagEntries(bagDiscard).SequenceEqual(["破布", "破损", "Silk"]));
+                RemoveKeyword(bagDiscard, 2);
+                Require(BagEntries(bagDiscard).SequenceEqual(["破布", "破损"]));
 
                 sellNow.PerformClick();
                 Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.SellWhiteEquipment &&
@@ -2115,11 +2122,29 @@ internal static partial class Program
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
             Require(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment").Checked);
             Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
-                SaleEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件", "Cloth"]));
+                BagEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件", "Cloth"]));
+            var keep = Find<DataGridView>(dialog, "maintenanceBagKeep");
+            Require(BagEntries(keep).SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]) &&
+                BagEntries(Find<DataGridView>(dialog, "maintenanceBagDiscard")).SequenceEqual(["破布", "破损"]));
+            Find<RadioButton>(dialog, "maintenanceBagKeepMode").PerformClick();
+            var status = Find<Label>(dialog, "accountSettingsStatus");
+            Require(status.Text.Contains("无未保存修改"));
+            RemoveKeyword(keep, 0);
+            Require(status.Text.Contains("有未保存修改") && BagEntries(keep).SequenceEqual(["轻皮", "亚麻布", "精制"]));
         });
 
-        static IEnumerable<string> SaleEntries(DataGridView list) =>
+        static IEnumerable<string> BagEntries(DataGridView list) =>
             list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>();
+
+        static void RemoveKeyword(DataGridView list, int rowIndex)
+        {
+            var remove = list.Columns["remove"].Index;
+            var item = list.Columns["item"].Index;
+            Require(list.Rows.Cast<DataGridViewRow>().All(row => row.Cells[remove] is DataGridViewButtonCell { FormattedValue: "×" }) &&
+                list.GetCellDisplayRectangle(remove, rowIndex, false).Left >= list.GetCellDisplayRectangle(item, rowIndex, false).Right);
+            typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(list, [new DataGridViewCellEventArgs(remove, rowIndex)]);
+        }
 
         void Verify(MaintenanceSettings saved)
         {

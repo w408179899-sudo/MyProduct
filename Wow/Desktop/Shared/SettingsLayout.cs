@@ -122,7 +122,10 @@ internal static class SettingsLayout
             var horizontalInset = LogicalToDeviceUnits(inset);
             var minimumHeight = Math.Max(LogicalToDeviceUnits(FieldHeight), nativeHeight + LogicalToDeviceUnits(padding));
             if (MinimumSize.Height != minimumHeight) MinimumSize = new Size(0, minimumHeight);
-            _editor.SetBounds(horizontalInset, Math.Max(0, (Height - nativeHeight) / 2), Math.Max(1, Width - horizontalInset * 2), nativeHeight);
+            var top = (Height - nativeHeight) / 2;
+            // Account for the low native text and placeholder baselines in a single-line edit.
+            if (_editor is TextBox) top -= LogicalToDeviceUnits(2);
+            _editor.SetBounds(horizontalInset, Math.Max(0, top), Math.Max(1, Width - horizontalInset * 2), nativeHeight);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)

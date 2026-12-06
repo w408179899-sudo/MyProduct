@@ -52,6 +52,7 @@ internal sealed partial class AccountSettingsForm
         };
         var name = TextField("freeHuntPresetName");
         name.AccessibleName = name.PlaceholderText = UiText.Get("挂机点名称");
+        name.TextAlign = HorizontalAlignment.Center;
         name.MaxLength = AccountScheme.MaximumNameLength;
         name.Width = 116;
         name.Margin = Padding.Empty;

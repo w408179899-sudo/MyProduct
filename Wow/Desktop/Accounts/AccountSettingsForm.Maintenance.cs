@@ -15,9 +15,9 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
         MaintenanceSettings.MaximumArrowRestockThreshold);
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
-    private readonly TextBox _bagKeep = BagFilterField("maintenanceBagKeep");
-    private readonly DataGridView _bagSell = SaleFilterField();
-    private readonly TextBox _bagDiscard = BagFilterField("maintenanceBagDiscard");
+    private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
+    private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
+    private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
     private readonly RadioButton _bagKeepMode = BagRuleMode("保留", "maintenanceBagKeepMode");
     private readonly RadioButton _bagSellMode = BagRuleMode("出售", "maintenanceBagSellMode");
     private readonly RadioButton _bagDiscardMode = BagRuleMode("丢弃", "maintenanceBagDiscardMode");
@@ -76,13 +76,14 @@ internal sealed partial class AccountSettingsForm
             columns.Controls.Add(right, 1, 0);
             _maintenancePage.Controls.Add(columns);
         }
-        TrackChanges(_bagKeep, _bagDiscard, _maintenanceArrowThreshold, _sellWhiteEquipment);
+        TrackChanges(_maintenanceArrowThreshold, _sellWhiteEquipment);
 
         void UpdateHunterSettings() => arrows.Enabled = thresholdCaption.Enabled = _maintenanceArrowThreshold.Enabled = _hunter.Checked;
     }
 
     private Control CreateBagRulesSection()
     {
+        (RadioButton Mode, DataGridView List)[] lists = [(_bagKeepMode, _bagKeep), (_bagSellMode, _bagSell), (_bagDiscardMode, _bagDiscard)];
         var keyword = TextField("maintenanceBagKeyword");
         keyword.PlaceholderText = keyword.AccessibleName = UiText.Get("输入关键字");
         keyword.Width = 130;
@@ -105,27 +106,32 @@ internal sealed partial class AccountSettingsForm
         };
         var entry = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
         SettingsLayout.AddRowFields(entry, addKeyword, keyword);
-        var saleCard = DesktopTheme.Card(_bagSell, SettingsPalette.Input, new Padding(2));
+        var pages = lists.Select(rule => (rule.Mode, rule.List,
+            Card: DesktopTheme.Card(rule.List, SettingsPalette.Input, new Padding(2)))).ToArray();
         var editor = new Panel { Height = 154 };
-        editor.Controls.AddRange([_bagKeep, saleCard, _bagDiscard]);
-        (RadioButton Select, Control Page)[] pages = [(_bagKeepMode, _bagKeep), (_bagSellMode, saleCard), (_bagDiscardMode, _bagDiscard)];
-        foreach (var (select, page) in pages)
-            select.CheckedChanged += (_, _) =>
+        editor.Controls.AddRange(pages.Select(page => page.Card).ToArray());
+        foreach (var (mode, list, card) in pages)
+        {
+            mode.CheckedChanged += (_, _) =>
             {
-                if (!select.Checked) return;
-                if (page != saleCard) _bagSell.EndEdit();
-                foreach (var (_, editorPage) in pages) editorPage.Visible = editorPage == page;
+                if (!mode.Checked)
+                {
+                    list.EndEdit();
+                    return;
+                }
+                foreach (var (_, _, page) in pages) page.Visible = page == card;
             };
+            list.CellContentClick += (_, e) =>
+            {
+                if (e.RowIndex >= 0 && e.ColumnIndex == list.Columns["remove"].Index)
+                    list.Rows.RemoveAt(e.RowIndex);
+            };
+            list.RowsAdded += (_, _) => MarkDirty();
+            list.RowsRemoved += (_, _) => MarkDirty();
+            list.CellValueChanged += (_, _) => MarkDirty();
+        }
         var selector = Row(_bagKeepMode, _bagSellMode, _bagDiscardMode, entry);
         _bagSellMode.Checked = true;
-        _bagSell.CellContentClick += (_, e) =>
-        {
-            if (e.RowIndex >= 0 && e.ColumnIndex == _bagSell.Columns["remove"].Index)
-                _bagSell.Rows.RemoveAt(e.RowIndex);
-        };
-        _bagSell.RowsAdded += (_, _) => MarkDirty();
-        _bagSell.RowsRemoved += (_, _) => MarkDirty();
-        _bagSell.CellValueChanged += (_, _) => MarkDirty();
         var section = SettingsLayout.Section(UiText.Get("背包处理名单"),
             Caption(UiText.Get("每行一个关键字，按物品名称包含匹配。保留和丢弃优先于出售。")), selector, editor);
         selector.WrapContents = true;
@@ -135,22 +141,12 @@ internal sealed partial class AccountSettingsForm
         {
             var value = keyword.Text.Trim();
             if (value.Length == 0) return;
-            if (_bagSellMode.Checked)
-            {
-                if (!HasKeyword(ReadSaleEntries(), value)) _bagSell.Rows.Add(value);
-            }
-            else
-            {
-                var list = _bagKeepMode.Checked ? _bagKeep : _bagDiscard;
-                var lines = list.Lines;
-                if (!HasKeyword(lines, value)) list.Lines = [.. lines, value];
-            }
+            var list = lists.First(rule => rule.Mode.Checked).List;
+            if (!ReadBagEntries(list).Any(item => string.Equals(item.Trim(), value, StringComparison.OrdinalIgnoreCase)))
+                list.Rows.Add(value);
             keyword.Clear();
             keyword.Focus();
         }
-
-        static bool HasKeyword(IEnumerable<string> entries, string value) =>
-            entries.Any(entry => string.Equals(entry.Trim(), value, StringComparison.OrdinalIgnoreCase));
     }
 
     private Control MaintenanceNpcRow(string title, TextBox display, Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
@@ -283,9 +279,9 @@ internal sealed partial class AccountSettingsForm
             }
             Display(inventory);
         });
-        sell.Click += (_, _) => Assign(_bagSell);
-        discard.Click += (_, _) => Assign(_bagDiscard);
-        keep.Click += (_, _) => Assign(_bagKeep);
+        sell.Click += (_, _) => Assign(_bagSell, _bagSellMode);
+        discard.Click += (_, _) => Assign(_bagDiscard, _bagDiscardMode);
+        keep.Click += (_, _) => Assign(_bagKeep, _bagKeepMode);
         var actions = Row(refresh, sell, discard, keep);
         var section = SettingsLayout.Section(UiText.Get("背包物品"), actions, grid);
         actions.WrapContents = true;
@@ -324,20 +320,17 @@ internal sealed partial class AccountSettingsForm
 
         void UpdateActions() => sell.Enabled = discard.Enabled = keep.Enabled = CheckedRows().Any();
 
-        void Assign(Control destination)
+        void Assign(DataGridView destination, RadioButton mode)
         {
             grid.EndEdit();
             var rows = CheckedRows().ToArray();
             if (rows.Length == 0) return;
             var names = rows.Select(row => row.Tag).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var list in new[] { _bagKeep, _bagDiscard })
+            foreach (var list in new[] { _bagKeep, _bagSell, _bagDiscard })
             {
-                var remaining = list.Lines.Where(name => !names.Contains(name.Trim()));
-                list.Lines = (list == destination ? remaining.Concat(names) : remaining).ToArray();
+                var remaining = ReadBagEntries(list).Where(name => !names.Contains(name.Trim()));
+                SetBagEntries(list, list == destination ? remaining.Concat(names) : remaining);
             }
-            var remainingSaleEntries = ReadSaleEntries().Where(name => !names.Contains(name.Trim()));
-            SetSaleEntries((destination == _bagSell ? remainingSaleEntries.Concat(names) : remainingSaleEntries).ToArray());
-            var mode = destination == _bagSell ? _bagSellMode : destination == _bagKeep ? _bagKeepMode : _bagDiscardMode;
             mode.Checked = true;
             foreach (var row in rows) row.Cells[selection.Index].Value = false;
         }
@@ -420,9 +413,9 @@ internal sealed partial class AccountSettingsForm
     {
         ApplyMaintenanceNpcSettings(FindMaintenanceScheme(settings.SchemeId)?.Npcs.ApplyTo(settings) ?? settings);
         _sellWhiteEquipment.Checked = settings.BagFilter.SellWhiteEquipment;
-        _bagKeep.Lines = settings.BagFilter.Keep.ToArray();
-        SetSaleEntries(settings.BagFilter.Sell);
-        _bagDiscard.Lines = settings.BagFilter.Discard.ToArray();
+        SetBagEntries(_bagKeep, settings.BagFilter.Keep);
+        SetBagEntries(_bagSell, settings.BagFilter.Sell);
+        SetBagEntries(_bagDiscard, settings.BagFilter.Discard);
     }
 
     private void ApplyMaintenanceNpcSettings(MaintenanceSettings settings, bool refreshChoices = true)
@@ -445,9 +438,9 @@ internal sealed partial class AccountSettingsForm
             BagFilter = new()
             {
                 SellWhiteEquipment = _sellWhiteEquipment.Checked,
-                Keep = _bagKeep.Lines,
-                Sell = ReadSaleEntries(),
-                Discard = _bagDiscard.Lines
+                Keep = ReadBagEntries(_bagKeep),
+                Sell = ReadBagEntries(_bagSell),
+                Discard = ReadBagEntries(_bagDiscard)
             }
         };
     }
@@ -455,16 +448,16 @@ internal sealed partial class AccountSettingsForm
     private MaintenanceSettings ReadMaintenanceNpcDraft() => _maintenance with
         { ArrowRestockThreshold = (int)_maintenanceArrowThreshold.Value };
 
-    private string[] ReadSaleEntries()
+    private static string[] ReadBagEntries(DataGridView list)
     {
-        _bagSell.EndEdit();
-        return _bagSell.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>().ToArray();
+        list.EndEdit();
+        return list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>().ToArray();
     }
 
-    private void SetSaleEntries(IEnumerable<string> entries)
+    private static void SetBagEntries(DataGridView list, IEnumerable<string> entries)
     {
-        _bagSell.Rows.Clear();
-        foreach (var entry in entries) _bagSell.Rows.Add(entry);
+        list.Rows.Clear();
+        foreach (var entry in entries) list.Rows.Add(entry);
     }
 
     private static string FormatMaintenanceNpc(CleanupNpcBinding? npc) => npc?.Position is { } point
@@ -481,17 +474,11 @@ internal sealed partial class AccountSettingsForm
         Name = name, Text = UiText.Get(title), AutoSize = true, Margin = new Padding(3, 6, 10, 3)
     };
 
-    private static TextBox BagFilterField(string name) => new()
-    {
-        Name = name, Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical,
-        Dock = DockStyle.Fill, BackColor = SettingsPalette.Input
-    };
-
-    private static DataGridView SaleFilterField()
+    private static DataGridView BagFilterList(string name)
     {
         var list = new DataGridView
         {
-            Name = "maintenanceBagSell", Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+            Name = name, Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
             AllowUserToResizeRows = false, RowHeadersVisible = false, ColumnHeadersVisible = false, MultiSelect = false,
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, ScrollBars = ScrollBars.Vertical
         };

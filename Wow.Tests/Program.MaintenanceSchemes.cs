@@ -133,10 +133,11 @@ internal static partial class Program
                 .Invoke(choices, [EventArgs.Empty]);
             PumpUntil(() => Find<TextBox>(form, "maintenanceCleanupNpc").Text.Contains(secondNpc.Name) &&
                 Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value == 900);
-            Require(Find<TextBox>(form, "maintenanceBagKeep").Lines.SequenceEqual(["炉石"]) &&
-                Find<TextBox>(form, "maintenanceBagDiscard").Lines.SequenceEqual(["破布"]) &&
-                (string?)Find<DataGridView>(form, "maintenanceBagSell").Rows[0].Cells["item"].Value == "猫眼" &&
+            Require(ContainsOnly("maintenanceBagKeep", "炉石") && ContainsOnly("maintenanceBagDiscard", "破布") &&
+                ContainsOnly("maintenanceBagSell", "猫眼") &&
                 Find<CheckBox>(form, "maintenanceSellWhiteEquipment").Checked);
+            bool ContainsOnly(string name, string keyword) => Find<DataGridView>(form, name).Rows.Cast<DataGridViewRow>()
+                .Select(row => row.Cells["item"].Value).SequenceEqual([keyword]);
             Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value = 800;
             var update = Find<Button>(form, "updateMaintenanceScheme");
             Require(update.Enabled);
