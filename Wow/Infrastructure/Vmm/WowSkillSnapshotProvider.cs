@@ -113,6 +113,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private long _lastMeleeInputBlockAt;
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
+    internal Task<SkillCatalog> ReadStartupCatalogAsync(CancellationToken token) =>
+        ReadAsync(Catalog, token, requireCurrent: true, requireComplete: true);
     internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
     public async Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token)
     {
@@ -199,7 +201,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     }
 
     private async Task<T> ReadAsync<T>(Channel<T> channel, CancellationToken token, Guid partition = default,
-        bool requireCurrent = false) where T : class
+        bool requireCurrent = false, bool requireComplete = false) where T : class
     {
         while (true)
         {
@@ -211,7 +213,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _published.Remove((Loot, _lootPartition));
                     _lootPartition = partition;
                 }
-                var current = Capture(channel, token, partition: partition);
+                var current = Capture(channel, token, requireComplete ? static observation => observation.Complete : null, partition);
                 token.ThrowIfCancellationRequested();
                 if (current is not null)
                 {

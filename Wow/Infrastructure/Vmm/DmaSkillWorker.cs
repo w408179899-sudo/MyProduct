@@ -28,16 +28,13 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     Port = address.Port,
                     Mac = address.Mac
                 });
-                var settings = automation.Skills;
-                var melee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToArray() : [];
-                var ids = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().Concat(melee) :
-                    settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
-                using var session = new WowSkillSnapshotProvider(new WowSkillReader(vmm, ids,
+                var reader = new WowSkillReader(vmm,
                     contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                     freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
                     checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
-                    hunterMeleeSpells: melee, limitHuntSkillReach: automation.AutoHuntEnabled, care: automation.Care,
-                    observeCombatLife: !automation.AutoHuntEnabled), logger, keyboard, observePlayerLife: deaths.Observe);
+                    limitHuntSkillReach: automation.AutoHuntEnabled, care: automation.Care,
+                    observeCombatLife: !automation.AutoHuntEnabled);
+                using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe);
                 return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
                 async Task<bool> RunAutomationAsync()
@@ -46,17 +43,20 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     {
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
-                        if (automation.AutoHuntEnabled)
+                        var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
+                            logger, exclusive).ConfigureAwait(false);
+                        reader.ConfigureCombatSkills(runAutomation);
+                        if (runAutomation.AutoHuntEnabled)
                         {
                             var game = new DmaHuntSession(session, keyboard, keyboard,
-                                radarMaps, automation.Obstacle, logger, automation.CameraCalibration);
-                            await new HuntController(automation, game, logger, excludedNames, priorities,
+                                radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration);
+                            await new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                     navigation: huntNavigation, maintenance: game, bagExpansion: game,
                                     onKillConfirmed: onKillConfirmed)
                                 .RunAsync(authorized, exclusive).ConfigureAwait(false);
                         }
                         else
-                            await new SkillRotation(settings, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
+                            await new SkillRotation(runAutomation.Skills, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
                         return true;
                     }
                     finally

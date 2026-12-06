@@ -43,6 +43,110 @@ internal static class SkillTests
         Check(AccountSettingsForm.RefreshConfigured([ArcaneShot], duplicate).Single() == ArcaneShot);
     }
 
+    internal static async Task WorkerStartupUsesConfiguredSkillsAsync()
+    {
+        var higherSting = Sting with { SpellId = 13551 };
+        var otherSting = Sting with { SpellId = 13550 };
+        var higherArcane = ArcaneShot with { SpellId = 14282 };
+        var aimed = new ConfiguredSkill(19434, "瞄准射击");
+        var raptor = new ConfiguredSkill(2973, "猛禽一击");
+        var higherRaptor = raptor with { SpellId = 14261 };
+        var saved = new AccountAutomationSettings
+        {
+            AutoHuntEnabled = true, HunterEnabled = true,
+            Skills = new()
+            {
+                Enabled = true, OpeningEnabled = true, ReleaseAllOpening = true,
+                Opening = [Sting], Priority = [ArcaneShot, aimed], Melee = [raptor]
+            }
+        };
+        var learned = new[] { Sting, higherSting, otherSting, ArcaneShot, higherArcane, aimed, raptor, higherRaptor, ConcussiveShot }
+            .Select(skill => new LearnedSkill(skill.SpellId, skill.Name, false)).ToImmutableArray();
+
+        await Run([Slot(3, Sting, "D3"), Slot(2, ArcaneShot, "D2"), Slot(4, raptor, "D4")],
+            Sting, ArcaneShot, raptor, Sting, "新版已学但未拖到动作栏时仍放配置的旧版");
+        await Run([Slot(3, higherSting, "D3"), Slot(2, higherArcane, "D2"), Slot(4, higherRaptor, "D4")],
+            higherSting, higherArcane, higherRaptor, higherSting, "唯一有键位的新版在栏时应放新版起手");
+        await Run([Slot(3, higherSting, "D3"), Slot(8, Sting, "D8")],
+            Sting, ArcaneShot, raptor, Sting, "新旧都在栏时以已配置 ID 为先");
+        await Run([Slot(7, higherSting), Slot(8, Sting), Slot(3, ConcussiveShot, "D3")],
+            Sting, ArcaneShot, raptor, aimed, "没有验证键位时保留配置，继续释放已配置的其他技能");
+        await Run([Slot(3, higherSting, "D3"), Slot(4, otherSting, "D4")],
+            Sting, ArcaneShot, raptor, aimed, "同名新版有多个已绑定的 ID 时不猜等级");
+        await Run([Slot(3, higherSting, "D3"), Slot(4, higherSting, "D4")],
+            higherSting, ArcaneShot, raptor, higherSting, "同一个新版放在两个键位仍是唯一匹配");
+        await Run([Slot(3, higherSting, "D3") with { PetBar = true, Kind = SkillBarActionKind.PetSpell }],
+            Sting, ArcaneShot, raptor, aimed, "宠物动作不能替换角色技能");
+
+        Check(saved.Skills.Opening.SequenceEqual([Sting]) && saved.Skills.Priority.SequenceEqual([ArcaneShot, aimed]) &&
+            saved.Skills.Melee.SequenceEqual([raptor]), "启动过程中保留账号保存的技能配置");
+
+        async Task Run(SkillBarEntry[] slots, ConfiguredSkill opening, ConfiguredSkill ranged, ConfiguredSkill melee,
+            ConfiguredSkill firstCast, string expected)
+        {
+            var catalog = new SkillCatalog(1, learned, [.. slots, Slot(1, ConcussiveShot, "D1"), Slot(6, aimed, "D6")]);
+            var reader = new FakeReader { Catalog = new(catalog, true) };
+            var logger = new InMemoryAppLogger();
+            using var provider = new WowSkillSnapshotProvider(reader, logger);
+            var effective = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync, logger, default);
+            var keys = catalog.Slots.Where(slot => !slot.PetBar && !slot.Keys.IsEmpty).GroupBy(slot => slot.Id)
+                .ToImmutableDictionary(group => group.Key, group => (string?)group.First().Keys[0]);
+            var session = new FakeSession(Frame(100) with { Keys = keys });
+            await new SkillRotation(effective.Skills, session, NoOpAppLogger.Instance).TickAsync(default);
+            Check(session.Sent.SequenceEqual([firstCast.SpellId]), expected);
+            Check(effective.Skills.Opening.SequenceEqual([opening]) && effective.Skills.Priority.SequenceEqual([ranged, aimed]) &&
+                effective.Skills.Melee.SequenceEqual([melee]) && effective.Skills is { Enabled: true, OpeningEnabled: true, ReleaseAllOpening: true },
+                "启动匹配保留开关和三个技能列表的内容顺序");
+            if (firstCast == aimed)
+                Check(logger.Entries.Any(entry => entry.EventName == "skill.startup.binding_missing" &&
+                    Equals(entry.Fields.GetValueOrDefault("spellId"), Sting.SpellId)), "起手无法匹配时记录技能 ID 和原因");
+        }
+
+        static SkillBarEntry Slot(int number, ConfiguredSkill skill, string? key = null) =>
+            new(number, false, SkillBarActionKind.Spell, skill.SpellId, key is null ? [] : [key]);
+    }
+
+    internal static async Task WorkerStartupWaitsForConfirmedCatalogAsync()
+    {
+        var catalog = new SkillCatalog(1, [new(13551, Sting.Name, false)], [new(3, false, SkillBarActionKind.Spell, 13551, ["D3"])]);
+        var reads = 0;
+        var reader = new FakeReader { CatalogRead = () => new(catalog, ++reads == 2) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var confirmed = await provider.ReadStartupCatalogAsync(deadline.Token);
+        Check(confirmed.Session == Game && reads == 2, "启动只能用当前会话的完整技能栏确定是否换等级");
+    }
+
+    internal static async Task WorkerStartupPreservesConfiguredEntriesAsync()
+    {
+        var newer = Sting with { SpellId = 13551 };
+        var saved = new AccountAutomationSettings
+        {
+            Skills = new() { Enabled = true, OpeningEnabled = true, ReleaseAllOpening = true, Opening = [Sting, newer] }
+        };
+        var catalog = new SkillCatalog(1, [new(Sting.SpellId, Sting.Name, false), new(newer.SpellId, newer.Name, false)],
+            [new(3, false, SkillBarActionKind.Spell, newer.SpellId, ["D3"])]);
+        var reader = new FakeReader { Catalog = new(catalog, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var effective = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync, NoOpAppLogger.Instance, default);
+        Check(effective.Skills.Opening.SequenceEqual([Sting, newer]), "列表已配置新旧两个等级时保留原有条目和顺序");
+    }
+
+    internal static async Task WorkerStartupContinuesWithoutConfirmedCatalogAsync()
+    {
+        var saved = new AccountAutomationSettings { Skills = new() { Enabled = true, Priority = [ArcaneShot] } };
+        var reader = new FakeReader { Catalog = new(new(1, [], []), false) { PlayerBookComplete = false } };
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, logger);
+        var effective = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync, logger, default);
+        Check(ReferenceEquals(saved, effective) && logger.Entries.Any(entry => entry.EventName == "skill.startup.catalog_unavailable"),
+            "当前技能栏持续无法确认时沿用已保存配置并记录原因");
+
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        await Cancelled(() => StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync, logger, stop.Token));
+    }
+
     internal static void BindingsAndRange()
     {
         Check(WowActionBindings.ButtonCommands(2, 1, false).SequenceEqual(["ACTIONBUTTON2", "CLICK ActionButton2:LeftButton"]));

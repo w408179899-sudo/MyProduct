@@ -10,8 +10,7 @@ using NativeVmm = Vmmsharp.Vmm;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uint>? configuredSpells = null,
-    bool contest = true, bool freeHunt = false, bool checkPetSummon = false, IEnumerable<uint>? hunterMeleeSpells = null,
+internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = true, bool freeHunt = false, bool checkPetSummon = false,
     bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
@@ -22,8 +21,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     private const int ActionBytes = SlotCount * 8;
     private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
         .RequireObserved("WorldPointerRva").Value;
-    private readonly uint[] _configured = configuredSpells?.Distinct().ToArray() ?? [];
-    private readonly HashSet<uint> _hunterMelee = hunterMeleeSpells?.ToHashSet() ?? [];
+    private uint[] _configured = [];
+    private HashSet<uint> _hunterMelee = [];
     private VmmProcess? _process;
     private SkillGameSession? _session;
     private WowSkillMemory _memory = null!;
@@ -33,6 +32,15 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, IEnumerable<uin
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
     private readonly Dictionary<uint, uint> _cooldownCategories = [];
+
+    internal void ConfigureCombatSkills(AccountAutomationSettings automation)
+    {
+        var settings = automation.Skills;
+        _hunterMelee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToHashSet() : [];
+        var ids = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().Concat(_hunterMelee) :
+            settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
+        _configured = ids.Distinct().ToArray();
+    }
 
     public SkillGameSession? GetSession()
     {

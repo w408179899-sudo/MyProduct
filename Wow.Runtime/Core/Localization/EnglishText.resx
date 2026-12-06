@@ -1906,6 +1906,9 @@
   <data name="走路上限（码）" xml:space="preserve">
     <value>Walk limit (yd)</value>
   </data>
+  <data name="技能 {0}（#{1}）未匹配可用键位，保留原配置。" xml:space="preserve">
+    <value>No usable key was matched for {0} (#{1}). Keeping its configured entry.</value>
+  </data>
   <data name="目标距角色 {0:F1} 码，超过走路上限 {1:0} 码。请选择中途点或调高上限。" xml:space="preserve">
     <value>The target is {0:F1} yd away, beyond the {1:0} yd walking limit. Select an intermediate point or raise the limit.</value>
   </data>
