@@ -1,5 +1,6 @@
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -20,6 +21,8 @@ internal sealed partial class HuntController
 
     private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token)
     {
+        if (_careRecovery is null && await _statusSkills.TickAsync(game as IStatusSkillSession, token, frame.Session).ConfigureAwait(false))
+            return true;
         if (!settings.Care.HasWork || game is not IHuntCareSession care) return false;
         var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;

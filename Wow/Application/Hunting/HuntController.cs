@@ -27,6 +27,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private static readonly TimeSpan PetCastGrace = TimeSpan.FromSeconds(8);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider);
+    private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
     private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
     private readonly Dictionary<Guid, DateTimeOffset> _skipped = [];
     private CancellationTokenSource? _stepDeadline;

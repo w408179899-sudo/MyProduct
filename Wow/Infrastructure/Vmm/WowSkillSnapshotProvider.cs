@@ -440,6 +440,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         SkillCatalog catalog => catalog.Session is null || catalog.Session == session,
         CharacterIdentity character => character.Session == session && !string.IsNullOrWhiteSpace(character.Name),
         SkillCombatFrame combat => combat.Session == session,
+        StatusSkillFrame status => status.Session == session,
         HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
         HuntCareSnapshot care => care.Session == session && care.Player.Id == session.Player,
         HuntMonsters monsters => monsters.Session == session,

@@ -12,6 +12,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
     private const int MaximumPresses = 3;
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly StatusSkillRotation _status = new(settings, logger, timeProvider);
+    private readonly AccountSkillSettings _attack = settings.ForAttack();
     private readonly SkillAttempts<Attempt> _attempts = new();
     private readonly Dictionary<uint, long> _retryAfter = [];
     private readonly HashSet<uint> _releasedThisRound = [];
@@ -53,8 +55,11 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         }
     }
 
-    internal async Task TickAsync(CancellationToken token) =>
+    internal async Task TickAsync(CancellationToken token)
+    {
+        if (await _status.TickAsync(session as IStatusSkillSession, token).ConfigureAwait(false)) return;
         await TickAsync(await session.ReadAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
+    }
 
     internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token, bool melee = false,
         Func<CancellationToken, Task<bool>>? beforeInput = null, IReadOnlySet<uint>? allowedSpells = null)
@@ -64,7 +69,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         {
             Reset();
             _engagement = engagement;
-            _openingComplete = !settings.OpeningEnabled;
+            _openingComplete = !_attack.OpeningEnabled;
             _nextOpening = 0;
         }
         if (!frame.CanFight) return;
@@ -107,7 +112,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 }
                 if (confirmed)
                 {
-                    if (attempt.Opening && !settings.ReleaseAllOpening) _openingComplete = true;
+                    if (attempt.Opening && !_attack.ReleaseAllOpening) _openingComplete = true;
                     if (!attempt.Opening) ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
                     logger.Info("skill.cast.confirmed", fields);
                 }
@@ -127,9 +132,9 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
 
         if (!melee && !_openingComplete)
         {
-            for (; _nextOpening < settings.Opening.Count; _nextOpening++)
+            for (; _nextOpening < _attack.Opening.Count; _nextOpening++)
             {
-                var skill = settings.Opening[_nextOpening];
+                var skill = _attack.Opening[_nextOpening];
                 if (allowedSpells?.Contains(skill.SpellId) == false) return;
                 if (frame.ReadyKey(skill.SpellId) is null)
                 {
@@ -144,7 +149,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         }
 
         // Roadhog's ordinary quickbar roots yield after a confirmed release for the rest of the round.
-        var priority = melee ? settings.Melee : settings.Priority;
+        var priority = melee ? _attack.Melee : _attack.Priority;
         var released = ReleasedThisRound(melee);
         if (!priority.Any(skill => !released.Contains(skill.SpellId) && IsReady(frame, skill)))
             released.Clear();
@@ -169,7 +174,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             {
                 if (beforeInput is not null && !await beforeInput(cancellation).ConfigureAwait(false))
                 {
-                    if (melee && skill.SpellId == settings.Melee[0].SpellId)
+                    if (melee && skill.SpellId == _attack.Melee[0].SpellId)
                         LogMeleeDecision(frame, SkillReadiness.TargetOrFacingRecheck);
                     return false;
                 }
@@ -184,14 +189,14 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
 
     private void LogMeleeDecision(SkillCombatFrame frame, SkillReadiness reason, uint? pendingSpellId = null)
     {
-        if (settings.Melee.Count == 0) return;
+        if (_attack.Melee.Count == 0) return;
         var decision = (reason, pendingSpellId);
         if (_lastMeleeDecision == decision && _clock.GetElapsedTime(_lastMeleeDecisionAt) < TimeSpan.FromSeconds(5)) return;
         _lastMeleeDecision = decision;
         _lastMeleeDecisionAt = _clock.GetTimestamp();
         logger.Info("skill.melee.decision", new Dictionary<string, object?>
         {
-            ["targetId"] = frame.Target, ["spellId"] = settings.Melee[0].SpellId, ["reason"] = reason.ToString(),
+            ["targetId"] = frame.Target, ["spellId"] = _attack.Melee[0].SpellId, ["reason"] = reason.ToString(),
             ["pendingSpellId"] = pendingSpellId, ["distance"] = frame.MeleeDistance
         });
     }

@@ -25,6 +25,12 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
 
     private string Name(uint id) => _verifiedNames.TryGetValue(id, out var name) ? name : $"技能 #{id}";
 
+    internal IReadOnlyDictionary<uint, string> ObserveNames(IEnumerable<uint> ids, CancellationToken token)
+    {
+        ReadNames(ids.ToHashSet(), token);
+        return _verifiedNames;
+    }
+
     internal (HashSet<uint> Skills, bool Complete) ReadPlayerBook(byte[] book, CancellationToken token)
     {
         var count = BoundedCount(ReadUInt64LittleEndian(book.AsSpan(0x58)), 65536);

@@ -11,10 +11,12 @@ using NativeVmm = Vmmsharp.Vmm;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = true, bool freeHunt = false, bool checkPetSummon = false,
-    bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false)
+    bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false,
+    IReadOnlyList<StatusSkill>? statusSkills = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
-        IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+        IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
+        IWowStatusObservationSource
 {
     private const int SlotCount = 408;
     private const int PetSlots = 18;
@@ -35,7 +37,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
     internal void ConfigureCombatSkills(AccountAutomationSettings automation)
     {
-        var settings = automation.Skills;
+        var settings = automation.Skills.ForAttack();
         _hunterMelee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToHashSet() : [];
         var ids = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().Concat(_hunterMelee) :
             settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
@@ -77,6 +79,9 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             _bindings = new(_memory);
             _book = new(_memory);
             _units = new(_memory);
+            _statusMemory = null;
+            _statusUnits = null;
+            _statusBindings = null;
             _ranges = new(_memory);
             _inventoryLayout = null;
             _durabilityLayout = null;
@@ -259,10 +264,11 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         return (null, readiness);
     }
 
-    private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token)
+    private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token, WowSkillMemory? source = null)
     {
+        var memory = source ?? _memory;
         // The player SpellHistory is independent from the pet (+0xB8) and the charges head (+0x40).
-        var head = ReadUInt64LittleEndian(_memory.Relative(_memory.Layout.History + 0x10, 8));
+        var head = ReadUInt64LittleEndian(memory.Relative(memory.Layout.History + 0x10, 8));
         var pointer = head;
         var output = ImmutableArray.CreateBuilder<SkillCooldown>();
         HashSet<ulong> seen = [];
@@ -270,7 +276,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         {
             token.ThrowIfCancellationRequested();
             Require(seen.Add(pointer) && seen.Count <= 4096, "技能冷却记录链无效。");
-            var node = _memory.Read(pointer, 0x40);
+            var node = memory.Read(pointer, 0x40);
             var spell = ReadUInt32LittleEndian(node.AsSpan(0x10));
             var category = ReadUInt32LittleEndian(node.AsSpan(0x24));
             if (spell != 0 && category != 0 && U32(0x14) == 0) _cooldownCategories[spell] = category;
@@ -279,17 +285,18 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             pointer = ReadUInt64LittleEndian(node.AsSpan(8));
             uint U32(int offset) => ReadUInt32LittleEndian(node.AsSpan(offset));
         }
-        Require(ReadUInt64LittleEndian(_memory.Relative(_memory.Layout.History + 0x10, 8)) == head,
+        Require(ReadUInt64LittleEndian(memory.Relative(memory.Layout.History + 0x10, 8)) == head,
             "技能冷却链在读取期间变化。");
         return output.ToImmutable();
     }
 
-    private (int Page, bool Special) ReadPage()
+    private (int Page, bool Special) ReadPage(WowSkillMemory? source = null)
     {
-        var layout = _memory.Layout;
-        var page = ReadInt32LittleEndian(_memory.Relative(layout.MainPage, 4));
-        var bonus = ReadInt32LittleEndian(_memory.Relative(layout.BonusPage, 4));
-        var flags = ReadUInt32LittleEndian(_memory.Relative(layout.PageFlags, 4));
+        var memory = source ?? _memory;
+        var layout = memory.Layout;
+        var page = ReadInt32LittleEndian(memory.Relative(layout.MainPage, 4));
+        var bonus = ReadInt32LittleEndian(memory.Relative(layout.BonusPage, 4));
+        var flags = ReadUInt32LittleEndian(memory.Relative(layout.PageFlags, 4));
         Require(page is >= 0 and < 34 && bonus is >= -1 and < 34, "技能动作页编号无效。");
         if (page == 0 && bonus >= 0) page = bonus;
         return (page + 1, (flags & 7) != 0);

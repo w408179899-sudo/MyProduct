@@ -55,9 +55,12 @@ internal sealed partial class AccountSettingsForm
         var groups = new SkyTabs { Name = "skillGroups", Dock = DockStyle.Fill };
         var rangedTab = new TabPage(UiText.Get("技能执行顺序"));
         var meleeTab = new TabPage(UiText.Get("近战技能")) { Name = "hunterMeleeSkillsPage" };
+        var statusTab = new TabPage(UiText.Get("状态技能")) { Name = "statusSkillsPage" };
         rangedTab.Controls.Add(editor);
         meleeTab.Controls.Add(SkillList(UiText.Get("近战技能执行顺序"), _skillMelee, "melee", out _));
         groups.TabPages.Add(rangedTab);
+        statusTab.Controls.Add(BuildStatusSkills());
+        groups.TabPages.Add(statusTab);
         _hunter.CheckedChanged += (_, _) => UpdateSkillGroups();
         groups.Disposed += (_, _) =>
         {
@@ -70,7 +73,11 @@ internal sealed partial class AccountSettingsForm
         _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = _readSkills is not null;
         _refreshSkills.Click += async (_, _) => await RefreshSkillCatalogAsync(updateConfigured: false);
         _refreshConfiguredSkills.Click += async (_, _) => await RefreshSkillCatalogAsync(updateConfigured: true);
-        _skillCandidates.NodeMouseDoubleClick += (_, _) => AddSkill(groups.SelectedTab == meleeTab ? _skillMelee : _skillPriority);
+        _skillCandidates.NodeMouseDoubleClick += (_, _) =>
+        {
+            if (groups.SelectedTab == statusTab) AddStatusSkill();
+            else AddSkill(groups.SelectedTab == meleeTab ? _skillMelee : _skillPriority);
+        };
         _skillPriority.Format += FormatConfiguredSkill;
         _skillOpening.Format += FormatConfiguredSkill;
         _skillMelee.Format += FormatConfiguredSkill;
@@ -81,7 +88,7 @@ internal sealed partial class AccountSettingsForm
         {
             rangedTab.Text = UiText.Get(_hunter.Checked ? "远程与起手" : "技能执行顺序");
             priorityHeading.Text = UiText.Get(_hunter.Checked ? "远程技能执行顺序" : "技能执行顺序");
-            if (_hunter.Checked && !groups.TabPages.Contains(meleeTab)) groups.TabPages.Add(meleeTab);
+            if (_hunter.Checked && !groups.TabPages.Contains(meleeTab)) groups.TabPages.Insert(1, meleeTab);
             else if (!_hunter.Checked && groups.TabPages.Contains(meleeTab)) groups.TabPages.Remove(meleeTab);
         }
     }
@@ -153,7 +160,8 @@ internal sealed partial class AccountSettingsForm
         ReleaseAllOpening = _openingAll.Checked,
         Priority = _skillPriority.Items.Cast<ConfiguredSkill>().ToArray(),
         Opening = _skillOpening.Items.Cast<ConfiguredSkill>().ToArray(),
-        Melee = _skillMelee.Items.Cast<ConfiguredSkill>().ToArray()
+        Melee = _skillMelee.Items.Cast<ConfiguredSkill>().ToArray(),
+        Status = ReadStatusSkills()
     }.Normalize();
 
     private void ApplySkillSettings(AccountSkillSettings settings)
@@ -169,6 +177,8 @@ internal sealed partial class AccountSettingsForm
         SetList(_skillPriority, settings.Priority);
         SetList(_skillOpening, settings.Opening);
         SetList(_skillMelee, settings.Melee);
+        _statusSkills.Rows.Clear();
+        foreach (var skill in settings.Status) AddStatusRow(skill);
     }
 
     private async Task RefreshSkillCatalogAsync(bool updateConfigured)
@@ -187,6 +197,7 @@ internal sealed partial class AccountSettingsForm
             RefreshList(_skillPriority);
             RefreshList(_skillOpening);
             RefreshList(_skillMelee);
+            RefreshStatusBindings(result);
             if (updateConfigured) MarkDirty();
             _skillReadStatus.Text = UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
                 (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"));

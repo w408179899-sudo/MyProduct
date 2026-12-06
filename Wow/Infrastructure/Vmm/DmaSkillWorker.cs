@@ -33,7 +33,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
                     checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
                     limitHuntSkillReach: automation.AutoHuntEnabled, care: automation.Care,
-                    observeCombatLife: !automation.AutoHuntEnabled);
+                    observeCombatLife: !automation.AutoHuntEnabled,
+                    statusSkills: automation.Skills.Enabled ? automation.Skills.Status : []);
                 using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe);
                 return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 

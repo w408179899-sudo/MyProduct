@@ -226,6 +226,12 @@ internal static class Program
             ("启动技能读取未完成时沿用配置并支持停止", () => SkillTests.WorkerStartupContinuesWithoutConfirmedCatalogAsync().GetAwaiter().GetResult()),
             ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
             ("猎人近战技能设置手动添加、排序、刷新键位和保存", HunterMeleeSkillSettingsFlow),
+            ("状态技能页签、时机下拉、快捷栏刷新与保存", StatusSkillSettingsFlow),
+            ("状态技能配置兼容旧账号并保留每条技能的光环与时机", StatusSkillSettingsCompatibility),
+            ("状态技能按自身光环、时机、冷却与释放确认补放", () => HuntTests.StatusSkillRotationAsync().GetAwaiter().GetResult()),
+            ("状态技能发键前复核同一会话、时机、光环和实际键位", () => HuntTests.StatusSkillDispatchAsync().GetAwaiter().GetResult()),
+            ("状态技能优先匹配已绑定技能并区分实际光环编号", HuntTests.StatusSkillBinding),
+            ("状态技能接入无目标挂机及独立技能轮转", () => HuntTests.StatusSkillEntryPointsAsync().GetAwaiter().GetResult()),
             ("技能栏换页、实际组合键、类型和射程", SkillTests.BindingsAndRange),
             ("技能键位分段读取保留可用桶并确认实际绑定", SkillTests.BindingBucketsSurviveShortReads),
             ("技能类别冷却、剩余时间、冻结与物品隔离", SkillTests.CooldownRules),
@@ -1365,6 +1371,79 @@ internal static class Program
             Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point &&
                 scannedDirectory == globalDirectory);
         });
+    }
+
+    private static void StatusSkillSettingsCompatibility()
+    {
+        var old = JsonSerializer.Deserialize<AccountSkillSettings>("""{"Enabled":true}""")!.Normalize();
+        var configured = JsonSerializer.Deserialize<AccountSkillSettings>("""
+            {"Enabled":true,"Status":[{"SpellId":13165,"Name":"雄鹰守护","Timing":1,"AuraId":0},
+                {"SpellId":13165,"Name":"重复","Timing":2,"AuraId":1},
+                {"SpellId":3045,"Name":"测试技能","Timing":0,"AuraId":70001}]}
+            """)!.Normalize();
+        using var oldJson = JsonDocument.Parse(JsonSerializer.Serialize(old));
+        using var saved = JsonDocument.Parse(JsonSerializer.Serialize(configured));
+        Require(oldJson.RootElement.TryGetProperty("Status", out var empty) && empty.GetArrayLength() == 0);
+        Require(saved.RootElement.TryGetProperty("Status", out var rows) && rows.GetArrayLength() == 2);
+        Require(rows[0].GetProperty("Timing").GetInt32() == 1 && rows[1].GetProperty("AuraId").GetUInt32() == 70001);
+        Require(configured.HasWork && !old.HasWork && !(configured with { Enabled = false }).HasWork);
+    }
+
+    private static void StatusSkillSettingsFlow()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var catalog = new SkillCatalog(1, [new(13165, "雄鹰守护", false), new(3045, "测试技能", false)],
+            [new(8, false, SkillBarActionKind.Spell, 13165, ["D8"]), new(9, false, SkillBarActionKind.Spell, 3045, ["D9"])]);
+        using (var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+            readSkills: _ => Task.FromResult(catalog)) { ShowInTaskbar = false, Opacity = 0 })
+        {
+            dialog.Show();
+            OpenStatus(dialog);
+            var grid = Find<DataGridView>(dialog, "statusSkillsGrid");
+            var tree = Find<TreeView>(dialog, "skillCandidates");
+            Find<Button>(dialog, "refreshSkills").PerformClick();
+            PumpUntil(() => tree.Nodes.Count == 3);
+            foreach (var skill in new[] { 13165u, 13165u, 3045u })
+            {
+                tree.SelectedNode = tree.Nodes[0].Nodes.Cast<TreeNode>().Single(n => ((LearnedSkill)n.Tag!).SpellId == skill);
+                Find<Button>(dialog, "statusAddSkill").PerformClick();
+            }
+            Require(grid.Rows.Count == 2 && grid.Columns["timing"] is DataGridViewComboBoxColumn { Items.Count: 3 });
+            grid.Rows[0].Cells["timing"].Value = CareTiming.AfterCombat;
+            grid.Rows[1].Cells["timing"].Value = CareTiming.InCombat;
+            grid.Rows[1].Cells["aura"].Value = "70001";
+            catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["F8"] }) };
+            Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
+            PumpUntil(() => Convert.ToString(grid.Rows[0].Cells["skill"].Value)?.Contains("[F8]") == true);
+            Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
+            Find<TextBox>(dialog, "accountSchemeName").Text = "状态技能测试";
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            PumpUntil(() => dialog.HasSaved);
+            dialog.Close();
+        }
+
+        var saved = accounts.Load().Single(x => x.Id == id);
+        Require(saved.Automation.HasSkillWork && schemes.Load().Single().Settings.HasSkillWork);
+        using var reopened = new AccountSettingsForm(saved, accounts, schemes) { ShowInTaskbar = false, Opacity = 0 };
+        reopened.Show();
+        OpenStatus(reopened);
+        var rows = Find<DataGridView>(reopened, "statusSkillsGrid").Rows;
+        Require(rows.Count == 2 && Equals(rows[0].Cells["timing"].Value, CareTiming.AfterCombat) &&
+            Equals(rows[1].Cells["timing"].Value, CareTiming.InCombat) && Equals(rows[1].Cells["aura"].Value, "70001"));
+        reopened.Close();
+
+        static void OpenStatus(AccountSettingsForm dialog)
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("skillSettingsPage");
+            System.Windows.Forms.Application.DoEvents();
+            var groups = Find<TabControl>(dialog, "skillGroups");
+            Require(groups.TabPages.ContainsKey("statusSkillsPage"));
+            groups.SelectTab("statusSkillsPage");
+            System.Windows.Forms.Application.DoEvents();
+        }
     }
 
     private static void HunterMeleeSkillSettingsFlow()

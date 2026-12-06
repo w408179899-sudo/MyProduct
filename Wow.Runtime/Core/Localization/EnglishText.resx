@@ -2828,6 +2828,10 @@
   <data name="食品" xml:space="preserve"><value>Food</value></data>
   <data name="低于 %" xml:space="preserve"><value>Below %</value></data>
   <data name="光环 ID" xml:space="preserve"><value>Aura ID</value></data>
+  <data name="状态技能" xml:space="preserve"><value>Buff Skills</value></data>
+  <data name="释放时机" xml:space="preserve"><value>Cast timing</value></data>
+  <data name="光环 ID 留空时使用快捷栏技能的 ID。" xml:space="preserve"><value>Leave Aura ID blank to use the action bar spell ID.</value></data>
+  <data name="光环 ID 请填写非负整数，或留空。" xml:space="preserve"><value>Enter a non-negative Aura ID or leave it blank.</value></data>
   <data name="动作 ID" xml:space="preserve"><value>Action ID</value></data>
   <data name="按键" xml:space="preserve"><value>Key</value></data>
   <data name="间隔秒" xml:space="preserve"><value>Interval (s)</value></data>

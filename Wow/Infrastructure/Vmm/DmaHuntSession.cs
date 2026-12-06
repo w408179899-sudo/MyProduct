@@ -16,7 +16,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
     CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
-    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession
+    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
@@ -49,6 +49,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         => snapshots.TryCastAsync(expected, spellId, token);
 
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
+
+    public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => snapshots.ReadStatusAsync(token);
+
+    public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>
+        snapshots.TryStatusSkillAsync(expected, skill, action, token);
 
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
         snapshots.TryCareActionAsync(expected, rule, token);

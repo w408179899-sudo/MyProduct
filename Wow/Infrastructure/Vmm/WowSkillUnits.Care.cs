@@ -13,7 +13,7 @@ internal sealed partial class WowSkillUnits
     private bool _careAuraLayoutVerified;
 
     internal HuntCareSnapshot ReadCare(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout petLayout,
-        IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token)
+        IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token, bool readStatusBuffs = false)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -34,8 +34,8 @@ internal sealed partial class WowSkillUnits
             Mana = rest is { IsConfigured: true, BelowMana: > 0 } || rules.Any(rule => rule.Subject == CareSubject.PlayerMana)
                 ? ObservePlayerMana(player.Object)
                 : default(CareResource),
-            Auras = rules.Any(rule => rule.Subject == CareSubject.PlayerAura)
-                ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(player.Object, clock), null) : []
+            Auras = readStatusBuffs || rules.Any(rule => rule.Subject == CareSubject.PlayerAura)
+                ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(player.Object, clock, readStatusBuffs), null) : []
         };
         CareUnit? carePet = null;
         var readPetVitals = rest is { IsConfigured: true, BelowPetHealth: > 0 } || rules.Any(rule => rule.TargetsPet);
@@ -68,7 +68,7 @@ internal sealed partial class WowSkillUnits
     private CareResource? ObservePlayerMana(ulong player) =>
         Observe<CareResource?>(() => ManaLayout.ReadPlayerMana(player, memory), null);
 
-    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock)
+    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly = false)
     {
         if (!_careAuraLayoutVerified)
         {
@@ -77,7 +77,7 @@ internal sealed partial class WowSkillUnits
                 signature.Pattern), $"维护光环特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
             _careAuraLayoutVerified = true;
         }
-        return WowCareAuras.Read(unit, clock, memory.Read);
+        return WowCareAuras.Read(unit, clock, memory.Read, helpfulOnly);
     }
 
     private static T Observe<T>(Func<T> read, T missing)
@@ -89,7 +89,7 @@ internal sealed partial class WowSkillUnits
 
 internal static class WowCareAuras
 {
-    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read)
+    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read, bool helpfulOnly = false)
     {
         const int stride = 0x128;
         var header = read(unit + 0x5F0, 12);
@@ -125,7 +125,8 @@ internal static class WowCareAuras
                 var spell = ReadUInt32LittleEndian(row[0xE8..]);
                 var duration = ReadUInt32LittleEndian(row[0xF4..]);
                 var expiration = ReadUInt32LittleEndian(row[0xF8..]);
-                if (spell != 0 && (duration == 0 || unchecked((int)(expiration - clock)) > 0))
+                if (spell != 0 && (duration == 0 || unchecked((int)(expiration - clock)) > 0) &&
+                    (!helpfulOnly || (ReadUInt16LittleEndian(row[0x100..]) & 0x10) == 0))
                     active.Add(spell);
             }
             Require(read(unit + offset, table.Length).AsSpan().SequenceEqual(table),
