@@ -97,11 +97,7 @@ internal static partial class HuntTests
         var game = FreeGame();
         game.MonsterRead = snapshots.ReadMonstersAsync;
         var clock = new Clock();
-        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
-        {
-            Mode = HuntMode.Free,
-            TargetNames = ["平时只打另一种怪"]
-        });
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), excluded: [enemy.Name]);
         var position = game.World.Position;
         var advanced = false;
         var movedEnemy = enemy with { Position = new(8, 0, 0), Aggressive = false, Target = pet, Tapped = true };

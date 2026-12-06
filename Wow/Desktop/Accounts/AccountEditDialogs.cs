@@ -134,7 +134,9 @@ internal static class AccountEditDialogs
             {
                 Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
             }, 0, row);
-            _fields.Controls.Add(field, 1, row);
+            var editor = SettingsLayout.Field(field);
+            if (editor is SettingsLayout.InputFrame) editor.Anchor = AnchorStyles.Left;
+            _fields.Controls.Add(editor, 1, row);
         }
 
         public void SetSave(Func<Action> capture)

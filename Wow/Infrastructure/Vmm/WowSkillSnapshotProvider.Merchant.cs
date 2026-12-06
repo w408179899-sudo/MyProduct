@@ -22,11 +22,13 @@ internal interface IWowMerchantInteractionSource
 internal sealed record MerchantInteraction(SkillGameSession Session, bool Alive, HuntRoutePoint Position, Guid Target,
     CleanupNpcBinding? Npc, string? InteractKey, string? SelectFriendlyKey)
 {
+    internal const double Reach = 4;
+
     internal bool CanInteractWith(CleanupNpcBinding binding) =>
         Alive && Target != Guid.Empty && InteractKey is not null &&
         Npc is { Position: { } location } && (binding.SellsGoods ? Npc.SellsGoods : binding.CanRepair && Npc.CanRepair) &&
         Npc.EntryId == binding.EntryId && Npc.MapId == binding.MapId &&
-        Session.Map == binding.MapId && PathRecordingBuffer.Distance(Position, location) <= 4 &&
+        Session.Map == binding.MapId && PathRecordingBuffer.Distance(Position, location) <= Reach &&
         binding.Position is { } bound && PathRecordingBuffer.Distance(location, bound) <= 8;
 }
 
@@ -79,7 +81,7 @@ internal sealed partial class WowSkillSnapshotProvider
             }
             if (selectObserved && target.SelectFriendlyKey is { } select &&
                 binding.Position is { } point && expected.Session.Map == binding.MapId &&
-                PathRecordingBuffer.Distance(target.Position, point) <= 4)
+                PathRecordingBuffer.Distance(target.Position, point) <= MerchantInteraction.Reach)
                 await press(select, token).ConfigureAwait(false);
             return null;
         }

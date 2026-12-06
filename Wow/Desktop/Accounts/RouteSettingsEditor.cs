@@ -102,7 +102,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var routeFields = new List<Control>();
         if (_routes is not null) routeFields.Add(AtHeight(CreateLibraryRow(name), 36));
-        routeFields.Add(AtHeight(NameRow(), 30));
+        routeFields.Add(AtHeight(NameRow(), 36));
         if (cleanup) routeFields.Add(AtHeight(CreateCleanupNpcRow(name), 36));
         routeFields.Add(AtHeight(CreateExecutionRow(), 38));
         AddSection(UiText.Get("路线选择与录制"), routeFields.ToArray());
@@ -128,16 +128,17 @@ internal sealed partial class RouteSettingsEditor : UserControl
         var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel(UiText.Get("米")));
         if (revive)
         {
-            radiusOptions.Controls.AddRange([FieldLabel(UiText.Get("主动怪清除半径")), _clearThreatRadius, FieldLabel(UiText.Get("米"))]);
+            SettingsLayout.AddRowFields(radiusOptions, FieldLabel(UiText.Get("主动怪清除半径")), _clearThreatRadius, FieldLabel(UiText.Get("米")));
         }
         else
         {
             // Keep the hidden value available to round-trip the shared settings model.
-            _clearThreatRadius.Visible = false;
-            radiusOptions.Controls.Add(_clearThreatRadius);
+            var clearThreat = SettingsLayout.Field(_clearThreatRadius);
+            clearThreat.Visible = false;
+            radiusOptions.Controls.Add(clearThreat);
         }
         radiusOptions.Visible = !cleanup;
-        AddSection(UiText.Get("编辑路线点与运行选项"), coordinates, edits, options, AtHeight(radiusOptions, 29));
+        AddSection(UiText.Get("编辑路线点与运行选项"), coordinates, edits, options, AtHeight(radiusOptions, 36));
         layout.ResumeLayout(false);
         Controls.Add(layout);
         RefreshPoints(-1);
@@ -309,14 +310,14 @@ internal sealed partial class RouteSettingsEditor : UserControl
         row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         row.Controls.Add(FieldLabel(UiText.Get("路线名称")), 0, 0);
-        row.Controls.Add(_routeName, 1, 0);
+        row.Controls.Add(SettingsLayout.Field(_routeName), 1, 0);
         return row;
     }
 
     private static FlowLayoutPanel Toolbar(params Control[] controls)
     {
         var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-        bar.Controls.AddRange(controls);
+        SettingsLayout.AddRowFields(bar, controls);
         return bar;
     }
 

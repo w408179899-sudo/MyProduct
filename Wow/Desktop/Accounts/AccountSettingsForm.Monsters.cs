@@ -83,13 +83,7 @@ internal sealed partial class AccountSettingsForm
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.Controls.Add(SettingsLayout.Heading(title), 0, 0);
-        var description = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = captions.Length };
-        for (var i = 0; i < captions.Length; i++)
-        {
-            description.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            description.Controls.Add(captions[i], 0, i);
-        }
-        panel.Controls.Add(description, 0, 1);
+        panel.Controls.Add(SettingsLayout.Column(Padding.Empty, captions), 0, 1);
         panel.Controls.Add(list, 0, 2);
         panel.Controls.Add(Row(actions), 0, 3);
         return DesktopTheme.Card(panel, SettingsPalette.Surface, new Padding(12, 10, 12, 8));
@@ -184,8 +178,7 @@ internal sealed partial class AccountSettingsForm
         var names = _currentMonsters.Items.Cast<string>().ToArray();
         var priorities = ListNames(_monsterPriorities);
         var first = priorities.Length == 0 ? null
-            : MonsterSelection.OrderEligible(names, ListNames(_excludedMonsters), priorities,
-                MonsterSelection.NormalizeNames(_targetNames.Lines)).FirstOrDefault();
+            : MonsterSelection.OrderEligible(names, ListNames(_excludedMonsters), priorities).FirstOrDefault();
         _monsterStatus.Text = first is null
             ? UiText.Format("已刷新 {0} 种怪物候选", names.Length)
             : UiText.Format("已刷新 {0} 种怪物候选 · 名单首选 {1}", names.Length, first);

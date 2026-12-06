@@ -103,8 +103,8 @@ internal sealed partial class AccountSettingsForm
             {
                 Text = subject, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 0, 14, 0)
             }, 0, row);
-            table.Controls.Add(low, 1, row);
-            table.Controls.Add(resume, 2, row);
+            table.Controls.Add(SettingsLayout.Field(low), 1, row);
+            table.Controls.Add(SettingsLayout.Field(resume), 2, row);
         }
     }
 

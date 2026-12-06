@@ -96,7 +96,7 @@ internal static partial class HuntTests
         var otherDanger = FreeMonster("一个无关的危险主动怪", 20, -80, aggressive: true);
         var settings = Settings with
         {
-            Mode = HuntMode.Free, TargetNames = [candidate.Name],
+            Mode = HuntMode.Free,
             FreeHunt = new() { Start = travelingToStart ? new(Scope.Map, new(90, 0, 0)) : null }
         };
         var keepMovingWithinDanger = false;
@@ -177,12 +177,12 @@ internal static partial class HuntTests
         var game = FreeGame();
         var clock = new Clock();
         var pet = Guid.NewGuid();
-        var target = FreeMonster("在选怪名单内的宝宝目标", 15, 9);
+        var target = FreeMonster("合格的宝宝目标", 15, 9);
         game.Monsters = new(Scope, [target]);
         game.World = game.World with { LocalPets = [new(pet, target.Id)] };
         var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
         {
-            Mode = HuntMode.Free, EnableLoot = false, TargetNames = [target.Name]
+            Mode = HuntMode.Free, EnableLoot = false
         });
 
         await bot.TickAsync(default);

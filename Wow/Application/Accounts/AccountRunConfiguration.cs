@@ -10,14 +10,15 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
     string[] RevivePriorities, NavigationRadarMap[]? RadarMaps)
 {
     public static async Task<AccountRunConfiguration> ResolveAsync(AccountProfile account, CloudPlanClient cloud,
-        ISharedRouteStore localRoutes, ISharedMonsterFilters localFilters, IAppLogger logger, CancellationToken token)
+        ISharedRouteStore localRoutes, ISharedMonsterFilters localFilters, IAppLogger logger, CancellationToken token,
+        IMaintenanceSchemeStore? maintenanceSchemes = null)
     {
         if (account.CloudPlan is not { } binding)
         {
             var local = account.Automation?.Normalize() ?? new();
             if (!local.AutoHuntEnabled || !local.HasSkillWork)
                 return new(local, [], [], local.PortableRules?.RadarMaps);
-            return FromLocal(local, localRoutes, localFilters);
+            return FromLocal(local, localRoutes, localFilters, maintenanceSchemes);
         }
 
         var loaded = await cloud.LoadAsync(binding, allowCache: true, token).ConfigureAwait(false);
@@ -33,9 +34,9 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
     }
 
     public static AccountRunConfiguration FromLocal(AccountAutomationSettings settings, ISharedRouteStore? routeStore,
-        ISharedMonsterFilters? filters)
+        ISharedMonsterFilters? filters, IMaintenanceSchemeStore? maintenanceSchemes = null)
     {
-        var automation = settings.Normalize();
+        var automation = ApplyMaintenanceScheme(settings.Normalize(), maintenanceSchemes);
         if (automation.PortableRules is { } rules)
             return new(automation, rules.ExcludedMonsters ?? [], rules.RevivePriorities ?? [], rules.RadarMaps ?? []);
 
@@ -52,4 +53,9 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
         }
         return new(automation, (filters?.Load() ?? []).ToArray(), revive?.MonsterKillPriorities ?? [], null);
     }
+
+    private static AccountAutomationSettings ApplyMaintenanceScheme(AccountAutomationSettings automation, IMaintenanceSchemeStore? schemes) =>
+        automation.Maintenance.SchemeId is { } id && schemes?.Load().SingleOrDefault(item => item.Id == id) is { } selected
+            ? automation with { Maintenance = selected.Npcs.ApplyTo(automation.Maintenance) }
+            : automation;
 }

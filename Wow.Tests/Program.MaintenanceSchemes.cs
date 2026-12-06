@@ -1,0 +1,184 @@
+using System.Text.Json;
+using System.Reflection;
+using Wow.Application.Accounts;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Paths;
+using Wow.Desktop.Accounts;
+using Wow.Infrastructure.Accounts;
+using Wow.Infrastructure.Config;
+
+namespace Wow.Tests;
+
+internal static partial class Program
+{
+    private static void MaintenanceSchemeCompatibility()
+    {
+        var reference = Guid.Parse("b2182141-857f-4fb7-9bee-84bd35f6f920");
+        var raw = $$$$"""
+            {"Maintenance":{"SchemeId":"{{{{reference:D}}}}","ArrowRestockThreshold":200,
+                "BagFilter":{"Keep":["皮革"],"SellWhiteEquipment":true}}}
+            """;
+        var settings = JsonSerializer.Deserialize<AccountAutomationSettings>(raw)!.Normalize();
+        using var saved = JsonDocument.Parse(JsonSerializer.Serialize(new AccountScheme("21级猎人", settings)));
+        var maintenance = saved.RootElement.GetProperty("Settings").GetProperty("Maintenance");
+        Require(maintenance.TryGetProperty("SchemeId", out var scheme) && scheme.GetGuid() == reference);
+        Require(maintenance.GetProperty("ArrowRestockThreshold").GetInt32() == 200 && settings.Maintenance.BagFilter.Keep.SequenceEqual(["皮革"]));
+
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""
+            {"Maintenance":{"CleanupNpc":{"EntryId":7,"Name":"清包商人","MapId":1,"Position":{"X":9,"Y":8,"Z":7}},
+              "ArrowRestockThreshold":400,"BagFilter":{"Sell":["灰色物品"]}}}
+            """)!.Normalize();
+        Require(legacy.Maintenance.CleanupNpc?.EntryId == 7 && legacy.Maintenance.ArrowRestockThreshold == 400 &&
+            legacy.Maintenance.BagFilter.Sell.SequenceEqual(["灰色物品"]));
+        using var legacyJson = JsonDocument.Parse(JsonSerializer.Serialize(legacy));
+        Require(!legacyJson.RootElement.GetProperty("Maintenance").TryGetProperty("SchemeId", out _));
+    }
+
+    private static async Task MaintenanceSchemeCompositionAsync()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var store = new JsonMaintenanceSchemeStore(paths.MaintenanceSchemes);
+        var accounts = fixture.NewAccounts();
+        var first = accounts.Add(Profile(1), "", fixture.Online);
+        var second = accounts.Add(Profile(2), "", fixture.Online);
+        var accountSchemes = new JsonAccountSchemeStore(paths.AccountSchemes);
+        var original = new MaintenanceNpcSettings(
+            new(311, "清包商人", 1) { Position = new(11, 12, 13) },
+            new(312, "修理商人", 1) { Position = new(21, 22, 23), CanRepair = true, SellsGoods = false },
+            new(313, "补给商人", 1) { Position = new(31, 32, 33) }, 200);
+        var draft = store.Save("  阿瑟罗克  ", original);
+        Require(draft.Id != Guid.Empty && draft.Name == "阿瑟罗克" && draft.Npcs == original);
+        using (var json = JsonDocument.Parse(File.ReadAllText(paths.MaintenanceSchemes)))
+        {
+            var payload = json.RootElement.GetProperty("profiles")[0].GetProperty("npcs");
+            Require(payload.EnumerateObject().Select(property => property.Name).ToHashSet()
+                .SetEquals(["cleanupNpc", "repairNpc", "arrowNpc", "arrowRestockThreshold"]));
+        }
+        Expect<InvalidOperationException>(() => store.Save("阿瑟罗克", original));
+
+        Save(first, "21级猎人", "轻皮");
+        Save(second, "25级猎人", "亚麻布");
+        var changed = original with { CleanupNpc = original.CleanupNpc! with { Position = new(40, 41, 42) }, ArrowRestockThreshold = 400 };
+        var updated = store.Save("阿瑟罗克新名", changed, draft);
+        Require(updated.Id == draft.Id);
+        Expect<InvalidOperationException>(() => store.Save("过期编辑", original, draft));
+
+        using var cloud = new CloudPlanClient(paths, new WowServiceEnvironment(_ => null));
+        foreach (var saved in accounts.Load())
+        {
+            var runtime = await AccountRunConfiguration.ResolveAsync(saved, cloud, null!, null!, NoOpAppLogger.Instance,
+                default, store);
+            var expectedKeep = saved.Id == first ? "轻皮" : "亚麻布";
+            Require(MaintenanceNpcSettings.From(runtime.Automation.Maintenance) == changed &&
+                runtime.Automation.Maintenance.BagFilter.Keep.SequenceEqual([expectedKeep]) &&
+                runtime.Automation.Maintenance.BagFilter.SellWhiteEquipment);
+            Require(MaintenanceNpcSettings.From(saved.Automation.Maintenance) == original);
+        }
+        var whole = accountSchemes.Load().Single(row => row.Name == "21级猎人");
+        var imported = AccountRunConfiguration.FromLocal(whole.Settings, null, null, new JsonMaintenanceSchemeStore(paths.MaintenanceSchemes));
+        Require(MaintenanceNpcSettings.From(imported.Automation.Maintenance) == changed);
+        var portable = new CloudPlanSettings { Automation = imported.Automation }.ToJson();
+        var bundled = portable.GetProperty("automation").GetProperty("maintenance");
+        Require(!bundled.TryGetProperty("schemeId", out _) && bundled.GetProperty("arrowRestockThreshold").GetInt32() == 400);
+        var fallback = AccountRunConfiguration.FromLocal(whole.Settings, null, null,
+            new JsonMaintenanceSchemeStore(Path.Combine(paths.Config, "missing.json")));
+        Require(MaintenanceNpcSettings.From(fallback.Automation.Maintenance) == original &&
+            fallback.Automation.Maintenance.BagFilter.Keep.SequenceEqual(["轻皮"]));
+
+        void Save(Guid account, string name, string keep) => accounts.SaveConfiguration(account, name,
+            new() { AutoHuntEnabled = true, Skills = new() { Enabled = true, Priority = [new(12, "测试技能")] },
+                Maintenance = original.ApplyTo(new() { SchemeId = draft.Id, BagFilter = new() { Keep = [keep], SellWhiteEquipment = true } }) },
+            accountSchemes);
+    }
+
+    private static void MaintenanceSchemeEditorFlow()
+    {
+        using var fixture = new Fixture();
+        var paths = new WowDataPaths(fixture.Root);
+        var accounts = fixture.NewAccounts();
+        var account = accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(paths.AccountSchemes);
+        var store = new JsonMaintenanceSchemeStore(paths.MaintenanceSchemes);
+        var firstNpc = new CleanupNpcBinding(311, "原清包商人", 1) { Position = new(11, 12, 13) };
+        var secondNpc = new CleanupNpcBinding(312, "另一区域商人", 1) { Position = new(21, 22, 23) };
+        var second = store.Save("另一区域", new(secondNpc, null, null, 900));
+        accounts.SaveConfiguration(account, "21级猎人", new()
+        {
+            HunterEnabled = true, Maintenance = new() { CleanupNpc = firstNpc, ArrowRestockThreshold = 200,
+                BagFilter = new() { Keep = ["炉石"], Sell = ["猫眼"], Discard = ["破布"], SellWhiteEquipment = true } }
+        }, schemes);
+
+        using (var editor = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes, maintenanceSchemes: store))
+        DriveDialog(() => editor.ShowDialog(), dialog => dialog == editor, form =>
+        {
+            var tabs = Find<TabControl>(form, "accountSettingsTabs");
+            tabs.SelectTab("maintenanceSettingsPage");
+            var choices = Find<ComboBox>(form, "maintenanceSchemeChoices");
+            PumpUntil(() => choices.Items.Count == 2 && choices.Enabled);
+            var frame = SettingsFieldFrame(choices);
+            var header = frame.Parent!;
+            var title = header.Controls.OfType<Label>().Single();
+            Require(frame.Top < title.Bottom && frame.Left > title.Left && frame.Right <= header.ClientSize.Width &&
+                choices.GetItemText(choices.Items[0]) == "账号自定义");
+            Find<TextBox>(form, "maintenanceSchemeName").Text = "阿瑟罗克";
+            Find<Button>(form, "saveNewMaintenanceScheme").PerformClick();
+            PumpUntil(() => tabs.Enabled && choices.SelectedItem is MaintenanceScheme { Name: "阿瑟罗克" });
+            var first = (MaintenanceScheme)choices.SelectedItem!;
+            Require(first.Npcs.CleanupNpc == firstNpc && first.Npcs.ArrowRestockThreshold == 200);
+            var secondChoice = choices.Items.OfType<MaintenanceScheme>().Single(row => row.Id == second.Id);
+            choices.SelectedIndex = choices.Items.IndexOf(secondChoice);
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(choices, [EventArgs.Empty]);
+            PumpUntil(() => Find<TextBox>(form, "maintenanceCleanupNpc").Text.Contains(secondNpc.Name) &&
+                Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value == 900);
+            Require(Find<TextBox>(form, "maintenanceBagKeep").Lines.SequenceEqual(["炉石"]) &&
+                Find<TextBox>(form, "maintenanceBagDiscard").Lines.SequenceEqual(["破布"]) &&
+                (string?)Find<DataGridView>(form, "maintenanceBagSell").Rows[0].Cells["item"].Value == "猫眼" &&
+                Find<CheckBox>(form, "maintenanceSellWhiteEquipment").Checked);
+            Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value = 800;
+            var update = Find<Button>(form, "updateMaintenanceScheme");
+            Require(update.Enabled);
+            update.PerformClick();
+            try { PumpUntil(() => tabs.Enabled && choices.SelectedItem is MaintenanceScheme { Npcs.ArrowRestockThreshold: 800 }); }
+            catch (InvalidOperationException error)
+            {
+                var selected = choices.SelectedItem as MaintenanceScheme;
+                var status = Find<Label>(form, "accountSettingsStatus").Text;
+                throw new InvalidOperationException($"整备方案更新未显示。{status} · {selected?.Name} · {selected?.Npcs.ArrowRestockThreshold}", error);
+            }
+            Find<Button>(form, "saveAccountSettings").PerformClick();
+            PumpUntil(() => editor.HasSaved && tabs.Enabled);
+        });
+
+        var saved = accounts.Load().Single().Automation.Maintenance;
+        Require(saved.SchemeId == second.Id && saved.ArrowRestockThreshold == 800 && saved.BagFilter.Keep.SequenceEqual(["炉石"]));
+        var main = schemes.Load().Single();
+        Require(main.Settings.Maintenance.SchemeId == second.Id);
+        var edited = store.Load().Single(row => row.Id == second.Id);
+        store.Save(edited.Name, edited.Npcs with { ArrowRestockThreshold = 600 }, edited);
+        using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes, maintenanceSchemes: store);
+        DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
+        {
+            var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+            tabs.SelectTab("maintenanceSettingsPage");
+            var threshold = Find<NumericUpDown>(dialog, "maintenanceArrowThreshold");
+            PumpUntil(() => threshold.Value == 600);
+            var latest = store.Load().Single(row => row.Id == second.Id);
+            store.Save(latest.Name, latest.Npcs with { ArrowRestockThreshold = 550 }, latest);
+            tabs.SelectTab("huntSettingsPage");
+            var mainChoices = Find<ComboBox>(dialog, "savedAccountSchemes");
+            PumpUntil(() => mainChoices.Items.Count == 1);
+            mainChoices.SelectedIndex = 0;
+            Find<Button>(dialog, "loadAccountScheme").PerformClick();
+            PumpUntil(() => threshold.Value == 550 && tabs.Enabled);
+            tabs.SelectTab("maintenanceSettingsPage");
+            threshold.Value = 700;
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            PumpUntil(() => reopened.HasSaved && tabs.Enabled);
+        });
+        Require(store.Load().Single(row => row.Id == second.Id).Npcs.ArrowRestockThreshold == 550 &&
+            accounts.Load().Single().Automation.Maintenance is { SchemeId: null, ArrowRestockThreshold: 700 });
+    }
+}

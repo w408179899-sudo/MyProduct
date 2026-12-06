@@ -46,7 +46,6 @@ internal static class AccountConfigurationTests
         {
             Mode = HuntMode.Path,
             PathRadius = 42,
-            TargetNames = ["  Target A ", "target a", "Target B"],
             HuntRoute = new HuntRouteSettings { Name = "局部路线", Points = [new(1, 2, 3), new(4, 6, 3)] },
             Obstacle = new ObstacleSettings { Enabled = true, Segments = [new(1, 2, 3, 4)] }
         };
@@ -67,7 +66,7 @@ internal static class AccountConfigurationTests
             ProtectedGameLoginPassword = fixture.Passwords.Protect("other-local-test-password")
         };
         fixture.Accounts.Update(accounts => [.. accounts, other]);
-        var revised = settings with { PathRadius = 81, TargetNames = ["Target C"] };
+        var revised = settings with { PathRadius = 81 };
         fixture.Setup.SaveConfiguration(other.Id, "shared", revised, fixture.Schemes);
         var beforeLoad = File.ReadAllBytes(fixture.Paths.Accounts);
         var selected = fixture.Schemes.Load().Single();
@@ -107,12 +106,12 @@ internal static class AccountConfigurationTests
         using var fixture = new Fixture();
         var account = new AccountProfile(Guid.NewGuid(), "测试账号", "", null);
         fixture.Accounts.Update(_ => [account]);
-        var previous = new AccountAutomationSettings { TargetNames = ["Original"], HuntRoute = new() { Points = [new(1, 2, 3)] } };
+        var previous = new AccountAutomationSettings { PathRadius = 42, HuntRoute = new() { Points = [new(1, 2, 3)] } };
         fixture.Setup.SaveConfiguration(account.Id, "保留方案", previous, fixture.Schemes);
         fixture.Setup.SaveConfiguration(account.Id, "现有方案", previous, fixture.Schemes);
         var savedAccount = File.ReadAllBytes(fixture.Paths.Accounts);
         var savedSchemes = Serialize(fixture.Schemes.Load());
-        var changed = previous with { TargetNames = ["Changed"], HuntRoute = new() { Points = [new(7, 8, 9)] } };
+        var changed = previous with { PathRadius = 81, HuntRoute = new() { Points = [new(7, 8, 9)] } };
 
         foreach (var name in new[] { "现有方案", "新建方案" })
         {
@@ -158,14 +157,21 @@ internal static class AccountConfigurationTests
             (legacy with { PetSummonKey = " " }).Normalize().PetSummonKey == "OemPlus", "等号和空白键位规范化为默认等号。");
         Require((legacy with { PetAttackKey = " - " }).Normalize().PetAttackKey == "OemMinus" &&
             (legacy with { PetAttackKey = " " }).Normalize().PetAttackKey == "OemMinus", "减号和空白键位规范化为默认减号。");
+        Require(JsonSerializer.SerializeToElement(legacy, Json).TryGetProperty("petReviveKey", out var reviveKey) &&
+            reviveKey.GetString() == "D0", "旧账号使用主键盘 0 作为复活键。");
+        Require((legacy with { PetReviveKey = " " }).Normalize().PetReviveKey == "D0" &&
+            (legacy with { PetReviveKey = " 0 " }).Normalize().PetReviveKey == "D0", "空白和裸数字 0 均解析为主键盘 0。");
 
         var cloud = new CloudPlanSettings
         {
-            Automation = legacy with { HunterEnabled = true, PetSummonKey = " Ctrl+D6 ", PetAttackKey = " Ctrl+D7 " }
+            Automation = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"petReviveKey":" Ctrl+9 "}""", Json)! with
+                { HunterEnabled = true, PetSummonKey = " Ctrl+D6 ", PetAttackKey = " Ctrl+D7 " }
         };
         var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(Json)!;
         Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" },
             "云端方案读取出所选猎人键位。");
+        Require(JsonSerializer.SerializeToElement(saved.ToLocalAutomation(), Json).GetProperty("petReviveKey").GetString() == "Ctrl+D9",
+            "云端方案保留独立复活键，并将数字转换为主键盘格式。");
     }
 
     public static void CareRestKeyPersistence()

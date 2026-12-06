@@ -111,7 +111,7 @@ internal static class DesktopTheme
                     StyleGrid(grid);
                     Round(grid, 8);
                     break;
-                case TextBoxBase text when text.Parent is not RoundedTextBox:
+                case TextBoxBase text when text.Parent is not (RoundedTextBox or SettingsLayout.InputFrame):
                     text.BackColor = SettingsPalette.Input;
                     text.BorderStyle = BorderStyle.None;
                     text.HandleCreated += (_, _) => SetTextMargins(text);
@@ -123,9 +123,9 @@ internal static class DesktopTheme
                     combo.FlatStyle = FlatStyle.Flat;
                     combo.DrawMode = DrawMode.OwnerDrawFixed;
                     combo.DrawItem += (_, args) => DrawComboItem(combo, args);
-                    Round(combo, 5, outline: true);
+                    Round(combo, 5, outline: combo.Parent is not SettingsLayout.InputFrame);
                     break;
-                case NumericUpDown number:
+                case NumericUpDown number when number.Parent is not SettingsLayout.InputFrame:
                     number.BackColor = SettingsPalette.Input;
                     number.BorderStyle = BorderStyle.None;
                     Round(number, 5, outline: true);
@@ -135,6 +135,11 @@ internal static class DesktopTheme
                     list.BorderStyle = BorderStyle.None;
                     Round(list, 8, outline: list.Parent is not RoundedPanel);
                     break;
+                case TreeView tree:
+                    tree.BackColor = SettingsPalette.Surface;
+                    tree.BorderStyle = BorderStyle.None;
+                    Round(tree, 8, outline: true);
+                    break;
                 case CheckBox check when check is not GridSelectionHeader:
                     check.FlatStyle = FlatStyle.Flat;
                     check.FlatAppearance.CheckedBackColor = SettingsPalette.Selected;
@@ -142,7 +147,7 @@ internal static class DesktopTheme
             }
 
             // Native editors and grids manage their own child windows.
-            if (control is not (TextBoxBase or NumericUpDown or ComboBox or DataGridView or ListBox or RoundedTextBox))
+            if (control is not (TextBoxBase or NumericUpDown or ComboBox or DataGridView or ListBox or TreeView or RoundedTextBox))
                 ApplyChildren(control);
         }
     }

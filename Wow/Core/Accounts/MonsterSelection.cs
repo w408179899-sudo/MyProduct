@@ -24,12 +24,11 @@ internal static class MonsterSelection
             .Where(name => name.Length != 0).Distinct(Names).ToArray();
 
     internal static IEnumerable<string> OrderEligible(IEnumerable<string> candidates, IEnumerable<string> excluded,
-        IReadOnlyList<string> priorities, IReadOnlyList<string> allowed)
+        IReadOnlyList<string> priorities)
     {
         var names = NormalizeNames(candidates);
         var eligibility = names.ToHashSet(Names);
         eligibility.ExceptWith(excluded);
-        if (allowed.Count != 0) eligibility.IntersectWith(allowed);
 
         foreach (var name in priorities)
             if (eligibility.Remove(name)) yield return name;

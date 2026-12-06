@@ -106,6 +106,9 @@ internal sealed partial class AccountSettingsForm
         Button Command(string text, string suffix, Action action)
         {
             var button = Button(text, prefix + suffix);
+            button.MinimumSize = new Size(64, SettingsLayout.FieldHeight);
+            button.Margin = new Padding(2, 3, 4, 3);
+            button.Padding = new Padding(4, 0, 4, 0);
             button.Click += (_, _) => action();
             return button;
         }

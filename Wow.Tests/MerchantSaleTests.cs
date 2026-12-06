@@ -517,6 +517,41 @@ internal static class MerchantSaleTests
         Check(!await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.Count == 3, "旧会话不能发送商人输入。");
     }
 
+    internal static async Task ManualMerchantWindowAsync()
+    {
+        var destination = new HuntRoutePoint(5, 5, 5);
+        var arrival = destination with { X = 4 };
+        var npc = new CleanupNpcBinding(3488, "清包商人", 1) { Position = destination };
+        var item = Item("适合出售的皮革", ItemQuality.Common, 1);
+        var source = new HearthstoneMaintenanceSource(npc, [item], arrival);
+        var target = source.Interaction! with { Position = arrival, SelectFriendlyKey = "Ctrl+Tab" };
+        source.Interaction = target with { Target = Vendor(77), Npc = npc with { EntryId = 77 } };
+        var input = new Input(source)
+        {
+            HandleOutsideMerchantClick = _ => source.Interaction = target
+        };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var game = new DmaHuntSession(provider, input, input);
+        var opened = await game.OpenManualMerchantAsync(source.World, npc, deadline.Token);
+        Check(input.Keys.SequenceEqual(["Ctrl+Tab", "F"]) && opened.Merchant == Vendor(npc.EntryId),
+            "抵达后先找正确的商人，再通过已验证的交互键打开窗口。");
+        var settings = new MaintenanceSettings { CleanupNpc = npc, BagFilter = new() { Sell = ["皮革"] } };
+        var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, deadline.Token,
+            expectedWindow: opened);
+        Check(result.Sold.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell"]), "只在确认过的窗口出售匹配物品。");
+
+        source.Merchant = Guid.Empty;
+        source.Interaction = target with { InteractKey = "G" };
+        try { await game.OpenManualMerchantAsync(source.World, npc, deadline.Token); }
+        catch (InvalidOperationException)
+        {
+            Check(input.Keys.SequenceEqual(["Ctrl+Tab", "F", "G"]), "窗口未确认时不重发已派发的交互键。");
+            return;
+        }
+        throw new InvalidOperationException("打开商人窗口未确认，应停止交易。");
+    }
+
     internal static async Task StarterArrowStockLimitAsync()
     {
         var point = new HuntRoutePoint(5, 5, 5);

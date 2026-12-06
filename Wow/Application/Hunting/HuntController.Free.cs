@@ -562,7 +562,7 @@ internal sealed partial class HuntController
             _ when target.Position is null => "position_unavailable",
             _ when frame.IsDefenseTarget(target) => "defense",
             _ when IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, target.Level) => "level_out_of_range",
-            _ when !MatchesTargetNames(target) => "name_filtered",
+            _ when _excludedNames.Contains(target.Name) => "name_filtered",
             _ when _skipped.ContainsKey(target.Id) => "temporarily_excluded",
             _ => IsSelectable(frame, target) ? "eligible" : "outside_hunt_area"
         };

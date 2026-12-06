@@ -117,7 +117,7 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
-    Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token);
+    Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);

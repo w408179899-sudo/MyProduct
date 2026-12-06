@@ -68,8 +68,7 @@ internal sealed partial class HuntController
         (frame.Target.Id == _travelPetEnemy || frame.Target.Id == _petDefenseSelection?.Enemy) &&
         frame.IsPetAttacking(frame.Target.Id) && !_skipped.ContainsKey(frame.Target.Id) &&
         frame.Target.Position is { } position && InsideHuntArea(frame, position) &&
-        ((settings.TargetNames.Count == 0 && _excludedNames.Count == 0) ||
-            frame.Target.Name is { } name && MatchesTargetName(name)) &&
+        (_excludedNames.Count == 0 || frame.Target.Name is { } name && !_excludedNames.Contains(name)) &&
         (!IsFreeHunt || settings.FreeHunt.Allows(frame.PlayerLevel, frame.Target.Level));
 
     private bool PauseTravelForPet(HuntWorld frame)
@@ -116,7 +115,7 @@ internal sealed partial class HuntController
     private sealed record PetDefenseSelection(Guid Enemy, DateTimeOffset? SentAt);
 
     private bool CanAssistPet(HuntWorld frame, NearbyMonster unit) => frame.PetCombatPriority(unit) > 0 &&
-        IsSelectable(frame, unit) && (frame.IsDefenseTarget(unit) || MatchesTargetNames(unit));
+        IsSelectable(frame, unit) && (frame.IsDefenseTarget(unit) || !_excludedNames.Contains(unit.Name));
 
     private bool IsPriorityCombatTarget(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles? monsterObstacles = null) =>
         frame.IsDefenseTarget(unit) || monsterObstacles?.BlocksTarget(unit.Id, unit.Position) != true && CanAssistPet(frame, unit);

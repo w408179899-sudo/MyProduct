@@ -25,7 +25,7 @@ internal sealed class HardwareForm : Form
     private readonly TextBox _ip = new() { Dock = DockStyle.Fill };
     private readonly TextBox _port = new() { Dock = DockStyle.Fill };
     private readonly TextBox _mac = new() { Dock = DockStyle.Fill };
-    private readonly Label _deviceNote = StatusLabel();
+    private readonly Label _deviceNote = new ConnectionStatusLabel { MinimumSize = new Size(0, 26) };
     private readonly Label _dmaStatus = new ConnectionStatusLabel();
     private readonly Label _kmStatus = new ConnectionStatusLabel();
     private readonly Label _message = StatusLabel();
@@ -243,14 +243,14 @@ internal sealed class HardwareForm : Form
 
         AddRow(_accounts is null ? UiText.Get("配置名称") : UiText.Get("账号备注"), _profileName, 38);
         AddSection(UiText.Get("DMA 设备"));
-        AddRow(UiText.Get("USB 设备"), _dma, 36);
-        AddRow("", _deviceNote, 34);
-        AddRow(UiText.Get("读取编号"), _endpoint, 36);
+        AddRow(UiText.Get("USB 设备"), _dma, 38);
+        AddRow("", _deviceNote);
+        AddRow(UiText.Get("读取编号"), _endpoint, 38);
         AddRow(UiText.Get("DMA 状态"), _dmaStatus);
         AddSection("KMBox Net");
-        AddRow(UiText.Get("IP 地址"), _ip, 35);
-        AddRow(UiText.Get("端口"), _port, 35);
-        AddRow("MAC", _mac, 35);
+        AddRow(UiText.Get("IP 地址"), _ip, 38);
+        AddRow(UiText.Get("端口"), _port, 38);
+        AddRow("MAC", _mac, 38);
         AddRow(UiText.Get("KMBox 状态"), _kmStatus);
         fields.ResumeLayout(false);
         var fieldViewport = new Panel { BackColor = SettingsPalette.Surface, AutoScroll = true, Margin = Padding.Empty };
@@ -278,7 +278,9 @@ internal sealed class HardwareForm : Form
             fields.RowStyles.Add(height > 0 ? new RowStyle(SizeType.Absolute, height) : new RowStyle(SizeType.AutoSize));
             if (label.Length > 0)
                 fields.Controls.Add(Caption(label), 0, row);
-            fields.Controls.Add(field, 1, row);
+            var editor = SettingsLayout.Field(field);
+            if (editor is SettingsLayout.InputFrame) editor.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            fields.Controls.Add(editor, 1, row);
         }
 
         void AddSection(string label)

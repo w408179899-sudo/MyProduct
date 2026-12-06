@@ -70,7 +70,7 @@ internal sealed partial class AccountSettingsForm
         ];
         _cloudSource.Enabled = _cloud.IsConfigured || _account.CloudPlan is not null;
         var source = Row(Caption(UiText.Get("配置来源")), _localSource, _cloudSource);
-        if (!_cloud.IsConfigured) source.Controls.Add(Caption(UiText.Get("云端未配置")));
+        if (!_cloud.IsConfigured) SettingsLayout.AddRowFields(source, Caption(UiText.Get("云端未配置")));
 
         _localSource.CheckedChanged += (_, _) =>
         {
@@ -171,7 +171,7 @@ internal sealed partial class AccountSettingsForm
         {
             var scheme = _schemes.Load().SingleOrDefault(item => AccountScheme.NameComparer.Equals(item.Name, selection.Name))
                 ?? throw new InvalidOperationException("本地方案已删除，请重新选择。");
-            var local = AccountRunConfiguration.FromLocal(scheme.Settings, _monsterRoutes, _monsterFilters);
+            var local = AccountRunConfiguration.FromLocal(scheme.Settings, _monsterRoutes, _monsterFilters, _maintenanceSchemes);
             var automation = local.Automation;
             var maps = new[] { automation.ReviveRoute.MapId, automation.HuntRoute.MapId, automation.CleanupRoute.MapId,
                 automation.Maintenance.CleanupNpc?.MapId, automation.Maintenance.RepairNpc?.MapId, automation.Maintenance.ArrowNpc?.MapId }

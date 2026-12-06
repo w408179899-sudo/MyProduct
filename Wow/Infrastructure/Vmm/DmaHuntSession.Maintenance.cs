@@ -17,7 +17,18 @@ internal sealed partial class DmaHuntSession
 
     public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => snapshots.ReadCurrentWalletAsync(token);
 
-    public async Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
+    public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token) =>
+        TryOpenMerchantAsync(expected, npc, retrySelection: false, token);
+
+    internal async Task<MerchantSellUi> OpenManualMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
+    {
+        if (await TryOpenMerchantAsync(expected, npc, retrySelection: true, token).ConfigureAwait(false) &&
+            _maintenanceWindow is { } opened)
+            return opened;
+        throw new InvalidOperationException("未能打开已绑定的清包商人，请在游戏中核对目标和交互按键。");
+    }
+
+    private async Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, bool retrySelection, CancellationToken token)
     {
         await ReleaseCameraAsync().ConfigureAwait(false);
         var ui = await snapshots.ReadMerchantAsync(token, readSlots: false, forHunt: true).ConfigureAwait(false);
@@ -30,15 +41,21 @@ internal sealed partial class DmaHuntSession
             return true;
         }
 
-        var opened = await snapshots.TryMerchantInteractionAsync(expected, npc,
-            async (key, cancellation) => (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
-            token).ConfigureAwait(false);
+        var opened = await TryInteractAsync().ConfigureAwait(false);
+        if (opened is null && retrySelection && npc.Position is { } point &&
+            await FaceAsync(expected, point, (world, _) =>
+                Task.FromResult(PathRecordingBuffer.Distance(world.Position.Point, point) <= MerchantInteraction.Reach), token)
+                .ConfigureAwait(false) == HuntMove.Arrived)
+            opened = await TryInteractAsync().ConfigureAwait(false);
         if (opened is null) return false;
         var confirmed = await WaitForMerchantAsync(expected,
             current => current.Merchant == opened && current.EntryId == npc.EntryId, token).ConfigureAwait(false);
         if (confirmed is null) return false;
         _maintenanceWindow = confirmed;
         return true;
+
+        Task<Guid?> TryInteractAsync() => snapshots.TryMerchantInteractionAsync(expected, npc,
+            async (key, cancellation) => (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success, token);
     }
 
     public async Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,

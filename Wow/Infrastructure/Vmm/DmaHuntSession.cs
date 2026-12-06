@@ -89,8 +89,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token) =>
         TryPetRecoveryInputAsync(expected, key, static world => world.CanSummonPet, token);
 
-    public Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token) =>
-        TryPetRecoveryInputAsync(expected, "D0", static world => world.CanRevivePet, token);
+    public Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token) =>
+        TryPetRecoveryInputAsync(expected, key, static world => world.CanRevivePet, token);
 
     private async Task<bool> TryPetRecoveryInputAsync(HuntWorld expected, string key, Func<HuntWorld, bool> canDispatch,
         CancellationToken token)

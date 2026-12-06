@@ -58,9 +58,10 @@ internal sealed record CloudPlanSettings
         if (maps.Any(map => map is null || map.Walls is null || map.Doors is null) ||
             maps.Select(map => (map.ClientBuild, map.MapId)).Distinct().Count() != maps.Length)
             throw new InvalidDataException("云端方案的雷达地图无效或重复。");
+        var automation = Automation.Normalize();
         return this with
         {
-            Automation = Automation.Normalize() with { PortableRules = null },
+            Automation = automation with { PortableRules = null, Maintenance = automation.Maintenance with { SchemeId = null } },
             ExcludedMonsters = MonsterSelection.NormalizeNames(ExcludedMonsters ?? []),
             RevivePriorities = MonsterSelection.NormalizeNames(RevivePriorities ?? []),
             Schedule = Schedule?.Normalize(),

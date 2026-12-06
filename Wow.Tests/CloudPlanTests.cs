@@ -65,6 +65,13 @@ internal static class CloudPlanTests
         var baseInfo = new CloudPlanInfo(Guid.NewGuid(), "方案", 1, 1, DateTimeOffset.UtcNow, "A");
         var legacy = new CloudPlanDocument(baseInfo, JsonSerializer.SerializeToElement(new { automation = new { } }));
         Check(CloudPlanSettings.Read(legacy).Automation.PathPointSpacing == 5, "Missing optional properties were not defaulted.");
+        var withTargetNames = legacy with
+        {
+            Settings = JsonSerializer.SerializeToElement(new { automation = new { targetNames = new[] { "旧名单里的怪" } } })
+        };
+        var updated = CloudPlanSettings.Read(withTargetNames, forEditing: true).ToJson();
+        Check(!updated.GetProperty("automation").TryGetProperty("targetNames", out _),
+            "The retired allowlist should be accepted when editing old plans and omitted when saving.");
         var future = JsonNode.Parse(Settings(2).ToJson().GetRawText())!.AsObject();
         future["automation"]!["reviveRoute"]!["newOptionalNode"] = new JsonObject { ["enabled"] = true };
         var additive = new CloudPlanDocument(baseInfo, JsonSerializer.SerializeToElement(future));

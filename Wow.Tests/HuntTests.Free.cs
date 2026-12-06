@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Text.Json;
 using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -12,6 +13,24 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task LegacyTargetNamesDoNotRestrictHuntingAsync()
+    {
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>(
+            """{"targetNames":["旧名单里的怪"],"mode":2,"autoHuntEnabled":true}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Normalize();
+        var excluded = FreeMonster("共享过滤里的怪", 15, 4);
+        var eligible = FreeMonster("旧名单外的怪", 15, 9);
+
+        foreach (var mode in Enum.GetValues<HuntMode>())
+        {
+            var game = FreeGame(excluded, eligible);
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), legacy with { Mode = mode }, [excluded.Name]);
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.SequenceEqual([eligible.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+                $"{mode} 应打共享过滤之外的合格怪，旧账号名单应被忽略。");
+        }
+    }
+
     internal static async Task FreeHuntLevelRangeAsync()
     {
         var range = new FreeHuntSettings();
@@ -74,10 +93,7 @@ internal static partial class HuntTests
         var twoLevelsAbove = FreeMonster("高两级的主动怪", 19, 5, aggressive: true);
         var game = FreeGame(target, higherPassive, twoLevelsAbove);
         game.World = game.World with { PlayerLevel = 17 };
-        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
-        {
-            Mode = HuntMode.Free, TargetNames = [target.Name]
-        });
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), excluded: [twoLevelsAbove.Name]);
 
         await bot.TickAsync(default);
         Check(game.FacedPoints.SequenceEqual([target.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
@@ -322,13 +338,13 @@ internal static partial class HuntTests
         await controller.TickAsync(default);
         Check(game.FacedPoints[^1] == active.Position, "排除时段结束后可以重新选择主动怪");
 
-        game = FreeGame(active, passive, taken);
+        game = FreeGame(taken);
         controller = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
         {
-            Mode = HuntMode.Free, ContestMonster = true, TargetNames = [taken.Name]
+            Mode = HuntMode.Free, ContestMonster = true
         });
         await controller.TickAsync(default);
-        Check(game.FacedPoints.SequenceEqual([taken.Position!.Value]), "保留名称白名单和可配置的抢怪行为");
+        Check(game.FacedPoints.SequenceEqual([taken.Position!.Value]), "开启抢怪后可以选择已被占用的合格目标");
     }
 
     internal static async Task FreeHuntStartGateAsync()

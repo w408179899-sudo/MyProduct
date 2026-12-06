@@ -82,7 +82,7 @@ internal static partial class HuntTests
         var game = FreeGame(target);
         var clock = new Clock();
         var nav = new FakeHuntNavigation();
-        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, TargetNames = [target.Name] });
+        var bot = FreeBot(game, clock, nav);
         await bot.TickAsync(default);
         ConfirmTarget(game, target);
         game.Combat = Frame(target.Id);
@@ -123,7 +123,7 @@ internal static partial class HuntTests
             var game = FreeGame(elite, inside, safe);
             ConfirmTarget(game, elite);
             var clock = new Clock();
-            var bot = new HuntController(Settings with { Mode = mode, TargetNames = [elite.Name, inside.Name, safe.Name] },
+            var bot = new HuntController(Settings with { Mode = mode },
                 game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
             await bot.TickAsync(default);
             Check(game.FacedPoints.SequenceEqual([safe.Position!.Value]) && game.Spells.Count == 0,

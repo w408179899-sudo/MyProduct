@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -198,14 +199,14 @@ internal static partial class HuntTests
             reader.World = expected with { PlayerLevel = level };
             reader.WorldComplete = level is not null;
             Check(!await game.TrySummonPetAsync(expected, "OemPlus", default) &&
-                !await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
+                !await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 0,
                 $"本轮等级为 {level?.ToString() ?? "未知"} 时不使用之前的 10 级快照发宠物键。");
         }
 
         reader.World = expected;
         reader.WorldComplete = true;
         Check(await game.TrySummonPetAsync(expected, "OemPlus", default) &&
-            await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+            await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
             "当前等级确认达到 10 级后，召唤和复活入口都能发键。");
     }
 
@@ -354,8 +355,31 @@ internal static partial class HuntTests
         Check(game.Inputs.Contains(HuntInput.SelectEnemy), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
     }
 
+    internal static async Task HunterUsesConfiguredPetReviveKeyAsync()
+    {
+        var saved = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"HunterEnabled":true,"PetReviveKey":" Ctrl+D9 "}""")!.Normalize();
+        var clock = new Clock();
+        var game = FreeGame(FreeMonster("附近怪物", 15, 8));
+        game.World = game.World with { PlayerMana = new(479, 600) };
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), saved with
+        {
+            Mode = HuntMode.Free, AutoHuntEnabled = true, Skills = Settings.Skills
+        });
+        await bot.TickAsync(default);
+        clock.Advance(2000);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "配置复活键后仍先召唤，达到复活蓝量前不发复活键。");
+
+        game.World = game.World with { PlayerMana = new(480, 600) };
+        clock.Advance(500);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "Ctrl+D9"]), "进入复活时使用保存的快捷键，并且只发一次。");
+    }
+
     internal static async Task HunterReviveDispatchRechecksManaAsync()
     {
+        const string reviveKey = "Ctrl+D9";
         var expected = FrameWorld() with { PlayerMana = new(480, 600), PlayerLevel = 15 };
         var reader = new FakeReader { World = expected };
         var input = new RecordingInput();
@@ -364,24 +388,25 @@ internal static partial class HuntTests
         Check((await game.ReadWorldAsync(default)).PlayerMana == new CareResource(480, 600), "同时发布当前和最大蓝量。");
         reader.World = expected with { PlayerMana = null };
         Check((await game.ReadWorldAsync(default)).PlayerMana == expected.PlayerMana &&
-            !await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
-            "蓝量短读维持正式快照，发 0 必须本轮读到蓝量。");
+            !await game.TryRevivePetAsync(expected, reviveKey, default) && input.Keys.Count == 0,
+            "蓝量短读维持正式快照，发复活键必须本轮读到蓝量。");
 
         reader.World = expected;
         reader.Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true);
         Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
             "模拟复活前需要松开视角右键。");
         input.OnRightUp = () => reader.World = expected with { PlayerMana = new(479, 600) };
-        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0 &&
+        Check(!await game.TryRevivePetAsync(expected, reviveKey, default) && input.Keys.Count == 0 &&
             (await game.ReadWorldAsync(default)).PlayerMana == new CareResource(479, 600),
             "松开视角右键后复核到 479/600，立即发布新蓝量并拦截。");
         input.OnRightUp = null;
 
         reader.World = expected;
-        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["D0"]), "蓝量恢复到 80% 后允许按 0。");
+        Check(await game.TryRevivePetAsync(expected, reviveKey, default) && input.Keys.SequenceEqual([reviveKey]),
+            "蓝量恢复到 80% 后按配置的复活键。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope, PlayerMana = null };
-        Check((await game.ReadWorldAsync(default)).PlayerMana is null && !await game.TryRevivePetAsync(expected, default) &&
+        Check((await game.ReadWorldAsync(default)).PlayerMana is null && !await game.TryRevivePetAsync(expected, reviveKey, default) &&
             input.Keys.Count == 1, "换角色后不沿用旧角色的蓝量。");
     }
 
@@ -399,14 +424,14 @@ internal static partial class HuntTests
         Check(expected.CanRevivePet, "480/600 恰好达到 80%。");
 
         memory.SetMana(2, 480, 601);
-        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 0,
+        Check(!await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 0,
             "发键前当前蓝量相同，但最大蓝量升到 601，480/601 不足 80%。");
 
         memory.SetMana(2, 319, 400);
         Check(!(await game.ReadWorldAsync(default)).CanRevivePet, "319/400 低于 80%。");
         memory.SetMana(2, 320, 400);
         var recovered = await game.ReadWorldAsync(default);
-        Check(await game.TryRevivePetAsync(recovered, default) && input.Keys.SequenceEqual(["D0"]),
+        Check(await game.TryRevivePetAsync(recovered, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["D0"]),
             "320/400 恰好达到 80%，允许按复活键。");
     }
 
@@ -440,11 +465,11 @@ internal static partial class HuntTests
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default), "DMA 短读时不能用旧的缺宠状态发键。");
         reader.Fail = false;
         input.FailKeyPress = true;
-        Check(await game.TryRevivePetAsync(expected, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+        Check(await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
             "同一缺宠复核允许数字 0，设备未确认时也按已提交等待快照。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope };
-        Check(!await game.TryRevivePetAsync(expected, default) && input.Keys.Count == 2,
+        Check(!await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 2,
             "切换角色后不执行上个角色的召唤请求。");
     }
 
@@ -536,7 +561,7 @@ internal static partial class HuntTests
             game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)], InteractKey = "F" };
             var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
             {
-                Mode = mode, StationaryRadius = 2, PathRadius = 2, TargetNames = [normal.Name], ReturnHomeAfterCombat = true
+                Mode = mode, StationaryRadius = 2, PathRadius = 2, ReturnHomeAfterCombat = true
             }, excluded: [selfAttacker.Name, petAttacker.Name]);
 
             await bot.TickAsync(default);

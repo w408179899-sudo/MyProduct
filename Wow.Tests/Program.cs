@@ -24,7 +24,7 @@ using Wow.Updater;
 
 namespace Wow.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
     private static int Main(string[] args)
@@ -76,6 +76,7 @@ internal static class Program
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
             ("账号默认隐藏 A* 标签页，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
+            ("自由打怪挂机点独立按名称保存地图和坐标", FreeHuntPointPresetPersistence),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
             ("设备离线与变更身份", VerifyBindingIdentity),
@@ -96,8 +97,12 @@ internal static class Program
             ("角色名字特征码、同桶 GUID 和缓存数据校验", HuntTests.CharacterNameCacheLayoutAndIdentity),
             ("角色名字快照首读等待及换角隔离", () => HuntTests.CharacterSnapshotUsesOnlyCurrentSessionAsync().GetAwaiter().GetResult()),
             ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
+            ("整备方案引用随账号挂机方案保存并兼容旧配置", MaintenanceSchemeCompatibility),
+            ("整备方案独立存储、共享更新、启动解析和云端携带现值", () => MaintenanceSchemeCompositionAsync().GetAwaiter().GetResult()),
+            ("整备方案红框入口可命名、切换、更新并保持背包名单", MaintenanceSchemeEditorFlow),
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
             ("账号设置弹窗快速打开", AccountSettingsOpensQuickly),
+            ("账号设置已移除怪物名称限制区块", AccountSettingsHasNoMonsterAllowlist),
             ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
@@ -132,6 +137,11 @@ internal static class Program
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
             ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
             ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
+            ("整备使用说明在中英文界面可读", MaintenanceUsageLayout),
+            ("账号设置中英文输入框、下拉框和按钮等高对齐", AccountSettingsFieldAlignment),
+            ("手动整备 A* 抵达后才能打开商人", () => HuntTests.ManualMerchantApproachAsync().GetAwaiter().GetResult()),
+            ("手动整备 确认绑定窗口后才交易", () => MerchantSaleTests.ManualMerchantWindowAsync().GetAwaiter().GetResult()),
+            ("手动整备 关闭设置取消正在进行的整备", ManualMaintenanceClosing),
             ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
@@ -314,6 +324,7 @@ internal static class Program
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("角色快照保留旧键位但更新坐标，发键只用当前确认绑定", () => HuntTests.StableCommandKeysAsync().GetAwaiter().GetResult()),
             ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
+            ("旧怪物名称限制不再筛选挂机目标", () => HuntTests.LegacyTargetNamesDoNotRestrictHuntingAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径边界，先过滤再算路", () => HuntTests.FreeHuntDangerRadiusFiltersBeforeNavigationAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径只受高三级以上主动怪影响", () => HuntTests.FreeHuntDangerRadiusUsesOnlyHigherAggressiveMonstersAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径在发选怪键前复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(false).GetAwaiter().GetResult()),
@@ -429,6 +440,7 @@ internal static class Program
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
             ("猎人召唤失败改按 0 复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
             ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
+            ("猎人宠物复活使用账号配置的快捷键", () => HuntTests.HunterUsesConfiguredPetReviveKeyAsync().GetAwaiter().GetResult()),
             ("挂机恢复 猎人低蓝延后复活并继续选怪", () => HuntTests.HunterWaitsForReviveManaAsync().GetAwaiter().GetResult()),
             ("猎人复活发键复核蓝量并隔离角色会话", () => HuntTests.HunterReviveDispatchRechecksManaAsync().GetAwaiter().GetResult()),
             ("猎人复活蓝量按最大值的 80% 计算", () => HuntTests.HunterReviveUsesManaPercentageAsync().GetAwaiter().GetResult()),
@@ -807,8 +819,9 @@ internal static class Program
                 System.Windows.Forms.Application.DoEvents();
                 AssertVisible(dma);
                 AssertVisible(km);
-                Require(dma.Height > shortHeight && dma.Bottom <= Find<TextBox>(form, "kmBoxIp").Top &&
-                    km.Top >= Find<TextBox>(form, "kmBoxMac").Bottom);
+                var ipFrame = SettingsFieldFrame(Find<TextBox>(form, "kmBoxIp"));
+                var macFrame = SettingsFieldFrame(Find<TextBox>(form, "kmBoxMac"));
+                Require(dma.Height > shortHeight && dma.Bottom <= ipFrame.Top && km.Top >= macFrame.Bottom);
                 if (dma.Parent is not TableLayoutPanel { Parent: Panel { AutoScroll: true } viewport } fields)
                     throw new InvalidOperationException("The connection results must share the scrollable form fields.");
                 Require(viewport.VerticalScroll.Visible);
@@ -998,6 +1011,20 @@ internal static class Program
             throw new InvalidOperationException("The account settings page took too long to show.");
     }
 
+    private static void AccountSettingsHasNoMonsterAllowlist()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var account = accounts.Add(Profile(1), "角色甲", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        using var form = new AccountSettingsForm(accounts.Load().Single(x => x.Id == account), accounts, schemes);
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            var basicPage = Find<TabPage>(dialog, "basicHuntSettingsPage");
+            Require(basicPage.Controls.Find("targetNames", searchAllChildren: true).Length == 0);
+        });
+    }
+
     private static void AccountSettingsFlow()
     {
         using var fixture = new Fixture();
@@ -1021,8 +1048,6 @@ internal static class Program
                 savedSchemes.PointToScreen(Point.Empty).X > mode.PointToScreen(Point.Empty).X + mode.Width);
             Require(routeLink.PointToScreen(new Point(0, routeLink.Height)).Y <
                 basePage.PointToScreen(new Point(0, basePage.ClientSize.Height)).Y);
-            var targetNames = Find<TextBox>(dialog, "targetNames");
-            Require(basePage.PointToClient(targetNames.PointToScreen(new Point(0, targetNames.Height))).Y < basePage.ClientSize.Height);
             var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
             var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
             Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪", "自由打怪"])
@@ -1040,9 +1065,15 @@ internal static class Program
             var petKeyLabel = Find<Label>(dialog, "petSummonKeyLabel");
             var attackKey = Find<Button>(dialog, "petAttackKey");
             var attackKeyLabel = Find<Label>(dialog, "petAttackKeyLabel");
+            var reviveKey = Find<Button>(dialog, "petReviveKey");
+            var reviveKeyLabel = Find<Label>(dialog, "petReviveKeyLabel");
             Require(hunter.Text == "猎人" && !hunter.Checked && !petKey.Visible && !petKeyLabel.Visible &&
-                !attackKey.Visible && !attackKeyLabel.Visible);
+                !attackKey.Visible && !attackKeyLabel.Visible && !reviveKey.Visible && !reviveKeyLabel.Visible);
             hunter.Checked = true;
+            var hunterRow = hunter.Parent!;
+            Require(new Control[] { petKeyLabel, petKey, attackKeyLabel, attackKey, reviveKeyLabel, reviveKey }
+                .All(control => control.Parent == hunterRow && control.Left > hunter.Left && control.Right <= hunterRow.ClientSize.Width &&
+                    control.Top < hunter.Bottom && control.Bottom > hunter.Top));
             Require(petKey is { Visible: true, Text: "=" } && petKeyLabel is { Visible: true, Text: "召唤宠物" });
             DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
@@ -1057,10 +1088,19 @@ internal static class Program
             DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D7")).PerformClick());
             Require(attackKey.Text == "C+7");
+            Require(reviveKey is { Visible: true, Text: "0" } && reviveKeyLabel is { Visible: true, Text: "宠物复活" });
+            DriveDialog(reviveKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
+            Require(reviveKey.Text == "0");
+            DriveDialog(reviveKey.PerformClick, form => form is KeyboardPickerDialog,
+                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D9")).PerformClick());
+            Require(reviveKey.Text == "C+9");
             hunter.Checked = false;
-            Require(!petKey.Visible && !petKeyLabel.Visible && !attackKey.Visible && !attackKeyLabel.Visible);
+            Require(!petKey.Visible && !petKeyLabel.Visible && !attackKey.Visible && !attackKeyLabel.Visible &&
+                !reviveKey.Visible && !reviveKeyLabel.Visible);
             hunter.Checked = true;
-            Require(petKey is { Visible: true, Text: "C+6" } && attackKey is { Visible: true, Text: "C+7" });
+            Require(petKey is { Visible: true, Text: "C+6" } && attackKey is { Visible: true, Text: "C+7" } &&
+                reviveKey is { Visible: true, Text: "C+9" });
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
@@ -1074,10 +1114,6 @@ internal static class Program
             mode.SelectedIndex = 1;
             Require(pathRadius.Value == 61);
             Find<TextBox>(dialog, "accountSchemeName").Text = "离线样例";
-            var huntTabs = Find<TabControl>(dialog, "huntSettingsTabs");
-            huntTabs.SelectedIndex = 1;
-            Find<TextBox>(dialog, "targetNames").Lines = ["  测试目标  ", "测试目标", ""];
-            huntTabs.SelectedIndex = 0;
 
             Find<Button>(dialog, "openReviveRoute").PerformClick();
             var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
@@ -1112,8 +1148,8 @@ internal static class Program
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
         Require(sourceSettings.AutoEquip is { Enabled: true, LevelLimit: 23 });
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
-            && sourceSettings.TargetNames.SequenceEqual(["测试目标"]) && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
-        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" });
+            && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m));
+        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7", PetReviveKey: "Ctrl+D9" });
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
             && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
@@ -1149,7 +1185,8 @@ internal static class Program
                 && Find<TextBox>(dialog, "accountSchemeName").Text == "离线样例");
             Require(Find<CheckBox>(dialog, "hunterEnabled").Checked &&
                 Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" } &&
-                Find<Button>(dialog, "petAttackKey") is { Visible: true, Text: "C+7" });
+                Find<Button>(dialog, "petAttackKey") is { Visible: true, Text: "C+7" } &&
+                Find<Button>(dialog, "petReviveKey") is { Visible: true, Text: "C+9" });
             Require(Find<CheckBox>(dialog, "autoEquipEnabled").Checked &&
                 Find<NumericUpDown>(dialog, "autoEquipLevelLimit") is { Enabled: true, Value: 23 });
             Find<Button>(dialog, "openHuntRoute").PerformClick();
@@ -1300,14 +1337,19 @@ internal static class Program
         var accountId = accounts.Add(Profile(1), "", fixture.Online);
         var paths = new WowDataPaths(fixture.Root);
         var store = new JsonNavigationRadarStore(paths.RadarMaps, 71139);
+        var schemes = new JsonAccountSchemeStore(paths.AccountSchemes);
+        var retainedRoute = new HuntRouteSettings { Name = "原有复活路径", MapId = 1, Points = [new(1, 2, 3), new(4, 5, 6)] };
+        accounts.SaveConfiguration(accountId, "", new() { ReviveRoute = retainedRoute }, schemes);
         var location = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
         var globalDirectory = Path.Combine(fixture.Root, "shared-game");
         string? scannedDirectory = null;
         CoordinateNavigationRequest? walked = null;
         var wall = new Wow.Core.Radar.RadarWall(new(-44, -50, 20), new(-44, -48, 20));
         store.SaveAsync(store.Load(1) with { Walls = [wall] }, default).GetAwaiter().GetResult();
+        var presets = new JsonFreeHuntPointStore(paths.FreeHuntPoints);
+        var otherMapPoint = presets.Save("猎人6级", new(0, new(123, -456, 12)));
         using var settings = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId), accounts,
-            new JsonAccountSchemeStore(paths.AccountSchemes), readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
+            schemes, readRoutePosition: _ => Task.FromResult(location), radarMaps: store,
             navigate: (request, progress, _) =>
             {
                 walked = request;
@@ -1320,7 +1362,7 @@ internal static class Program
             {
                 scannedDirectory = directory;
                 return Task.FromResult(new Wow.Core.Radar.RadarScene(center.MapId, [], [], [], [], false));
-            }, readNavigationDirectory: () => globalDirectory)
+            }, readNavigationDirectory: () => globalDirectory, freeHuntPoints: presets)
             { ShowInTaskbar = false, Opacity = 0 };
         settings.Show();
         var tabs = Find<TabControl>(settings, "accountSettingsTabs");
@@ -1329,7 +1371,36 @@ internal static class Program
         Find<TabControl>(settings, "pathSettingsTabs").SelectTab("obstaclePage");
         CheckRadar(Find<Button>(settings, "obstacleOpenRadar"));
         tabs.SelectTab("huntSettingsPage");
-        Find<ComboBox>(settings, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+        var mode = Find<ComboBox>(settings, "hangupMode");
+        var routeLink = Find<Button>(settings, "openReviveRoute");
+        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && routeLink.Visible);
+        mode.SelectedIndex = (int)HuntMode.Free;
+        Require(!tabs.TabPages.ContainsKey("pathSettingsPage") && !routeLink.Visible &&
+            !Find<Button>(settings, "openHuntRoute").Visible && !Find<Button>(settings, "openCleanupRoute").Visible);
+        var presetChoices = Find<ComboBox>(settings, "freeHuntPresetChoices");
+        PumpUntil(() => presetChoices.Items.Count == 2 && presetChoices.Enabled);
+        var pointCard = Find<Control>(settings, "freeHuntPresetCard");
+        Require(pointCard.Visible && !Find<Button>(settings, "saveFreeHuntPreset").Enabled &&
+            pointCard.PointToScreen(Point.Empty).X >= mode.PointToScreen(new Point(mode.Width, 0)).X &&
+            pointCard.Right <= pointCard.Parent!.ClientSize.Width);
+        var hunter = Find<CheckBox>(settings, "hunterEnabled");
+        hunter.Checked = true;
+        var hunterRow = hunter.Parent!;
+        var freeStartLabel = Find<Label>(settings, "freeHuntStartLabel");
+        var radarStart = Find<Button>(settings, "pickFreeHuntStart");
+        Require(hunterRow.PointToScreen(Point.Empty).Y >= pointCard.PointToScreen(new Point(0, pointCard.Height)).Y &&
+            hunterRow.PointToScreen(Point.Empty).Y >= freeStartLabel.PointToScreen(new Point(0, freeStartLabel.Height)).Y &&
+            freeStartLabel.PointToScreen(Point.Empty).Y >= radarStart.PointToScreen(new Point(0, radarStart.Height)).Y);
+        Require(new[] { "petSummonKey", "petAttackKey", "petReviveKey" }.Select(key => Find<Button>(settings, key))
+            .All(button => button.Visible && button.Parent == hunterRow && button.Right <= hunterRow.ClientSize.Width));
+        var presetName = SettingsFieldFrame(Find<TextBox>(settings, "freeHuntPresetName"));
+        var savePreset = Find<Button>(settings, "saveFreeHuntPreset");
+        Require(presetName.Parent == savePreset.Parent && presetName.Right <= savePreset.Left &&
+            savePreset.Right <= savePreset.Parent!.ClientSize.Width && presetName.Top < savePreset.Bottom && savePreset.Top < presetName.Bottom);
+        UsePreset(otherMapPoint.Name);
+        Require(Find<Label>(settings, "freeHuntStartLabel").Text.Contains("地图 0") && Find<Button>(settings, "clearFreeHuntStart").Enabled);
+        Find<Button>(settings, "clearFreeHuntStart").PerformClick();
+        Require(presetChoices.SelectedIndex == 0 && !Find<Button>(settings, "saveFreeHuntPreset").Enabled);
         Require(settings.Controls.Find("freeHuntClientDirectory", true).Length == 0);
         scannedDirectory = null;
         globalDirectory = Path.Combine(fixture.Root, "updated-shared-game");
@@ -1356,13 +1427,33 @@ internal static class Program
             apply.PerformClick();
         });
         Require(Find<Button>(settings, "clearFreeHuntStart").Enabled);
+        Find<TextBox>(settings, "freeHuntPresetName").Text = "猎人1级";
+        Find<Button>(settings, "saveFreeHuntPreset").PerformClick();
+        PumpUntil(() => tabs.Enabled && presetChoices.Items.OfType<SavedFreeHuntPoint>().Any(point => point.Name == "猎人1级"));
+        Require(presets.Load().Single(point => point.Name == "猎人1级").ToStart() == new FreeHuntStart(location.MapId, selectedPoint!.Value));
+        UsePreset("猎人6级");
+        UsePreset("猎人1级");
         var save = Find<Button>(settings, "saveAccountSettings");
         save.PerformClick();
         PumpUntil(() => settings.HasSaved && save.Enabled);
         Require(accounts.Load().Single(account => account.Id == accountId).Automation is
-            { Mode: HuntMode.Free, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start } &&
-            start.MapId == location.MapId && start.Point == selectedPoint);
+            { Mode: HuntMode.Free, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start, ReviveRoute: { } revive } &&
+            start.MapId == location.MapId && start.Point == selectedPoint && revive.Name == retainedRoute.Name &&
+            revive.Points.SequenceEqual(retainedRoute.Points));
+        mode.SelectedIndex = (int)HuntMode.Path;
+        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && routeLink.Visible && !presetChoices.Visible);
+        routeLink.PerformClick();
+        Require(tabs.SelectedTab?.Name == "pathSettingsPage" &&
+            Find<TabControl>(settings, "pathSettingsTabs").SelectedTab?.Name == "reviveRoutePage");
         settings.Close();
+
+        void UsePreset(string name)
+        {
+            var preset = presetChoices.Items.OfType<SavedFreeHuntPoint>().Single(point => point.Name == name);
+            presetChoices.SelectedIndex = presetChoices.Items.IndexOf(preset);
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(presetChoices, [EventArgs.Empty]);
+        }
 
         void CheckRadar(Button open) => DriveDialog(open.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
         {
@@ -1548,8 +1639,9 @@ internal static class Program
             Find<CheckBox>(dialog, "openingSkillsEnabled").Checked = true;
             Find<CheckBox>(dialog, "openingReleaseAll").Checked = true;
             Find<TextBox>(dialog, "accountSchemeName").Text = "技能测试";
-            Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            PumpUntil(() => dialog.HasSaved);
+            var save = Find<Button>(dialog, "saveAccountSettings");
+            save.PerformClick();
+            PumpUntil(() => dialog.HasSaved && save.Enabled);
             dialog.Close();
         }
         var saved = accounts.Load().Single(x => x.Id == id);
@@ -1611,7 +1703,7 @@ internal static class Program
             Find<Button>(dialog, "moveMonsterPriorityUp").PerformClick();
             WaitForEdit(dialog);
             Require(routes.Load().Single(x => x.Name == north.Name).MonsterKillPriorities.SequenceEqual(["丙怪", "乙怪"]));
-            var selected = MonsterSelection.OrderEligible(["甲怪", "乙怪", "乙怪", "丙怪"], filters.Load(), ["丙怪", "乙怪"], []);
+            var selected = MonsterSelection.OrderEligible(["甲怪", "乙怪", "乙怪", "丙怪"], filters.Load(), ["丙怪", "乙怪"]);
             Require(selected.SequenceEqual(["丙怪", "乙怪"]));
             routes.Save(north with { Points = [new(7, 8, 9)] }, north);
             Require(routes.Load().Single(x => x.Name == north.Name).MonsterKillPriorities.SequenceEqual(["丙怪", "乙怪"]));
@@ -1816,7 +1908,9 @@ internal static class Program
         var bagItems = new BagInventory([
             new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 12) { Quality = ItemQuality.Common },
             new BagItem(Guid.NewGuid(), 2589, "亚麻布", 2, "棕色小包", 3, 4) { Quality = ItemQuality.Poor },
-            new(Guid.NewGuid(), 4523, null, 2, "棕色小包", 4, 1)
+            new(Guid.NewGuid(), 4523, null, 2, "棕色小包", 4, 1),
+            new(Guid.NewGuid(), 2318, "轻皮", 3, "白色皮包", 1, 2),
+            new(Guid.NewGuid(), 6948, "炉石", 3, "白色皮包", 2, 1)
         ]);
         var selections = new Queue<CleanupNpcBinding?>([merchant with { Position = null }, merchant, merchant, repair, arrows, arrows]);
         MaintenanceSettings? saleSettings = null;
@@ -1847,24 +1941,31 @@ internal static class Program
                 var bagDiscard = Find<TextBox>(dialog, "maintenanceBagDiscard");
                 var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
                 var grid = Find<DataGridView>(dialog, "maintenanceInventory");
-                var addSaleEntry = Find<Button>(dialog, "maintenanceAddSaleEntry");
+                var keyword = dialog.Controls.Find("maintenanceBagKeyword", true).OfType<TextBox>().SingleOrDefault()
+                    ?? throw new InvalidOperationException("整备页缺少关键字输入框。");
+                var addKeyword = Find<Button>(dialog, "maintenanceAddBagKeyword");
                 Require(left.Right <= right.Left && Math.Abs(left.Top - right.Top) <= 2 &&
                     left.Contains(Find<TextBox>(dialog, "maintenanceCleanupNpc")) &&
                     left.Contains(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment")) &&
                     right.Contains(keepMode) && right.Contains(saleList) && right.Contains(grid) &&
                     grid.PointToScreen(Point.Empty).Y > saleList.PointToScreen(Point.Empty).Y);
                 Require(keepMode.Parent == sellMode.Parent && sellMode.Parent == discardMode.Parent &&
-                    sellMode.Checked && saleList.Visible && addSaleEntry.Visible && !bagKeep.Visible && !bagDiscard.Visible);
+                    sellMode.Checked && saleList.Visible && addKeyword.Visible && keyword.Visible &&
+                    right.RectangleToScreen(right.ClientRectangle).Contains(keyword.RectangleToScreen(keyword.ClientRectangle)) &&
+                    keyword.PointToScreen(Point.Empty).X >= addKeyword.PointToScreen(new Point(addKeyword.Width, 0)).X &&
+                    !addKeyword.Enabled && !bagKeep.Visible && !bagDiscard.Visible);
                 keepMode.PerformClick();
-                Require(keepMode.Checked && !sellMode.Checked && bagKeep.Visible && !saleList.Visible && !addSaleEntry.Visible);
+                Require(keepMode.Checked && !sellMode.Checked && bagKeep.Visible && !saleList.Visible && addKeyword.Visible && keyword.Visible);
                 discardMode.PerformClick();
-                Require(discardMode.Checked && !keepMode.Checked && !bagKeep.Visible && bagDiscard.Visible);
+                Require(discardMode.Checked && !keepMode.Checked && !bagKeep.Visible && bagDiscard.Visible && addKeyword.Visible);
                 sellMode.PerformClick();
-                Require(sellMode.Checked && !discardMode.Checked && !bagDiscard.Visible && saleList.Visible && addSaleEntry.Visible);
+                Require(sellMode.Checked && !discardMode.Checked && !bagDiscard.Visible && saleList.Visible && addKeyword.Visible);
                 var whiteEquip = Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment");
                 Require(whiteEquip is { Checked: false, Visible: true });
                 whiteEquip.Checked = true;
                 Require(!Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
+                var sellNow = Find<Button>(dialog, "maintenanceSellInventory");
+                Require(sellNow.Enabled && !Find<NumericUpDown>(dialog, "maintenanceArrowThreshold").Enabled);
                 tabs.SelectedIndex = 0;
                 Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
                 tabs.SelectedTab = page;
@@ -1886,6 +1987,8 @@ internal static class Program
                 var bindArrows = Find<Button>(dialog, "maintenanceArrowNpcBind");
                 var arrowField = Find<TextBox>(dialog, "maintenanceArrowNpc");
                 var threshold = Find<NumericUpDown>(dialog, "maintenanceArrowThreshold");
+                var thresholdFrame = SettingsFieldFrame(threshold);
+                Require(left.Contains(sellNow) && sellNow.Parent == thresholdFrame.Parent && sellNow.Left > thresholdFrame.Right);
                 Require(threshold.Enabled && threshold.Value == 200);
                 threshold.Value = 360;
                 bindArrows.PerformClick();
@@ -1898,7 +2001,12 @@ internal static class Program
                 saleList.Rows.Add("零件");
                 saleList.Rows.Add("删除项");
                 saleList.Rows.Add("弓箭");
-                addSaleEntry.PerformClick();
+                keyword.Text = "  ";
+                Require(!addKeyword.Enabled);
+                AddKeyword("  待编辑  ");
+                Require(SaleEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "待编辑"]));
+                saleList.CurrentCell = saleList.Rows[3].Cells["item"];
+                Require(saleList.BeginEdit(true));
                 Require(saleList.EditingControl is TextBox);
                 ((TextBox)saleList.EditingControl!).Text = "删除末行";
                 Require(saleList.EndEdit() && SaleEntries(saleList).SequenceEqual(["零件", "删除项", "弓箭", "删除末行"]));
@@ -1912,31 +2020,89 @@ internal static class Program
                 clickCell.Invoke(saleList, [new DataGridViewCellEventArgs(remove, 2)]);
                 Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]) && status.Text.Contains("未保存修改"));
                 bagDiscard.Lines = ["破布"];
-                Find<Button>(dialog, "maintenanceRefreshInventory").PerformClick();
-                Require(grid.Rows.Count == 3 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
+                var refresh = Find<Button>(dialog, "maintenanceRefreshInventory");
+                refresh.PerformClick();
+                Require(grid.Rows.Count == 5 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
                     Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4u));
                 Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["quality"].Value).SequenceEqual<object?>
-                    (["普通（白）", "粗糙（灰）", "未知"]));
+                    (["普通（白）", "粗糙（灰）", "未知", "未知", "未知"]));
                 var sell = Find<Button>(dialog, "maintenanceAddSell");
                 var discard = Find<Button>(dialog, "maintenanceAddDiscard");
                 var keep = Find<Button>(dialog, "maintenanceAddKeep");
-                grid.Rows[0].Selected = true;
-                sell.PerformClick();
-                Require(sellMode.Checked && SaleEntries(saleList).Contains("轻皮"));
-                discard.PerformClick();
-                Require(discardMode.Checked && bagDiscard.Lines.Contains("轻皮") &&
-                    !SaleEntries(saleList).Contains("轻皮"));
-                keep.PerformClick();
-                Require(keepMode.Checked && bagKeep.Lines.Contains("轻皮"));
-                grid.ClearSelection();
-                grid.Rows[2].Selected = true;
+                Require(grid.Columns[0] is DataGridViewCheckBoxColumn { Name: "checked", ReadOnly: false });
+                Require(grid.Rows[2].Cells["checked"].ReadOnly && grid.Rows[2].Cells["item"].ReadOnly);
+                Require(grid.Rows[0].Cells["item"].ReadOnly && grid.Rows[0].Cells["quantity"].ReadOnly);
+                grid.Rows[4].Selected = true;
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
-                Find<Button>(dialog, "maintenanceSellInventory").PerformClick();
+
+                var toggle = typeof(DataGridViewCheckBoxCell).GetMethod("OnContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                void Toggle(int row)
+                {
+                    var cell = grid.Rows[row].Cells["checked"];
+                    grid.CurrentCell = cell;
+                    Require(grid.BeginEdit(false));
+                    toggle.Invoke(cell, [new DataGridViewCellEventArgs(cell.ColumnIndex, row)]);
+                }
+
+                Toggle(0);
+                Require(sell.Enabled && discard.Enabled && keep.Enabled);
+                Toggle(0);
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+                Toggle(0);
+                Toggle(1);
+                Toggle(3);
+                grid.Rows[4].Selected = true;
+                sell.PerformClick();
+                Require(sellMode.Checked && SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "轻皮", "亚麻布"]));
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+
+                Toggle(0);
+                Toggle(1);
+                discard.PerformClick();
+                Require(discardMode.Checked && bagDiscard.Lines.SequenceEqual(["破布", "轻皮", "亚麻布"]) &&
+                    SaleEntries(saleList).SequenceEqual(["零件", "弓箭"]));
+
+                Toggle(0);
+                Toggle(1);
+                keep.PerformClick();
+                Require(keepMode.Checked && bagKeep.Lines.SequenceEqual(["弓箭", "轻皮", "亚麻布"]) &&
+                    bagDiscard.Lines.SequenceEqual(["破布"]));
+
+                Toggle(4);
+                refresh.PerformClick();
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+
+                sellMode.PerformClick();
+                AddKeyword("  Cloth  ");
+                AddKeyword("cloth");
+                Require(SaleEntries(saleList).SequenceEqual(["零件", "弓箭", "Cloth"]));
+                keepMode.PerformClick();
+                keyword.Text = " 精制 ";
+                var preview = new PreviewKeyDownEventArgs(Keys.Enter);
+                typeof(Control).GetMethod("OnPreviewKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(keyword, [preview]);
+                var enter = new KeyEventArgs(Keys.Enter);
+                typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(keyword, [enter]);
+                Require(preview.IsInputKey && enter.SuppressKeyPress && keyword.Text.Length == 0 && bagKeep.Lines.Contains("精制"));
+                discardMode.PerformClick();
+                AddKeyword(" 破损 ");
+                Require(bagDiscard.Lines.Contains("破损"));
+
+                sellNow.PerformClick();
                 Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.SellWhiteEquipment &&
                     saleSettings.BagFilter.Keep.Contains("轻皮") &&
                     status.Text.Contains("已出售 1 格") && status.Text.Contains("已修理装备") && status.Text.Contains("400/400"));
-                Find<Button>(dialog, "saveAccountSettings").PerformClick();
-                PumpUntil(() => form.HasSaved);
+                VerifyKeywordMatches(saleSettings!.BagFilter);
+                var save = Find<Button>(dialog, "saveAccountSettings");
+                save.PerformClick();
+                PumpUntil(() => form.HasSaved && save.Enabled);
+
+                void AddKeyword(string value)
+                {
+                    keyword.Text = value;
+                    Require(addKeyword.Enabled);
+                    addKeyword.PerformClick();
+                    Require(keyword.Text.Length == 0 && !addKeyword.Enabled);
+                }
             });
         }
 
@@ -1949,16 +2115,87 @@ internal static class Program
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
             Require(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment").Checked);
             Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
-                SaleEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件"]));
+                SaleEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件", "Cloth"]));
         });
 
         static IEnumerable<string> SaleEntries(DataGridView list) =>
             list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>();
 
-        void Verify(MaintenanceSettings saved) => Require(saved.CleanupNpc == merchant && saved.RepairNpc == repair && saved.ArrowNpc == arrows &&
-            saved.ArrowRestockThreshold == 360 && saved.BagFilter.SellWhiteEquipment &&
-            saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮"]) && saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
-            saved.BagFilter.Discard.SequenceEqual(["破布"]));
+        void Verify(MaintenanceSettings saved)
+        {
+            Require(saved.CleanupNpc == merchant && saved.RepairNpc == repair && saved.ArrowNpc == arrows &&
+                saved.ArrowRestockThreshold == 360 && saved.BagFilter.SellWhiteEquipment &&
+                saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]) &&
+                saved.BagFilter.Sell.SequenceEqual(["零件", "Cloth"]) && saved.BagFilter.Discard.SequenceEqual(["破布", "破损"]));
+            VerifyKeywordMatches(saved.BagFilter);
+        }
+
+        void VerifyKeywordMatches(BagFilterSettings rules)
+        {
+            var sample = bagItems.Items[0] with { Name = "Soft CLOTH Roll" };
+            Require(rules.CanSell(sample) && !rules.CanSell(sample with { Name = "Soft Rope" }) &&
+                !rules.CanSell(sample with { Name = "精制 Cloth", Quality = ItemQuality.Poor }) &&
+                !rules.CanSell(sample with { Name = "破损 Cloth", Quality = ItemQuality.Poor }));
+        }
+    }
+
+    private static void MaintenanceUsageLayout()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var previousLanguage = UiText.Language;
+        try
+        {
+            foreach (var language in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = language;
+                using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+                DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+                {
+                    Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+                    var guide = dialog.Controls.Find("maintenanceUsage", true).OfType<Label>().SingleOrDefault()
+                        ?? throw new InvalidOperationException("整备页缺少使用说明。");
+                    var bindingRow = Find<Button>(dialog, "maintenanceCleanupNpcBind").Parent!;
+                    Require(guide.Visible && guide.Parent == bindingRow.Parent && guide.Bottom <= bindingRow.Top);
+                    Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
+                        guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
+                    var phrases = language == UiText.Chinese
+                        ? new[] { "绑定当前 NPC", "箭袋", "同地图", "出售并整备" }
+                        : ["Bind Selected NPC", "quiver", "same map", "Sell and Resupply"];
+                    Require(phrases.All(phrase => guide.Text.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
+                });
+            }
+        }
+        finally { UiText.Language = previousLanguage; }
+    }
+
+    private static void ManualMaintenanceClosing()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        CancellationToken request = default;
+        var finished = false;
+        using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+            sellInventory: async (_, token) =>
+            {
+                request = token;
+                try { await Task.Delay(Timeout.Infinite, token); }
+                finally { finished = true; }
+                throw new InvalidOperationException("整备应由关闭设置取消。");
+            });
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            Find<Button>(dialog, "maintenanceSellInventory").PerformClick();
+            Require(request.CanBeCanceled && !finished);
+            dialog.Close();
+            PumpUntil(() => finished);
+            Require(request.IsCancellationRequested);
+        });
     }
 
     private static void CareSettingsFlow()
@@ -1991,10 +2228,12 @@ internal static class Program
                 Find<NumericUpDown>(dialog, "careResumeMana").Value = 89;
                 var lowPetHealth = Find<NumericUpDown>(dialog, "careLowPetHealth");
                 var resumePetHealth = Find<NumericUpDown>(dialog, "careResumePetHealth");
-                var lowHealth = Find<NumericUpDown>(dialog, "careLowHealth");
-                var resumeHealth = Find<NumericUpDown>(dialog, "careResumeHealth");
-                Require(lowPetHealth.Value == 0 && lowPetHealth.Top > lowHealth.Top && lowPetHealth.Left == lowHealth.Left &&
-                    resumePetHealth.Top == lowPetHealth.Top && resumePetHealth.Left == resumeHealth.Left);
+                var lowPetFrame = SettingsFieldFrame(lowPetHealth);
+                var resumePetFrame = SettingsFieldFrame(resumePetHealth);
+                var lowHealthFrame = SettingsFieldFrame(Find<NumericUpDown>(dialog, "careLowHealth"));
+                var resumeHealthFrame = SettingsFieldFrame(Find<NumericUpDown>(dialog, "careResumeHealth"));
+                Require(lowPetHealth.Value == 0 && lowPetFrame.Top > lowHealthFrame.Top && lowPetFrame.Left == lowHealthFrame.Left &&
+                    resumePetFrame.Top == lowPetFrame.Top && resumePetFrame.Left == resumeHealthFrame.Left);
                 lowPetHealth.Value = 50;
                 resumePetHealth.Value = 84;
 
@@ -2575,7 +2814,10 @@ internal static class Program
             {
                 var picker = Find<ComboBox>(dialog, "uiLanguage");
                 var readCache = Find<NumericUpDown>(dialog, "readCacheMs");
-                Require(readCache.Parent!.Controls.OfType<Label>().Single().Text == "HC");
+                Require(SettingsFieldFrame(readCache).Parent!.Controls.OfType<Label>().Single().Text == "HC");
+                var directory = SettingsFieldFrame(Find<TextBox>(dialog, "globalNavigationClientDirectory"));
+                var browse = Find<Button>(dialog, "browseGlobalNavigationClient");
+                Require(directory.Parent == browse.Parent && directory.Top == browse.Top && directory.Height == browse.Height);
                 var saveButton = Find<Button>(dialog, "saveGlobalSettings");
                 var cancelButton = Find<Button>(dialog, "cancelGlobalSettings");
                 Require(saveButton.PointToScreen(Point.Empty).X > cancelButton.PointToScreen(Point.Empty).X &&

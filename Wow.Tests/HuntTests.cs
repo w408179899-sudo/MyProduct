@@ -1037,10 +1037,10 @@ internal static partial class HuntTests
             PetSummonKeys.Add(key);
             return Task.FromResult(true);
         }
-        public Task<bool> TryRevivePetAsync(HuntWorld expected, CancellationToken token)
+        public Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token)
         {
             OnRevive?.Invoke();
-            return World.CanRevivePet ? TrySummonPetAsync(expected, "D0", token) : Task.FromResult(false);
+            return World.CanRevivePet ? TrySummonPetAsync(expected, key, token) : Task.FromResult(false);
         }
         public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token)
         {

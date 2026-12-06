@@ -9,7 +9,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed class CoordinateNavigationPage : UserControl
 {
-    private readonly TextBox _client = Field("navigationClientDirectory", dock: DockStyle.Fill);
+    private readonly TextBox _client = Field("navigationClientDirectory");
     private readonly TextBox _x = Field("navigationX");
     private readonly TextBox _y = Field("navigationY");
     private readonly TextBox _z = Field("navigationZ");
@@ -61,7 +61,8 @@ internal sealed class CoordinateNavigationPage : UserControl
         client.ColumnStyles.Add(new(SizeType.AutoSize));
         client.ColumnStyles.Add(new(SizeType.Percent, 100));
         client.Controls.Add(new Label { Text = UiText.Get("客户端目录（全局）"), AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        client.Controls.Add(_client, 1, 0);
+        _client.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        client.Controls.Add(SettingsLayout.Field(_client), 1, 0);
         layout.Controls.Add(client, 0, 0);
         layout.Controls.Add(_position, 0, 1);
         layout.Controls.Add(Row(Axis("X"), _x, Axis("Y"), _y, Axis("Z"), _z), 0, 2);
@@ -193,13 +194,12 @@ internal sealed class CoordinateNavigationPage : UserControl
             ? value : throw new FormatException(UiText.Format("请输入有效的 {0} 坐标，使用小数点。", name));
     private static bool TryParseAxis(TextBox field, out decimal value) => decimal.TryParse(field.Text.Trim(),
         NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
-    private static TextBox Field(string name, DockStyle dock = DockStyle.None) =>
-        new() { Name = name, Width = 110, Dock = dock, BackColor = SettingsPalette.Input };
+    private static TextBox Field(string name) => new() { Name = name, Width = 110, BackColor = SettingsPalette.Input };
     private static Label Axis(string name) => new() { Text = name, AutoSize = true, Margin = new(6, 7, 2, 0) };
     private static FlowLayoutPanel Row(params Control[] controls)
     {
         var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-        row.Controls.AddRange(controls);
+        SettingsLayout.AddRowFields(row, controls);
         return row;
     }
 }

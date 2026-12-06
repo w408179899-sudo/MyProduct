@@ -345,7 +345,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if ((_careRecovery is not null || !frame.CanRevivePet) &&
                 await TickCareAsync(frame, allowRecovery: !frame.Target.Defending, token).ConfigureAwait(false)) return true;
             var canRevive = frame.CanRevivePet && now >= _nextPetSummon;
-            if (!canRevive || !await game.TryRevivePetAsync(frame, token).ConfigureAwait(false))
+            if (!canRevive || !await game.TryRevivePetAsync(frame, settings.PetReviveKey, token).ConfigureAwait(false))
             {
                 if (canRevive) _nextPetSummon = now + RecoveryBackoff;
                 if (State == HuntState.SummonPet) SetState(HuntState.Acquire);
@@ -640,29 +640,24 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 (frame.IsDefenseTarget(unit) || !obstacles.CoversElite(unit.Position!.Value)))
             .OrderBy(unit => RouteFollower.Distance(frame.Position.Point, unit.Position!.Value)).ToArray();
         if (frame.LocalPets.Count > 0 && byDistance
-            .Where(unit => MatchesTargetNames(unit) && frame.PetCombatPriority(unit) > 0)
+            .Where(unit => !_excludedNames.Contains(unit.Name) && frame.PetCombatPriority(unit) > 0)
             .MaxBy(frame.PetCombatPriority) is { } petTarget)
             return petTarget;
         var name = MonsterSelection.OrderEligible(byDistance.Select(unit => unit.Name), _excludedNames,
-            priorities, settings.TargetNames).FirstOrDefault();
+            priorities).FirstOrDefault();
         return name is null ? null : byDistance.First(unit => MonsterSelection.Names.Equals(unit.Name, name));
     }
 
     private bool IsSelectable(HuntWorld frame, NearbyMonster unit, bool allowBelowLevel = false) => unit.Position is { } position &&
         (frame.IsDefenseTarget(unit) ||
             (!unit.IsElite && !_skipped.ContainsKey(unit.Id) && (!unit.Tapped || settings.ContestMonster || frame.PetCombatPriority(unit) > 0) && InsideHuntArea(frame, position) &&
-             (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) && MatchesTargetNames(unit))));
-
-    private bool MatchesTargetNames(NearbyMonster unit) => MatchesTargetName(unit.Name);
-
-    private bool MatchesTargetName(string name) => !_excludedNames.Contains(name) &&
-        (settings.TargetNames.Count == 0 || settings.TargetNames.Contains(name, MonsterSelection.Names));
+             (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) && !_excludedNames.Contains(unit.Name))));
 
     private bool HasHigherCombatPriority(HuntWorld frame, NearbyMonster current, IReadOnlyList<NearbyMonster> units)
     {
         var priority = frame.CombatPriority(current);
         return units.Any(unit => unit.Id != _stalledAttacker && frame.CombatPriority(unit) > priority && IsSelectable(frame, unit) &&
-            (frame.IsDefenseTarget(unit) || MatchesTargetNames(unit)));
+            (frame.IsDefenseTarget(unit) || !_excludedNames.Contains(unit.Name)));
     }
 
     private bool InsideHuntArea(HuntWorld frame, HuntRoutePoint position)

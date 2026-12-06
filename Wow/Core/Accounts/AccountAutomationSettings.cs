@@ -15,11 +15,13 @@ internal sealed record AccountAutomationSettings
 {
     internal const string DefaultPetSummonKey = "OemPlus";
     internal const string DefaultPetAttackKey = "OemMinus";
+    internal const string DefaultPetReviveKey = "D0";
 
     public bool AutoHuntEnabled { get; init; }
     public bool HunterEnabled { get; init; }
     public string PetSummonKey { get; init; } = DefaultPetSummonKey;
     public string PetAttackKey { get; init; } = DefaultPetAttackKey;
+    public string PetReviveKey { get; init; } = DefaultPetReviveKey;
     public HuntMode Mode { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal PathRadius { get; init; } = 30;
@@ -40,7 +42,8 @@ internal sealed record AccountAutomationSettings
     public decimal PathPointSpacing { get; init; } = 5;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public CameraTurnCalibration CameraCalibration { get; init; }
-    public IReadOnlyList<string> TargetNames { get; init; } = [];
+    // Accept the retired allowlist in existing account, local scheme and cloud settings.
+    public IReadOnlyList<string>? TargetNames { init { } }
     public HuntRouteSettings ReviveRoute { get; init; } = new();
     public HuntRouteSettings HuntRoute { get; init; } = new();
     public HuntRouteSettings CleanupRoute { get; init; } = new() { Loop = false };
@@ -61,6 +64,7 @@ internal sealed record AccountAutomationSettings
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
         PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
+        PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
         AutoEquip = (AutoEquip ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
@@ -71,7 +75,6 @@ internal sealed record AccountAutomationSettings
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
         CameraCalibration = CameraCalibration.Normalize(),
-        TargetNames = MonsterSelection.NormalizeNames(TargetNames),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
         HuntRoute = (HuntRoute ?? new()).Normalize(),
         CleanupRoute = (CleanupRoute ?? new()).Normalize() with { Loop = false, ReverseAtEnd = false },

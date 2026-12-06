@@ -47,15 +47,15 @@ internal sealed class ObstacleSettingsEditor : UserControl
 
         var options = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
         _enabled.Margin = new Padding(0, 5, 18, 5);
-        options.Controls.AddRange([_enabled, new Label
+        SettingsLayout.AddRowFields(options, _enabled, new Label
         {
             Text = UiText.Get("绕障精度"), AutoSize = true, Margin = new Padding(0, 5, 4, 5)
-        }, _precision]);
+        }, _precision);
         if (openRadar is not null)
         {
             var radar = CreateButton(UiText.Get("打开雷达"), "obstacleOpenRadar");
             radar.Click += (_, _) => openRadar();
-            options.Controls.Add(radar);
+            SettingsLayout.AddRowFields(options, radar);
         }
         layout.Controls.Add(SettingsLayout.Section(UiText.Get("绕障设置"), options), 0, 0);
 

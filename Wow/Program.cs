@@ -208,8 +208,9 @@ internal static class Program
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
-        var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowNavigationMaps.DataBuild.Revision);
+        var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger,
+            workspace.NavigationClient.Resolve, radarMaps, workspace.NavigationCache);
         var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
         if (hardwareOnly) return new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
         var manager = new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
@@ -251,6 +252,7 @@ internal static class Program
             using var cloud = new CloudPlanClient(paths, environment);
             var routes = new JsonSharedRouteStore(paths.SharedRoutes);
             var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
+            var maintenanceSchemes = new JsonMaintenanceSchemeStore(paths.MaintenanceSchemes);
             var radarBuild = WowNavigationMaps.DataBuild.Revision;
             var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, radarBuild);
             var snapshotAccess = new WorkerSnapshotAccess();
@@ -262,7 +264,7 @@ internal static class Program
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
                 var configuration = account is null ? null :
-                    await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token);
+                    await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token, maintenanceSchemes);
                 var automation = configuration?.Automation;
                 if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
                     throw new InvalidOperationException(UiText.Get("自动挂机需要启用技能释放并配置至少一个技能。"));

@@ -113,7 +113,7 @@ internal sealed partial class NavigationRadarForm : Form
         {
             AutoSize = true, WrapContents = false, Margin = Padding.Empty, Visible = navigate is not null
         };
-        walkDistance.Controls.AddRange([Caption(UiText.Get("走路上限（码）")), _walkDistanceLimit]);
+        SettingsLayout.AddRowFields(walkDistance, Caption(UiText.Get("走路上限（码）")), _walkDistanceLimit);
         root.Controls.Add(Row(_reload, Caption(UiText.Get("楼层 Z")), _floor, _scan, _fullTerrain, _monsters, _tools, _record, _useCandidate, walkDistance), 0, 0);
         _live.Visible = watchPosition is not null;
         _walk.Visible = navigate is not null;
@@ -697,7 +697,7 @@ internal sealed partial class NavigationRadarForm : Form
     private static FlowLayoutPanel Row(params Control[] controls)
     {
         var row = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = new(0, 0, 0, 4) };
-        row.Controls.AddRange(controls);
+        SettingsLayout.AddRowFields(row, controls);
         return row;
     }
 

@@ -4,11 +4,62 @@ using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
+using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task ManualMerchantApproachAsync()
+    {
+        var game = new Fake();
+        var vendor = Merchant(3158, 55);
+        var destination = vendor.Position!.Value;
+        var curve = destination with { X = destination.X - 8, Y = destination.Y + 12 };
+        var arrival = destination with { X = destination.X - 1 };
+        var planner = new FakeHuntNavigation
+        {
+            Near = (start, goal, reach) =>
+            {
+                Check(goal == destination && reach is > 0 and < 4, "A* 应规划到已绑定商人的可交互范围。");
+                return new(start.MapId, start.Point, [curve, arrival], 76);
+            }
+        };
+
+        var reached = await Approach();
+        Check(reached.Position.Point == arrival && game.Moves.Single().PreciseNavigation &&
+            game.Moves.Single().Route.Points.SequenceEqual([curve, arrival]), "从当前位置走完 A* 航点并核对到达。");
+        await Approach();
+        Check(game.Moves.Count == 1 && planner.StartCalls == 1, "已在商人范围内直接整备。");
+
+        game.World = FrameWorld();
+        planner.Near = (_, _, _) => null;
+        await Reject();
+        Check(game.Moves.Count == 1, "没有路径时不能直走或继续整备。");
+
+        planner.Near = (start, _, _) => new(start.MapId, start.Point, [curve, arrival], 76);
+        game.OnMove = () => game.World = game.World with { Session = game.World.Session with { ProcessId = 987 } };
+        await Reject();
+        Check(game.Moves.Count == 2, "换会话时终止寻路。");
+        game.World = FrameWorld();
+        game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Arrived);
+        await Reject();
+        Check(game.Moves.Count == 3 && game.World.Position.Point != arrival, "执行器报告成功也要复核实际抵达。");
+
+        game.World = FrameWorld() with { Position = FrameWorld().Position with { MapId = 2 } };
+        await Reject();
+        Check(planner.StartCalls == 4 && game.Moves.Count == 3, "商人不在同一张地图时不规划也不走路。");
+
+        Task<HuntWorld> Approach() => DmaMerchantSale.ApproachMerchantAsync(vendor, game, planner, game.World, default);
+
+        async Task Reject()
+        {
+            try { await Approach(); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidOperationException("未确认抵达时应停止整备。");
+        }
+    }
+
     internal static async Task MaintenanceWaitsForLevelThreeAsync()
     {
         foreach (var mode in new[] { HuntMode.Stationary, HuntMode.Path, HuntMode.Free })

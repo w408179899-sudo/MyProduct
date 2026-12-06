@@ -61,9 +61,7 @@ internal static partial class HuntTests
         Check(HuntMonsterObstacles.From([active, sameFloor]).Circles.Count == 2, "高度差正好 3 米时仍属于同层怪群。");
         var game = FreeGame(active, passive, otherFloor);
         var nav = new FakeHuntNavigation();
-        var settings = Settings with { Mode = HuntMode.Free, TargetNames = [active.Name] };
-
-        await FreeBot(game, new Clock(), nav, settings).TickAsync(default);
+        await FreeBot(game, new Clock(), nav).TickAsync(default);
 
         Check(game.FacedPoints.SequenceEqual([active.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
             "被动怪和不同楼层的主动怪都不把这只主动怪加入怪群。");
@@ -79,9 +77,10 @@ internal static partial class HuntTests
             var monsters = centers.Select((point, index) => GroupMonster($"主动{index}", point)).ToArray();
             var game = GroupGame(origin, [goal, .. monsters]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 140, TargetNames = [goal.Name] };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 140 };
+            var excluded = monsters.Select(monster => monster.Name).ToArray();
 
-            FreeBot(game, new Clock(), navigation, settings).TickAsync(default).GetAwaiter().GetResult();
+            FreeBot(game, new Clock(), navigation, settings, excluded).TickAsync(default).GetAwaiter().GetResult();
 
             Check(game.Inputs.Count == 0 && game.Moves.Single().Route.Points.Count > 1,
                 "圈外目标虽在锁怪距离内，但应绕行后才选怪。");
@@ -89,14 +88,14 @@ internal static partial class HuntTests
 
             game = GroupGame(origin, monsters);
             settings = settings with { FreeHunt = new() { Start = new(34, goal.Position!.Value) } };
-            FreeBot(game, new Clock(), navigation, settings).TickAsync(default).GetAwaiter().GetResult();
+            FreeBot(game, new Clock(), navigation, settings, excluded).TickAsync(default).GetAwaiter().GetResult();
             Check(game.Inputs.Count == 0 && game.Moves.Single().Route.Points.Count > 1, "前往自由挂机起点也按怪圈绕行。");
             CheckGroupRoute(origin, game.Moves[0].Route.Points, centers);
 
             var nearGoal = new HuntRoutePoint(-110, -48, 7);
             game = GroupGame(nearGoal, [goal]);
             settings = settings with { FreeHunt = new() };
-            var bot = FreeBot(game, new Clock(), navigation, settings);
+            var bot = FreeBot(game, new Clock(), navigation, settings, excluded);
             bot.TickAsync(default).GetAwaiter().GetResult();
             ConfirmTarget(game, goal);
             game.Combat = game.Combat with { Session = game.World.Session };
@@ -121,11 +120,11 @@ internal static partial class HuntTests
             var group = new[] { GroupMonster("堵路一", new(-55, -48, 7)), GroupMonster("堵路二", new(-72, -48, 7)) };
             var game = GroupGame(origin, [blocked, safe, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100, TargetNames = [blocked.Name, safe.Name] };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 };
 
             // Make the blocked target the first and only candidate for one tick.
             game.Monsters = new(game.World.Session, [blocked, .. group]);
-            var bot = FreeBot(game, new Clock(), navigation, settings);
+            var bot = FreeBot(game, new Clock(), navigation, settings, group.Select(monster => monster.Name).ToArray());
             bot.TickAsync(default).GetAwaiter().GetResult();
             Check(game.Inputs.Count == 0 && game.FacedPoints.All(point => point != blocked.Position), "唯一通道被挡时不能直走或直接锁怪。");
 
@@ -169,8 +168,8 @@ internal static partial class HuntTests
         var game = FreeGame(target);
         var clock = new Clock();
         var nav = new FakeHuntNavigation { Direct = (_, _) => false };
-        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 30, TargetNames = [target.Name] };
-        var bot = FreeBot(game, clock, nav, settings);
+        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 30 };
+        var bot = FreeBot(game, clock, nav, settings, [first.Name, second.Name]);
         var keptMoving = true;
         game.FollowMovement = async (_, keepMoving, token) =>
         {
@@ -406,12 +405,14 @@ internal static partial class HuntTests
         {
             var origin = new HuntRoutePoint(-15, -45, 7);
             var goal = GroupMonster("窄路另一端", new(-115, -45, 7)) with { Aggressive = false };
-            var game = GroupGame(origin, [goal, GroupMonster("上左", new(-52, -25, 7)), GroupMonster("上右", new(-73, -25, 7)),
-                GroupMonster("下左", new(-52, -65, 7)), GroupMonster("下右", new(-73, -65, 7))]);
+            var group = new[] { GroupMonster("上左", new(-52, -25, 7)), GroupMonster("上右", new(-73, -25, 7)),
+                GroupMonster("下左", new(-52, -65, 7)), GroupMonster("下右", new(-73, -65, 7)) };
+            var game = GroupGame(origin, [goal, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 120, TargetNames = [goal.Name] };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 120 };
 
-            FreeBot(game, new Clock(), navigation, settings).TickAsync(default).GetAwaiter().GetResult();
+            FreeBot(game, new Clock(), navigation, settings, group.Select(monster => monster.Name).ToArray())
+                .TickAsync(default).GetAwaiter().GetResult();
 
             Check(game.Moves.Count == 0 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
                 game.FacedPoints.SequenceEqual([goal.Position!.Value]), "两组怪之间的 4 米圆外通道仍可直达。");

@@ -35,11 +35,6 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
     private readonly TextBox _cameraYaw = TextField("cameraYawPixelsPerDegree");
     private readonly TextBox _cameraPitch = TextField("cameraPitchPixelsPerDegree");
-    private readonly TextBox _targetNames = new()
-    {
-        Name = "targetNames", Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
-        BackColor = SettingsPalette.Input
-    };
     private bool _loading;
     private bool _editingSettings;
     private bool _closeAfterEdit;
@@ -62,7 +57,8 @@ internal sealed partial class AccountSettingsForm : Form
         ConsoleWorkspace? workspace = null, CloudPlanDocument? cloudDocument = null, Func<string>? readNavigationDirectory = null,
         Func<CancellationToken, Task<BagInventory>>? readInventory = null,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
-        bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null)
+        bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
+        IMaintenanceSchemeStore? maintenanceSchemes = null, IFreeHuntPointStore? freeHuntPoints = null)
     {
         _account = account;
         _accounts = accounts;
@@ -74,6 +70,9 @@ internal sealed partial class AccountSettingsForm : Form
         _cloud = cloud;
         _workspace = workspace;
         _cloudDocument = cloudDocument;
+        _maintenanceSchemes = cloudDocument is not null ? null : maintenanceSchemes ?? (workspace is null
+            ? null : new JsonMaintenanceSchemeStore(workspace.Paths.MaintenanceSchemes));
+        _freeHuntPoints = freeHuntPoints ?? (workspace is null ? null : new JsonFreeHuntPointStore(workspace.Paths.FreeHuntPoints));
         if (cloudDocument is not null)
         {
             _cloudDraft = CloudPlanSettings.Read(cloudDocument, forEditing: true);
@@ -89,7 +88,8 @@ internal sealed partial class AccountSettingsForm : Form
                 runRoute: runRoute, readSkills: readSkills, readCleanupNpc: readCleanupNpc, navigate: navigate,
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
                 validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory,
-                readInventory: readInventory, showManualNavigation: showManualNavigation, watchRadarPosition: watchRadarPosition);
+                readInventory: readInventory, showManualNavigation: showManualNavigation,
+                watchRadarPosition: watchRadarPosition, freeHuntPoints: _freeHuntPoints);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -124,7 +124,10 @@ internal sealed partial class AccountSettingsForm : Form
         var navigationPage = showManualNavigation ? Page(UiText.Get("A* 寻路"), "coordinateNavigationPage") : null;
         _tabs.TabPages.Add(CreateHuntPage());
         if (navigationPage is not null) _tabs.TabPages.Add(navigationPage);
-        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, _pathPage]);
+        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage]);
+        if ((_cloudDraft?.Automation ?? account.Automation)?.Mode != HuntMode.Free) _tabs.TabPages.Add(_pathPage);
+        _mode.SelectedIndexChanged += (_, _) => UpdatePathTabVisibility();
+        Disposed += (_, _) => { if (!_pathPage.IsDisposed) _pathPage.Dispose(); };
         root.ResumeLayout(false);
         Controls.Add(root);
 
@@ -202,6 +205,10 @@ internal sealed partial class AccountSettingsForm : Form
             ApplySkillSettings(_settings.Skills);
         });
         BuildOnSelection(_tabs, _maintenancePage, () => PopulateMaintenancePage(readCleanupNpc, readInventory, sellInventory));
+        _tabs.Selected += async (_, args) =>
+        {
+            if (args.TabPage == _maintenancePage) await RefreshMaintenanceSchemesAsync();
+        };
         BuildOnSelection(_tabs, _carePage, PopulateCarePage);
         _tabs.Selected += (_, _) => RefreshRouteLibraries();
         _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
@@ -211,6 +218,7 @@ internal sealed partial class AccountSettingsForm : Form
             {
                 _closeAfterEdit = true;
                 args.Cancel = true;
+                _manualMaintenanceRequest?.Cancel();
                 return;
             }
             if (RouteRunning || RouteEditing)
@@ -244,7 +252,7 @@ internal sealed partial class AccountSettingsForm : Form
             _monsterRefresh?.Cancel();
             _skillRefresh?.Cancel();
         };
-        TrackChanges(_pointSpacing, _cameraYaw, _cameraPitch, _targetNames);
+        TrackChanges(_pointSpacing, _cameraYaw, _cameraPitch);
 
         string ReadNavigationDirectory() =>
             readNavigationDirectory?.Invoke() ?? workspace?.ReadNavigationDirectory() ?? WowClientDirectory.Find() ?? "";
@@ -408,7 +416,6 @@ internal sealed partial class AccountSettingsForm : Form
         _pointSpacing.Value = normalized.PathPointSpacing;
         _cameraYaw.Text = normalized.CameraCalibration.YawPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
         _cameraPitch.Text = normalized.CameraCalibration.PitchPixelsPerDegree?.ToString(CultureInfo.InvariantCulture) ?? "";
-        _targetNames.Lines = normalized.TargetNames.ToArray();
         _reviveRoute?.LoadSettings(normalized.ReviveRoute);
         _huntRoute?.LoadSettings(normalized.HuntRoute);
         _cleanupRoute?.LoadSettings(normalized.CleanupRoute);
@@ -421,7 +428,6 @@ internal sealed partial class AccountSettingsForm : Form
     {
         PathPointSpacing = _pointSpacing.Value,
         CameraCalibration = ReadCameraCalibration(),
-        TargetNames = _targetNames.Lines,
         ReviveRoute = CurrentReviveRoute,
         HuntRoute = CurrentHuntRoute,
         CleanupRoute = CurrentCleanupRoute,
@@ -470,6 +476,7 @@ internal sealed partial class AccountSettingsForm : Form
         {
             _schemeName.Text = name;
             _currentScheme.Text = SchemeCaption(name);
+            ApplyMaintenanceNpcSettings(settings.Maintenance);
             _status.Text = name.Length == 0 ? UiText.Get("账号设置已保存。") : UiText.Format("账号设置和方案「{0}」已保存。", name);
         }
         finally { _loading = false; }
@@ -484,6 +491,11 @@ internal sealed partial class AccountSettingsForm : Form
         _status.Text = UiText.Get("正在加载方案…");
         var scheme = (await Task.Run(_schemes.Load)).SingleOrDefault(x => AccountScheme.NameComparer.Equals(x.Name, selection.Name))
             ?? throw new InvalidOperationException(UiText.Get("此方案已删除，请重新选择。"));
+        if (_maintenanceSchemes is not null)
+        {
+            _maintenanceSchemeOptions = await Task.Run(_maintenanceSchemes.Load);
+            _maintenanceSchemeOptionsLoaded = true;
+        }
         _loading = true;
         try
         {
@@ -630,7 +642,7 @@ internal sealed partial class AccountSettingsForm : Form
     private static FlowLayoutPanel Row(params Control[] fields)
     {
         var row = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 1, 0, 2) };
-        row.Controls.AddRange(fields);
+        SettingsLayout.AddRowFields(row, fields);
         return row;
     }
 

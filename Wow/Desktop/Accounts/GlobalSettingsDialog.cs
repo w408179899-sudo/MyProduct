@@ -55,10 +55,10 @@ internal sealed class GlobalSettingsDialog : Form
         language.Items.AddRange(Languages);
         language.SelectedIndex = Array.FindIndex(Languages, option => option.Code == UiText.NormalizeLanguage(settings.UiLanguage));
         var languageRow = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
-        languageRow.Controls.AddRange([new Label
+        SettingsLayout.AddRowFields(languageRow, new Label
         {
             Text = UiText.Get("语言"), AutoSize = true, Anchor = AnchorStyles.Left
-        }, language]);
+        }, language);
         sections.Controls.Add(SettingsLayout.Section(UiText.Get("软件偏好"), languageRow, _closeToTray), 0, 0);
         var fileLogging = new CheckBox
         {
@@ -69,13 +69,13 @@ internal sealed class GlobalSettingsDialog : Form
             Value = settings.LogRetentionHours, Width = 90, Name = "logRetentionHours" };
         var logSize = new NumericUpDown { Minimum = 1, Maximum = int.MaxValue,
             Value = settings.LogDirectoryMiB, Width = 90, Name = "logDirectoryMiB" };
-        limits.Controls.AddRange([new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
-            new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize]);
+        SettingsLayout.AddRowFields(limits, new Label { Text = UiText.Get("保留小时数"), AutoSize = true }, retention,
+            new Label { Text = UiText.Get("日志上限 MiB"), AutoSize = true }, logSize);
         var dmaCache = new NumericUpDown { Minimum = ManagerSettings.DmaTickPeriodMs, Maximum = int.MaxValue,
             Increment = ManagerSettings.DmaTickPeriodMs, Value = settings.ReadCacheMs, Width = 90, Name = "readCacheMs" };
         var dmaCacheRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 6, 0, 0), WrapContents = false };
-        dmaCacheRow.Controls.AddRange([new Label { Text = "HC", AutoSize = true,
-            Anchor = AnchorStyles.Left }, dmaCache]);
+        SettingsLayout.AddRowFields(dmaCacheRow, new Label { Text = "HC", AutoSize = true,
+            Anchor = AnchorStyles.Left }, dmaCache);
         sections.Controls.Add(SettingsLayout.Section(UiText.Get("诊断日志"), fileLogging, limits), 0, 1);
         var clientDirectory = new TextBox
         {
@@ -83,7 +83,7 @@ internal sealed class GlobalSettingsDialog : Form
             PlaceholderText = UiText.Get("留空自动查找"), BackColor = SettingsPalette.Input
         };
         var directoryRow = new FlowLayoutPanel { AutoSize = true, Margin = new(0, 8, 0, 0), WrapContents = false };
-        directoryRow.Controls.AddRange([new Label { Text = UiText.Get("客户端目录"), AutoSize = true, Anchor = AnchorStyles.Left },
+        SettingsLayout.AddRowFields(directoryRow, new Label { Text = UiText.Get("客户端目录"), AutoSize = true, Anchor = AnchorStyles.Left },
             clientDirectory, Button(UiText.Get("选择目录"), "browseGlobalNavigationClient", () =>
             {
                 using var folder = new FolderBrowserDialog
@@ -91,7 +91,7 @@ internal sealed class GlobalSettingsDialog : Form
                     Description = UiText.Get("选择魔兽世界安装目录"), SelectedPath = clientDirectory.Text.Trim()
                 };
                 if (folder.ShowDialog(this) == DialogResult.OK) clientDirectory.Text = folder.SelectedPath;
-            })]);
+            }));
         var links = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         links.Controls.AddRange([
             Button(UiText.Get("硬件配置"), "openHardware", () => hardware(this)),
