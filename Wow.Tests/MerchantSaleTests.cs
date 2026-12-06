@@ -195,6 +195,29 @@ internal static class MerchantSaleTests
             "白装自动出售前需要重新确认分类。");
         Check(await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules with { Sell = [white.Name!] }, Click, timeout.Token)
             && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
+
+        var greenRules = System.Text.Json.JsonSerializer.Deserialize<BagFilterSettings>(
+            """{"SellGreenEquipment":true,"Keep":["保留"],"Discard":["丢弃"]}""")!;
+        var greenMaterial = green with { Id = Guid.NewGuid(), Name = "绿色材料", Slot = 2, IsEquipment = false };
+        var greenUnknown = green with { Id = Guid.NewGuid(), Name = "类型未知的绿色物品", Slot = 3, IsEquipment = null };
+        var rare = green with { Id = Guid.NewGuid(), Name = "蓝色护甲", Slot = 5, Quality = ItemQuality.Rare };
+        var unknownQuality = green with { Id = Guid.NewGuid(), Name = "品质未知的装备", Slot = 10, Quality = null };
+        Check(!off.CanSell(green) && !greenRules.CanSell(white), "绿装开关默认关闭，并可独立于白装开关使用。");
+        source.Bags = [greenMaterial, greenUnknown, green, rare, keep with { Quality = ItemQuality.Uncommon },
+            discard with { Quality = ItemQuality.Uncommon }, noValue with { Quality = ItemQuality.Uncommon }, unknownQuality];
+        var greenSale = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc, BagFilter = greenRules }, provider, input,
+            NoOpAppLogger.Instance, timeout.Token, services: MerchantServices.Sale);
+        Check(greenSale.Sold.SequenceEqual([green]) && greenSale.NoVendorValue.Length == 1 &&
+            source.Bags.All(item => item.Id != green.Id) && source.Bags.Length == 7,
+            "开启绿装出售时，仅出售已确认分类和品质的绿装，并保留名单和零售价的物品。");
+        source.Bags = [green];
+        source.Cursor = new(20 * green.Slot, 20);
+        var greenUi = await provider.ReadMerchantAsync(timeout.Token);
+        Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) && clicks == 2,
+            "当前品质和装备类型确认后，绿装允许出售。");
+        source.Bags = [green with { Quality = null }];
+        Check(!await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) && clicks == 2,
+            "右键前当前品质失去确认时，绿装规则必须停止出售。");
     }
 
     internal static void BagKeywords()

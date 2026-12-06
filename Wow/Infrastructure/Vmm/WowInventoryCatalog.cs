@@ -1,3 +1,4 @@
+using System.Numerics;
 using Wow.Core.Inventory;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
@@ -9,6 +10,7 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     private ItemIndex? _items;
     private Table? _sparse;
     private byte[]? _sparseIndex;
+    private byte[]? _instanceIndex;
     private readonly Dictionary<uint, (uint Class, uint Subclass)> _classes = [];
     private readonly Dictionary<uint, string?> _names = [];
     private readonly Dictionary<uint, ulong> _sparseRows = [];
@@ -93,13 +95,12 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
                     break;
                 }
             }
-            var descriptor = capture(item + 0x108, 0x30);
-            if (ReadUInt32LittleEndian(descriptor) != id || ReadUInt64LittleEndian(descriptor.AsSpan(0x10)) != 0 ||
-                ReadUInt64LittleEndian(descriptor.AsSpan(0x28)) != 0)
-                return (adjusted, null);
-
-            var row = SparseRow(id);
-            if (row == 0 || Name(id) is null) return (adjusted, null);
+            var descriptor = capture(item + 0x108, 0x39);
+            if (ReadUInt32LittleEndian(descriptor) != id) return (adjusted, null);
+            var needsInstanceRecord = ReadUInt64LittleEndian(descriptor.AsSpan(0x10)) != 0 ||
+                ReadUInt64LittleEndian(descriptor.AsSpan(0x28)) != 0 || descriptor[0x38] != 0;
+            var row = needsInstanceRecord ? FindInstanceRecord(descriptor, capture) : SparseRow(id);
+            if (row == 0 || !needsInstanceRecord && Name(id) is null) return (adjusted, null);
             var flags = capture(row + 0x11C, 12);
             var flags1 = ReadUInt32LittleEndian(flags);
             var noValue = (flags1 & 0x1000) != 0 || (ReadUInt32LittleEndian(flags.AsSpan(8)) & 0x80000) != 0;
@@ -117,6 +118,71 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         }
 
         static ItemQuality? Known(byte value) => value <= (byte)ItemQuality.Token ? (ItemQuality)value : null;
+    }
+
+    private ulong FindInstanceRecord(byte[] descriptor, Func<ulong, int, byte[]> capture)
+    {
+        if (layout.InstanceRecords == 0) return 0;
+        var index = _instanceIndex ??= capture(memory.ModuleAddress(layout.InstanceRecords), 16);
+        var capacity = BoundedCount(ReadUInt64LittleEndian(index), 524288);
+        if (capacity == 0) return 0;
+        Require(BitOperations.IsPow2(capacity), "物品实例缓存容量无效。");
+        var table = Pointer(index.AsSpan(8));
+        var bonuses = ReadEntries(descriptor, 8, 4);
+        var properties = ReadEntries(descriptor, 0x20, 8);
+        var entryId = ReadUInt32LittleEndian(descriptor);
+        var variant = descriptor[0x38];
+
+        var hash = 0xCBF29CE484222325UL;
+        Hash(descriptor.AsSpan(0, 4));
+        Hash(bonuses);
+        for (var offset = 0; offset < properties.Length; offset += 8)
+        {
+            Hash(properties.AsSpan(offset, 1));
+            Hash(properties.AsSpan(offset + 4, 4));
+        }
+        Hash(descriptor.AsSpan(0x38, 1));
+
+        var mask = (ulong)capacity - 1;
+        var bucket = hash & mask;
+        // The client advances by 1, then 2, then 3 slots. Require the full key after a hash hit.
+        for (var distance = 1; distance <= Math.Min(capacity, 128); distance++)
+        {
+            var key = capture(table + bucket * 0x48, 0x48);
+            var cachedId = ReadUInt32LittleEndian(key);
+            if (cachedId == 0) break;
+            if (cachedId == entryId && key[0x38] == variant &&
+                ReadUInt64LittleEndian(key.AsSpan(0x10)) == (ulong)bonuses.Length / 4 &&
+                ReadUInt64LittleEndian(key.AsSpan(0x28)) == (ulong)properties.Length / 8 &&
+                ReadEntries(key, 8, 4).AsSpan().SequenceEqual(bonuses) &&
+                SameProperties(ReadEntries(key, 0x20, 8), properties))
+            {
+                var record = ReadUInt64LittleEndian(key.AsSpan(0x40));
+                return record == 0 ? 0 : Pointer(key.AsSpan(0x40));
+            }
+            bucket = (bucket + (uint)distance) & mask;
+        }
+        return 0;
+
+        byte[] ReadEntries(byte[] key, int offset, int stride)
+        {
+            var count = BoundedCount(ReadUInt64LittleEndian(key.AsSpan(offset + 8)), 256);
+            return count == 0 ? [] : capture(Pointer(key.AsSpan(offset)), count * stride);
+        }
+
+        void Hash(ReadOnlySpan<byte> bytes)
+        {
+            foreach (var value in bytes) hash = unchecked((hash ^ value) * 0x100000001B3UL);
+        }
+
+        static bool SameProperties(byte[] actual, byte[] expected)
+        {
+            for (var offset = 0; offset < expected.Length; offset += 8)
+                if (actual[offset] != expected[offset] ||
+                    ReadUInt32LittleEndian(actual.AsSpan(offset + 4)) != ReadUInt32LittleEndian(expected.AsSpan(offset + 4)))
+                    return false;
+            return true;
+        }
     }
 
     private ulong SparseRow(uint id)

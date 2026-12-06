@@ -136,6 +136,11 @@ internal static partial class Program
             Require(ContainsOnly("maintenanceBagKeep", "炉石") && ContainsOnly("maintenanceBagDiscard", "破布") &&
                 ContainsOnly("maintenanceBagSell", "猫眼") &&
                 Find<CheckBox>(form, "maintenanceSellWhiteEquipment").Checked);
+            var greenEquipment = Find<CheckBox>(form, "maintenanceSellGreenEquipment");
+            var whiteEquipment = Find<CheckBox>(form, "maintenanceSellWhiteEquipment");
+            Require(greenEquipment.Visible && !greenEquipment.Checked && greenEquipment.Text == "自动出售绿色装备" &&
+                greenEquipment.PointToScreen(Point.Empty).Y > whiteEquipment.PointToScreen(Point.Empty).Y);
+            greenEquipment.Checked = true;
             bool ContainsOnly(string name, string keyword) => Find<DataGridView>(form, name).Rows.Cast<DataGridViewRow>()
                 .Select(row => row.Cells["item"].Value).SequenceEqual([keyword]);
             Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value = 800;
@@ -154,7 +159,8 @@ internal static partial class Program
         });
 
         var saved = accounts.Load().Single().Automation.Maintenance;
-        Require(saved.SchemeId == second.Id && saved.ArrowRestockThreshold == 800 && saved.BagFilter.Keep.SequenceEqual(["炉石"]));
+        Require(saved.SchemeId == second.Id && saved.ArrowRestockThreshold == 800 && saved.BagFilter.Keep.SequenceEqual(["炉石"]) &&
+            saved.BagFilter.SellGreenEquipment);
         var main = schemes.Load().Single();
         Require(main.Settings.Maintenance.SchemeId == second.Id);
         var edited = store.Load().Single(row => row.Id == second.Id);

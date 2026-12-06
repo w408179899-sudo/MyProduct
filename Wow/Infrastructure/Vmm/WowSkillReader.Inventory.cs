@@ -36,7 +36,7 @@ internal sealed partial class WowSkillReader
         var (value, _, unobserved) = _units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
             arrowsOnly: false, token);
         return new(value, unobserved.Count == 0 && value.Items.All(item => item.Name is not null &&
-            (item.Quality != ItemQuality.Common || item.IsEquipment.HasValue)))
+            (item.Quality is not (ItemQuality.Common or ItemQuality.Uncommon) || item.IsEquipment.HasValue)))
             { UnobservedBagDetails = unobserved };
     }
 

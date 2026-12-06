@@ -301,7 +301,7 @@ internal sealed partial class WowSkillUnits
                     items.Add(new(id, entry, catalog.Name(entry), bag, bagName, i + 1, quantity)
                     {
                         Quality = quality,
-                        IsEquipment = quality == ItemQuality.Common ? catalog.ObserveIsEquipment(entry) : null,
+                        IsEquipment = quality is ItemQuality.Common or ItemQuality.Uncommon ? catalog.ObserveIsEquipment(entry) : null,
                         HasNoVendorValue = noValue
                     });
                 }

@@ -300,6 +300,44 @@ internal static class InventoryTests
         At(0x19900 + 0x17C, 1)[0] = (byte)ItemQuality.Common;
         Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
             is { Quality: ItemQuality.Common, IsEquipment: true }, "白色护甲在普通背包正式读取入口被确认为装备。");
+
+        // The fixture places a different instance of the same item before the matching cache row.
+        const uint cacheRva = 0xD000;
+        const ulong cache = 0x54000, matching = cache, collision = cache + 7 * 0x48;
+        layout = layout with { InstanceRecords = cacheRva };
+        U64(module + cacheRva, 8);
+        U64(module + cacheRva + 8, cache);
+        U64(0x49110, 0x54500);
+        U64(0x49118, 1);
+        U32(0x54500, 12720);
+        U32(0x54504, 12736);
+        U32(collision, 5123);
+        U64(collision + 8, 0x54504);
+        U64(collision + 0x10, 1);
+        U64(collision + 0x40, 0x54800);
+        At(0x54800 + 0x17C, 1)[0] = (byte)ItemQuality.Rare;
+        U32(matching, 5123);
+        U64(matching + 8, 0x54500);
+        U64(matching + 0x10, 1);
+        U64(matching + 0x40, 0x54A00);
+        At(0x54A00 + 0x17C, 1)[0] = (byte)ItemQuality.Uncommon;
+        U32(0x54A00 + 0x11C, 0x4000);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
+            is { Quality: ItemQuality.Uncommon, IsEquipment: true, HasNoVendorValue: true },
+            "按实例词缀找到品质和零售价，同编号的其他实例和基础白装记录不能代替该实例。");
+        U64(0x491C8, 0x54510);
+        U64(0x491D0, 1);
+        At(0x54510, 1)[0] = 4;
+        U32(0x54514, (uint)ItemQuality.Rare << 24);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
+            is { Quality: ItemQuality.Rare, HasNoVendorValue: true }, "实例覆盖优先于缓存品质，缓存仍提供商人售价。");
+        U64(0x491D0, 0);
+        U32(matching, 0);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
+            is { Quality: null }, "实例记录未命中时保留未知，不能自动按基础白装出售。");
+        At(0x49108, 0x39).Clear();
+        U32(0x49108, 5123);
+
         U32(candidateRow, 1);
         At(candidateRow + 4, 1)[0] = 0;
         AddName(3, 5123, "测试普通包");

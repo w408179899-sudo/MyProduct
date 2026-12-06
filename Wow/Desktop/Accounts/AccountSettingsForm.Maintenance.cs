@@ -15,6 +15,7 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
         MaintenanceSettings.MaximumArrowRestockThreshold);
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
+    private readonly CheckBox _sellGreenEquipment = Check(UiText.Get("自动出售绿色装备"), "maintenanceSellGreenEquipment");
     private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
     private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
     private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
@@ -50,7 +51,7 @@ internal sealed partial class AccountSettingsForm
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
         var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), guide, cleanup, repair, arrows, threshold);
-        var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment));
+        var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment), Row(_sellGreenEquipment));
         var bagRules = CreateBagRulesSection();
         if (_cloudDraft is not null)
         {
@@ -76,7 +77,7 @@ internal sealed partial class AccountSettingsForm
             columns.Controls.Add(right, 1, 0);
             _maintenancePage.Controls.Add(columns);
         }
-        TrackChanges(_maintenanceArrowThreshold, _sellWhiteEquipment);
+        TrackChanges(_maintenanceArrowThreshold, _sellWhiteEquipment, _sellGreenEquipment);
 
         void UpdateHunterSettings() => arrows.Enabled = thresholdCaption.Enabled = _maintenanceArrowThreshold.Enabled = _hunter.Checked;
     }
@@ -413,6 +414,7 @@ internal sealed partial class AccountSettingsForm
     {
         ApplyMaintenanceNpcSettings(FindMaintenanceScheme(settings.SchemeId)?.Npcs.ApplyTo(settings) ?? settings);
         _sellWhiteEquipment.Checked = settings.BagFilter.SellWhiteEquipment;
+        _sellGreenEquipment.Checked = settings.BagFilter.SellGreenEquipment;
         SetBagEntries(_bagKeep, settings.BagFilter.Keep);
         SetBagEntries(_bagSell, settings.BagFilter.Sell);
         SetBagEntries(_bagDiscard, settings.BagFilter.Discard);
@@ -438,6 +440,7 @@ internal sealed partial class AccountSettingsForm
             BagFilter = new()
             {
                 SellWhiteEquipment = _sellWhiteEquipment.Checked,
+                SellGreenEquipment = _sellGreenEquipment.Checked,
                 Keep = ReadBagEntries(_bagKeep),
                 Sell = ReadBagEntries(_bagSell),
                 Discard = ReadBagEntries(_bagDiscard)

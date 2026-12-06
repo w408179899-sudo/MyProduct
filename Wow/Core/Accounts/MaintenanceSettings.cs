@@ -26,6 +26,7 @@ internal sealed record BagFilterSettings
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     public bool SellWhiteEquipment { get; init; }
+    public bool SellGreenEquipment { get; init; }
     public IReadOnlyList<string> Keep { get; init; } = [];
     public IReadOnlyList<string> Sell { get; init; } = [];
     public IReadOnlyList<string> Discard { get; init; } = [];
@@ -43,6 +44,7 @@ internal sealed record BagFilterSettings
     internal bool MatchesSaleRule(BagItem item) => item.Name is { } name &&
         !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) &&
         (item.Quality == ItemQuality.Poor || SellWhiteEquipment && item is { Quality: ItemQuality.Common, IsEquipment: true } ||
+            SellGreenEquipment && item is { Quality: ItemQuality.Uncommon, IsEquipment: true } ||
             MatchesKeyword(name, Sell));
 
     private static bool MatchesKeyword(string name, IEnumerable<string>? keywords) =>
