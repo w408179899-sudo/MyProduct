@@ -86,9 +86,9 @@ internal sealed partial class AccountSettingsForm
     {
         (RadioButton Mode, DataGridView List)[] lists = [(_bagKeepMode, _bagKeep), (_bagSellMode, _bagSell), (_bagDiscardMode, _bagDiscard)];
         var keyword = TextField("maintenanceBagKeyword");
-        keyword.PlaceholderText = keyword.AccessibleName = UiText.Get("输入关键字");
         keyword.Width = 130;
         keyword.Margin = new(8, 0, 0, 0);
+        var keywordField = SettingsLayout.Field(keyword, UiText.Get("输入关键字"));
         var addKeyword = Button(UiText.Get("添加"), "maintenanceAddBagKeyword");
         addKeyword.MinimumSize = new(52, SettingsLayout.FieldHeight);
         addKeyword.Margin = new(4, 0, 0, 0);
@@ -106,7 +106,7 @@ internal sealed partial class AccountSettingsForm
             AddKeyword();
         };
         var entry = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-        SettingsLayout.AddRowFields(entry, addKeyword, keyword);
+        SettingsLayout.AddRowFields(entry, addKeyword, keywordField);
         var pages = lists.Select(rule => (rule.Mode, rule.List,
             Card: DesktopTheme.Card(rule.List, SettingsPalette.Input, new Padding(2)))).ToArray();
         var editor = new Panel { Height = 154 };

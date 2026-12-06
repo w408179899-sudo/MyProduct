@@ -31,9 +31,9 @@ internal sealed partial class AccountSettingsForm
         _maintenanceSchemeName = TextField("maintenanceSchemeName");
         _saveNewMaintenanceScheme = Button(UiText.Get("另存整备"), "saveNewMaintenanceScheme");
         _updateMaintenanceScheme = Button(UiText.Get("更新整备"), "updateMaintenanceScheme");
-        _maintenanceSchemeName.PlaceholderText = _maintenanceSchemeName.AccessibleName = UiText.Get("整备方案名");
         _maintenanceSchemeName.Width = 112;
         _maintenanceSchemeName.MaxLength = AccountScheme.MaximumNameLength;
+        var schemeNameField = SettingsLayout.Field(_maintenanceSchemeName, UiText.Get("整备方案名"));
         choices.SelectionChangeCommitted += (_, _) =>
         {
             if (choices.SelectedIndex < 0) return;
@@ -51,7 +51,7 @@ internal sealed partial class AccountSettingsForm
                 await EditSettingsAsync(() => SaveMaintenanceSchemeAsync(expected));
         };
         DisplayMaintenanceSchemeSelection();
-        return Row(heading, choices, _maintenanceSchemeName, _saveNewMaintenanceScheme, _updateMaintenanceScheme);
+        return Row(heading, choices, schemeNameField, _saveNewMaintenanceScheme, _updateMaintenanceScheme);
     }
 
     private MaintenanceScheme? FindMaintenanceScheme(Guid? id) => id is { } key

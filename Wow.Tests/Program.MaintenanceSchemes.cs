@@ -117,6 +117,8 @@ internal static partial class Program
             tabs.SelectTab("maintenanceSettingsPage");
             var choices = Find<ComboBox>(form, "maintenanceSchemeChoices");
             PumpUntil(() => choices.Items.Count == 2 && choices.Enabled);
+            VerifyCenteredInput("maintenanceSchemeName", "整备方案名");
+            VerifyCenteredInput("maintenanceBagKeyword", "输入关键字");
             var frame = SettingsFieldFrame(choices);
             var header = frame.Parent!;
             var title = header.Controls.OfType<Label>().Single();
@@ -156,6 +158,24 @@ internal static partial class Program
             }
             Find<Button>(form, "saveAccountSettings").PerformClick();
             PumpUntil(() => editor.HasSaved && tabs.Enabled);
+
+            void VerifyCenteredInput(string name, string hint)
+            {
+                choices.Select();
+                var input = Find<TextBox>(form, name);
+                var placeholder = SettingsFieldFrame(input).Controls.OfType<Label>().SingleOrDefault();
+                if (input.TextAlign != HorizontalAlignment.Center ||
+                    placeholder is not { Visible: true, TextAlign: ContentAlignment.MiddleCenter } ||
+                    placeholder.Text != hint || input.AccessibleName != hint || input.PlaceholderText.Length != 0)
+                    throw new InvalidOperationException($"「{hint}」的提示文字和输入文字应居中显示。");
+                input.Select();
+                Require(input.Focused && !placeholder.Visible);
+                input.Text = "测试";
+                choices.Select();
+                Require(!placeholder.Visible);
+                input.Clear();
+                Require(placeholder.Visible);
+            }
         });
 
         var saved = accounts.Load().Single().Automation.Maintenance;

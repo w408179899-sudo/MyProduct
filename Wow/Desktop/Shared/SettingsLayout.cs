@@ -82,11 +82,19 @@ internal static class SettingsLayout
         }
     }
 
+    public static Control Field(TextBox editor, string centeredPlaceholder)
+    {
+        editor.AccessibleName = centeredPlaceholder;
+        editor.TextAlign = HorizontalAlignment.Center;
+        return new InputFrame(editor, centeredPlaceholder);
+    }
+
     internal sealed class InputFrame : Panel
     {
         private readonly Control _editor;
+        private readonly Label? _placeholder;
 
-        internal InputFrame(Control editor)
+        internal InputFrame(Control editor, string? centeredPlaceholder = null)
         {
             _editor = editor;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
@@ -107,25 +115,50 @@ internal static class SettingsLayout
             editor.Leave += (_, _) => Invalidate();
             if (editor is ComboBox) editor.SizeChanged += (_, _) => PerformLayout();
             Controls.Add(editor);
+
+            if (editor is TextBox textEditor && centeredPlaceholder is not null)
+            {
+                textEditor.AutoSize = false;
+                var label = _placeholder = new Label
+                {
+                    Text = centeredPlaceholder, TextAlign = ContentAlignment.MiddleCenter,
+                    ForeColor = SettingsPalette.Muted, BackColor = SettingsPalette.Input,
+                    UseMnemonic = false, AutoEllipsis = true
+                };
+                label.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) textEditor.Focus(); };
+                textEditor.TextChanged += UpdatePlaceholder;
+                textEditor.GotFocus += UpdatePlaceholder;
+                textEditor.LostFocus += UpdatePlaceholder;
+                Controls.Add(label);
+                label.BringToFront();
+                UpdatePlaceholder(this, EventArgs.Empty);
+
+                void UpdatePlaceholder(object? sender, EventArgs e) =>
+                    label.Visible = textEditor.TextLength == 0 && !textEditor.Focused;
+            }
         }
 
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
             // Center each native editor at its own text height inside the shared field height.
-            var (inset, nativeHeight, padding) = _editor switch
+            var (inset, lineHeight, padding) = _editor switch
             {
                 NumericUpDown number => (4, number.PreferredHeight, 6),
                 ComboBox combo => (1, combo.Height, 2),
                 _ => (6, ((TextBox)_editor).PreferredHeight, 6)
             };
             var horizontalInset = LogicalToDeviceUnits(inset);
+            var nativeHeight = lineHeight + (_placeholder is null ? 0 : LogicalToDeviceUnits(4));
             var minimumHeight = Math.Max(LogicalToDeviceUnits(FieldHeight), nativeHeight + LogicalToDeviceUnits(padding));
             if (MinimumSize.Height != minimumHeight) MinimumSize = new Size(0, minimumHeight);
-            var top = (Height - nativeHeight) / 2;
+            var top = (Height - lineHeight) / 2;
             // Account for the low native text and placeholder baselines in a single-line edit.
-            if (_editor is TextBox) top -= LogicalToDeviceUnits(2);
+            if (_editor is TextBox) top -= LogicalToDeviceUnits(_placeholder is null ? 2 : 1);
             _editor.SetBounds(horizontalInset, Math.Max(0, top), Math.Max(1, Width - horizontalInset * 2), nativeHeight);
+            var placeholderInset = LogicalToDeviceUnits(2);
+            _placeholder?.SetBounds(horizontalInset, placeholderInset - LogicalToDeviceUnits(1),
+                Math.Max(1, Width - horizontalInset * 2), Math.Max(1, Height - placeholderInset * 2));
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
