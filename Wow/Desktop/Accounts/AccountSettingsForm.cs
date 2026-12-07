@@ -123,7 +123,7 @@ internal sealed partial class AccountSettingsForm : Form
         _save.MinimumSize = new Size(140, 34);
         root.Controls.Add(DesktopTheme.Card(header, SettingsPalette.Surface, new Padding(12, 4, 8, 4)), 0, 0);
         root.Controls.Add(_tabs, 0, 1);
-        var navigationPage = showManualNavigation ? Page(UiText.Get("A* 寻路"), "coordinateNavigationPage") : null;
+        var navigationPage = showManualNavigation ? Page(UiText.Get("寻路"), "coordinateNavigationPage") : null;
         _tabs.TabPages.Add(CreateHuntPage());
         if (navigationPage is not null) _tabs.TabPages.Add(navigationPage);
         _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage]);

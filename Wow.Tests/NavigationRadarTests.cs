@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
+using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Desktop.Accounts;
@@ -635,6 +636,39 @@ internal static class NavigationRadarTests
         void Pick(Point point) => Click(canvas, point);
     }
 
+    public static void NavigationLabelsAreLocalized()
+    {
+        var previousLanguage = UiText.Language;
+        var previousContext = SynchronizationContext.Current;
+        try
+        {
+            foreach (var (language, walk, preview, door, target) in new[]
+            {
+                (UiText.Chinese, "走过去", "客户端路线预览", "标记门口", "填入寻路目标"),
+                (UiText.English, "Walk there", "Client Route Preview", "Mark Doorway", "Set Navigation Target")
+            })
+            {
+                UiText.Language = language;
+                using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71139, []),
+                    _ => throw new InvalidOperationException("Unexpected position read."),
+                    null, null, "fixture", new(), RadarPreviewKind.ClientMesh, setDestination: _ => { },
+                    navigate: (_, _, _) => Task.CompletedTask);
+                Check(radar.Controls.Find("radarWalk", true).Single().Text == walk, "雷达走路按钮使用简明文案。");
+                Check(radar.Controls.Find("radarApplyGoal", true).Single().Text == target, "填入目标操作使用简明文案。");
+                var items = ComboItems(radar).ToArray();
+                Check(items.Contains(preview) && items.Contains(door), "雷达下拉列表使用简明文案。");
+            }
+        }
+        finally
+        {
+            UiText.Language = previousLanguage;
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+
+        static IEnumerable<string> ComboItems(Control parent) => parent.Controls.Cast<Control>().SelectMany(control =>
+            control is ComboBox combo ? combo.Items.Cast<string>() : ComboItems(control));
+    }
+
     public static void WalkUsesConfigurableDistanceLimit()
     {
         var start = new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow);
@@ -672,6 +706,7 @@ internal static class NavigationRadarTests
         limit.Value = 4_000;
         walk.PerformClick();
         Wait(() => acceptedWalks == 1 && walk.Enabled);
+        Check(walk.Text == "走过去", "走路完成后恢复同一按钮文案。");
         Check(submitted is { WalkDistanceLimit: 4_000 }, "调高上限后，平面距离恰好 4000 码的目标应能走过去。");
 
         T Find<T>(string name) where T : Control => (T)radar.Controls.Find(name, true).Single();
@@ -713,6 +748,7 @@ internal static class NavigationRadarTests
             walk.PerformClick();
             Wait(() => firstReadIsStopping);
             Check(walks == 0 && activeReaders == 1, "实时读取退出之前不开始走路，也不抢设备。");
+            Check(status.Text == "正在准备走路…", "等待实时读取退出时显示准备提示。");
             allowReaderExit.SetResult();
 
             Wait(() => walks == 1 && walk.Text == "停止走路" && canvas.Player == movingPoint);

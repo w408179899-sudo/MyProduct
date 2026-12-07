@@ -23,10 +23,10 @@ internal sealed partial class NavigationRadarForm : Form
     private readonly Button _undo = Button(UiText.Get("撤销"), "radarUndo");
     private readonly Button _delete = Button(UiText.Get("删除选中"), "radarDelete");
     private readonly Button _preview = Button(UiText.Get("预览到目标"), "radarPreview");
-    private readonly Button _applyGoal = Button(UiText.Get("填入 A* 目标"), "radarApplyGoal");
+    private readonly Button _applyGoal = Button(UiText.Get("填入寻路目标"), "radarApplyGoal");
     private readonly Button _save = Button(UiText.Get("保存雷达地图"), "radarSave", true);
     private readonly Button _cancel = Button(UiText.Get("取消读取"), "radarCancel");
-    private readonly Button _walk = Button(UiText.Get("A* 走过去"), "radarWalk", true);
+    private readonly Button _walk = Button(UiText.Get("走过去"), "radarWalk", true);
     private readonly NumericUpDown _walkDistanceLimit = new()
     {
         Name = "radarWalkDistanceLimit", AccessibleName = UiText.Get("走路上限（码）"),
@@ -100,10 +100,10 @@ internal sealed partial class NavigationRadarForm : Form
         root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.Absolute, 32));
         Controls.Add(root);
-        _tools.Items.AddRange([UiText.Get("查看 / 选择"), UiText.Get("连续画绕障墙"), UiText.Get("给绕障墙留缺口"), UiText.Get("标记 A* 门口"), UiText.Get("选择目标")]);
+        _tools.Items.AddRange([UiText.Get("查看 / 选择"), UiText.Get("连续画绕障墙"), UiText.Get("给绕障墙留缺口"), UiText.Get("标记门口"), UiText.Get("选择目标")]);
         _tools.SelectedIndex = setFreeStart is not null || navigate is not null && kind == RadarPreviewKind.ClientMesh
             ? (int)Tool.Goal : (int)Tool.Select;
-        _previewMode.Items.AddRange([UiText.Get("手绘绕障预览"), UiText.Get("客户端 A* 预览")]);
+        _previewMode.Items.AddRange([UiText.Get("手绘绕障预览"), UiText.Get("客户端路线预览")]);
         _previewMode.SelectedIndex = (int)kind;
         _applyGoal.Visible = setDestination is not null || setFreeStart is not null;
         if (setFreeStart is not null) _applyGoal.Text = UiText.Get("设为自由打怪起点");
@@ -242,7 +242,7 @@ internal sealed partial class NavigationRadarForm : Form
                 return;
             }
             _setDestination?.Invoke(point);
-            _status.Text = UiText.Get("坐标已填入 A* 寻路页。");
+            _status.Text = UiText.Get("坐标已填入寻路页。");
         };
         _save.Click += async (_, _) => await RunAsync(SaveAsync);
         _cancel.Click += (_, _) =>
@@ -374,14 +374,14 @@ internal sealed partial class NavigationRadarForm : Form
     private async Task PreviewClientRouteAsync(CancellationToken token)
     {
         if (_position is not { } position || _map is null || !CanScan) return;
-        _status.Text = UiText.Get("正在生成客户端 A* 路线…");
+        _status.Text = UiText.Get("正在生成客户端路线…");
         var scene = await _inspect!(_clientDirectory, position, _floor.Value, _target, _map.Doors, null, token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
         _canvas.RouteStart = position.Point;
         _canvas.Route = scene.Route;
         _canvas.Reached = scene.Reached;
-        _status.Text = scene.Reached ? UiText.Get("客户端 A* 路线已生成。") :
+        _status.Text = scene.Reached ? UiText.Get("客户端路线已生成。") :
             scene.Route.Length > 0 ? UiText.Get("当前扫描范围只找到部分路线，虚线到达可走边界。") :
                 UiText.Get("未找到路线，请检查目标地面和楼层 Z。");
         UpdateControls();
@@ -530,7 +530,7 @@ internal sealed partial class NavigationRadarForm : Form
     {
         if (_map is null) return;
         if (!_map.Doors.Contains(door)) Apply(_map with { Doors = [.. _map.Doors, door] });
-        ClearSelection(UiText.Get("已标记双向门口。保存后，A* 会尝试把它连接到两端网格。"));
+        ClearSelection(UiText.Get("已标记双向门口。保存后，寻路时会尝试连接门口两侧。"));
         _selectedDoor = door;
         UpdateControls();
     }
@@ -597,7 +597,7 @@ internal sealed partial class NavigationRadarForm : Form
         _operation = operation;
         _walking = walking;
         UpdateControls();
-        if (walking) _status.Text = UiText.Get("正在准备 A* 走路…");
+        if (walking) _status.Text = UiText.Get("正在准备走路…");
         try
         {
             if (pauseLive) await StopLivePositionAsync();

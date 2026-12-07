@@ -66,8 +66,9 @@ internal static partial class Program
             ("雷达视野缓存跨账号复用，重启后按数据版本和楼层恢复", NavigationRadarTests.RadarViewsSurviveClosingAndRestart),
             ("雷达视野缓存超出预算时释放最久未使用的区域", NavigationRadarTests.RadarViewportCacheRespectsBudget),
             ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
-            ("雷达 A* 走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
+            ("雷达走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
             ("雷达走路距离默认 3000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
+            ("雷达中英文导航文案", NavigationRadarTests.NavigationLabelsAreLocalized),
             ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
@@ -75,7 +76,7 @@ internal static partial class Program
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
-            ("账号默认隐藏 A* 标签页，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
+            ("账号默认隐藏寻路页签，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
             ("自由打怪挂机点独立按名称保存地图和坐标", FreeHuntPointPresetPersistence),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
@@ -213,7 +214,7 @@ internal static partial class Program
             ("A* 航点持续按 W，同 XY 的不同楼层不算到达", () => RouteExecutionTests.FollowsPlannedCornersAsync().GetAwaiter().GetResult()),
             ("A* 穿越终点立即松键并确认停稳", () => RouteExecutionTests.StopsAtPlannedDestinationAsync().GetAwaiter().GetResult()),
             ("A* 多航点单程执行，按住 W 走直段，终点不折返", () => RouteExecutionTests.FollowsPlannedRouteOnceAsync().GetAwaiter().GetResult()),
-            ("A* 标签页读取坐标、预览及取消移动", CoordinateNavigationFlow),
+            ("寻路页签读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 分段、双轴拖动和相机稳定回读", () => RouteExecutionTests.MatchesRoadhogTurnAsync().GetAwaiter().GetResult()),
@@ -1322,6 +1323,7 @@ internal static partial class Program
         Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
         Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";
         tabs.SelectTab("coordinateNavigationPage");
+        Require(tabs.SelectedTab?.Text == "寻路");
         var x = Find<TextBox>(dialog, "navigationX");
         var y = Find<TextBox>(dialog, "navigationY");
         var z = Find<TextBox>(dialog, "navigationZ");

@@ -11,7 +11,7 @@ internal sealed partial class NavigationRadarForm
 
     private void UpdateWalkControl(bool ready)
     {
-        _walk.Text = UiText.Get(_walking ? "停止走路" : "A* 走过去");
+        _walk.Text = UiText.Get(_walking ? "停止走路" : "走过去");
         _walk.Enabled = _walking ? _operation is { IsCancellationRequested: false } : ready && CanWalk && _target.HasValue;
         _walkDistanceLimit.Enabled = ready && CanWalk;
     }

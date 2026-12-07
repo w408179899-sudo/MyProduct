@@ -36,8 +36,8 @@
   <data name="8 位十六进制" xml:space="preserve">
     <value>8 hexadecimal digits</value>
   </data>
-  <data name="A* 寻路" xml:space="preserve">
-    <value>A* Navigation</value>
+  <data name="寻路" xml:space="preserve">
+    <value>Navigation</value>
   </data>
   <data name="ADT 地形块不完整。" xml:space="preserve">
     <value>The ADT terrain chunk is incomplete.</value>
@@ -782,8 +782,8 @@
   <data name="坐标值无效。" xml:space="preserve">
     <value>The coordinates are invalid.</value>
   </data>
-  <data name="坐标已填入 A* 寻路页。" xml:space="preserve">
-    <value>Coordinates copied to A* Navigation.</value>
+  <data name="坐标已填入寻路页。" xml:space="preserve">
+    <value>Coordinates copied to the Navigation tab.</value>
   </data>
   <data name="坐标缓存暂未更新。" xml:space="preserve">
     <value>The position cache has not updated yet.</value>
@@ -797,8 +797,8 @@
   <data name="基本设置" xml:space="preserve">
     <value>General</value>
   </data>
-  <data name="填入 A* 目标" xml:space="preserve">
-    <value>Set A* Target</value>
+  <data name="填入寻路目标" xml:space="preserve">
+    <value>Set Navigation Target</value>
   </data>
   <data name="复位光标" xml:space="preserve">
     <value>Reset cursor</value>
@@ -893,8 +893,8 @@
   <data name="实际按键表尚未初始化。" xml:space="preserve">
     <value>The active key binding table is not initialized.</value>
   </data>
-  <data name="客户端 A* 预览" xml:space="preserve">
-    <value>Client A* Preview</value>
+  <data name="客户端路线预览" xml:space="preserve">
+    <value>Client Route Preview</value>
   </data>
   <data name="客户端地图块 {0} 数据不完整。" xml:space="preserve">
     <value>Client map chunk {0} is incomplete.</value>
@@ -938,8 +938,8 @@
   <data name="尸体动态标志布局不一致。" xml:space="preserve">
     <value>The corpse dynamic flag layout did not match.</value>
   </data>
-  <data name="客户端 A* 路线已生成。" xml:space="preserve">
-    <value>Client A* route ready.</value>
+  <data name="客户端路线已生成。" xml:space="preserve">
+    <value>Client route ready.</value>
   </data>
   <data name="左键画墙或记录脚下，右键结束一条线。" xml:space="preserve">
     <value>Left-click to draw a wall or mark your position. Right-click to end a wall.</value>
@@ -1040,8 +1040,8 @@
   <data name="已标出 {0} 个怪物。点击粉色标记可预览过去的路线。" xml:space="preserve">
     <value>Marked {0} mobs. Click a pink marker to preview a route to it.</value>
   </data>
-  <data name="已标记双向门口。保存后，A* 会尝试把它连接到两端网格。" xml:space="preserve">
-    <value>Two-way doorway marked. After saving, A* will try to connect it to the mesh on both sides.</value>
+  <data name="已标记双向门口。保存后，寻路时会尝试连接门口两侧。" xml:space="preserve">
+    <value>Two-way doorway marked. After you save, route planning will try to connect both sides.</value>
   </data>
   <data name="已留下 {0:F2} 码的缺口。" xml:space="preserve">
     <value>Created a {0:F2} yd gap.</value>
@@ -1847,8 +1847,8 @@
   <data name="查看 / 选择" xml:space="preserve">
     <value>View / Select</value>
   </data>
-  <data name="标记 A* 门口" xml:space="preserve">
-    <value>Mark A* Doorway</value>
+  <data name="标记门口" xml:space="preserve">
+    <value>Mark Doorway</value>
   </data>
   <data name="检查更新" xml:space="preserve">
     <value>Check for Updates</value>
@@ -1952,17 +1952,17 @@
   <data name="读取当前视野碰撞失败：{0}" xml:space="preserve">
     <value>Could not load collision in this view: {0}</value>
   </data>
-  <data name="正在生成客户端 A* 路线…" xml:space="preserve">
-    <value>Calculating the client A* route…</value>
+  <data name="正在生成客户端路线…" xml:space="preserve">
+    <value>Calculating the client route…</value>
   </data>
-  <data name="A* 走过去" xml:space="preserve">
-    <value>Walk there (A*)</value>
+  <data name="走过去" xml:space="preserve">
+    <value>Walk there</value>
   </data>
   <data name="停止走路" xml:space="preserve">
     <value>Stop walking</value>
   </data>
-  <data name="正在准备 A* 走路…" xml:space="preserve">
-    <value>Preparing A* navigation…</value>
+  <data name="正在准备走路…" xml:space="preserve">
+    <value>Preparing to walk…</value>
   </data>
   <data name="走路上限（码）" xml:space="preserve">
     <value>Walk limit (yd)</value>
