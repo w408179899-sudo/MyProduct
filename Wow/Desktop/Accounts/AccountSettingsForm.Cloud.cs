@@ -145,7 +145,9 @@ internal sealed partial class AccountSettingsForm
         var binding = _cloud!.Bind(choice.Id);
         var loaded = await _cloud.LoadAsync(binding, allowCache: true);
         var preferences = _applyCloudPreferences.Checked ? loaded.Settings : null;
-        await Task.Run(() => _accounts.SaveCloudPlan(_account.Id, binding, preferences));
+        var character = _loginCharacter.Text;
+        var schedule = _scheduleDraft;
+        await Task.Run(() => _accounts.SaveCloudPlan(_account.Id, binding, preferences, character, schedule));
         HasSaved = true;
         if (preferences?.ManagerDefaults is { } defaults && _workspace is { } workspace)
             await Task.Run(() => workspace.SaveSettings(defaults with

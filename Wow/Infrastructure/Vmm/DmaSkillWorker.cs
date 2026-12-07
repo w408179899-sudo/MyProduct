@@ -1,4 +1,5 @@
 using Hardware.Dma;
+using Wow.Application.Accounts;
 using Wow.Application.Hunting;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
@@ -12,11 +13,11 @@ using Wow.Infrastructure.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
-    IHuntNavigation? huntNavigation = null, Func<long, int>? readCachePeriod = null)
+    Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
-        WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed, HuntDeathCounter deaths) =>
+        WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed, HuntDeathCounter deaths, string loginCharacter) =>
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
@@ -44,11 +45,17 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     {
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
+                        await new GameAutoLogin(new WowGameLoginSession(vmm, reader, session, keyboard, authorized), logger)
+                            .RunAsync(loginCharacter, exclusive).ConfigureAwait(false);
+                        if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
+                            throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                        if (!automation.HasSkillWork) return true;
                         var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
                             logger, exclusive).ConfigureAwait(false);
                         reader.ConfigureCombatSkills(runAutomation);
                         if (runAutomation.AutoHuntEnabled)
                         {
+                            using var huntNavigation = createHuntNavigation?.Invoke();
                             var game = new DmaHuntSession(session, keyboard, keyboard,
                                 radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration);
                             await new HuntController(runAutomation, game, logger, excludedNames, priorities,

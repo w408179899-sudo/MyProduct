@@ -6,7 +6,14 @@ using Wow.Core.Localization;
 
 namespace Wow.Application.Accounts;
 
-internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtime, IAppLogger logger, TimeProvider? clock = null)
+internal interface IScheduledGame
+{
+    Task LoginAsync(Guid id, CancellationToken token);
+    Task ExitAsync(Guid id, CancellationToken token);
+}
+
+internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtime, IScheduledGame game, IAppLogger logger,
+    TimeProvider? clock = null)
 {
     private readonly ConcurrentDictionary<Guid, DailyScheduleRunner> _runners = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -71,15 +78,33 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
         foreach (var id in profiles) _runners.TryRemove(id, out _);
     }
 
-    private DailyScheduleRunner Runner(Guid workerId) => _runners.GetOrAdd(workerId, id => new DailyScheduleRunner(
-        Path.Combine(root, id.ToString("N"), "daily-schedule.json"),
-        async (decision, token) =>
+    private DailyScheduleRunner Runner(Guid workerId) => _runners.GetOrAdd(workerId, CreateRunner);
+
+    private DailyScheduleRunner CreateRunner(Guid id)
+    {
+        DateTimeOffset? exitedRestart = null;
+        return new DailyScheduleRunner(Path.Combine(root, id.ToString("N"), "daily-schedule.json"), DispatchAsync,
+            logger, _clock, executionScope: "game-lifecycle");
+
+        async Task DispatchAsync(DailyScheduleDecision decision, CancellationToken token)
         {
-            if (decision.Action is DailyScheduleAction.Exit or DailyScheduleAction.Restart)
+            if (decision.Action == DailyScheduleAction.Exit ||
+                decision.Action == DailyScheduleAction.Restart && exitedRestart != decision.Occurrence)
+            {
                 await runtime.StopAsync(id, token).ConfigureAwait(false);
-            if (decision.Action is DailyScheduleAction.Start or DailyScheduleAction.Restart)
+                await game.ExitAsync(id, token).ConfigureAwait(false);
+                if (decision.Action == DailyScheduleAction.Exit) return;
+                exitedRestart = decision.Occurrence;
+            }
+
+            await runtime.RefreshAsync(id, token).ConfigureAwait(false);
+            if (!runtime.Get(id).Active)
+            {
+                await game.LoginAsync(id, token).ConfigureAwait(false);
                 await runtime.StartAsync(id, token).ConfigureAwait(false);
-        }, logger, _clock));
+            }
+        }
+    }
 
     private async Task TickOneAsync(Guid id, DailyScheduleRunner runner, DailyScheduleSettings settings, CancellationToken token)
     {

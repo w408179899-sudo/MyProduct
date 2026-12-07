@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
@@ -21,6 +22,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal bool SelectKeyObserved { get; init; } = true;
     internal bool InteractKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
+    internal MonsterSlotReadIssue? SlotReadIssue { get; init; }
     internal int RequiredCareActionCount { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
@@ -108,7 +110,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private RoutePosition? _radarPosition;
     private volatile bool _sessionAvailable;
     private Guid _lootPartition;
-    private long? _lastIssue;
+    private readonly Dictionary<(string Channel, string Stage), (long At, string Reason, string? Operation)> _readWarnings = [];
     private (SkillGameSession Session, Guid Target, uint SpellId, SkillReadiness Reason)? _lastMeleeInputBlock;
     private long _lastMeleeInputBlockAt;
 
@@ -116,10 +118,16 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     internal Task<SkillCatalog> ReadStartupCatalogAsync(CancellationToken token) =>
         ReadAsync(Catalog, token, requireCurrent: true, requireComplete: true);
     internal Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
-    public async Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token)
+    public Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token) => TryReadCharacterAsync(token, requireCurrent: false);
+
+    internal async Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token, bool requireCurrent)
     {
         if (!await _gate.WaitAsync(TimeSpan.FromMilliseconds(300), token).ConfigureAwait(false)) return null;
-        try { return Capture(Character, token) ?? _published.GetValueOrDefault((Character, Guid.Empty)) as CharacterIdentity; }
+        try
+        {
+            var current = Capture(Character, token);
+            return current ?? (requireCurrent ? null : _published.GetValueOrDefault((Character, Guid.Empty)) as CharacterIdentity);
+        }
         finally { _gate.Release(); }
     }
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
@@ -335,6 +343,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         token.ThrowIfCancellationRequested();
         if (channel.Partitioned != (partition != Guid.Empty))
             throw new ArgumentException($"快照分区与通道 {channel.Name} 不一致。", nameof(partition));
+        var stage = "session";
         try
         {
             var session = reader.GetSession();
@@ -345,18 +354,27 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (session is not null && recoveredCatalog.Session == session)
                     _published.TryAdd((Catalog, Guid.Empty), recoveredCatalog);
             }
-            if (session is not { } scope) return null;
+            if (session is not { } scope)
+            {
+                LogReadIssue(channel.Name, stage, "当前没有可用的游戏角色会话。");
+                return null;
+            }
             SkillObservation<T> observed;
             try
             {
+                stage = "prepare_session";
                 reader.PrepareSession(scope);
+                stage = "observe";
                 observed = channel.Observe(reader, scope, partition, token);
             }
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
+                LogReadIssue(channel.Name, stage, error.Message, error);
+                stage = "verify_session";
                 ChangeSession(reader.GetSession());
-                throw;
+                return null;
             }
+            stage = "verify_session";
             var current = reader.GetSession();
             ChangeSession(current);
             if (current != scope) return null;
@@ -366,7 +384,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             var key = (channel, partition);
             if (!observed.Complete)
             {
-                if (observed.Issue is { } issue) LogReadIssue(channel.Name, issue);
+                if (observed.Issue is { } issue) LogReadIssue(channel.Name, "observe", issue, slots: observed.SlotReadIssue);
                 if (channel.Merge is not { } merge) return null;
                 if (_published.TryGetValue(key, out var prior) || _pending.TryGetValue(key, out prior))
                     value = merge(observed, (T)prior);
@@ -391,7 +409,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             }
             if (!observed.SelectKeyObserved || !observed.InteractKeyObserved)
             {
-                LogReadIssue(channel.Name, "本次未能核实选怪或交互键位。");
+                LogReadIssue(channel.Name, "input_bindings", "本次未能核实选怪或交互键位。");
                 if (_published.TryGetValue(key, out var bindingsBaseline))
                     value = MergeInputKeys(observed, value, (T)bindingsBaseline);
             }
@@ -428,7 +446,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
         catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
         {
-            LogReadIssue(channel.Name, error.Message);
+            LogReadIssue(channel.Name, stage, error.Message, error);
             return null;
         }
     }
@@ -486,15 +504,51 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return (T)merged;
     }
 
-    private void LogReadIssue(string channel, string reason)
+    private void LogReadIssue(string channel, string stage, string reason, Exception? error = null, MonsterSlotReadIssue? slots = null)
     {
+        slots ??= (error as MonsterSlotReadException)?.Issue;
+        var shortRead = error as WowDmaShortReadException;
+        var operation = shortRead is null ? slots?.Pass : shortRead.Operation ?? ReadOperation(shortRead);
+        var key = (channel, stage);
         var now = Environment.TickCount64;
-        if (_lastIssue is { } last && now - last < 5000) return;
-        _lastIssue = now;
-        logger.Warn("skill.snapshot.read", new Dictionary<string, object?>
+        if (_readWarnings.TryGetValue(key, out var last) && now - last.At < 5000 &&
+            last.Reason == reason && last.Operation == operation) return;
+        _readWarnings[key] = (now, reason, operation);
+        var fields = new Dictionary<string, object?>
         {
-            ["channel"] = channel, ["processId"] = _session?.ProcessId, ["reason"] = reason
-        });
+            ["channel"] = channel, ["processId"] = shortRead?.ProcessId ?? _session?.ProcessId,
+            ["reason"] = reason, ["readStage"] = stage
+        };
+        if (operation is not null) fields["readOperation"] = operation;
+        if (shortRead is not null)
+        {
+            fields["readAddress"] = $"0x{shortRead.Address:X}";
+            fields["requestedBytes"] = shortRead.RequestedBytes;
+            fields["freshBytes"] = shortRead.FreshBytes;
+            fields["cachedBytes"] = shortRead.CachedBytes;
+        }
+        if (slots is not null)
+        {
+            fields["slotReadPass"] = slots.Pass;
+            fields["incompleteSlotBlocks"] = slots.IncompleteBlocks;
+            fields["slotByteOffset"] = slots.ByteOffset;
+            fields["slotRequestedBytes"] = slots.RequestedBytes;
+            fields["slotReturnedBytes"] = slots.ReturnedBytes;
+            if (slots.Address is { } address) fields["slotReadAddress"] = $"0x{address:X}";
+        }
+        logger.Warn("skill.snapshot.read", fields);
+    }
+
+    private static string? ReadOperation(WowDmaShortReadException error)
+    {
+        foreach (var frame in new StackTrace(error).GetFrames())
+        {
+            var method = frame.GetMethod();
+            if (method?.DeclaringType is not { } owner || owner == typeof(WowSkillMemory) ||
+                owner == typeof(WowSkillReader) && method.Name is "Read" or "ReadUncached") continue;
+            return $"{owner.Name}.{method.Name}";
+        }
+        return null;
     }
 
     private void ChangeSession(SkillGameSession? current)
@@ -502,6 +556,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         if (_session == current) return;
         _published.Clear();
         _pending.Clear();
+        _readWarnings.Clear();
         Volatile.Write(ref _radarPosition, null);
         _session = current;
         _sessionAvailable = current.HasValue;

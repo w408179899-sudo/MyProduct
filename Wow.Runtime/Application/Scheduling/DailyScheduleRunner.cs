@@ -15,6 +15,7 @@ public sealed class DailyScheduleRunner
     private readonly TimeProvider _time;
     private readonly TimeSpan _retryDelay;
     private readonly IAppLogger _logger;
+    private readonly string? _executionScope;
     private SavedSchedule? _saved;
     private DateTimeOffset _observedAt;
     private DateTimeOffset _retryAt;
@@ -23,11 +24,12 @@ public sealed class DailyScheduleRunner
     private ActiveDispatch? _active;
 
     public DailyScheduleRunner(string stateFile, Func<DailyScheduleDecision, CancellationToken, Task> dispatch,
-        IAppLogger logger, TimeProvider? timeProvider = null, TimeSpan? retryDelay = null)
+        IAppLogger logger, TimeProvider? timeProvider = null, TimeSpan? retryDelay = null, string? executionScope = null)
     {
         _stateFile = Path.GetFullPath(stateFile);
         _dispatch = dispatch;
         _logger = logger;
+        _executionScope = executionScope;
         _time = timeProvider ?? TimeProvider.System;
         _retryDelay = retryDelay ?? TimeSpan.FromSeconds(30);
         ArgumentOutOfRangeException.ThrowIfLessThan(_retryDelay, TimeSpan.Zero);
@@ -37,7 +39,7 @@ public sealed class DailyScheduleRunner
     public async Task TickAsync(DailyScheduleSettings settings, CancellationToken token = default)
     {
         var current = settings.Normalize();
-        var signature = JsonSerializer.Serialize(current, Json);
+        var signature = Signature(current);
         var now = _time.GetUtcNow();
         var outsideWindow = current.OnlineEnabled && !DailySchedule.Window(current, now).Online;
         CancelActive(active => signature != active.Signature || (outsideWindow && active.Action != DailyScheduleAction.Exit));
@@ -66,7 +68,7 @@ public sealed class DailyScheduleRunner
         try
         {
             var now = _time.GetUtcNow();
-            await ApplySettingsAsync(current, JsonSerializer.Serialize(current, Json), now, token).ConfigureAwait(false);
+            await ApplySettingsAsync(current, Signature(current), now, token).ConfigureAwait(false);
             var state = Copy(_saved!.State);
             state.ManualResumeAt = pause ? DailySchedule.NextResume(current, now) : null;
             try { await SaveAsync(_saved.Signature, state, token).ConfigureAwait(false); }
@@ -80,6 +82,12 @@ public sealed class DailyScheduleRunner
             _retryDecision = null;
         }
         finally { _gate.Release(); }
+    }
+
+    private string Signature(DailyScheduleSettings settings)
+    {
+        var value = JsonSerializer.Serialize(settings, Json);
+        return _executionScope is null ? value : value + "\n" + _executionScope;
     }
 
     private async Task DispatchAsync(DailyScheduleSettings settings, string signature, DailyScheduleDecision decision,

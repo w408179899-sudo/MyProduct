@@ -8,6 +8,54 @@ namespace Wow.Tests;
 
 internal static class DailyScheduleRunnerTests
 {
+    public static async Task ScheduleRunsGameLifecycleAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-schedule-game-");
+        try
+        {
+            var clock = new TestClock("2026-11-29T08:00:00+08:00");
+            var runtime = new Runtime();
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "TestHunter", null)
+            {
+                Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true, RestartTimes = ["10:00"] }
+            };
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            clock.Set("2026-11-29T10:00:00+08:00");
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            clock.Set("2026-11-29T22:00:00+08:00");
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            Require(runtime.Lifecycle.SequenceEqual(["login", "start", "stop", "exit", "login", "start", "stop", "exit"]),
+                "The start, restart and close boundaries must operate on the game as well as the worker.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    public static async Task RestartRetryResumesAtLoginAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-schedule-restart-retry-");
+        try
+        {
+            var clock = new TestClock("2026-11-29T09:59:59+08:00");
+            var runtime = new Runtime();
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "TestHunter", null)
+                { Schedule = new DailyScheduleSettings { RestartEnabled = true, RestartTimes = ["10:00"] } };
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            runtime.FailNextLogin = true;
+            clock.Set("2026-11-29T10:00:00+08:00");
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            Require(runtime.Lifecycle.SequenceEqual(["stop", "exit", "login"]), "A failed login must not start the worker.");
+            clock.Set("2026-11-29T10:00:30+08:00");
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            Require(runtime.Lifecycle.SequenceEqual(["stop", "exit", "login", "login", "start"]),
+                "Retrying a fixed occurrence should resume after the confirmed exit.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     public static async Task PersistAndRetryFixedOccurrenceAsync()
     {
         var root = Directory.CreateTempSubdirectory("wow-daily-restart-");
@@ -61,11 +109,11 @@ internal static class DailyScheduleRunnerTests
             {
                 Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true, RestartTimes = ["10:00"] }
             };
-            var schedules = new AccountWorkerSchedules(root.FullName, runtime, NoOpAppLogger.Instance, clock);
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
             await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
             clock.Set("2026-11-29T09:00:00+08:00");
             await schedules.ManualAsync(profile, start: false, CancellationToken.None).ConfigureAwait(false);
-            var reopened = new AccountWorkerSchedules(root.FullName, runtime, NoOpAppLogger.Instance, clock);
+            var reopened = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
             clock.Set("2026-11-29T10:00:00+08:00");
             await reopened.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
             Require(runtime.Actions.SequenceEqual(["start", "stop"]), "A persisted manual stop holds through the restart slot.");
@@ -155,7 +203,7 @@ internal static class DailyScheduleRunnerTests
                 { Schedule = new DailyScheduleSettings { OnlineEnabled = true } };
             var path = Path.Combine(root.CreateSubdirectory(worker.ToString("N")).FullName, "daily-schedule.json");
             File.WriteAllText(path, "{bad");
-            var schedules = new AccountWorkerSchedules(root.FullName, runtime, NoOpAppLogger.Instance);
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance);
             await schedules.ManualAsync(profile, start: false, CancellationToken.None).ConfigureAwait(false);
             Require(runtime.Actions.SequenceEqual(["stop"]) && File.ReadAllText(path) == "{bad",
                 "Invalid persisted state never prevents explicit stop or gets overwritten by it.");
@@ -173,7 +221,7 @@ internal static class DailyScheduleRunnerTests
             var paused = new AccountProfile(Guid.NewGuid(), "closed-window", "", null)
                 { Schedule = new DailyScheduleSettings { OnlineEnabled = true } };
             var independent = new AccountProfile(Guid.NewGuid(), "ready", "", null);
-            var schedules = new AccountWorkerSchedules(root.FullName, runtime, NoOpAppLogger.Instance, clock);
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
             var failures = await schedules.RunBatchAsync([paused, independent], start: true, CancellationToken.None)
                 .ConfigureAwait(false);
             Require(failures.Length == 1 && failures[0].Contains("closed-window") && runtime.Actions.SequenceEqual(["start"]),
@@ -189,14 +237,24 @@ internal static class DailyScheduleRunnerTests
         public void Set(string time) => Interlocked.Exchange(ref _ticks, DateTimeOffset.Parse(time).UtcTicks);
     }
 
-    private sealed class Runtime : IAccountRuntime
+    private sealed class Runtime : IAccountRuntime, IScheduledGame
     {
         public List<string> Actions { get; } = [];
+        public List<string> Lifecycle { get; } = [];
+        public bool FailNextLogin { get; set; }
         public AccountWorkerView Get(Guid id) => new("fixture");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
-        public Task StartAsync(Guid id, CancellationToken token) { Actions.Add("start"); return Task.CompletedTask; }
-        public Task StopAsync(Guid id, CancellationToken token) { Actions.Add("stop"); return Task.CompletedTask; }
+        public Task StartAsync(Guid id, CancellationToken token) { Actions.Add("start"); Lifecycle.Add("start"); return Task.CompletedTask; }
+        public Task StopAsync(Guid id, CancellationToken token) { Actions.Add("stop"); Lifecycle.Add("stop"); return Task.CompletedTask; }
         public Task StopAllAsync(CancellationToken token) => Task.CompletedTask;
+        public Task LoginAsync(Guid id, CancellationToken token)
+        {
+            Lifecycle.Add("login");
+            if (!FailNextLogin) return Task.CompletedTask;
+            FailNextLogin = false;
+            throw new IOException("Fixture login failed.");
+        }
+        public Task ExitAsync(Guid id, CancellationToken token) { Lifecycle.Add("exit"); return Task.CompletedTask; }
     }
 
     private static void Require(bool valid, string detail)

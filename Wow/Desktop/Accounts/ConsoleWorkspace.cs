@@ -4,8 +4,11 @@ using Wow.Core.Configuration;
 using Wow.Core.Diagnostics;
 using Wow.Core.Localization;
 using Wow.Infrastructure.Config;
+using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Diagnostics;
+using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Licensing;
+using Wow.Infrastructure.Vmm;
 using Wow.Core.Paths;
 using Wow.Infrastructure.Paths;
 using Wow.Infrastructure.WorkerProcesses;
@@ -49,7 +52,12 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger);
         Runtime = runtime ?? new AccountWorkerRuntime(Workers, License,
             product.RequireAuthorization, Logger);
-        Schedules = new AccountWorkerSchedules(paths.Workers, Runtime, Logger);
+        var scheduledGame = new DmaScheduledGame(new JsonAccountProfileStore(paths.Accounts),
+            new JsonHardwareProfileStore(paths.Hardware), () => Program.CreateDeviceGuard(paths, product), InstallRoot, Logger,
+            async token => !product.RequireAuthorization || License.IsAuthorized ||
+                (await License.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized,
+            () => !product.RequireAuthorization || License.IsAuthorized);
+        Schedules = new AccountWorkerSchedules(paths.Workers, Runtime, scheduledGame, Logger);
     }
 
     public string InstallRoot { get; }

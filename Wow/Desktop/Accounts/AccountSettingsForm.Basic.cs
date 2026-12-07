@@ -21,6 +21,7 @@ internal sealed partial class AccountSettingsForm
     };
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
     private readonly CheckBox _autoHunt = Check(UiText.Get("启用自动挂机"), "autoHuntEnabled");
+    private readonly TextBox _loginCharacter = TextField("autoLoginCharacter");
     private readonly CheckBox _hunter = Check(UiText.Get("猎人"), "hunterEnabled");
     private readonly Button _pickPetSummonKey = Button("=", "petSummonKey");
     private readonly Button _pickPetAttackKey = Button("-", "petAttackKey");
@@ -42,7 +43,6 @@ internal sealed partial class AccountSettingsForm
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
     private readonly CheckBox _counter = Check(UiText.Get("反击敌对种族"), "counterEnemyRace");
     private readonly CheckBox _preferAggressive = Check(UiText.Get("优先攻击主动怪"), "preferAggressiveMonster");
-    private readonly CheckBox _jump = Check(UiText.Get("打怪跳跃"), "jumpAssist");
     private readonly CheckBox _idleReturn = Check(UiText.Get("没怪回中心"), "returnHomeWhenIdle");
     private readonly CheckBox _idleSit = Check(UiText.Get("没怪坐地板"), "sitWhenIdle");
     private readonly CheckBox _combatReturn = Check(UiText.Get("战斗结束回原点"), "returnHomeAfterCombat");
@@ -90,7 +90,7 @@ internal sealed partial class AccountSettingsForm
         equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
         var combat = SettingsLayout.Section(UiText.Get("战斗行为"), Row(_loot, _preferAggressive, _counter),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
-            Row(_contest, _jump), stationary, returnAfterCombat, stalled, reach);
+            Row(_contest), stationary, returnAfterCombat, stalled, reach);
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
         _mode.SelectedIndexChanged += (_, _) =>
@@ -132,12 +132,12 @@ internal sealed partial class AccountSettingsForm
 
         if (_cloudDraft is null)
         {
-            var schedule = _account.Schedule;
-            var window = schedule is { OnlineEnabled: true } ? $"{schedule.OnlineStart}–{schedule.OnlineEnd}" : UiText.Get("未开启");
-            var restart = schedule is { RestartEnabled: true } ? string.Join(UiText.Get("、"), schedule.RestartTimes ?? []) : UiText.Get("未开启");
-            var timing = SettingsLayout.Section(UiText.Get("定时计划 · 当前账号"), Row(Caption(UiText.Format("每日运行窗口  {0}", window))),
-                Row(Caption(UiText.Format("每日重启  {0}", restart))));
-            _localSections = [hunt, combat, routes, timing];
+            _loginCharacter.Text = _account.CharacterName;
+            _loginCharacter.MaxLength = 64;
+            TrackChanges(_loginCharacter);
+            var login = SettingsLayout.Section(UiText.Get("游戏登录"), Row(Caption(UiText.Get("角色名")), _loginCharacter));
+            var timing = CreateAccountScheduleSection();
+            _localSections = [hunt, combat, routes];
             var columns = new TableLayoutPanel
             {
                 ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoScroll = true,
@@ -147,7 +147,7 @@ internal sealed partial class AccountSettingsForm
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), hunt, combat), 0, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, hunt, combat), 0, 0);
             columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, scheme, timing), 1, 0);
             page.Controls.Add(columns);
             columns.ResumeLayout(false);
@@ -161,7 +161,7 @@ internal sealed partial class AccountSettingsForm
 
         TrackChanges(_autoHunt, _hunter, _pickPetSummonKey, _pickPetAttackKey, _pickPetReviveKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
-            _jump, _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
+            _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
             _freeLevelsBelow, _freeLevelsAbove);
         return page;
     }
@@ -231,7 +231,6 @@ internal sealed partial class AccountSettingsForm
         _freeLevelsBelow.Value = settings.FreeHunt.LevelsBelow;
         _freeLevelsAbove.Value = settings.FreeHunt.LevelsAbove;
         ApplyFreeHuntStart(settings.FreeHunt.Start);
-        _jump.Checked = settings.JumpAssist;
         _idleReturn.Checked = settings.ReturnHomeWhenIdle;
         _idleSit.Checked = settings.SitWhenIdle;
         _combatReturn.Checked = settings.ReturnHomeAfterCombat;
@@ -296,7 +295,6 @@ internal sealed partial class AccountSettingsForm
             LevelsAbove = (int)_freeLevelsAbove.Value,
             Start = _freeStart
         },
-        JumpAssist = _jump.Checked,
         ReturnHomeWhenIdle = _idleReturn.Checked,
         SitWhenIdle = _idleSit.Checked,
         ReturnHomeAfterCombat = _combatReturn.Checked,

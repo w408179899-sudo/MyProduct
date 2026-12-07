@@ -3,6 +3,7 @@ using Wow.Application.Accounts;
 using Wow.Application.Paths;
 using Wow.Cloud;
 using Wow.Core.Accounts;
+using Wow.Application.Scheduling;
 using Wow.Core.Localization;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
@@ -32,6 +33,7 @@ internal sealed partial class AccountSettingsForm : Form
     private ObstacleSettingsEditor? _obstacle;
     private CoordinateNavigationPage? _navigation;
     private AccountAutomationSettings _settings = new();
+    private DailyScheduleSettings? _scheduleDraft;
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
     private readonly TextBox _cameraYaw = TextField("cameraYawPixelsPerDegree");
     private readonly TextBox _cameraPitch = TextField("cameraPitchPixelsPerDegree");
@@ -461,12 +463,14 @@ internal sealed partial class AccountSettingsForm : Form
         }
         var name = AccountScheme.NormalizeName(_schemeName.Text);
         var settings = ReadAutomationSettings();
+        var character = _loginCharacter.Text;
+        var schedule = _scheduleDraft;
         _status.Text = UiText.Get("正在保存账号设置…");
         await Task.Run(() =>
         {
             if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
                 _workspace?.NavigationClient.ReadConfiguredDirectory();
-            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes);
+            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule);
         });
 
         HasSaved = true;

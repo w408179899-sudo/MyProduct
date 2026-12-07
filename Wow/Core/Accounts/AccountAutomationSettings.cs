@@ -32,7 +32,6 @@ internal sealed record AccountAutomationSettings
     public bool CounterEnemyRace { get; init; }
     public bool PreferAggressiveMonster { get; init; }
     public FreeHuntSettings FreeHunt { get; init; } = new();
-    public bool JumpAssist { get; init; }
     public bool ReturnHomeWhenIdle { get; init; } = true;
     public bool SitWhenIdle { get; init; }
     public bool ReturnHomeAfterCombat { get; init; }

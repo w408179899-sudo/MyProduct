@@ -66,10 +66,12 @@ internal static class MonsterSnapshotTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var token = deadline.Token;
         var slots = MonsterObjectSlots.Read(data.Length, 32, (offset, length) =>
-            length > size || offset == size ? [] : data.AsSpan(offset, length).ToArray(), token);
+            length > size ? [] : offset == size ? new byte[128] : data.AsSpan(offset, length).ToArray(), token);
         Check(!slots.Complete && slots.At(0)[1] == 27 && slots.At(size).IsEmpty && slots.At(2 * size)[1] == 82);
+        Check(slots.ReadIssue("capture", 0x10000) is { Pass: "capture", IncompleteBlocks: 1, ByteOffset: size,
+            RequestedBytes: size, ReturnedBytes: 128, Address: 0x11000 });
         var verified = MonsterObjectSlots.Read(data.Length, 32, (offset, length) => data.AsSpan(offset, length).ToArray(), token);
-        Check(verified.Complete && !verified.Matches(slots));
+        Check(verified.Complete && verified.ReadIssue("verify") is null && !verified.Matches(slots));
 
         var process = new RouteProcess(101, 0x140000000);
         var session = new MonsterSession(process, 11, 22, Guid.NewGuid(), 1);

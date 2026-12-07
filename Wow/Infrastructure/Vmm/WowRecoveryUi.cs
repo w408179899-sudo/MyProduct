@@ -91,13 +91,23 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
             spiritHealerWarning);
     }
 
-    private (ulong State, ulong Globals, UiViewport Viewport) ReadViewport()
+    private (ulong State, ulong Globals) ReadFrameScript()
     {
         var state = Pointer(memory.Relative(_script, 8));
         var environment = memory.Read(state + 0x90, 16);
         Require(environment[8] == TableType, "游戏 UI 全局表类型不匹配。");
-        var globals = Pointer(environment);
-        var root = ReadRect(Native(Table(Get(globals, "UIParent"))));
+        return (state, Pointer(environment));
+    }
+
+    private (ulong State, ulong Globals, UiViewport Viewport) ReadViewport()
+    {
+        var (state, globals) = ReadFrameScript();
+        return (state, globals, ReadViewport(Table(Get(globals, "UIParent"))));
+    }
+
+    private UiViewport ReadViewport(ulong rootTable)
+    {
+        var root = ReadRect(Native(rootTable));
         var render = Pointer(memory.Relative(_screen, 8));
         var renderer = memory.Read(render, 0x48);
         var display = ReadUInt64LittleEndian(renderer.AsSpan(0x18));
@@ -109,7 +119,7 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
             "游戏 UI 视口无效。");
         var pointer = Pointer(memory.Relative(_cursor, 8));
         var cursor = memory.Read(pointer + 0xE38, 8);
-        return (state, globals, new(root, bounds, ReadSingleLittleEndian(cursor), ReadSingleLittleEndian(cursor.AsSpan(4))));
+        return new(root, bounds, ReadSingleLittleEndian(cursor), ReadSingleLittleEndian(cursor.AsSpan(4)));
     }
 
     private ulong[] ShownDialogs(ulong globals)

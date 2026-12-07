@@ -103,6 +103,7 @@ internal static partial class Program
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
             ("账号设置弹窗快速打开", AccountSettingsOpensQuickly),
             ("账号设置已移除怪物名称限制区块", AccountSettingsHasNoMonsterAllowlist),
+            ("账号设置移除打怪跳跃并兼容旧配置", AccountSettingsHasNoCombatJump),
             ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
@@ -290,6 +291,18 @@ internal static partial class Program
             ("点对点 A* 走路跨过挂机单轮超时仍可主动停止", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 固定点 A* 到六分钟停止", () => HuntTests.PointTravelStopsAtSixMinutesAsync().GetAwaiter().GetResult()),
             ("挂机恢复 会话快照超时、松键和原 Worker 续跑", () => HuntTests.HuntReadTimesOutAndRecoversAsync().GetAwaiter().GetResult()),
+            ("自动登录 账号设置直接编辑角色名", AccountAutoLoginSettingCanBeSaved),
+            ("自动登录 后台启动检查旧账号的设备绑定", () => RuntimeTests.WorkerStartChecksLegacyAccountBindingAsync().GetAwaiter().GetResult()),
+            ("自动登录 无角色名时只接续已在线角色", () => GameAutoLoginTests.LegacyAccountWithoutNameOnlyUsesOnlineCharacterAsync().GetAwaiter().GetResult()),
+            ("定时计划 当前账号提供编辑入口", AccountDailyScheduleCanBeEdited),
+            ("定时计划 按窗口与重启时间进退游戏", () => DailyScheduleRunnerTests.ScheduleRunsGameLifecycleAsync().GetAwaiter().GetResult()),
+            ("定时计划 优先立即退出并等待进程确认", () => GameAutoExitTests.PrioritizesImmediateExitAndAwaitsProcessAsync().GetAwaiter().GetResult()),
+            ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
+            ("自动登录 战网主窗口与版本不符时不提交", GameAutoLoginTests.OnlyTargetsTheKnownBattleNetWindow),
+            ("自动登录 从桌面到确认指定角色且每步仅提交一次", () => GameAutoLoginTests.StartsThroughLauncherAndConfirmsCharacterAsync().GetAwaiter().GetResult()),
+            ("自动登录 接续已打开游戏并核对进场角色", () => GameAutoLoginTests.ResumesExistingScreenAndRejectsWrongCharacterAsync().GetAwaiter().GetResult()),
+            ("自动登录 界面变化时复核及取消", () => GameAutoLoginTests.RechecksChangedTargetAndRespectsCancellationAsync().GetAwaiter().GetResult()),
+            ("DMA 短读诊断保留现场并按通道记录", () => HuntTests.SnapshotReadDiagnosticIdentifiesShortReadAsync().GetAwaiter().GetResult()),
             ("挂机恢复 战斗快照超时后恢复同一目标", () => HuntTests.CombatSnapshotTimeoutKeepsWorkerAsync().GetAwaiter().GetResult()),
             ("挂机恢复 行走中快照丢失释放 W 和右键", () => HuntTests.MovementReleasesOnLostSnapshotAsync().GetAwaiter().GetResult()),
             ("挂机恢复 松键失败阻止输入再恢复", () => HuntTests.FailedInputReleaseDefersHuntAsync().GetAwaiter().GetResult()),
@@ -1023,6 +1036,25 @@ internal static partial class Program
             var basicPage = Find<TabPage>(dialog, "basicHuntSettingsPage");
             Require(basicPage.Controls.Find("targetNames", searchAllChildren: true).Length == 0);
         });
+    }
+
+    private static void AccountSettingsHasNoCombatJump()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "角色甲", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"jumpAssist":true,"contestMonster":true}""", json)!;
+        accounts.SaveConfiguration(id, "", legacy, schemes);
+        var saved = accounts.Load().Single(account => account.Id == id);
+        using var form = new AccountSettingsForm(saved, accounts, schemes);
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Require(dialog.Controls.Find("jumpAssist", searchAllChildren: true).Length == 0);
+            Require(Find<CheckBox>(dialog, "contestMonster").Checked);
+        });
+        Require(!JsonSerializer.SerializeToElement(saved.Automation, json).TryGetProperty("jumpAssist", out _));
     }
 
     private static void AccountSettingsFlow()

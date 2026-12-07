@@ -73,7 +73,11 @@ internal sealed partial class WowSkillReader
     public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token)
     {
         var capture = _huntMonsters.Observe(token);
-        if (capture.Observations is null && capture.Issue is { } issue) throw new InvalidDataException(issue);
+        if (capture.Observations is null && capture.Issue is { } issue)
+        {
+            if (capture.SlotReadIssue is { } slots) throw new MonsterSlotReadException(issue, slots);
+            throw new InvalidDataException(issue);
+        }
         Require(!capture.Invalidated && capture.Session is { } scope && scope.Game == session &&
             (capture.Owner is null || capture.Owner == session) && capture.Observations is not null,
             "挂机怪物快照与当前角色会话不一致。");
@@ -87,7 +91,8 @@ internal sealed partial class WowSkillReader
                 .Select(row => row.Id).ToImmutableHashSet(),
             UnobservedMonsterTargets = capture.Observations!.Where(row => !row.TargetObserved)
                 .Select(row => row.Id).ToImmutableHashSet(),
-            Issue = capture.Issue
+            Issue = capture.Issue,
+            SlotReadIssue = capture.SlotReadIssue
         };
     }
 

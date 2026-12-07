@@ -43,6 +43,33 @@ public static class DailySchedule
             .Select(t => At(now, t) is var at && at > now ? at : At(now, t).AddDays(1)).Min();
     }
 
+    public static DailyScheduleDecision? NextOccurrence(DailyScheduleSettings settings, DateTimeOffset now)
+    {
+        var local = now.ToOffset(settings.UtcOffset);
+        DailyScheduleDecision? next = null;
+        if (settings.OnlineEnabled)
+        {
+            var online = Window(settings, now).Online;
+            next = new(online ? DailyScheduleAction.Exit : DailyScheduleAction.Start,
+                NextTime(online ? settings.OnlineEnd : settings.OnlineStart));
+        }
+
+        if (settings.RestartEnabled)
+            foreach (var slot in settings.RestartTimes)
+            {
+                var at = NextTime(slot);
+                if ((!settings.OnlineEnabled || Window(settings, at).Online) && (next is null || at <= next.Occurrence))
+                    next = new(DailyScheduleAction.Restart, at);
+            }
+        return next;
+
+        DateTimeOffset NextTime(string text)
+        {
+            var today = At(local, DailyScheduleSettings.Parse(text));
+            return today > local ? today : today.AddDays(1);
+        }
+    }
+
     public static DailyScheduleDecision? Decide(DailyScheduleSettings settings, DailyScheduleState state,
         DateTimeOffset observedAt, DateTimeOffset now)
     {

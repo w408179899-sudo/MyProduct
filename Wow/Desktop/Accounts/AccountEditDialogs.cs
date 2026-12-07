@@ -10,7 +10,7 @@ internal static class AccountEditDialogs
     public static bool ShowSchedule(IWin32Window owner, AccountProfile account, Action<DailyScheduleSettings> save)
     {
         var settings = account.Schedule ?? new DailyScheduleSettings();
-        using var dialog = new EditDialog(UiText.Get("后台任务计划"), "accountScheduleDialog");
+        using var dialog = new EditDialog(UiText.Get("后台任务计划"), "accountScheduleDialog") { MinimumSize = new Size(470, 0) };
         var window = new CheckBox { Text = UiText.Get("启用每日运行窗口"), Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
             AutoSize = true };
         var start = new TextBox { Name = "dailyWindowStart", Text = settings.OnlineStart, MaxLength = 5 };
@@ -42,13 +42,16 @@ internal static class AccountEditDialogs
                 OnlineStart = start.Text,
                 OnlineEnd = end.Text,
                 RestartEnabled = restart.Checked,
-                RestartTimes = slots.Text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
+                RestartTimes = SplitRestartTimes(slots.Text),
                 UtcOffset = TimeSpan.FromMinutes(decimal.ToInt32(offset.Value))
-            };
+            }.Normalize();
             return () => save(draft);
         });
         return OwnedDialogs.Show(dialog, owner) == DialogResult.OK;
     }
+
+    internal static List<string> SplitRestartTimes(string text) =>
+        text.Split([',', '，', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
 
     internal static bool IsSetupError(Exception error) => error is ArgumentException or InvalidOperationException or FormatException
         or IOException or InvalidDataException or UnauthorizedAccessException or TimeoutException;

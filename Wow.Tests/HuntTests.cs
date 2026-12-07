@@ -772,14 +772,17 @@ internal static partial class HuntTests
         while (sourceRoot is not null && !File.Exists(Path.Combine(sourceRoot.FullName, "WOWwow.sln")))
             sourceRoot = sourceRoot.Parent;
         if (sourceRoot is null) return;
-        var rawReaders = new HashSet<string>(StringComparer.Ordinal) { "WowMonsterProbe.cs", "WowRoutePositionProbe.cs", "WowSkillReader.cs" };
+        var rawReaders = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "WowMonsterProbe.cs", "WowRoutePositionProbe.cs", "WowSkillReader.cs", "WowSkillReader.Login.cs", "WowLoginWindows.cs"
+        };
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs",
             "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
-            "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs"
+            "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowLoginSnapshotProvider.cs"
         };
-        var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "WowSkillProbe.cs", "WowHuntProbe.cs" };
+        var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "DmaScheduledGame.cs", "WowSkillProbe.cs", "WowHuntProbe.cs" };
         var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater",
             "Hardware.Dma", "Hardware.KmBox", "SkillScheduling" };
         foreach (var project in projects)
@@ -795,7 +798,7 @@ internal static partial class HuntTests
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.Observe(?:Hunt\w+|Care|Character|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+)\s*\("),
+                    @"\.Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+)\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");

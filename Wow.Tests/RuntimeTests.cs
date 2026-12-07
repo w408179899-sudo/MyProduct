@@ -300,6 +300,41 @@ internal static class RuntimeTests
         }
     }
 
+    public static async Task WorkerStartChecksLegacyAccountBindingAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-worker-login-start-");
+        var paths = new WowDataPaths(root.FullName);
+        var executable = Path.Combine(LocateClient(), "WOWwow.Hardware.exe");
+        var id = Guid.NewGuid();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(paths.Accounts)!);
+            await File.WriteAllTextAsync(paths.Accounts, $$"""
+                {"version":1,"profiles":[{"id":"{{id}}","name":"legacy-fixture","characterName":"路","hardwareProfileId":"{{Guid.NewGuid()}}","autoLoginEnabled":false}]}
+                """);
+            Require(new JsonAccountProfileStore(paths.Accounts).Load().Single().Id == id, "The legacy fixture must load.");
+            var command = WorkerCommand(executable, paths.Root, "--worker-start", id);
+            await ChildProcess.RunCapturedAsync(command, TimeSpan.FromSeconds(15));
+
+            var log = Path.Combine(paths.WorkerLogs(id), "latest.log");
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            while (!deadline.IsCancellationRequested)
+            {
+                if (File.Exists(log) && File.ReadAllLines(log).Select(FileLogCodec.Parse).Any(entry =>
+                        entry.EventName == "worker.unhandled_failure" &&
+                        entry.Error?.Contains("请先为这个账号绑定 DMA 和 KMBox", StringComparison.Ordinal) == true))
+                    return;
+                await Task.Delay(50);
+            }
+            throw new InvalidOperationException("显式启动旧账号应进入登录入口并检查它的设备绑定。");
+        }
+        finally
+        {
+            try { await ChildProcess.RunCapturedAsync(WorkerCommand(executable, paths.Root, "--worker-stop", id), TimeSpan.FromSeconds(10)); }
+            finally { root.Delete(recursive: true); }
+        }
+    }
+
     private static ProcessStartInfo WorkerCommand(string executable, string dataRoot, string command, Guid id)
     {
         var start = ChildProcess.StartInfo(executable, command, id.ToString());

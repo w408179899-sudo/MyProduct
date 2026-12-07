@@ -53,6 +53,27 @@ internal static class DailyScheduleTests
         return Task.CompletedTask;
     }
 
+    internal static Task NextOccurrenceFollowsTheWindowAsync()
+    {
+        var settings = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true, RestartTimes = ["22:00"] };
+        Check(DailySchedule.NextOccurrence(settings, At("2026-10-30T21:55:00")) ==
+            new DailyScheduleDecision(DailyScheduleAction.Exit, At("2026-10-30T22:00:00")), "closing the window wins over a matching restart");
+        settings.OnlineStart = "22:00";
+        settings.OnlineEnd = "08:00";
+        settings.RestartTimes = ["02:10", "21:00"];
+        Check(DailySchedule.NextOccurrence(settings, At("2026-10-30T23:55:00")) ==
+            new DailyScheduleDecision(DailyScheduleAction.Restart, At("2026-10-31T02:10:00")), "a restart can be the next event across midnight");
+        Check(DailySchedule.NextOccurrence(settings, At("2026-10-30T20:00:00")) ==
+            new DailyScheduleDecision(DailyScheduleAction.Start, At("2026-10-30T22:00:00")), "restart outside the window is excluded");
+        settings.OnlineStart = "08:00";
+        settings.OnlineEnd = "22:00";
+        settings.UtcOffset = TimeSpan.FromMinutes(330);
+        var now = new DateTimeOffset(2026, 10, 30, 2, 0, 0, TimeSpan.Zero);
+        Check(DailySchedule.NextOccurrence(settings, now) is { Action: DailyScheduleAction.Start } upcoming &&
+            upcoming.Occurrence.Offset == settings.UtcOffset && upcoming.Occurrence.Hour == 8, "preview uses the saved offset");
+        return Task.CompletedTask;
+    }
+
     internal static Task ValidationAndCloneAsync()
     {
         var input = new DailyScheduleSettings { RestartEnabled = true, RestartTimes = ["18:00", "10:00", "10:00"] };

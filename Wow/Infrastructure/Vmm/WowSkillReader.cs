@@ -322,17 +322,18 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
     private byte[] Read(ulong address, int size)
     {
-        var data = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
-        if (data is { Length: var length } && length == size) return data;
-        data = _process.MemRead(address, (uint)size, 0);
-        return data is { Length: var retryLength } && retryLength == size
-            ? data : throw new IOException("DMA 未返回完整的技能数据。");
+        var fresh = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
+        if (fresh?.Length == size) return fresh;
+        var cached = _process.MemRead(address, (uint)size, 0);
+        return cached?.Length == size ? cached : throw new WowDmaShortReadException(
+            "DMA 未返回完整的数据。", address, size, fresh?.Length ?? 0, cached?.Length ?? 0, processId: _process.PID);
     }
 
     private byte[] ReadUncached(ulong address, int size)
     {
         var data = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
         return data is { Length: var count } && count == size
-            ? data : throw new IOException("DMA 未返回完整的游戏会话数据。");
+            ? data : throw new WowDmaShortReadException("DMA 未返回完整的游戏会话数据。", address, size,
+                data?.Length ?? 0, null, processId: _process.PID);
     }
 }

@@ -8,6 +8,53 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task SnapshotReadDiagnosticIdentifiesShortReadAsync()
+    {
+        const ulong address = 0x10030;
+        var logger = new InMemoryAppLogger();
+        var memory = new WowMonsterProbe.MonsterMemory((_, _, _) => new byte[7]);
+        var reader = new FakeReader
+        {
+            WorldRead = () =>
+            {
+                memory.Read(address, 20, fresh: true);
+                return new(FrameWorld(), true);
+            },
+            MonsterRead = () => new(new(Scope, []), false)
+            {
+                Issue = "怪物对象表部分槽位未读完整。",
+                SlotReadIssue = new("verify", 2, 4096, 4096, 128, 0x21000)
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+        try { await provider.ReadWorldAsync(stop.Token, forHunt: true); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        await provider.TryReadCurrentMonstersAsync(default);
+
+        var world = logger.Entries.Single(entry => entry.EventName == "skill.snapshot.read" &&
+            Equals(entry.Fields["channel"], "hunt.world"));
+        Check(Equals(world.Fields.GetValueOrDefault("readStage"), "observe") &&
+              Equals(world.Fields.GetValueOrDefault("readAddress"), "0x10030") &&
+              Equals(world.Fields.GetValueOrDefault("requestedBytes"), 20) &&
+              Equals(world.Fields.GetValueOrDefault("freshBytes"), 7),
+            "短读日志要保留阶段、地址、请求长度和实读长度。");
+        var monsters = logger.Entries.Single(entry => entry.EventName == "skill.snapshot.read" &&
+            Equals(entry.Fields["channel"], "hunt.monsters"));
+        Check(Equals(monsters.Fields.GetValueOrDefault("slotReadPass"), "verify") &&
+              Equals(monsters.Fields.GetValueOrDefault("slotByteOffset"), 4096) &&
+              Equals(monsters.Fields.GetValueOrDefault("slotReadAddress"), "0x21000") &&
+              Equals(monsters.Fields.GetValueOrDefault("slotReturnedBytes"), 128),
+            "角色通道限流不能吞掉怪物通道的首条诊断，日志保留首次失败的槽位块。");
+        reader.MonsterRead = () => throw new MonsterSlotReadException("怪物对象表读取期间发生变化。",
+            new("capture", 1, 0, 4096, 0, 0x20000));
+        await provider.TryReadCurrentMonstersAsync(default);
+        var failure = logger.Entries.Last();
+        Check(Equals(failure.Fields.GetValueOrDefault("slotReadAddress"), "0x20000") &&
+              Equals(failure.Fields.GetValueOrDefault("slotReadPass"), "capture"),
+            "整份怪物快照未能发布时，地址和扫描阶段仍写入日志。");
+    }
+
     internal static async Task HuntReadTimesOutAndRecoversAsync()
     {
         var reader = new FakeReader();

@@ -558,12 +558,21 @@
   <data name="启用每日重启" xml:space="preserve">
     <value>Enable Daily Restart</value>
   </data>
+  <data name="启用定时计划前，请先填写游戏角色名。" xml:space="preserve">
+    <value>Enter the game character name before enabling the schedule.</value>
+  </data>
   <data name="启用绕障" xml:space="preserve">
     <value>Enable Obstacle Avoidance</value>
   </data>
   <data name="启用自动挂机" xml:space="preserve">
     <value>Enable Auto Hunt</value>
   </data>
+  <data name="游戏登录" xml:space="preserve"><value>Game Login</value></data>
+  <data name="请在账号设置中填写角色名，再启动游戏登录。" xml:space="preserve">
+    <value>Enter a character name in Account Settings before starting game login.</value>
+  </data>
+  <data name="角色名" xml:space="preserve"><value>Character Name</value></data>
+  <data name="请填写自动登录的角色名。" xml:space="preserve"><value>Enter the character name for automatic login.</value></data>
   <data name="猎人" xml:space="preserve">
     <value>Hunter</value>
   </data>
@@ -835,6 +844,45 @@
   </data>
   <data name="定时计划 · 当前账号" xml:space="preserve">
     <value>Current Account Schedule</value>
+  </data>
+  <data name="定时挂机" xml:space="preserve">
+    <value>Run Schedule</value>
+  </data>
+  <data name="定时重登" xml:space="preserve">
+    <value>Relogin Schedule</value>
+  </data>
+  <data name="每天上线" xml:space="preserve">
+    <value>Daily Login</value>
+  </data>
+  <data name="每天时间" xml:space="preserve">
+    <value>Daily Times</value>
+  </data>
+  <data name="上线" xml:space="preserve">
+    <value>Login</value>
+  </data>
+  <data name="下线" xml:space="preserve">
+    <value>Logout</value>
+  </data>
+  <data name="重登" xml:space="preserve">
+    <value>Relogin</value>
+  </data>
+  <data name="多个时间用逗号分隔" xml:space="preserve">
+    <value>Separate times with commas</value>
+  </data>
+  <data name="下一计划时间  {0:MM-dd HH:mm} {1}" xml:space="preserve">
+    <value>Next  {0:MM-dd HH:mm} {1}</value>
+  </data>
+  <data name="北京时间（24 小时制）" xml:space="preserve">
+    <value>Beijing time (24-hour)</value>
+  </data>
+  <data name="UTC{0}{1}（24 小时制）" xml:space="preserve">
+    <value>UTC{0}{1} (24-hour)</value>
+  </data>
+  <data name="定时计划需要主界面保持运行" xml:space="preserve">
+    <value>Keep the main window running</value>
+  </data>
+  <data name="时区" xml:space="preserve">
+    <value>Time zone</value>
   </data>
   <data name="宝宝已学技能" xml:space="preserve">
     <value>Learned Pet Skills</value>
@@ -1258,9 +1306,6 @@
   </data>
   <data name="打怪路径 · 未选" xml:space="preserve">
     <value>Hunt Route · None</value>
-  </data>
-  <data name="打怪跳跃" xml:space="preserve">
-    <value>Jump in Combat</value>
   </data>
   <data name="执行路径" xml:space="preserve">
     <value>Run Route</value>

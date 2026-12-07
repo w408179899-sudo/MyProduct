@@ -72,6 +72,7 @@ internal static class WowMonsterProbe
             MonsterSession? session = null;
             SkillGameSession? owner = null;
             string? issue = null;
+            MonsterSlotReadIssue? slotReadIssue = null;
             try
             {
                 if (_layoutProcess != identity)
@@ -112,7 +113,8 @@ internal static class WowMonsterProbe
                 var slots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
                     memory.Read(slotsPointer + (uint)offset, size), token);
                 var revivalCoverage = hunting && slots.Complete;
-                if (!slots.Complete) issue ??= "怪物对象表部分槽位未读完整。";
+                slotReadIssue = slots.ReadIssue("capture", slotsPointer);
+                if (slotReadIssue is not null) issue ??= "怪物对象表部分槽位未读完整。";
                 var inactiveFlags = new List<ulong>();
                 var results = new Dictionary<Guid, (int Index, MonsterObservation Observation)>();
                 var seen = new HashSet<Guid>();
@@ -166,10 +168,11 @@ internal static class WowMonsterProbe
                 Require(memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header), "怪物对象表在读取期间变化。");
                 var confirmedSlots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
                     memory.Read(slotsPointer + (uint)offset, size, fresh: true), token);
+                slotReadIssue ??= confirmedSlots.ReadIssue("verify", slotsPointer);
                 if (!slots.Matches(confirmedSlots))
                 {
                     revivalCoverage = false;
-                    issue ??= "怪物部分槽位在读取期间变化。";
+                    issue ??= slotReadIssue is null ? "怪物部分槽位在读取期间变化。" : "怪物对象表部分槽位未读完整。";
                 }
                 revivalCoverage = revivalCoverage && inactiveFlags.All(address => ConfirmInactive(memory, address));
                 var actorNow = ReadPlayerFactionFields(memory, actor.Object, fresh: true);
@@ -184,13 +187,13 @@ internal static class WowMonsterProbe
                     .Select(result => result.Observation).ToArray();
                 Report(issue);
                 return new(identity, initial, observed, Complete: issue is null, Issue: issue, Owner: owner,
-                    RevivalCoverageComplete: revivalCoverage);
+                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue);
             }
             catch (MonsterWorldUnavailableException) { return new(identity, Invalidated: true); }
             catch (Exception error) when (IsReadIssue(error))
             {
                 Report(error.Message);
-                return new(identity, session, Issue: error.Message, Owner: owner);
+                return new(identity, session, Issue: error.Message, Owner: owner, SlotReadIssue: slotReadIssue);
             }
         }
 
@@ -431,8 +434,10 @@ internal static class WowMonsterProbe
         internal byte[] Read(ulong address, int size, bool fresh = false, [CallerMemberName] string operation = "")
         {
             var data = read(address, (uint)size, fresh ? NativeVmm.FLAG_NOCACHE : 0);
-            return data?.Length == size
-                ? data : throw new IOException($"DMA 怪物读取不完整（{operation}，{data?.Length ?? 0}/{size} 字节）。");
+            if (data?.Length == size) return data;
+            var count = data?.Length ?? 0;
+            throw new WowDmaShortReadException($"DMA 怪物读取不完整（{operation}，{count}/{size} 字节）。",
+                address, size, fresh ? count : null, fresh ? null : count, operation);
         }
     }
 }

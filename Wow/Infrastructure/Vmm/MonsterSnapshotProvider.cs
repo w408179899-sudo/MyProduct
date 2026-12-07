@@ -10,7 +10,7 @@ internal readonly record struct MonsterSession(RouteProcess Process, ulong World
 internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value, bool TargetObserved = true, bool FactionObserved = true);
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
     IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null,
-    SkillGameSession? Owner = null, bool RevivalCoverageComplete = false);
+    SkillGameSession? Owner = null, bool RevivalCoverageComplete = false, MonsterSlotReadIssue? SlotReadIssue = null);
 
 internal static class MonsterSnapshotFields
 {

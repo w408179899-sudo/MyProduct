@@ -51,17 +51,15 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public void SaveSettings(Guid id, string name, string loginAccount, string? newPassword, bool? enableFileLogging = null) =>
         Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging));
 
-    public void SaveCloudPlan(Guid id, CloudPlanBinding binding, CloudPlanSettings? applyPreferences)
+    public void SaveCloudPlan(Guid id, CloudPlanBinding binding, CloudPlanSettings? applyPreferences,
+        string? characterName = null, DailyScheduleSettings? schedule = null)
     {
-        Edit(id, (account, _) => account with
-        {
-            CloudPlan = binding,
-            Schedule = applyPreferences is null ? account.Schedule :
-                applyPreferences.Schedule is { Enabled: true } schedule ? schedule.Normalize() : null
-        });
+        Edit(id, (account, _) => ApplySchedule(ApplyCharacterName(account, characterName) with { CloudPlan = binding },
+            schedule ?? (applyPreferences is null ? null : applyPreferences.Schedule ?? new DailyScheduleSettings())));
     }
 
-    public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes)
+    public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes,
+        string? characterName = null, DailyScheduleSettings? schedule = null)
     {
         var normalizedName = AccountScheme.NormalizeName(schemeName);
         var automation = settings.Normalize();
@@ -74,7 +72,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
 
         Edit(id, (account, _) =>
         {
-            var updated = account with
+            var updated = ApplySchedule(ApplyCharacterName(account, characterName), schedule) with
             {
                 SchemeName = normalizedName,
                 Automation = automation,
@@ -105,6 +103,9 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
 
         bool HasCandidateName(AccountScheme scheme) => AccountScheme.NameComparer.Equals(scheme.Name, normalizedName);
     }
+
+    private static AccountProfile ApplyCharacterName(AccountProfile account, string? characterName) =>
+        characterName is null ? account : account with { CharacterName = characterName.Trim() };
 
     public void SaveDeviceRole(Guid id, string name, string? characterName,
         HardwareProfile? draft, DmaDeviceList discovery)
@@ -150,8 +151,16 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
 
     public void SaveSchedule(Guid id, DailyScheduleSettings settings)
     {
-        var normalized = settings.Normalize();
-        Edit(id, (account, _) => account with { Schedule = normalized.Enabled ? normalized : null });
+        Edit(id, (account, _) => ApplySchedule(account, settings));
+    }
+
+    private static AccountProfile ApplySchedule(AccountProfile account, DailyScheduleSettings? schedule)
+    {
+        if (schedule is null) return account;
+        var normalized = schedule.Normalize();
+        if (normalized.Enabled && string.IsNullOrWhiteSpace(account.CharacterName))
+            throw new InvalidOperationException("启用定时计划前，请先填写游戏角色名。");
+        return account with { Schedule = normalized.Enabled ? normalized : null };
     }
 
     public int Remove(IReadOnlySet<Guid> ids)

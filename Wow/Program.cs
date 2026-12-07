@@ -266,21 +266,21 @@ internal static class Program
                 var configuration = account is null ? null :
                     await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token, maintenanceSchemes);
                 var automation = configuration?.Automation;
-                if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
-                    throw new InvalidOperationException(UiText.Get("自动挂机需要启用技能释放并配置至少一个技能。"));
-                if (configuration is not null && automation is { HasSkillWork: true } && account is not null)
+                if (configuration is not null && automation is not null && account is not null &&
+                    (account.HardwareProfileId.HasValue || automation.AutoHuntEnabled || automation.HasSkillWork ||
+                     !string.IsNullOrWhiteSpace(account.CharacterName)))
                 {
                     var binding = hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
                         ?? throw new InvalidOperationException(UiText.Get("请先为这个账号绑定 DMA 和 KMBox。"));
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
                         ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
-                    using var huntNavigation = automation.AutoHuntEnabled
-                        ? CreateHuntNavigation() : null;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
-                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, huntNavigation,
+                    var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
-                        configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths);
+                        configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
+                        account.CharacterName);
+                    if (!automation.HasSkillWork) await Task.Delay(Timeout.InfiniteTimeSpan, token);
                     return;
 
                     DmaHuntNavigation CreateHuntNavigation()
@@ -313,7 +313,7 @@ internal static class Program
         }
     }
 
-    private static DeviceProbeGuard CreateDeviceGuard(WowDataPaths paths, ProductConfiguration product) =>
+    internal static DeviceProbeGuard CreateDeviceGuard(WowDataPaths paths, ProductConfiguration product) =>
         product.HonorRoadhogHardwareLocks ? new DeviceProbeGuard()
             : new DeviceProbeGuard(Path.Combine(paths.Root, "device-leases.json"), sharedRoadhogLocks: false);
 

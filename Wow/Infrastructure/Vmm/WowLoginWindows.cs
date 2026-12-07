@@ -1,0 +1,201 @@
+using System.Drawing;
+using System.Text;
+using Vmmsharp;
+using Wow.Application.Input;
+using NativeVmm = Vmmsharp.Vmm;
+using static System.Buffers.Binary.BinaryPrimitives;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record LoginWindow(uint Handle, uint Style, Rectangle Client, string Title)
+{
+    internal bool UsableTopLevel => (Style & 0x78000000) == 0x10000000 && !Client.IsEmpty;
+}
+
+internal sealed record LoginForeground(VmmProcess Process, VmmProcess.ProcessInfo Owner, uint ThreadId, ulong ThreadTeb)
+{
+    internal bool Is(string image) => Owner.sName.Equals(image, StringComparison.OrdinalIgnoreCase);
+}
+
+internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
+{
+    private const string ScreenSessionImage = "win32kbase.sys";
+    private static readonly Guid ScreenSessionBuild = new("6f63f616-4996-847e-b668-b0098d184f4b");
+    private static readonly Guid KernelBuild = new("63950d24-7362-0017-e1fc-214544590a77");
+    private const uint ScreenSessionImageSize = 0x2D6000;
+    private const uint KernelImageSize = 0x1045000;
+    private const uint CodeViewRva = 0x226410;
+    private const uint KernelCodeViewRva = 0x41210;
+    private const uint ForegroundRva = 0x253BE0;
+    private const uint CursorRva = 0x251E10;
+    private const uint ThreadClientIdOffset = 0x478;
+    private const uint ThreadTebOffset = 0xF0;
+    internal static readonly Rectangle DesktopBounds = new(0, 0, 1280, 720);
+    private sealed record Session(VmmProcess Process, VmmProcess.ProcessInfo Identity, ulong Module);
+    private Session? _session;
+
+    internal LoginForeground? ReadForeground(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var session = ReadSession();
+        var at = session.Module + ForegroundRva;
+        var threadInfo = ReadPointer(session.Process, at);
+        if (threadInfo < 0xFFFF000000000000) throw new IOException("目标桌面的前台线程尚未就绪。");
+        var threadObject = ReadPointer(session.Process, threadInfo);
+        if (threadObject < 0xFFFF000000000000) throw new IOException("目标桌面的前台线程对象无效。");
+        var clientAt = threadObject + ThreadClientIdOffset;
+        var client = Read(session.Process, clientAt, 16);
+        var pid = ReadUInt64LittleEndian(client);
+        var tid = ReadUInt64LittleEndian(client.AsSpan(8));
+        if (pid is 0 or > uint.MaxValue || tid is 0 or > uint.MaxValue)
+            throw new IOException("目标桌面的前台线程身份尚未就绪。");
+        var process = vmm.GetProcessByPID((uint)pid);
+        var owner = process.GetInfo();
+        if (!owner.fValid || owner.dwState != 0 || owner.dwPID != pid || owner.dwSessionId != session.Identity.dwSessionId ||
+            !IsLoginImage(owner.sName)) return null;
+        var teb = ReadPointer(session.Process, threadObject + ThreadTebOffset);
+        if (!UserPointer(teb) || ReadPointer(session.Process, at) != threadInfo ||
+            ReadPointer(session.Process, threadInfo) != threadObject || !client.AsSpan().SequenceEqual(Read(session.Process, clientAt, 16)) ||
+            ReadPointer(session.Process, threadObject + ThreadTebOffset) != teb || process.GetInfo().vaEPROCESS != owner.vaEPROCESS)
+            throw new IOException("目标桌面的前台窗口发生变化。");
+        return new(process, owner, (uint)tid, teb);
+    }
+
+    internal CursorSnapshot ReadCursor()
+    {
+        var session = ReadSession();
+        var bytes = Read(session.Process, session.Module + CursorRva, 8);
+        return new(new(ReadInt32LittleEndian(bytes), ReadInt32LittleEndian(bytes.AsSpan(4))), DesktopBounds);
+    }
+
+    internal byte[]? ReadLauncherHeader(LoginForeground foreground)
+    {
+        if (!foreground.Is("Battle.net.exe")) return null;
+        var module = foreground.Process.GetModuleBase("Battle.net.exe");
+        return module == 0 ? null : Read(foreground.Process, module, 0x400);
+    }
+
+    internal IReadOnlyList<LoginWindow> ReadWindows(LoginForeground foreground, CancellationToken token, bool readTitles = true)
+    {
+        var session = ReadSession();
+        var owner = foreground.Process;
+        var publisher = owner;
+        var sharedAddress = publisher.GetProcAddress("user32.dll", "gSharedInfo");
+        if (sharedAddress == 0)
+        {
+            publisher = session.Process;
+            sharedAddress = publisher.GetProcAddress("user32.dll", "gSharedInfo");
+        }
+        var user32 = publisher.MapModuleFromName("user32.dll");
+        if (!UserPointer(sharedAddress) || user32.vaBase == 0 || sharedAddress < user32.vaBase ||
+            sharedAddress - user32.vaBase + 24 > user32.cbImageSize)
+            throw new IOException("目标 Windows 会话的窗口表尚未可读。");
+        var shared = Read(publisher, sharedAddress, 24);
+        var server = Pointer(shared);
+        var entries = Pointer(shared.AsSpan(8));
+        var serverHeader = Read(publisher, server, 16);
+        var count = ReadUInt64LittleEndian(serverHeader.AsSpan(8));
+        const int stride = 32;
+        if (ReadInt32LittleEndian(shared.AsSpan(16)) != stride || count is 0 or > 65536)
+            throw new InvalidOperationException("目标 Windows 的窗口表布局不受支持。");
+
+        var thread = Read(owner, foreground.ThreadTeb + 0x820, 16);
+        var desktop = Pointer(thread);
+        var desktopId = ReadPointer(owner, desktop);
+        var mapping = Pointer(thread.AsSpan(8));
+        var windows = new List<LoginWindow>();
+        for (var first = 0; first < (int)count; first += 128)
+        {
+            token.ThrowIfCancellationRequested();
+            var length = Math.Min(128, (int)count - first);
+            var block = Read(publisher, entries + (uint)(first * stride), length * stride);
+            for (var index = 0; index < length; index++)
+            {
+                var entry = block.AsSpan(index * stride, stride);
+                if (entry[24] != 1 || (entry[25] & 1) != 0 || ReadUInt64LittleEndian(entry[8..]) != foreground.ThreadId ||
+                    ReadUInt64LittleEndian(entry[16..]) != desktopId) continue;
+                var handle = (uint)(first + index) | ((uint)ReadUInt16LittleEndian(entry[26..]) << 16);
+                var address = mapping + ReadUInt64LittleEndian(entry);
+                if (!UserPointer(address)) continue;
+                var header = owner.MemRead(address, 0x78, NativeVmm.FLAG_NOCACHE);
+                if (header?.Length != 0x78 || ReadUInt64LittleEndian(header) != handle) continue;
+                var style = ReadUInt32LittleEndian(header.AsSpan(0x1C));
+                var client = ReadRectangle(header.AsSpan(0x68, 16));
+                if ((style & 0x78000000) != 0x10000000 || client.IsEmpty) continue;
+                var title = "";
+                if (readTitles)
+                {
+                    var titleFields = Read(owner, address + 0xB8, 16);
+                    var titleBytes = ReadUInt16LittleEndian(titleFields);
+                    if (titleBytes is > 0 and <= 240 && titleBytes % 2 == 0)
+                        title = Encoding.Unicode.GetString(Read(owner, mapping + ReadUInt64LittleEndian(titleFields.AsSpan(8)), titleBytes));
+                }
+                if (!entry.SequenceEqual(Read(publisher, entries + (uint)((first + index) * stride), stride)) ||
+                    !header.AsSpan().SequenceEqual(Read(owner, address, header.Length)))
+                    throw new IOException("目标窗口在读取期间发生变化。");
+                windows.Add(new(handle, style, client, title));
+            }
+        }
+        if (!shared.AsSpan().SequenceEqual(Read(publisher, sharedAddress, shared.Length)) ||
+            !serverHeader.AsSpan().SequenceEqual(Read(publisher, server, serverHeader.Length)) ||
+            !thread.AsSpan().SequenceEqual(Read(owner, foreground.ThreadTeb + 0x820, thread.Length)) ||
+            owner.GetInfo().vaEPROCESS != foreground.Owner.vaEPROCESS)
+            throw new IOException("目标 Windows 窗口所属的会话发生变化。");
+        return windows;
+    }
+
+    private Session ReadSession()
+    {
+        if (_session is { } current)
+        {
+            var info = current.Process.GetInfo();
+            if (info.fValid && info.dwState == 0 && info.vaEPROCESS == current.Identity.vaEPROCESS &&
+                info.vaPEB == current.Identity.vaPEB) return current;
+            _session = null;
+        }
+        var explorer = vmm.Process("explorer.exe")?.GetInfo();
+        if (explorer is not { fValid: true, dwState: 0 }) throw new IOException("目标 Windows 尚未进入桌面。");
+        var sessions = vmm.Processes.Select(process => process.GetInfo()).Where(info => info.fValid && info.dwState == 0 &&
+            info.dwSessionId == explorer.Value.dwSessionId && info.sName.Equals("winlogon.exe", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (sessions.Length != 1) throw new IOException("无法确认目标的 Windows 桌面会话。");
+        var owner = vmm.GetProcessByPID(sessions[0].dwPID | 0x80000000);
+        var module = owner.MapModuleFromName(ScreenSessionImage);
+        if (module.vaBase == 0) throw new IOException("目标 Windows 的桌面模块尚未就绪。");
+        var kernel = owner.MapModuleFromName("ntoskrnl.exe");
+        if (kernel.vaBase == 0) throw new IOException("目标 Windows 的内核模块尚未就绪。");
+        if (module.cbImageSize != ScreenSessionImageSize || kernel.cbImageSize != KernelImageSize ||
+            !MatchesCodeView(owner, module.vaBase + CodeViewRva, ScreenSessionBuild, "win32kbase.pdb\0"u8) ||
+            !MatchesCodeView(owner, kernel.vaBase + KernelCodeViewRva, KernelBuild, "ntkrnlmp.pdb\0"u8))
+            throw new InvalidOperationException("目标 Windows 的桌面模块版本不受支持。");
+        return _session = new(owner, sessions[0], module.vaBase);
+    }
+
+    private static bool MatchesCodeView(VmmProcess process, ulong address, Guid build, ReadOnlySpan<byte> name)
+    {
+        var identity = Read(process, address, 24 + name.Length);
+        return identity.AsSpan(0, 4).SequenceEqual("RSDS"u8) && new Guid(identity.AsSpan(4, 16)) == build &&
+            ReadUInt32LittleEndian(identity.AsSpan(20)) == 1 && identity.AsSpan(24).SequenceEqual(name);
+    }
+
+    private static bool IsLoginImage(string image) => image.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ||
+        image.Equals("Battle.net.exe", StringComparison.OrdinalIgnoreCase) || image.Equals("Wow.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static Rectangle ReadRectangle(ReadOnlySpan<byte> value)
+    {
+        var left = ReadInt32LittleEndian(value);
+        var top = ReadInt32LittleEndian(value[4..]);
+        var right = ReadInt32LittleEndian(value[8..]);
+        var bottom = ReadInt32LittleEndian(value[12..]);
+        return left < right && top < bottom ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
+    }
+
+    private static byte[] Read(VmmProcess process, ulong address, int length)
+    {
+        var bytes = process.MemRead(address, (uint)length, NativeVmm.FLAG_NOCACHE);
+        return bytes?.Length == length ? bytes : throw new IOException($"目标窗口数据短读 0x{address:X}，{bytes?.Length ?? 0}/{length} 字节。");
+    }
+
+    private static ulong ReadPointer(VmmProcess process, ulong address) => ReadUInt64LittleEndian(Read(process, address, 8));
+    private static bool UserPointer(ulong address) => WowSkillMemory.IsPointer(address);
+    private static ulong Pointer(ReadOnlySpan<byte> value) => WowSkillMemory.Pointer(value);
+}
