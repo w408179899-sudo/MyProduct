@@ -1328,8 +1328,8 @@
   <data name="技能" xml:space="preserve">
     <value>Skills</value>
   </data>
-  <data name="技能 #{0}" xml:space="preserve">
-    <value>Skill #{0}</value>
+  <data name="未知技能" xml:space="preserve">
+    <value>Unknown Skill</value>
   </data>
   <data name="技能冷却记录链无效。" xml:space="preserve">
     <value>The skill cooldown record chain is invalid.</value>

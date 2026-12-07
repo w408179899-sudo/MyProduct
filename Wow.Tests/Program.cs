@@ -1543,6 +1543,7 @@ internal static partial class Program
             catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["F8"] }) };
             Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
             PumpUntil(() => Convert.ToString(grid.Rows[0].Cells["skill"].Value)?.Contains("[F8]") == true);
+            Require(Equals(grid.Rows[0].Cells["skill"].Value, "雄鹰守护  [F8]"));
             Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
             Find<TextBox>(dialog, "accountSchemeName").Text = "状态技能测试";
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
@@ -1602,6 +1603,7 @@ internal static partial class Program
             catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["F8"] }) };
             Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
             PumpUntil(() => melee.GetItemText(melee.Items[1])?.Contains("[F8]") == true);
+            Require(melee.GetItemText(melee.Items[1]) == "猛禽一击  [F8]");
             Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
             Find<TextBox>(dialog, "accountSchemeName").Text = "近战测试";
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
@@ -1634,7 +1636,8 @@ internal static partial class Program
         var accounts = fixture.NewAccounts();
         var id = accounts.Add(Profile(1), "", fixture.Online);
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
-        var catalog = new SkillCatalog(1, [new(3044, "奥术射击", false), new(1978, "毒蛇钉刺", false), new(7371, "冲锋", true)],
+        var catalog = new SkillCatalog(1, [new(3044, "奥术射击", false), new(1978, "毒蛇钉刺", false), new(7371, "冲锋", true),
+                new(9001, "技能 #9001", false)],
             [new(2, false, SkillBarActionKind.Spell, 3044, ["D2"]), new(3, false, SkillBarActionKind.Spell, 1978, ["D3"]),
                 new(4, true, SkillBarActionKind.PetSpell, 7371, ["Ctrl+D4"])]);
         using (var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
@@ -1646,7 +1649,9 @@ internal static partial class Program
             Find<Button>(dialog, "refreshSkills").PerformClick();
             PumpUntil(() => tree.Nodes.Count == 3);
             var learned = tree.Nodes[0].Nodes.Cast<TreeNode>().ToDictionary(node => ((LearnedSkill)node.Tag!).SpellId);
-            Require(learned[3044].Text.Contains("[2]"));
+            Require(learned[3044].Text == "奥术射击  [2]");
+            Require(tree.Nodes[2].Nodes[0].Text == "冲锋  [Ctrl+4]");
+            Require(tree.Nodes[1].Nodes[0].Text == UiText.Get("未知技能"));
             tree.SelectedNode = learned[3044];
             Find<Button>(dialog, "priorityAddSkill").PerformClick();
             tree.SelectedNode = learned[1978];
@@ -1665,7 +1670,8 @@ internal static partial class Program
             };
             Find<Button>(dialog, "refreshConfiguredSkills").PerformClick();
             PumpUntil(() => priority.GetItemText(priority.Items[1])?.Contains("[Ctrl+2]") == true);
-            Require(opening.GetItemText(opening.Items[0])?.Contains("[F7]") == true);
+            Require(priority.GetItemText(priority.Items[1]) == "奥术射击  [Ctrl+2]");
+            Require(opening.GetItemText(opening.Items[0]) == "毒蛇钉刺  [F7]");
             catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["D5"] }) };
             Find<Button>(dialog, "refreshSkills").PerformClick();
             PumpUntil(() => priority.GetItemText(priority.Items[1])?.Contains("[5]") == true);

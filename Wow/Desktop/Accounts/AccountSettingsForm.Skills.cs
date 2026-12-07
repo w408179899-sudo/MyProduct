@@ -265,9 +265,7 @@ internal sealed partial class AccountSettingsForm
     }
 
     private static string SkillDisplay(string name, uint id) =>
-        UiText.Language == UiText.English && name == $"技能 #{id}"
-            ? UiText.Format("技能 #{0}", id)
-            : $"{name}  #{id}";
+        name == $"技能 #{id}" ? UiText.Get("未知技能") : name;
 
     internal static ConfiguredSkill[] RefreshConfigured(IEnumerable<ConfiguredSkill> settings, SkillCatalog catalog)
     {
