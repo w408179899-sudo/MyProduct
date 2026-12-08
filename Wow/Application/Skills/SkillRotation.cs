@@ -11,6 +11,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
     private const int MaximumPresses = 3;
+    private const int MaximumRangedPriorityPresses = 100;
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly StatusSkillRotation _status = new(settings, logger, timeProvider);
     private readonly AccountSkillSettings _attack = settings.ForAttack();
@@ -85,19 +86,28 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             var completedCast = attempt.EndTick is not { } end || unchecked((int)(frame.GameTick - end)) >= 0;
             var confirmed = attempt.SpellCooldown || completedCast && attempt.GlobalCooldown;
             var outcome = active.Confirmation.Evaluate(confirmed, _clock.GetUtcNow());
+            var rangedPriority = !attempt.Opening && !attempt.Melee;
+            var maximumPresses = rangedPriority ? MaximumRangedPriorityPresses : MaximumPresses;
+            var retryLimitReached = rangedPriority && attempt.Presses >= maximumPresses;
+            var key = frame.ReadyKey(attempt.SpellId);
+            var originalKey = attempt.Baseline.ReadyKey(attempt.SpellId);
+            var yieldRanged = rangedPriority && outcome == SkillConfirmation.Pending && !retryLimitReached &&
+                !frame.Busy && key != originalKey;
             if (outcome == SkillConfirmation.Pending && attempt.Melee != melee && !frame.Busy)
                 _attempts.ClearActive();
-            else if (outcome == SkillConfirmation.Pending)
+            else if (outcome == SkillConfirmation.Pending && !retryLimitReached && !yieldRanged)
             {
                 if (melee) LogMeleeDecision(frame, SkillReadiness.WaitingForConfirmation, pendingSpellId: attempt.SpellId);
-                if (attempt.Melee == melee && !confirmed && attempt.EndTick is null && !attempt.GlobalCooldown &&
+                if (attempt.Melee == melee && attempt.EndTick is null && !attempt.GlobalCooldown &&
                     allowedSpells?.Contains(attempt.SpellId) != false &&
-                    attempt.Presses < MaximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
-                    frame.ReadyKey(attempt.SpellId) is { } key && key == attempt.Baseline.ReadyKey(attempt.SpellId) &&
+                    attempt.Presses < maximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
+                    key is not null && key == originalKey &&
                     (beforeInput is null || await beforeInput(token).ConfigureAwait(false)))
                 {
                     active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
-                    await session.TryCastAsync(frame, attempt.SpellId, token).ConfigureAwait(false);
+                    var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token).ConfigureAwait(false);
+                    if (rangedPriority && dispatched is null)
+                        active.Evidence = active.Evidence with { Presses = attempt.Presses };
                 }
                 return;
             }
@@ -105,7 +115,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             {
                 _attempts.ClearActive();
                 var fields = new Dictionary<string, object?> { ["spellId"] = attempt.SpellId };
-                if (attempt.Melee)
+                if (attempt.Melee || rangedPriority)
                 {
                     fields["targetId"] = frame.Target;
                     fields["pressCount"] = attempt.Presses;
@@ -118,10 +128,13 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 }
                 else
                 {
-                    _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
+                    if (!yieldRanged) _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
+                    if (rangedPriority)
+                        fields["reason"] = yieldRanged ? (key is null ? "unavailable" : "binding_changed") :
+                            retryLimitReached ? "attempt_limit" : "confirmation_timeout";
                     logger.Warn("skill.cast.unconfirmed", fields);
                 }
-                return;
+                if (!yieldRanged) return;
             }
         }
         if (frame.BusyReason is { } busy)

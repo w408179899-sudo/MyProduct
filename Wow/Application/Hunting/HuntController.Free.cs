@@ -11,6 +11,7 @@ internal sealed partial class HuntController
     private const double DangerousMonsterRadius = 30;
     private static readonly TimeSpan ExplorationRetry = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan FreeSelectionTimeout = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan FreeApproachProgressTimeout = TimeSpan.FromSeconds(15);
     private static readonly (int X, int Y)[] ExplorationDirections =
         [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
     private const int ExplorationCellSize = 24;
@@ -203,7 +204,9 @@ internal sealed partial class HuntController
 
     private bool HasFreeTargetProgressTime =>
         (!_nominatedDefense && _freeSelectAttempts > 0 && State == HuntState.Acquire) ||
-        _clock.GetUtcNow() - _lastProgress < TargetTimeout;
+        _clock.GetUtcNow() - _lastProgress < FreeTargetProgressTimeout;
+
+    private TimeSpan FreeTargetProgressTimeout => _nominatedDefense ? TargetTimeout : FreeApproachProgressTimeout;
 
     private bool SkipExpiredFreeSelection(HuntWorld frame)
     {
@@ -350,7 +353,7 @@ internal sealed partial class HuntController
                     progress = current.Position.Point;
                     _lastProgress = now;
                 }
-                if (now - _lastProgress >= TargetTimeout)
+                if (now - _lastProgress >= FreeTargetProgressTimeout)
                 {
                     stopReason = "stalled";
                     return false;
@@ -377,7 +380,8 @@ internal sealed partial class HuntController
                 }
                 stopReason = "in_range";
                 return false;
-            }, token, route.ThroughDoor ? null : settings.TargetAcquireDistance, routeProgress: routeProgress).ConfigureAwait(false);
+            }, token, route.ThroughDoor ? null : settings.TargetAcquireDistance, routeProgress: routeProgress,
+                preciseProgressTimeout: _nominatedDefense ? null : FreeApproachProgressTimeout).ConfigureAwait(false);
 
             var reachedStopRange = stopReason == "in_range";
             if (moved == HuntMove.Arrived)
@@ -721,14 +725,15 @@ internal sealed partial class HuntController
 
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
-        Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null, HuntRouteProgress? routeProgress = null)
+        Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null, HuntRouteProgress? routeProgress = null,
+        TimeSpan? preciseProgressTimeout = null)
     {
         if (route.Waypoints.Count == 0) return HuntMove.Arrived;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
-        var request = route.ToWalkRequest() with { RefreshRoute = refreshRoute };
+        var request = route.ToWalkRequest() with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();

@@ -329,6 +329,112 @@ internal static class SkillTests
         Check(state.Sent.SequenceEqual([3044u, 1978u]));
     }
 
+    internal static async Task RangedPriorityRetriesUntilConfirmationAsync()
+    {
+        var clock = new TestClock();
+        var state = new FakeSession(Frame(100));
+        var log = new InMemoryAppLogger();
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, log, clock);
+        await rotation.TickAsync(default);
+        clock.Advance(79);
+        await rotation.TickAsync(default);
+        Check(state.Sent.SequenceEqual([3044u]));
+
+        clock.Advance(1);
+        await rotation.TickAsync(default);
+        for (var i = 0; i < 2; i++)
+        {
+            clock.Advance(80);
+            await rotation.TickAsync(default);
+        }
+        Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u, 3044u]), "远程普通技能应在第三次发键后继续补按。");
+
+        clock.Advance(80);
+        state.Frame = Frame(420) with { CastingSpell = 3044, CastStart = 400, CastEnd = 700 };
+        await rotation.TickAsync(default);
+        Check(state.Sent.Count == 4 && rotation.HasPendingAction);
+
+        state.Frame = Frame(700) with { Cooldowns = [new(3044, 700, 6000, 0, 0, 0, 0, 0, 0)] };
+        await rotation.TickAsync(default);
+        await rotation.TickAsync(default);
+        Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u, 3044u, 1978u]));
+        var confirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.confirmed");
+        Check(Equals(confirmed.Fields["pressCount"], 4) && Equals(confirmed.Fields["targetId"], Monster));
+    }
+
+    internal static async Task RangedPriorityRetryLimitsAsync()
+    {
+        foreach (var (presses, extraWait) in new[] { (100, 0), (4, 7760) })
+        {
+            var clock = new TestClock();
+            var state = new FakeSession(Frame(100));
+            var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state,
+                NoOpAppLogger.Instance, clock);
+            await rotation.TickAsync(default);
+            for (var i = 1; i < presses; i++)
+            {
+                clock.Advance(80);
+                await rotation.TickAsync(default);
+            }
+            Check(state.Sent.Count == presses && state.Sent.All(id => id == 3044u));
+
+            clock.Advance(extraWait);
+            await rotation.TickAsync(default);
+            await rotation.TickAsync(default);
+            Check(state.Sent.Count == presses + 1 && state.Sent[^1] == 1978u);
+        }
+    }
+
+    internal static async Task RangedPriorityYieldsOnUnavailableAsync()
+    {
+        var clock = new TestClock();
+        var ready = Frame(100);
+        var reader = new FakeReader { Combat = new(ready, true) };
+        var input = new RecordingKeyboard();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, provider, log, clock);
+        await rotation.TickAsync(default);
+
+        clock.Advance(80);
+        reader.Combat = new(ready with { GameTick = 180, Keys = ready.Keys.Remove(3044) }, false);
+        await rotation.TickAsync(default);
+        Check(input.Keys.SequenceEqual(["D2"]) && rotation.HasPendingAction);
+
+        var unavailable = ready with { GameTick = 260, Keys = ready.Keys.SetItem(3044, null) };
+        clock.Advance(80);
+        reader.Combat = new(unavailable with { GlobalCooldown = true }, true);
+        await rotation.TickAsync(default);
+        Check(input.Keys.SequenceEqual(["D2"]) && rotation.HasPendingAction);
+
+        reader.Combat = new(unavailable, true);
+        await rotation.TickAsync(default);
+        Check(input.Keys.SequenceEqual(["D2", "D3"]), "公共冷却结束后，已确认不可用的奥术应立即让位。");
+        var unconfirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.unconfirmed");
+        Check(Equals(unconfirmed.Fields["spellId"], 3044u) && Equals(unconfirmed.Fields["pressCount"], 1));
+    }
+
+    internal static async Task OpeningAndMeleeRetryLimitsAsync()
+    {
+        var settings = new AccountSkillSettings
+        {
+            Enabled = true, OpeningEnabled = true, Opening = [ArcaneShot], Melee = [ArcaneShot, Sting]
+        };
+        foreach (var melee in new[] { false, true })
+        {
+            var clock = new TestClock();
+            var state = new FakeSession(Frame(100));
+            var rotation = new SkillRotation(settings, state, NoOpAppLogger.Instance, clock);
+            await rotation.TickAsync(state.Frame, default, melee);
+            for (var i = 0; i < 4; i++)
+            {
+                clock.Advance(80);
+                await rotation.TickAsync(state.Frame, default, melee);
+            }
+            Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u]) && rotation.HasPendingAction);
+        }
+    }
+
     internal static async Task MeleeInputRecheckReportsCurrentReasonAsync()
     {
         const uint raptor = 2973;

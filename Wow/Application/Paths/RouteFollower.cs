@@ -40,6 +40,8 @@ internal sealed partial class RouteFollower(
             var direction = 1;
             var loop = request.Route.Loop && points.Length > 1;
             var precise = request.PreciseNavigation;
+            var forwardProgressTimeout = precise ? request.PreciseProgressTimeout ?? StuckTime : StuckTime;
+            var waypointAdvanceTimeout = request.PreciseProgressTimeout ?? TimeSpan.FromSeconds(7);
             while (true)
             {
                 var target = points[index];
@@ -83,7 +85,7 @@ internal sealed partial class RouteFollower(
                             bestDistance = distance;
                             lastAdvance = _clock.GetTimestamp();
                         }
-                        if (_clock.GetElapsedTime(lastAdvance) >= TimeSpan.FromSeconds(7))
+                        if (_clock.GetElapsedTime(lastAdvance) >= waypointAdvanceTimeout)
                             throw new RouteWalkBlockedException("角色无法继续向航点前进，寻路已停止。");
                         if (distance <= reach)
                         {
@@ -145,7 +147,8 @@ internal sealed partial class RouteFollower(
                             lastProgress = now;
                             jumpsWithoutProgress = 0;
                         }
-                        if (_clock.GetElapsedTime(lastProgress, now) >= StuckTime && _clock.GetElapsedTime(lastJump, now) >= StuckTime)
+                        if (_clock.GetElapsedTime(lastProgress, now) >= forwardProgressTimeout &&
+                            _clock.GetElapsedTime(lastJump, now) >= forwardProgressTimeout)
                         {
                             if (precise) throw new RouteWalkBlockedException("角色停止前进，寻路已停止。");
                             if (jumpsWithoutProgress == 2)

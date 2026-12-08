@@ -888,16 +888,19 @@ internal static partial class HuntTests
         await rotation.TickAsync(default);
         Check(game.Spells.SequenceEqual([First.SpellId]), "未到重试节拍时不让位且不重按");
         clock.Advance(1);
+        game.Combat = Frame(target, 180);
         await rotation.TickAsync(default);
         clock.Advance(80);
+        game.Combat = Frame(target, 260);
         await rotation.TickAsync(default);
         clock.Advance(80);
+        game.Combat = Frame(target, 340);
         await rotation.TickAsync(default);
-        Check(game.Spells.SequenceEqual([First.SpellId, First.SpellId, First.SpellId]), "同一个待确认技能最多三次发键");
-        game.Combat = Frame(target, 180, First.SpellId);
+        Check(game.Spells.Count == 4 && game.Spells.All(id => id == First.SpellId), "待确认的远程普通技能继续按节拍补按");
+        game.Combat = Frame(target, 180, First.SpellId) with { GameTick = 420 };
         await rotation.TickAsync(default);
         await rotation.TickAsync(default);
-        Check(game.Spells.Last() == Second.SpellId && game.Spells.Count == 4, "确认后转入后续技能");
+        Check(game.Spells.Count == 5 && game.Spells[^1] == Second.SpellId, "迟到的冷却仍以首次发键作为确认依据");
     }
 
     private static HuntController NewBot(Fake game, Clock clock, AccountAutomationSettings settings) =>

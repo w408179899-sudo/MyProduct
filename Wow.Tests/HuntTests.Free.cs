@@ -870,7 +870,7 @@ internal static partial class HuntTests
             var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 });
             game.OnMove = () =>
             {
-                clock.Advance(stalled ? 9_100 : 750);
+                clock.Advance(stalled ? 15_100 : 750);
                 game.Monsters = new(Scope, stalled ? [first, fallback] : [fallback]);
             };
             await bot.TickAsync(default);
@@ -880,6 +880,70 @@ internal static partial class HuntTests
             Check(game.Moves.Count == 1 && nav.LocalCalls.Count == 1 && game.FacedPoints.Single() == fallback.Position &&
                 game.Inputs.Count == 1, "丢失或卡住的目标让位给其他合格怪");
         }
+    }
+
+    internal static async Task FreeHuntApproachWaitsFifteenSecondsWithoutProgressAsync()
+    {
+        var first = FreeMonster("接近中的怪", 15, 35);
+        var fallback = FreeMonster("替补怪", 15, 10);
+        var clock = new Clock();
+        var game = FreeGame(first);
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 });
+        game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+        await bot.TickAsync(default);
+
+        clock.Advance(14_999);
+        game.Monsters = new(Scope, [first, fallback]);
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            Check(await keepMoving(game.World, token), "接近原候选 14.999 秒没有进展时继续尝试");
+            game.World = game.World with { Position = Position(Start with { X = Start.X + 0.5m }) };
+            Check(await keepMoving(game.World, token), "挪动半码后重新计时");
+            clock.Advance(14_999);
+            Check(await keepMoving(game.World, token), "重新计时后 14.999 秒仍继续接近");
+            clock.Advance(1);
+            Check(!await keepMoving(game.World, token), "连续满 15 秒没有进展时停止接近");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.Inputs.Count == 0, "进入下一轮时未满 15 秒也保留原候选");
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.FacedPoints.Single() == fallback.Position && game.Inputs.Count == 1,
+            "原候选卡住满 15 秒后选备选怪");
+    }
+
+    internal static async Task FreeHuntPreciseWalkWaitsForApproachTimeoutAsync()
+    {
+        var clock = new Clock();
+        var game = FreeGame(FreeMonster("接近中的怪", 15, 35));
+        var input = new RouteExecutionTests.SimulatedInput(0, 10);
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 });
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            using var motion = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var follower = new RouteFollower(async cancellation =>
+            {
+                if (input.Walking) clock.Advance(2_500);
+                if (!await keepMoving(game.World, cancellation))
+                {
+                    motion.Cancel();
+                    motion.Token.ThrowIfCancellationRequested();
+                }
+                return new(game.World.Position, new(input.Yaw, input.Pitch, clock.GetUtcNow()), false);
+            }, input, clock: clock);
+            try { await follower.ExecuteAsync(request, motion.Token); }
+            catch (OperationCanceledException) when (motion.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                return HuntMove.Interrupted;
+            }
+            return HuntMove.Arrived;
+        };
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await bot.TickAsync(deadline.Token);
+        Check(clock.GetTimestamp() == 15_000 && input.Starts == 1 && !input.Walking && game.Inputs.Count == 0,
+            $"实际精确寻路应走到 15 秒才停止并松开 W，实际 {clock.GetTimestamp()} 毫秒。");
     }
 
     internal static async Task FreeHuntCloseWallDetourAsync()
