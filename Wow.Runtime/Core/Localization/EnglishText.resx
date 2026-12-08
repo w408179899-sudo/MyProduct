@@ -2946,4 +2946,8 @@
   <data name="低于此值坐下（%）" xml:space="preserve"><value>Sit below (%)</value></data>
   <data name="恢复到此值起身（%）" xml:space="preserve"><value>Stand at (%)</value></data>
   <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>
+  <data name="未能读取游戏中的商人面板。" xml:space="preserve"><value>Could not read the vendor window in game.</value></data>
+  <data name=" 修理未执行。" xml:space="preserve"><value> Repair was not performed.</value></data>
+  <data name=" 补箭未执行。" xml:space="preserve"><value> Arrow resupply was not performed.</value></data>
+  <data name=" 已补给 {0} 组，剩余补箭未执行。" xml:space="preserve"><value> Purchased {0} bundles. Further arrow purchases were skipped.</value></data>
 </root>

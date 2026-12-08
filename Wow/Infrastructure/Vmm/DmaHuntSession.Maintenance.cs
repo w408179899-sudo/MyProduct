@@ -10,8 +10,8 @@ internal sealed partial class DmaHuntSession
 {
     private MerchantSellUi? _maintenanceWindow;
 
-    public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) =>
-        snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true, requireCurrent: requireCurrent);
+    public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
+        snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true);
 
     public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => snapshots.ReadCarriedArrowsAsync(token);
 
@@ -66,7 +66,8 @@ internal sealed partial class DmaHuntSession
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await DmaMerchantSale.SellAsync(settings with { CleanupNpc = npc }, snapshots, input,
             logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading,
-            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel)).ConfigureAwait(false);
+            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel))
+            .ConfigureAwait(false);
     }
 
     public async Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)

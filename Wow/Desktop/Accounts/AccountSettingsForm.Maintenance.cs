@@ -385,6 +385,7 @@ internal sealed partial class AccountSettingsForm
         {
             RepairOutcome.Repaired => UiText.Get(" 已修理装备。"),
             RepairOutcome.Interrupted => UiText.Get(" 修理已中断。"),
+            RepairOutcome.Unavailable => UiText.Get(" 修理未执行。"),
             RepairOutcome.Unconfirmed => UiText.Get(" 修理结果未确认。"),
             _ => ""
         };
@@ -397,6 +398,9 @@ internal sealed partial class AccountSettingsForm
             ArrowSupplyOutcome.NoOffer => UiText.Format(" 当前商人的商品无法继续补满箭袋（{0}/{1}）。", result.Quiver!.Quantity,
                 result.Quiver.Capacity),
             ArrowSupplyOutcome.Interrupted => UiText.Get(" 补箭已中断。"),
+            ArrowSupplyOutcome.Unavailable when result.ArrowPurchases > 0 =>
+                UiText.Format(" 已补给 {0} 组，剩余补箭未执行。", result.ArrowPurchases),
+            ArrowSupplyOutcome.Unavailable => UiText.Get(" 补箭未执行。"),
             ArrowSupplyOutcome.Unconfirmed => UiText.Get(" 补箭结果未确认。"),
             ArrowSupplyOutcome.InsufficientFunds => UiText.Format(" 铜币余额不足，已补给 {0} 组。", result.ArrowPurchases),
             _ => ""

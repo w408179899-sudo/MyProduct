@@ -9,6 +9,7 @@ using Wow.Application.Shell;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Hardware;
+using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Localization;
 using Wow.Core.Paths;
@@ -352,6 +353,42 @@ internal static partial class Program
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
             ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
+            ("恢复续跑 航点购票前钱包短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_recovers").GetAwaiter().GetResult()),
+            ("恢复续跑 航点购票前航线图短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("map_recovers").GetAwaiter().GetResult()),
+            ("恢复续跑 航点钱包持续短读限时放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_unavailable").GetAwaiter().GetResult()),
+            ("恢复续跑 确认航点不匹配立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wrong_offer").GetAwaiter().GetResult()),
+            ("恢复续跑 确认航点不可负担立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("insufficient").GetAwaiter().GetResult()),
+            ("恢复续跑 确认未起飞后走地面", () => HuntTests.TaxiConfirmationRecoversAsync("grounded").GetAwaiter().GetResult()),
+            ("恢复续跑 起飞状态不明后恢复观察", () => HuntTests.TaxiConfirmationRecoversAsync("unknown").GetAwaiter().GetResult()),
+            ("恢复续跑 落地超时后观察至实际落点", () => HuntTests.TaxiConfirmationRecoversAsync("late_landing").GetAwaiter().GetResult()),
+            ("恢复续跑 飞行结束只接受新鲜地面读数", () => HuntTests.TaxiConfirmationRecoversAsync("stale_ground").GetAwaiter().GetResult()),
+            ("恢复续跑 手动整备首次读商人面板限时退出", () => MerchantSaleTests.ManualMerchantInitialReadAsync(false).GetAwaiter().GetResult()),
+            ("恢复续跑 手动整备首次读商人面板短读后恢复", () => MerchantSaleTests.ManualMerchantInitialReadAsync(true).GetAwaiter().GetResult()),
+            ("手动整备 商人短读保留出售结果并解除等待", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 0)),
+            ("手动整备 商人短读保留已确认的补箭组数", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 1)),
+            ("快照版本 商人出售不能用恢复后会话确认旧交易", () => MerchantSaleTests.SaleConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
+            ("快照版本 发布、失败保留、局部更新与新会话", () => HuntTests.SnapshotVersionsTrackPublicationAsync().GetAwaiter().GetResult()),
+            ("快照边界 挂机一般读取短读时保留已发布值", () => HuntTests.OrdinaryHuntReadsHoldTheirPublicationAsync().GetAwaiter().GetResult()),
+            ("快照边界 状态技能换会话后等待首份发布", () => HuntTests.StatusReadsWaitForFirstPublicationAfterSessionChangeAsync().GetAwaiter().GetResult()),
+            ("快照边界 登录和退出适配器只依赖 Provider", HuntTests.AccountDesktopReadsStayBehindSnapshotProviders),
+            ("快照边界 桌面短读保留发布但不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
+            ("快照边界 换进程时拒绝晚到的退出读数", () => HuntTests.DesktopSnapshotsRejectLateExitObservationAsync().GetAwaiter().GetResult()),
+            ("快照版本 拾取确认等待同一具尸体的后续发布", () => HuntTests.LootConfirmationWaitsForNewPublicationAsync().GetAwaiter().GetResult()),
+            ("商人整备短读 控件表尾部不完整仍读取原生对象", InventoryTests.ReadsNativeControlWithShortNodeTail),
+            ("商人整备短读 货物布局不可读仍能核对修理按钮", InventoryTests.ReadsRepairWithoutGoodsLayout),
+            ("商人整备短读 修理控件恢复后完成两项服务", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair, recovers: true).GetAwaiter().GetResult()),
+            ("商人整备短读 修理不可用仍可补箭", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair).GetAwaiter().GetResult()),
+            ("商人整备短读 补箭不可用仍可修理", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Arrows).GetAwaiter().GetResult()),
+            ("商人整备短读 两项不可用时返回已出售的七格", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair | MerchantServices.Arrows).GetAwaiter().GetResult()),
+            ("商人整备短读 修理结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: true).GetAwaiter().GetResult()),
+            ("商人整备短读 补箭结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: false).GetAwaiter().GetResult()),
+            ("恢复续跑 商人关窗三次失败后自动重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("automatic").GetAwaiter().GetResult()),
+            ("恢复续跑 商人手动关窗后立即返程", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("manual").GetAwaiter().GetResult()),
+            ("恢复续跑 商人关窗冷却不关闭其它弹窗", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("popup").GetAwaiter().GetResult()),
+            ("恢复续跑 商人持续关不掉时释放输入并等待重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("persistent").GetAwaiter().GetResult()),
+            ("挂机整备短读 有可用补给时关窗返程并恢复挂机", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(false).GetAwaiter().GetResult()),
+            ("挂机整备短读 关键补给不足时关窗并进入恢复", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(true).GetAwaiter().GetResult()),
+            ("快照版本 自动扩容不能用恢复后会话确认旧提交", () => BagExpansionTests.ExpansionConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
             ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("角色快照保留旧键位但更新坐标，发键只用当前确认绑定", () => HuntTests.StableCommandKeysAsync().GetAwaiter().GetResult()),
@@ -2278,6 +2315,36 @@ internal static partial class Program
             dialog.Close();
             PumpUntil(() => finished);
             Require(request.IsCancellationRequested);
+        });
+    }
+
+    private static void ManualMaintenanceShowsPartialResult(int arrowPurchases)
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var result = new TaskCompletionSource<MerchantSaleResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sold = Enumerable.Range(1, 7).Select(slot => new BagItem(Guid.NewGuid(), 5566, "杂物", 0, null, slot, 1)).ToArray();
+        using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+            sellInventory: (_, token) => result.Task.WaitAsync(token));
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            var button = Find<Button>(dialog, "maintenanceSellInventory");
+            button.PerformClick();
+            Require(!button.Enabled);
+            result.SetResult(new MerchantSaleResult(7, sold, [], null)
+            {
+                Repair = RepairOutcome.Unavailable,
+                Arrows = ArrowSupplyOutcome.Unavailable,
+                ArrowPurchases = arrowPurchases
+            });
+            PumpUntil(() => button.Enabled);
+            var status = Find<Label>(dialog, "accountSettingsStatus").Text;
+            var expectedArrows = arrowPurchases == 0 ? "补箭未执行" : "已补给 1 组，剩余补箭未执行";
+            Require(status.Contains("已出售 7 格") && status.Contains("修理未执行") && status.Contains(expectedArrows));
+            dialog.Close();
         });
     }
 

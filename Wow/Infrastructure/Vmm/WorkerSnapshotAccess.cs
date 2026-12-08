@@ -15,7 +15,7 @@ internal interface IWorkerSnapshotSource
     Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token);
     Task<BagInventory> ReadBagInventoryAsync(CancellationToken token);
     Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token);
-    Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token);
+    Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token);
 }
 
 internal sealed class WorkerSnapshotAccess
@@ -84,7 +84,7 @@ internal sealed class WorkerSnapshotAccess
                 CleanupNpc => await current.Source.ReadCleanupNpcAsync(cancellation).ConfigureAwait(false),
                 BagInventory => await current.Source.ReadBagInventoryAsync(cancellation).ConfigureAwait(false),
                 QuiverArrows => await current.Source.ReadQuiverArrowStockAsync(cancellation).ConfigureAwait(false),
-                Character => await current.Source.TryReadCharacterAsync(cancellation).ConfigureAwait(false),
+                Character => await current.Source.ReadCharacterAsync(cancellation).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("未知后台快照命令。")
             };
         }

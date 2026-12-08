@@ -79,9 +79,10 @@ internal sealed partial class WowSkillReader
     public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token) =>
         new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots, token), true);
 
-    public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, CancellationToken token) =>
+    public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token) =>
         new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
-            _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative)), true);
+            inventoryLayout: services.HasFlag(MerchantServices.Arrows) ? _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative) : null,
+            readRepair: services.HasFlag(MerchantServices.Repair)), true);
 
     public SkillObservation<MerchantInteraction> ObserveMerchantInteraction(SkillGameSession session, CancellationToken token)
     {

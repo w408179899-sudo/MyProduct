@@ -28,10 +28,12 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
 {
     internal const decimal StationReach = 2.75m;
     private static readonly TimeSpan TaxiConfirmation = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan TaxiLandingConfirmation = TimeSpan.FromMinutes(6);
     private static readonly TimeSpan TaxiSettle = TimeSpan.FromMilliseconds(700);
     private (string Purpose, HuntRoutePoint Destination)? _leg;
     private PointTaxiRoute? _plan;
     private TaxiTransit? _transit;
+    private bool _recoveryRequested;
     internal bool AttemptedInput { get; private set; }
 
     internal void Finish(string purpose)
@@ -109,7 +111,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         AttemptedInput = true;
         await taxi.TryBoardTaxiAsync(atStation, plan.From, plan.To, keepSafe, () =>
         {
-            _transit = new(purpose, plan.To, atStation.Position.Point, clock.GetUtcNow(), onFlight);
+            _transit = new(purpose, plan.To, atStation.Position, clock.GetUtcNow(), onFlight);
             logger.Info(Event(purpose, "submitted"), new Dictionary<string, object?> { ["purpose"] = purpose, ["to"] = plan.To.EntryId });
         }, token).ConfigureAwait(false);
         if (_transit is null) logger.Info(Event(purpose, "ground_fallback"));
@@ -121,49 +123,79 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     internal bool WaitForFlight(HuntWorld frame)
     {
         if (_transit is not { } transit) return frame.OnTaxi == true;
-        if (frame.OnTaxi is null) return true;
+        var now = clock.GetUtcNow();
+        var deadline = transit.DepartedAt is { } departed ? departed + TaxiLandingConfirmation : transit.SubmittedAt + TaxiConfirmation;
+        if (!transit.TimedOut && now >= deadline)
+        {
+            transit.TimedOut = true;
+            _recoveryRequested = true;
+            logger.Warn(Event(transit.Purpose, "confirmation_timeout"), new Dictionary<string, object?>
+            {
+                ["stage"] = transit.DepartedAt is null ? "departure" : "landing",
+                ["to"] = transit.Station.EntryId, ["onTaxi"] = frame.OnTaxi
+            });
+        }
+
+        if (frame.Position.CapturedAt <= transit.LastCapture) return true;
+        transit.LastCapture = frame.Position.CapturedAt;
+        if (frame.OnTaxi is null)
+        {
+            transit.GroundAt = null;
+            return true;
+        }
         if (frame.OnTaxi == true)
         {
-            if (!transit.SawFlight) logger.Info(Event(transit.Purpose, "departed"));
-            transit.SawFlight = true;
+            if (transit.DepartedAt is null)
+            {
+                transit.DepartedAt = now;
+                transit.TimedOut = false;
+                logger.Info(Event(transit.Purpose, "departed"));
+            }
             transit.GroundAt = null;
             return true;
         }
 
-        var now = clock.GetUtcNow();
-        if (!transit.SawFlight && now - transit.SubmittedAt < TaxiConfirmation) return true;
+        if (transit.DepartedAt is null && now < deadline) return true;
         if (transit.GroundAt is null || PathRecordingBuffer.Distance(transit.Ground, frame.Position.Point) > 0.5)
         {
             transit.GroundAt = now;
             transit.Ground = frame.Position.Point;
-            transit.GroundCapture = frame.Position.CapturedAt;
             return true;
         }
-        if (frame.Position.CapturedAt <= transit.GroundCapture || now - transit.GroundAt < TaxiSettle) return true;
+        if (now - transit.GroundAt < TaxiSettle) return true;
 
         _transit = null;
-        var changedPosition = PathRecordingBuffer.Distance(transit.Origin, frame.Position.Point) > 15;
-        if (transit.SawFlight || changedPosition) transit.OnFlight?.Invoke();
+        var sawFlight = transit.DepartedAt is not null;
+        var changedPosition = PathRecordingBuffer.Distance(transit.Origin.Point, frame.Position.Point) > 15;
+        if (sawFlight || changedPosition) transit.OnFlight?.Invoke();
         var atLanding = frame.Position.MapId == transit.Station.MapId &&
             PathRecordingBuffer.Distance(frame.Position.Point, transit.Station.Landing) <= 12;
-        logger.Info(Event(transit.Purpose, atLanding && transit.SawFlight ? "arrived" : "unconfirmed"),
+        logger.Info(Event(transit.Purpose, atLanding && sawFlight ? "arrived" : "unconfirmed"),
             new Dictionary<string, object?> { ["purpose"] = transit.Purpose, ["to"] = transit.Station.EntryId });
         return true;
+    }
+
+    internal bool TakeRecoveryRequest()
+    {
+        var requested = _recoveryRequested;
+        _recoveryRequested = false;
+        return requested;
     }
 
     private static string Event(string purpose, string action) =>
         $"{(purpose == "maintenance" ? "hunt.maintenance" : "hunt.travel")}.taxi_{action}";
 
-    private sealed class TaxiTransit(string purpose, TaxiStation station, HuntRoutePoint origin, DateTimeOffset submittedAt, Action? onFlight)
+    private sealed class TaxiTransit(string purpose, TaxiStation station, RoutePosition origin, DateTimeOffset submittedAt, Action? onFlight)
     {
         internal string Purpose { get; } = purpose;
         internal TaxiStation Station { get; } = station;
-        internal HuntRoutePoint Origin { get; } = origin;
+        internal RoutePosition Origin { get; } = origin;
         internal DateTimeOffset SubmittedAt { get; } = submittedAt;
         internal Action? OnFlight { get; } = onFlight;
-        internal bool SawFlight;
+        internal DateTimeOffset? DepartedAt;
+        internal bool TimedOut;
         internal DateTimeOffset? GroundAt;
-        internal DateTimeOffset GroundCapture;
+        internal DateTimeOffset LastCapture = origin.CapturedAt;
         internal HuntRoutePoint Ground;
     }
 }

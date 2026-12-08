@@ -8,7 +8,11 @@ internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, Scr
 
 internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = LoginAction.None,
     uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? CharacterName = null,
-    string? Detail = null, int ScrollDirection = 0);
+    string? Detail = null, int ScrollDirection = 0)
+{
+    internal Guid SessionGeneration { get; init; }
+    internal ulong ForegroundProcessIdentity { get; init; }
+}
 
 internal interface IGameLoginSession
 {

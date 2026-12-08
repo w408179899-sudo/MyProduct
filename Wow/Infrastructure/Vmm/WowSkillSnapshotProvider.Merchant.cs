@@ -10,7 +10,7 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowMerchantObservationSource
 {
     SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token);
-    SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, CancellationToken token);
+    SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token);
     SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token);
 }
 
@@ -34,14 +34,18 @@ internal sealed record MerchantInteraction(SkillGameSession Session, bool Alive,
 
 internal sealed partial class WowSkillSnapshotProvider
 {
+    private static readonly TimeSpan ManualMerchantWindowTimeout = TimeSpan.FromSeconds(3);
     private static readonly Channel<MerchantSellUi> Merchant = new("maintenance.merchant",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, true, token));
 
     private static readonly Channel<MerchantSellUi> MerchantCursor = new("maintenance.merchant_cursor",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, false, token));
 
-    private static readonly Channel<MerchantSellUi> MerchantServices = new("maintenance.merchant_services",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, token));
+    private static readonly Channel<MerchantSellUi> MerchantShop = new("maintenance.merchant_services",
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, MerchantServices.Arrows, token));
+
+    private static readonly Channel<MerchantSellUi> MerchantRepair = new("maintenance.merchant_repair",
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, MerchantServices.Repair, token));
 
     private static readonly Channel<RepairInventory> RepairItems = new("maintenance.repair_items",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveRepairInventory(session, token));
@@ -50,9 +54,27 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token));
 
     internal Task<MerchantSellUi> ReadMerchantAsync(CancellationToken token, bool readSlots = true, bool forHunt = false) =>
-        forHunt ? ReadForHuntAsync(readSlots ? Merchant : MerchantCursor, token) : ReadAsync(readSlots ? Merchant : MerchantCursor, token);
+        forHunt ? ReadForHuntAsync(readSlots ? Merchant : MerchantCursor, token) :
+            readSlots ? ReadAsync(Merchant, token) : ReadManualMerchantWindowAsync(token);
 
-    internal Task<MerchantSellUi> ReadMerchantServicesAsync(CancellationToken token) => ReadAsync(MerchantServices, token);
+    private async Task<MerchantSellUi> ReadManualMerchantWindowAsync(CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(ManualMerchantWindowTimeout);
+        try
+        {
+            return await ReadAsync(MerchantCursor, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("未能读取游戏中的商人面板。");
+        }
+    }
+
+    internal Task<MerchantSellUi> ReadMerchantServicesAsync(CancellationToken token) => ReadAsync(MerchantShop, token);
+
+    internal Task<MerchantSellUi> ReadMerchantRepairAsync(CancellationToken token) =>
+        ReadAsync(MerchantRepair, token);
 
     internal async Task<Guid?> TryMerchantInteractionAsync(HuntWorld expected, CleanupNpcBinding binding,
         Func<string, CancellationToken, Task<bool>> press, CancellationToken token)
@@ -120,7 +142,7 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
-    internal async Task<bool> TrySellBagItemAsync(MerchantSellUi expected, BagItem item, MerchantBagSlot slot,
+    internal async Task<WowSnapshotStamp?> TrySellBagItemAsync(MerchantSellUi expected, BagItem item, MerchantBagSlot slot,
         BagFilterSettings filter, Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -133,60 +155,44 @@ internal sealed partial class WowSkillSnapshotProvider
                 return current is not null && (current with { IsEquipment = item.IsEquipment }) == item &&
                     !observed.UnobservedBagDetails.Contains(item.Id) && filter.CanSell(current);
             });
-            if (items is null || _session != expected.Session) return false;
+            if (items is null || _session != expected.Session) return null;
+            var generation = _publicationGeneration;
             var ui = Capture(Merchant, token);
-            if (!SameMerchant(expected, ui) || ui!.BlockingPopup || ui.Held != MerchantCursorItem.Empty || !ui.Slots.Contains(slot) ||
+            if (generation != _publicationGeneration || !SameMerchant(expected, ui) || ui!.BlockingPopup ||
+                ui.Held != MerchantCursorItem.Empty || !ui.Slots.Contains(slot) ||
                 (slot.Bag, slot.Slot, slot.Quantity) != (item.Bag, item.Slot, item.Quantity) ||
-                !slot.Bounds.Contains(ui.Cursor.Position)) return false;
+                !slot.Bounds.Contains(ui.Cursor.Position)) return null;
             token.ThrowIfCancellationRequested();
+            var submitted = PublicationBoundary(Inventory);
             await dispatch(token).ConfigureAwait(false);
-            return true;
+            return submitted;
         }
         finally { _gate.Release(); }
     }
 
-    internal async Task<bool> ConfirmSaleAsync(MerchantSellUi expected, Guid item, CancellationToken token)
-    {
-        while (true)
-        {
-            await _gate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                var ui = Capture(MerchantCursor, token);
-                if (ui is not null)
-                {
-                    if (!SameMerchant(expected, ui) || ui.BlockingPopup) return false;
-                    var items = Capture(Inventory, token);
-                    if (_session != expected.Session) return false;
-                    if (items is not null && items.Items.All(value => value.Id != item)) return true;
-                }
-            }
-            finally { _gate.Release(); }
-            await Task.Delay(80, token).ConfigureAwait(false);
-        }
-    }
+    internal async Task<bool> ConfirmSaleAsync(MerchantSellUi expected, Guid item, WowSnapshotStamp submitted, CancellationToken token) =>
+        await ConfirmMerchantChangeAsync(expected, Inventory, submitted,
+            items => items.Items.All(value => value.Id != item), token, requireComplete: false).ConfigureAwait(false) is not null;
 
     internal static bool SameMerchant(MerchantSellUi expected, MerchantSellUi? current) =>
         current is not null && expected.Merchant != Guid.Empty && current.Session == expected.Session && current.Merchant == expected.Merchant;
 
-    internal Task<RepairInventory> ReadRepairInventoryAsync(CancellationToken token) => ReadAsync(RepairItems, token);
+    internal Task<RepairInventory> ReadRepairInventoryAsync(CancellationToken token) =>
+        ReadAsync(RepairItems, token);
 
-    internal async Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { return CaptureComplete(Wallet, token); }
-        finally { _gate.Release(); }
-    }
+    internal async Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) =>
+        await ReadForHuntAsync(Wallet, token).ConfigureAwait(false);
 
-    internal async Task<RepairInventory?> TryRepairAllAsync(MerchantSellUi expected, Rectangle target,
+    internal async Task<PublishedWowSnapshot<RepairInventory>?> TryRepairAllAsync(MerchantSellUi expected, Rectangle target,
         Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var baseline = CaptureComplete(RepairItems, token);
-            if (baseline is null || !baseline.Damaged.Any() || _session != expected.Session ||
-                !CanClick(expected, target, controls => controls.RepairAll, token)) return null;
+            var baseline = CapturePublication(RepairItems, token, static observed => observed.Complete);
+            if (baseline is null || !baseline.Value.Damaged.Any() || _session != expected.Session ||
+                !CanClick(MerchantRepair, expected, target, controls => controls.RepairAll, token) ||
+                baseline.Stamp.Generation != _publicationGeneration) return null;
             await dispatch(token).ConfigureAwait(false);
             return baseline;
         }
@@ -202,27 +208,30 @@ internal sealed partial class WowSkillSnapshotProvider
             var carried = limitStarterStock ? CaptureComplete(CarriedArrows, token) : null;
             if (limitStarterStock && (carried is not { CanBuyStarterBundle: true } || carried.Session != expected.Session)) return null;
             var baseline = carried?.Quiver ?? CaptureComplete(QuiverArrows, token);
+            var generation = _publicationGeneration;
             if (baseline is null || baseline.FreeSlots == 0 || _session != expected.Session ||
-                !CanClick(expected, button.Bounds,
+                !CanClick(MerchantShop, expected, button.Bounds,
                     controls => controls.ArrowButtons.Contains(button) ? button.Bounds : Rectangle.Empty, token)) return null;
             var wallet = CaptureComplete(Wallet, token);
-            if (wallet is null || wallet.Session != expected.Session) return null;
-            if (wallet.Copper < (ulong)button.Offer.Copper) return new(baseline, wallet.Copper, Dispatched: false);
+            if (wallet is null || wallet.Session != expected.Session || generation != _publicationGeneration) return null;
+            if (wallet.Copper < (ulong)button.Offer.Copper) return new(baseline, wallet.Copper, Submitted: null);
+            var submitted = PublicationBoundary(QuiverArrows);
             await dispatch(token).ConfigureAwait(false);
-            return new(baseline, wallet.Copper, Dispatched: true);
+            return new(baseline, wallet.Copper, submitted);
         }
         finally { _gate.Release(); }
     }
 
-    internal async Task<bool> TryChangeMerchantPageAsync(MerchantSellUi expected, MerchantPageAction action, Rectangle target,
+    internal async Task<WowSnapshotStamp?> TryChangeMerchantPageAsync(MerchantSellUi expected, MerchantPageAction action, Rectangle target,
         Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!CanClick(expected, target, controls => PageButton(controls, action), token)) return false;
+            if (!CanClick(MerchantShop, expected, target, controls => PageButton(controls, action), token)) return null;
+            var submitted = PublicationBoundary(MerchantShop);
             await dispatch(token).ConfigureAwait(false);
-            return true;
+            return submitted;
         }
         finally { _gate.Release(); }
     }
@@ -234,27 +243,29 @@ internal sealed partial class WowSkillSnapshotProvider
         _ => controls.Next
     };
 
-    internal Task<MerchantSellUi?> ConfirmMerchantPageAsync(MerchantSellUi expected, MerchantPageAction action, CancellationToken token) =>
-        ConfirmMerchantChangeAsync(expected, MerchantServices, ui => SameMerchant(expected, ui) && !ui.BlockingPopup &&
+    internal Task<MerchantSellUi?> ConfirmMerchantPageAsync(MerchantSellUi expected, MerchantPageAction action,
+        WowSnapshotStamp submitted, CancellationToken token) =>
+        ConfirmMerchantChangeAsync(expected, MerchantShop, submitted, ui => SameMerchant(expected, ui) && !ui.BlockingPopup &&
             ui.Controls is { Tab: 1 } controls &&
             (action == MerchantPageAction.Shop || controls.Page ==
                 expected.Controls!.Page + (action == MerchantPageAction.Previous ? -1 : 1)), token);
 
-    internal async Task<bool> ConfirmRepairAsync(MerchantSellUi expected, RepairInventory baseline, CancellationToken token)
+    internal async Task<bool> ConfirmRepairAsync(MerchantSellUi expected, PublishedWowSnapshot<RepairInventory> baseline, CancellationToken token)
     {
-        var damaged = baseline.Damaged.ToArray();
-        return await ConfirmMerchantChangeAsync(expected, RepairItems, current => damaged.All(before =>
+        var damaged = baseline.Value.Damaged.ToArray();
+        return await ConfirmMerchantChangeAsync(expected, RepairItems, baseline.Stamp, current => damaged.All(before =>
             current.Items.Any(after => after.Id == before.Id && after.Current == before.Maximum && after.Maximum == before.Maximum)),
             token).ConfigureAwait(false) is not null;
     }
 
     internal Task<QuiverArrowStock?> ConfirmArrowPurchaseAsync(MerchantSellUi expected, uint entryId, QuiverArrowStock baseline,
-        CancellationToken token) => ConfirmMerchantChangeAsync(expected, QuiverArrows, current =>
+        WowSnapshotStamp submitted, CancellationToken token) => ConfirmMerchantChangeAsync(expected, QuiverArrows, submitted, current =>
             current.QuantityOf(entryId) >= baseline.QuantityOf(entryId) + QuiverArrowStock.StackSize, token);
 
-    private bool CanClick(MerchantSellUi expected, Rectangle target, Func<MerchantControls, Rectangle> select, CancellationToken token)
+    private bool CanClick(Channel<MerchantSellUi> channel, MerchantSellUi expected, Rectangle target,
+        Func<MerchantControls, Rectangle> select, CancellationToken token)
     {
-        var ui = CaptureComplete(MerchantServices, token);
+        var ui = CaptureComplete(channel, token);
         return SameMerchant(expected, ui) && !ui!.BlockingPopup && ui.Held == MerchantCursorItem.Empty && ui.Controls is { } controls &&
             expected.Controls is { } previous && controls.Tab == previous.Tab && controls.Page == previous.Page &&
             !target.IsEmpty && target == select(controls) && target.Contains(ui.Cursor.Position);
@@ -263,8 +274,8 @@ internal sealed partial class WowSkillSnapshotProvider
     private T? CaptureComplete<T>(Channel<T> channel, CancellationToken token) where T : class =>
         Capture(channel, token, observed => observed.Complete);
 
-    private async Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Channel<T> channel, Func<T, bool> confirmed,
-        CancellationToken token) where T : class
+    private async Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Channel<T> channel, WowSnapshotStamp submitted,
+        Func<T, bool> confirmed, CancellationToken token, bool requireComplete = true) where T : class
     {
         while (true)
         {
@@ -272,11 +283,12 @@ internal sealed partial class WowSkillSnapshotProvider
             try
             {
                 var ui = CaptureComplete(MerchantCursor, token);
+                if (_publicationGeneration != submitted.Generation) return null;
                 if (ui is not null)
                 {
                     if (!SameMerchant(expected, ui) || ui.BlockingPopup) return null;
-                    var update = CaptureComplete(channel, token);
-                    if (_session != expected.Session) return null;
+                    var update = CaptureAfter(channel, submitted, token, requireComplete);
+                    if (_publicationGeneration != submitted.Generation) return null;
                     if (update is not null && confirmed(update)) return update;
                 }
             }
@@ -288,4 +300,4 @@ internal sealed partial class WowSkillSnapshotProvider
 
 internal enum MerchantPageAction { Shop, Previous, Next }
 
-internal sealed record ArrowPurchaseAttempt(QuiverArrowStock Baseline, ulong Copper, bool Dispatched);
+internal sealed record ArrowPurchaseAttempt(QuiverArrowStock Baseline, ulong Copper, WowSnapshotStamp? Submitted);

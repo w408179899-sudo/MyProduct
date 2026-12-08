@@ -16,14 +16,14 @@ internal sealed partial class DmaHuntSession
         var sent = false;
         try
         {
-            var inventory = await snapshots.TryReadHearthstoneInventoryAsync(scan).ConfigureAwait(false);
+            var inventory = await snapshots.TryReadHearthstoneInventoryAsync(expected.Session, scan).ConfigureAwait(false);
             if (inventory is null) return HearthstoneUseResult.Deferred;
             var item = inventory.Items.FirstOrDefault(item => item.EntryId == WowSkillSnapshotProvider.HearthstoneEntryId &&
                 item.Quantity == 1);
             if (item is null) return HearthstoneUseResult.Unavailable;
             if (item.Name is null) return HearthstoneUseResult.Deferred;
 
-            var ui = await snapshots.TryReadEquipmentUiAsync(scan).ConfigureAwait(false);
+            var ui = await snapshots.TryReadEquipmentUiAsync(expected.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != expected.Session) return HearthstoneUseResult.Deferred;
             await ReleaseCameraAsync().ConfigureAwait(false);
             if (ui.Find(item.Bag, item.Slot) is null)

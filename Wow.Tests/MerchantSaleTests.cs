@@ -191,10 +191,10 @@ internal static class MerchantSaleTests
         source.Bags = [white with { IsEquipment = null }];
         var clicks = 0;
         Task Click(CancellationToken _) { clicks++; return Task.CompletedTask; }
-        Check(!await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules, Click, timeout.Token) && clicks == 0,
+        Check(await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules, Click, timeout.Token) is null && clicks == 0,
             "白装自动出售前需要重新确认分类。");
         Check(await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules with { Sell = [white.Name!] }, Click, timeout.Token)
-            && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
+            is not null && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
 
         var greenRules = System.Text.Json.JsonSerializer.Deserialize<BagFilterSettings>(
             """{"SellGreenEquipment":true,"Keep":["保留"],"Discard":["丢弃"]}""")!;
@@ -213,10 +213,10 @@ internal static class MerchantSaleTests
         source.Bags = [green];
         source.Cursor = new(20 * green.Slot, 20);
         var greenUi = await provider.ReadMerchantAsync(timeout.Token);
-        Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) && clicks == 2,
+        Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) is not null && clicks == 2,
             "当前品质和装备类型确认后，绿装允许出售。");
         source.Bags = [green with { Quality = null }];
-        Check(!await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) && clicks == 2,
+        Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) is null && clicks == 2,
             "右键前当前品质失去确认时，绿装规则必须停止出售。");
     }
 
@@ -272,20 +272,20 @@ internal static class MerchantSaleTests
         var originalSlot = previous.Slots[0];
         var dispatched = 0;
         source.Bags = [grey with { Quantity = 2 }];
-        Check(!await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token), "堆叠变化时拒绝点击。");
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null, "堆叠变化时拒绝点击。");
         source.Bags = [grey];
         source.Popup = true;
-        Check(!await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token), "弹窗阻止点击。");
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null, "弹窗阻止点击。");
         source.Popup = false;
         source.Merchant = Vendor(77);
-        Check(!await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token), "商人身份变化时拒绝点击。");
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null, "商人身份变化时拒绝点击。");
         source.Merchant = previous.Merchant;
         source.Bags = [grey with { Quality = null }];
-        Check(!await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token),
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null,
             "当前样本缺少灰色品质时，输入不会使用上一次发布的品质。");
         source.Bags = [grey];
         source.FailBag = true;
-        Check(!await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) && dispatched == 0,
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null && dispatched == 0,
             "短读保留发布数据，但输入校验不会消耗旧数据。");
         source.FailBag = false;
         input.Register = false;
@@ -384,6 +384,75 @@ internal static class MerchantSaleTests
         Task<MerchantSaleResult> Execute() => DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, token);
     }
 
+    internal static async Task MerchantServiceShortReadAsync(MerchantServices unreadable, bool recovers = false)
+    {
+        var (npc, source, input) = ServiceFixture();
+        var failures = 0;
+        source.FailControlRead = requested => (requested & unreadable) != 0 && (!recovers || failures++ < 2);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance, deadline.Token);
+
+        var repairAvailable = recovers || !unreadable.HasFlag(MerchantServices.Repair);
+        var arrowsAvailable = recovers || !unreadable.HasFlag(MerchantServices.Arrows);
+        Check(result.Sold.Length == 7 && source.Bags.Length == 0 && input.Actions.Count(action => action == "sell") == 7,
+            "服务短读后仍返回已确认的七格出售，且每格只卖一次。");
+        Check(result.Repair == (repairAvailable ? RepairOutcome.Repaired : RepairOutcome.Unavailable) &&
+            result.Arrows == (arrowsAvailable ? ArrowSupplyOutcome.Full : ArrowSupplyOutcome.Unavailable) &&
+            input.Actions.Skip(7).SequenceEqual(new[]
+                { (Available: repairAvailable, Name: "repair"), (Available: arrowsAvailable, Name: "buy:2512") }
+                .Where(action => action.Available).Select(action => action.Name)),
+            "已核实的服务继续执行；持续短读的服务单独返回未执行。");
+        if (recovers) Check(failures >= 2, "确实经历短读后才完成修理。");
+    }
+
+    internal static async Task MerchantConfirmationShortReadDoesNotReplayAsync(bool repair)
+    {
+        var (npc, source, input) = ServiceFixture();
+        var action = repair ? "repair" : "buy:2512";
+        if (repair) source.FailRepairConfirmation = () => input.Actions.Contains(action);
+        else source.FailQuiverConfirmation = () => input.Actions.Contains(action);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        var services = MerchantServices.Sale | (repair ? MerchantServices.Repair : MerchantServices.Arrows);
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance,
+            deadline.Token, services);
+
+        Check(result.Sold.Length == 7 && input.Actions.Skip(7).SequenceEqual([action]) &&
+            (repair ? result.Repair == RepairOutcome.Unconfirmed : result.Arrows == ArrowSupplyOutcome.Unconfirmed),
+            "交易确认通道持续短读时保留已出售结果，已点击的操作只提交一次。");
+    }
+
+    internal static async Task SaleConfirmationRejectsReopenedSessionAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var item = Item("灰色杂物", ItemQuality.Poor, 1);
+        var source = new Source(npc, [item]) { LoseSessionWhenBagEmpties = true };
+        source.OpenMerchant();
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance,
+            deadline.Token, MerchantServices.Sale);
+
+        Check(input.Actions.SequenceEqual(["sell"]) && result.Sold.Length == 0 && result.Unconfirmed?.Id == item.Id,
+            "角色会话中途消失后，即使进程和角色身份恢复相同，也不能确认上个会话的交易。");
+    }
+
+    private static (CleanupNpcBinding Npc, Source Source, Input Input) ServiceFixture()
+    {
+        var npc = new CleanupNpcBinding(3488, "阿瑟罗克", 1);
+        var source = new Source(npc, Enumerable.Range(1, 7).Select(slot => Item("灰色杂物", ItemQuality.Poor, slot)).ToArray())
+        {
+            HasRepair = true,
+            Gear = [new(Guid.NewGuid(), 1, 20)],
+            Quiver = Stock(1, 1, []),
+            ArrowOffers = [(1, new(2512, 9, -1))]
+        };
+        source.OpenMerchant();
+        return (npc, source, new Input(source));
+    }
+
     internal static async Task ArrowPurchaseBudgetAsync(ulong balance, int price, int expectedPurchases)
     {
         var npc = new CleanupNpcBinding(3158, "多克纳", 1);
@@ -446,6 +515,8 @@ internal static class MerchantSaleTests
         var token = deadline.Token;
         var before = await provider.ReadMerchantServicesAsync(token);
         var button = before.Controls!.ArrowButtons.Single();
+        var repairUi = await provider.ReadMerchantRepairAsync(token);
+        var repairButton = repairUi.Controls!.RepairAll;
         var clicks = 0;
         source.Cursor = new(button.Bounds.Left + 4, button.Bounds.Top + 4);
         source.FailServices = true;
@@ -464,12 +535,12 @@ internal static class MerchantSaleTests
         source.Quiver = Stock(1, 0, [new(2512, 170)]);
         Check(await Buy() is null, "点击前发现箭袋只剩不足一组的空间时阻止购买。");
         source.Quiver = Stock(1, 1, []);
-        Check(await provider.TryBuyArrowsAsync(before, button, _ => Task.CompletedTask, token) is { Dispatched: true },
+        Check(await provider.TryBuyArrowsAsync(before, button, _ => Task.CompletedTask, token) is { Submitted: not null },
             "成功读取钱包后可通过点击前校验。");
         source.FailWallet = true;
         Check(await Buy() is null, "钱包短读时不能沿用上次的余额发出购买。");
         source.FailWallet = false;
-        source.Cursor = new(before.Controls.RepairAll.Left + 4, before.Controls.RepairAll.Top + 4);
+        source.Cursor = new(repairButton.Left + 4, repairButton.Top + 4);
         source.FailRepair = true;
         Check(await Repair() is null, "耐久短读阻止修理。");
         source.FailRepair = false;
@@ -479,7 +550,7 @@ internal static class MerchantSaleTests
         source.Session = source.Session with { ProcessId = 124 };
         Check(await Repair() is null && clicks == 0, "会话改变时阻止旧窗口上的修理。");
 
-        Task<RepairInventory?> Repair() => provider.TryRepairAllAsync(before, before.Controls.RepairAll, Dispatch, token);
+        Task<PublishedWowSnapshot<RepairInventory>?> Repair() => provider.TryRepairAllAsync(repairUi, repairButton, Dispatch, token);
         Task<ArrowPurchaseAttempt?> Buy() => provider.TryBuyArrowsAsync(before, button, Dispatch, token);
         Task Dispatch(CancellationToken _)
         {
@@ -538,6 +609,38 @@ internal static class MerchantSaleTests
             "已确认窗口关闭后才允许离开。");
         source.Session = source.Session with { ProcessId = source.Session.ProcessId + 1 };
         Check(!await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.Count == 3, "旧会话不能发送商人输入。");
+    }
+
+    internal static async Task ManualMerchantInitialReadAsync(bool recovers)
+    {
+        var vendor = new CleanupNpcBinding(3488, "清包商人", 1);
+        var item = Item("适合出售的皮革", ItemQuality.Common, 1);
+        var source = new Source(vendor, [item]);
+        source.OpenMerchant();
+        var reads = 0;
+        source.FailMerchantRead = () => ++reads < 3 || !recovers;
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var input = new Input(source);
+
+        if (!recovers)
+        {
+            try
+            {
+                await provider.ReadMerchantAsync(caller.Token, readSlots: false);
+                throw new InvalidOperationException("持续短读时应报商人面板超时。");
+            }
+            catch (TimeoutException error) when (error.Message.Contains("商人面板", StringComparison.Ordinal)) { }
+            Check(!caller.IsCancellationRequested && input.Actions.Count == 0, "首次读取自行到期，让手动流程返回并释放资源。");
+            source.FailMerchantRead = null;
+        }
+
+        var window = await provider.ReadMerchantAsync(caller.Token, readSlots: false);
+        var settings = new MaintenanceSettings { CleanupNpc = vendor, BagFilter = new() { Sell = ["皮革"] } };
+        var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, caller.Token,
+            expectedWindow: window);
+        Check(reads >= 3 && result.Sold.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell"]),
+            "首次短读恢复或超时后重开，都能继续操作且只提交一次。");
     }
 
     internal static async Task ManualMerchantWindowAsync()
@@ -712,10 +815,14 @@ internal static class MerchantSaleTests
         internal Guid Merchant;
         internal bool Popup;
         internal bool FailBag;
+        internal Func<bool>? FailMerchantRead;
         internal bool FailServices;
         internal bool FailQuiver;
         internal bool FailWallet;
         internal bool FailRepair;
+        internal Func<MerchantServices, bool>? FailControlRead;
+        internal Func<bool>? FailRepairConfirmation;
+        internal Func<bool>? FailQuiverConfirmation;
         internal bool HasRepair;
         internal MerchantInteraction? Interaction;
         internal int Page = 1;
@@ -727,40 +834,52 @@ internal static class MerchantSaleTests
         internal (int Page, MerchantArrowOffer Offer)[] ArrowOffers = [];
         internal Point Cursor = new(20, 20);
         internal BagItem[] Bags = bags;
-        public SkillGameSession? GetSession() => Session;
+        internal bool LoseSessionWhenBagEmpties;
+        public SkillGameSession? GetSession()
+        {
+            if (!LoseSessionWhenBagEmpties || Bags.Length != 0) return Session;
+            LoseSessionWhenBagEmpties = false;
+            return null;
+        }
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token) => new(new(npc), true);
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
             !FailBag ? new(new(Bags), true) : throw new IOException("背包短读");
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
-            !FailQuiver ? new(Quiver, true) : throw new IOException("箭袋短读");
+            !FailQuiver && FailQuiverConfirmation?.Invoke() != true ? new(Quiver, true) : throw new IOException("箭袋短读");
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
             !FailWallet ? new(new(session, WalletCopper), true) : throw new IOException("钱包短读");
         public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
             new(new(session, Quiver, Bags.Where(item => item.EntryId is 2512 or 2515).Sum(item => (long)item.Quantity)), true);
         public SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token) =>
-            !FailRepair ? new(new(Gear), true) : throw new IOException("耐久短读");
+            !FailRepair && FailRepairConfirmation?.Invoke() != true ? new(new(Gear), true) : throw new IOException("耐久短读");
         public SkillObservation<MerchantInteraction> ObserveMerchantInteraction(SkillGameSession session, CancellationToken token) =>
             new(Interaction ?? throw new InvalidOperationException("本用例需要设置商人候选。"), true);
         public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token)
         {
+            if (FailMerchantRead?.Invoke() == true) throw new IOException("商人面板短读。");
             var slots = readSlots && BagsOpen
                 ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray()
                 : [];
             return new(new(session, new(Cursor, new(0, 0, 800, 600)), Merchant, Popup, slots), true);
         }
 
-        public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, CancellationToken token) =>
-            !FailServices ? new(ObserveMerchant(session, false, token).Value with
-            {
-                Controls = new(1, Page, HasRepair ? RepairHit : Rectangle.Empty, Rectangle.Empty,
-                    Page > 1 ? PreviousHit : Rectangle.Empty,
-                    ArrowOffers.Any(offer => offer.Page > Page) ? NextHit : Rectangle.Empty,
-                    ArrowOffers.Select(offer => offer.Offer).ToArray(),
-                    ArrowOffers.Where(offer => offer.Page == Page)
-                        .Select((offer, i) => new MerchantArrowButton(offer.Offer, ArrowHit(i))).ToArray())
-            }, true) : throw new IOException("商人商品短读");
+        public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices requested,
+            CancellationToken token) => !FailServices && FailControlRead?.Invoke(requested) != true
+                ? new(ObserveMerchant(session, false, token).Value with { Controls = Controls(requested) }, true)
+                : throw new IOException("商人服务控件短读");
+
+        internal MerchantControls Controls(MerchantServices requested)
+        {
+            var shop = requested.HasFlag(MerchantServices.Arrows);
+            return new(1, Page, requested.HasFlag(MerchantServices.Repair) && HasRepair ? RepairHit : Rectangle.Empty,
+                Rectangle.Empty, shop && Page > 1 ? PreviousHit : Rectangle.Empty,
+                shop && ArrowOffers.Any(offer => offer.Page > Page) ? NextHit : Rectangle.Empty,
+                shop ? ArrowOffers.Select(offer => offer.Offer).ToArray() : [],
+                shop ? ArrowOffers.Where(offer => offer.Page == Page)
+                    .Select((offer, i) => new MerchantArrowButton(offer.Offer, ArrowHit(i))).ToArray() : []);
+        }
 
         internal void Buy(MerchantArrowOffer offer)
         {
@@ -827,7 +946,7 @@ internal static class MerchantSaleTests
                 handle(button);
                 return Task.FromResult(OperationResult.Ok());
             }
-            var product = source.ObserveMerchantServices(source.Session, cancellationToken).Value.Controls!.ArrowButtons
+            var product = source.Controls(MerchantServices.Arrows).ArrowButtons
                 .FirstOrDefault(product => product.Bounds.Contains(source.Cursor));
             if (product is not null)
             {

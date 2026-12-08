@@ -45,8 +45,9 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     {
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
-                        await new GameAutoLogin(new WowGameLoginSession(vmm, reader, session, keyboard, authorized), logger)
-                            .RunAsync(loginCharacter, exclusive).ConfigureAwait(false);
+                        using (var login = new WowLoginSnapshotProvider(vmm, reader, session, loginCharacter, logger))
+                            await new GameAutoLogin(new WowGameLoginSession(login, keyboard, authorized), logger)
+                                .RunAsync(loginCharacter, exclusive).ConfigureAwait(false);
                         if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
                             throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
                         if (!automation.HasSkillWork) return true;

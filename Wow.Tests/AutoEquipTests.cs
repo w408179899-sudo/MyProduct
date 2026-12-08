@@ -90,7 +90,7 @@ internal static class AutoEquipTests
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         var clicks = 0;
         Task<bool> Try(EquipmentUpgrade? requested = null) => provider.TryEquipAsync(baseline, requested ?? upgrade, null, hit, settings,
-            _ => { clicks++; return Task.CompletedTask; }, default);
+            (_, _) => { clicks++; return Task.CompletedTask; }, default);
 
         Check(await Try(), "脱战、有确认的空槽和在原背包格的灰装可以发一次右键。");
         source.Items = baseline with { Candidates = [item with { Quality = ItemQuality.Common }] };
@@ -255,7 +255,8 @@ internal static class AutoEquipTests
         var source = new Source(scope, inventory, ui);
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         var input = new HuntTests.RecordingInput { OnRightUp = () => source.Ui = ui with { Blocked = true } };
-        var session = new DmaHuntSession(provider, input, input);
+        var log = new InMemoryAppLogger();
+        var session = new DmaHuntSession(provider, input, input, logger: log);
         var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
             new(Guid.Empty, 0, false, false), null, null, null, 2);
         var settings = new AutoEquipSettings { Enabled = true };
@@ -265,6 +266,16 @@ internal static class AutoEquipTests
         Check(!await session.TryUpgradeEquipmentAsync(world, settings, default) &&
             input.CameraButtons.SequenceEqual(["down", "up"]) && input.LeftButtons.Count == 0 && input.Keys.Count == 0,
             "结果未知时不重复穿装。全程没有弹窗确认输入。");
+
+        source.Items = inventory with { Candidates = [], Equipped = [new(boots.Id, boots.Name, HunterGearSlot.Feet)] };
+        source.Complete = false;
+        await session.TryUpgradeEquipmentAsync(world, settings, default);
+        Check(log.Entries.All(entry => entry.EventName != "hunt.equipment.confirmed"), "不完整的装备观察不确认穿装。");
+        source.Complete = true;
+        await session.TryUpgradeEquipmentAsync(world, settings, default);
+        await session.TryUpgradeEquipmentAsync(world, settings, default);
+        Check(log.Entries.Count(entry => entry.EventName == "hunt.equipment.confirmed") == 1 &&
+            input.CameraButtons.SequenceEqual(["down", "up"]), "下一轮的正式穿戴快照补确认一次，原右键不会重发。");
     }
 
     private sealed class Source(SkillGameSession scope, EquipmentInventory items, EquipmentUi ui)

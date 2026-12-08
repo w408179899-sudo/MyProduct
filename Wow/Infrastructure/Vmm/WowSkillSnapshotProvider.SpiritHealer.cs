@@ -1,4 +1,5 @@
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
@@ -11,14 +12,14 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<HuntRecoveryUi> SpiritHealerUi = new("hunt.spirit_healer_ui",
         (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveSpiritHealerUi(session, token));
 
-    internal Task<RecoveryEquipmentObservation?> TryReadRecoveryEquipmentAsync(CancellationToken token) =>
-        TryCaptureAsync(RecoveryEquipment, token);
+    internal Task<RecoveryEquipmentObservation?> TryReadRecoveryEquipmentAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(RecoveryEquipment, session, token);
 
-    internal Task<SpiritHealerObservation?> TryReadSpiritHealerAsync(CancellationToken token) =>
-        TryCaptureAsync(SpiritHealer, token);
+    internal Task<SpiritHealerObservation?> TryReadSpiritHealerAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(SpiritHealer, session, token);
 
-    internal Task<HuntRecoveryUi?> TryReadSpiritHealerUiAsync(CancellationToken token) =>
-        TryCaptureAsync(SpiritHealerUi, token);
+    internal Task<HuntRecoveryUi?> TryReadSpiritHealerUiAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(SpiritHealerUi, session, token);
 
     internal async Task<bool> TryInteractSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer,
         Func<string, CancellationToken, Task> dispatch, CancellationToken token)

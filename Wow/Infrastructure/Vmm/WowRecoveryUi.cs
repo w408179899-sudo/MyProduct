@@ -175,12 +175,14 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
     private ulong Native(ulong table)
     {
         // The UI wrapper keeps the native object in its numeric key zero.
+        const int keyPrefixSize = 0x21;
         var (start, count) = Nodes(table);
         Require(count <= 512, "游戏 UI 控件表超限。");
-        var nodes = memory.Read(start, (int)count * NodeSize);
+        // Only the key and value are needed. The last node's unused tail can cross a DMA page boundary.
+        var nodes = memory.Read(start, ((int)count - 1) * NodeSize + keyPrefixSize);
         for (var i = 0; i < nodes.Length; i += NodeSize)
         {
-            var entry = nodes.AsSpan(i, NodeSize);
+            var entry = nodes.AsSpan(i, keyPrefixSize);
             if (entry[8] == LightUserData && entry[0x20] == Number && ReadUInt64LittleEndian(entry[0x18..]) == 0)
                 return Pointer(entry);
         }

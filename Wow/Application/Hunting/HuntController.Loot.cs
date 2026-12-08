@@ -21,6 +21,7 @@ internal sealed partial class HuntController
     private DateTimeOffset? _skinResultAt;
     private DateTimeOffset? _lootWindowOpenedAt;
     private bool _lootWindowSeen;
+    private bool _lootWasSubmitted;
     private bool _skinCastSeen;
     private bool _lootFaced;
 
@@ -63,8 +64,12 @@ internal sealed partial class HuntController
 
     private async Task<HuntLoot?> ReadPendingLootAsync(CancellationToken token)
     {
-        if (_lootPhase != LootPhase.WaitLoot || _lootWindowSeen || _lootSince is not { } requestedAt)
+        if (_lootPhase is not (LootPhase.WaitLoot or LootPhase.WaitSkin))
             return await game.ReadLootAsync(_lootTarget, token).ConfigureAwait(false);
+        // A window found already open was observed without an input from this controller.
+        if (!_lootWasSubmitted) return await game.ReadLootAsync(_lootTarget, token).ConfigureAwait(false);
+        if (_lootPhase == LootPhase.WaitSkin || _lootWindowSeen || _lootSince is not { } requestedAt)
+            return await game.ReadLootConfirmationAsync(_lootTarget, token).ConfigureAwait(false);
 
         var remaining = LootOpenTimeout - (_clock.GetUtcNow() - requestedAt);
         if (remaining <= TimeSpan.Zero) return null;
@@ -73,7 +78,7 @@ internal sealed partial class HuntController
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
         try
         {
-            var loot = await game.ReadLootAsync(_lootTarget, wait.Token).ConfigureAwait(false);
+            var loot = await game.ReadLootConfirmationAsync(_lootTarget, wait.Token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             return deadline.IsCancellationRequested || _clock.GetUtcNow() - requestedAt >= LootOpenTimeout ? null : loot;
         }
@@ -261,7 +266,9 @@ internal sealed partial class HuntController
         if (await HasDefenseTargetsAsync(frame, token).ConfigureAwait(false)) return true;
         var priorPhase = _lootPhase;
         var priorSince = _lootSince;
+        var priorSubmission = _lootWasSubmitted;
         SetLootPhase(action == HuntLootAction.Loot ? LootPhase.WaitLoot : LootPhase.WaitSkin, now);
+        _lootWasSubmitted = true;
         if (await game.TryLootAsync(loot, action, token).ConfigureAwait(false))
         {
             if (action == HuntLootAction.Loot) _lootSince = _clock.GetUtcNow();
@@ -271,6 +278,7 @@ internal sealed partial class HuntController
         {
             _lootPhase = priorPhase;
             _lootSince = priorSince;
+            _lootWasSubmitted = priorSubmission;
         }
         return true;
 
@@ -304,6 +312,7 @@ internal sealed partial class HuntController
         _lootWindowOpenedAt = null;
         _nextLootApproach = default;
         _lootWindowSeen = false;
+        _lootWasSubmitted = false;
         _lootFaced = false;
     }
 

@@ -5,29 +5,23 @@ using Wow.Core.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowGameLoginSession(WowReadOnlyVmm vmm, WowSkillReader reader, WowSkillSnapshotProvider snapshots,
+internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
     IKeyboardInput input, Func<bool> authorized) : IGameLoginSession
 {
-    private readonly WowLoginSnapshotProvider _observations = new(vmm, reader, snapshots);
-
     public Task<GameLoginSnapshot> ReadAsync(string characterName, CancellationToken token) =>
-        _observations.ReadAsync(characterName, token);
+        snapshots.ReadAsync(token);
 
     public async Task<bool> TryPerformAsync(GameLoginSnapshot expected, string characterName, CancellationToken token)
     {
         CheckAuthorization(token);
         if (expected.Action == LoginAction.None || expected.Bounds.IsEmpty ||
-            await ReadAsync(characterName, token).ConfigureAwait(false) != expected) return false;
+            !await snapshots.VerifyAsync(expected, token).ConfigureAwait(false)) return false;
         var bounds = expected.Bounds;
         var point = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        var mover = new FeedbackMouseMover(input, cancellation =>
-        {
-            cancellation.ThrowIfCancellationRequested();
-            return Task.FromResult(_observations.ReadCursor());
-        });
+        var mover = new FeedbackMouseMover(input, snapshots.ReadCursorAsync);
         try { await mover.MoveAsync(point, token, arrivalTolerance: 3).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or MouseMovementTimeoutException) { return false; }
-        if (await ReadAsync(characterName, token).ConfigureAwait(false) != expected || !bounds.Contains(_observations.ReadCursor().Position))
+        if (!await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false))
             return false;
         CheckAuthorization(token);
         if (expected.Action == LoginAction.ScrollCharacterList)
@@ -42,13 +36,7 @@ internal sealed class WowGameLoginSession(WowReadOnlyVmm vmm, WowSkillReader rea
         {
             // The character-selection double-click threshold belongs to the game UI.
             await Task.Delay(65, token).ConfigureAwait(false);
-            var sameTarget = false;
-            try
-            {
-                sameTarget = _observations.IsForeground(expected.ProcessId, token) && bounds.Contains(_observations.ReadCursor().Position);
-            }
-            catch (IOException) { /* A click was already sent; the next snapshot verifies its outcome. */ }
-            if (sameTarget)
+            if (await snapshots.VerifyForegroundPointerAsync(expected, token).ConfigureAwait(false))
             {
                 CheckAuthorization(token);
                 await ClickAsync(token).ConfigureAwait(false);

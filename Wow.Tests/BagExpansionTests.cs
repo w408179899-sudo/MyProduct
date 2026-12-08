@@ -76,6 +76,28 @@ internal static class BagExpansionTests
             "确认占用最后一个包槽后，同种与不同种的剩余背包均留在原处。");
     }
 
+    internal static async Task ExpansionConfirmationRejectsReopenedSessionAsync()
+    {
+        var bag = Bag(5572, "绿色小包", 0, 1, 6);
+        var source = new Source([bag]) { ApplyClick = false };
+        var input = new Input(source);
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var log = new InMemoryAppLogger();
+        var game = new DmaHuntSession(snapshots, input, input, logger: log);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        Check(await game.TryExpandBagsAsync(source.World, stop.Token) == BagExpansionResult.Sent, "已提交装包。");
+
+        source.SessionMissing = true;
+        Check(await game.TryExpandBagsAsync(source.World, stop.Token) == BagExpansionResult.Deferred, "会话消失时没有新库存。");
+        source.SessionMissing = false;
+        source.Bags = [];
+        source.Equipped[0] = bag.Item.Id;
+        source.Capacity += bag.Slots;
+        Check(await game.TryExpandBagsAsync(source.World, stop.Token) == BagExpansionResult.Finished &&
+              log.Entries.All(entry => entry.EventName != "hunt.bag_expansion.confirmed") && input.Clicked.Count == 1,
+            "恢复后的背包可以继续使用，不能用来确认上一会话的装包提交。");
+    }
+
     internal static async Task GuardsClickAndRetriesMovedBagAsync()
     {
         var newBag = Bag(5572, "绿色小包", 0, 1, 6);
@@ -85,7 +107,7 @@ internal static class BagExpansionTests
         var original = Source.Bounds(newBag.Item);
         source.Cursor = original.Location + new Size(16, 16);
         Task<bool> Click() => provider.TryInstallBagAsync(source.Scope, newBag.Item, original,
-            (_, _) => { count++; return Task.CompletedTask; }, default);
+            (_, _, _) => { count++; return Task.CompletedTask; }, default);
 
         source.Busy = true;
         Check(!await Click(), "进战时不点击。");
@@ -120,11 +142,12 @@ internal static class BagExpansionTests
         internal bool Busy;
         internal bool Blocked;
         internal bool Complete = true;
+        internal bool SessionMissing;
         internal bool ApplyClick = true;
         internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
             new(Guid.Empty, 0, false, false), null, null, null, 2);
         internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped], Bags.Select(bag => bag.Item).ToArray());
-        public SkillGameSession? GetSession() => Scope;
+        public SkillGameSession? GetSession() => SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();

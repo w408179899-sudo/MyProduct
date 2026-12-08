@@ -8,11 +8,11 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession
 {
     private readonly HashSet<(Guid Player, uint EntryId)> _attemptedBagKinds = [];
-    private BagExpansionAttempt? _pendingBagExpansion;
+    private (BagExpansionAttempt Attempt, WowSnapshotStamp Stamp)? _pendingBagExpansion;
 
     public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
     {
-        if (_pendingBagExpansion is { } previous && previous.Before.Session != world.Session)
+        if (_pendingBagExpansion is { } previous && previous.Attempt.Before.Session != world.Session)
             _pendingBagExpansion = null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(8));
@@ -21,19 +21,23 @@ internal sealed partial class DmaHuntSession
         var sent = false;
         try
         {
-            var inventory = await snapshots.TryReadBagExpansionAsync(scan).ConfigureAwait(false);
-            if (inventory is not { CanEquip: true } || inventory.Session != world.Session) return BagExpansionResult.Deferred;
+            var publication = await snapshots.TryReadBagExpansionPublicationAsync(world.Session, scan).ConfigureAwait(false);
+            if (publication?.Value is not { CanEquip: true } inventory || inventory.Session != world.Session) return BagExpansionResult.Deferred;
             if (_pendingBagExpansion is { } pending)
             {
-                if (!pending.ConfirmedBy(inventory)) return BagExpansionResult.Deferred;
+                if (publication.Stamp.Generation == pending.Stamp.Generation)
+                {
+                    if (!publication.Stamp.IsAfter(pending.Stamp) || !pending.Attempt.ConfirmedBy(inventory))
+                        return BagExpansionResult.Deferred;
+                    Report("hunt.bag_expansion.confirmed", pending.Attempt);
+                }
                 _pendingBagExpansion = null;
-                Report("hunt.bag_expansion.confirmed", pending);
             }
             if (!inventory.HasOpenSlot) return BagExpansionResult.Finished;
             var candidates = inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray();
             if (candidates.Length == 0) return BagExpansionResult.Finished;
 
-            var ui = await snapshots.TryReadEquipmentUiAsync(scan).ConfigureAwait(false);
+            var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != world.Session) return BagExpansionResult.Deferred;
             await ReleaseCameraAsync().ConfigureAwait(false);
             if (ui.Bags.Length == 0)
@@ -61,10 +65,10 @@ internal sealed partial class DmaHuntSession
                 if (hovered is null) return BagExpansionResult.Deferred;
                 ui = hovered;
                 if (BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is null) continue;
-                if (!await snapshots.TryInstallBagAsync(world.Session, candidate, slot.Bounds, async (attempt, cancellation) =>
+                if (!await snapshots.TryInstallBagAsync(world.Session, candidate, slot.Bounds, async (attempt, submitted, cancellation) =>
                     {
                         _attemptedBagKinds.Add((world.Session.Player, attempt.Candidate.EntryId));
-                        _pendingBagExpansion = attempt;
+                        _pendingBagExpansion = (attempt, submitted);
                         sent = true;
                         Report("hunt.bag_expansion.sent", attempt);
                         await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);

@@ -81,12 +81,14 @@ internal sealed partial class WowRecoveryUi
         // UI traversal notes describe the intrusive Region list and the link's offset in the Region.
         var head = native + 0x1A0;
         var visited = new HashSet<ulong>();
+        Exception? incomplete = null;
         for (var link = memory.UInt64(head); link != head && IsPointer(link) && visited.Count < 24 && visited.Add(link);
              link = memory.UInt64(link))
         {
             try { if (ReadLabel(memory, link - 0x150) == label) return true; }
-            catch (Exception error) when (IsReadIssue(error)) { }
+            catch (Exception error) when (IsReadIssue(error)) { incomplete ??= error; }
         }
+        if (incomplete is not null) throw new IOException("退出按钮文字读取不完整。", incomplete);
         return false;
     }
 }

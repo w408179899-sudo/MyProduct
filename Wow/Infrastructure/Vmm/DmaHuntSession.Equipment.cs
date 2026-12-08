@@ -12,7 +12,7 @@ internal sealed partial class DmaHuntSession
 {
     private SkillGameSession? _equipmentScope;
     private EquipmentInventory? _scannedEquipment;
-    private readonly HashSet<Guid> _equipmentRequests = [];
+    private readonly Dictionary<Guid, EquipmentSubmission> _equipmentRequests = [];
 
     public async Task<bool> TryUpgradeEquipmentAsync(HuntWorld world, AutoEquipSettings settings, CancellationToken token)
     {
@@ -28,19 +28,22 @@ internal sealed partial class DmaHuntSession
         var scanToken = budget.Token;
         string? openedBags = null;
         string? openedCharacter = null;
-        EquipmentUpgrade? sent = null;
+        EquipmentSubmission? sent = null;
         try
         {
-            var inventory = await snapshots.TryReadEquipmentAsync(scanToken).ConfigureAwait(false);
-            if (inventory is not { CanEquip: true, Level: int level } || inventory.Session != world.Session ||
-                !settings.Allows(level) || Unchanged(inventory)) return false;
-            var candidates = inventory.Candidates.Where(item => !_equipmentRequests.Contains(item.Id)).ToArray();
+            var publication = await snapshots.TryReadEquipmentPublicationAsync(world.Session, scanToken).ConfigureAwait(false);
+            if (publication?.Value is not { CanEquip: true, Level: int level } inventory || inventory.Session != world.Session)
+                return false;
+            foreach (var submission in _equipmentRequests.Values)
+                ObserveEquipmentResult(submission, publication);
+            if (!settings.Allows(level) || Unchanged(inventory)) return false;
+            var candidates = inventory.Candidates.Where(item => !_equipmentRequests.ContainsKey(item.Id)).ToArray();
             if (candidates.Length == 0)
             {
                 _scannedEquipment = inventory;
                 return false;
             }
-            var ui = await snapshots.TryReadEquipmentUiAsync(scanToken).ConfigureAwait(false);
+            var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scanToken).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != world.Session) return false;
             await ReleaseCameraAsync().ConfigureAwait(false);
             if (!candidates.Any(item => ui.Find(item) is not null))
@@ -56,7 +59,7 @@ internal sealed partial class DmaHuntSession
             var incomplete = false;
             foreach (var candidate in candidates)
             {
-                var view = await snapshots.TryReadEquipmentUiAsync(scanToken).ConfigureAwait(false);
+                var view = await snapshots.TryReadEquipmentUiAsync(world.Session, scanToken).ConfigureAwait(false);
                 if (view is not { Blocked: false } || view.Session != world.Session) return false;
                 if (view.Find(candidate) is not { } slot) { incomplete = true; continue; }
                 var stats = await ReadGearAsync(world.Session, slot.Bounds, candidate.Name, candidate.Kind, null, scanToken)
@@ -88,7 +91,7 @@ internal sealed partial class DmaHuntSession
                     if (wornStats is null) { incomplete = true; continue; }
                 }
                 if (!AutoEquipRules.Improves(best.Stats, wornStats)) continue;
-                var view = await snapshots.TryReadEquipmentUiAsync(scanToken).ConfigureAwait(false);
+                var view = await snapshots.TryReadEquipmentUiAsync(world.Session, scanToken).ConfigureAwait(false);
                 if (view is not { Blocked: false } || view.Session != world.Session || view.Find(best.Item) is not { } slot)
                     return false;
                 var currentStats = await ReadGearAsync(world.Session, slot.Bounds, best.Item.Name, best.Item.Kind, null, scanToken)
@@ -98,18 +101,17 @@ internal sealed partial class DmaHuntSession
                 // A tooltip may be rebuilt between the hover read and the dispatch guard.
                 for (var attempt = 0; attempt < 3 && sent is null; attempt++)
                 {
-                    await snapshots.TryEquipAsync(inventory, upgrade, wornStats, slot.Bounds, settings, async cancellation =>
+                    await snapshots.TryEquipAsync(inventory, upgrade, wornStats, slot.Bounds, settings, async (submitted, cancellation) =>
                     {
-                        _equipmentRequests.Add(upgrade.Item.Id);
-                        sent = upgrade;
+                        sent = new(upgrade, submitted);
+                        _equipmentRequests.Add(upgrade.Item.Id, sent);
                         await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);
                     }, scanToken).ConfigureAwait(false);
                     if (sent is null) await Task.Delay(75, scanToken).ConfigureAwait(false);
                 }
                 if (sent is null) return false;
-                var confirmed = await ConfirmEquipAsync(world.Session, upgrade, settings, scanToken).ConfigureAwait(false);
-                logger?.Info(confirmed ? "hunt.equipment.confirmed" : "hunt.equipment.unconfirmed",
-                    new Dictionary<string, object?> { ["item"] = upgrade.Item.Name, ["slot"] = upgrade.Stats.Slot });
+                if (!await ConfirmEquipAsync(world.Session, sent, settings, scanToken).ConfigureAwait(false))
+                    LogEquipmentResult("hunt.equipment.unconfirmed", upgrade);
                 return true;
             }
             if (!incomplete) _scannedEquipment = inventory;
@@ -171,7 +173,8 @@ internal sealed partial class DmaHuntSession
             if (now.Session != session) throw new MouseMovementTimeoutException("移动到装备格期间角色会话已变化。");
             return now.Cursor;
         });
-        await mover.MoveAsync(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2), token, arrivalTolerance: 3)
+        await mover.MoveAsync(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2), token,
+                arrivalTolerance: 3)
             .ConfigureAwait(false);
         // Hover handlers can populate the tooltip on the next UI frame.
         await Task.Delay(60, token).ConfigureAwait(false);
@@ -181,7 +184,7 @@ internal sealed partial class DmaHuntSession
     {
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            var ui = await snapshots.TryReadEquipmentUiAsync(token).ConfigureAwait(false);
+            var ui = await snapshots.TryReadEquipmentUiAsync(session, token).ConfigureAwait(false);
             if (ui is not null && (ui.Blocked || ui.Session != session)) return null;
             if (ui is not null && ready(ui)) return ui;
             await Task.Delay(65, token).ConfigureAwait(false);
@@ -189,27 +192,56 @@ internal sealed partial class DmaHuntSession
         return null;
     }
 
-    private async Task<bool> ConfirmEquipAsync(SkillGameSession session, EquipmentUpgrade upgrade, AutoEquipSettings settings,
+    private async Task<bool> ConfirmEquipAsync(SkillGameSession session, EquipmentSubmission submission, AutoEquipSettings settings,
         CancellationToken token)
     {
+        var upgrade = submission.Upgrade;
         var bindSent = false;
         for (var attempt = 0; attempt < 8; attempt++)
         {
             await Task.Delay(120, token).ConfigureAwait(false);
-            var now = await snapshots.TryReadEquipmentAsync(token).ConfigureAwait(false);
-            if (now is not null && (now.Session != session || !now.CanEquip)) return false;
-            if (now?.Equipped.Any(item => item.Id == upgrade.Item.Id && item.Slot == upgrade.Stats.Slot) == true) return true;
-            var ui = await snapshots.TryReadEquipmentUiAsync(token).ConfigureAwait(false);
+            var now = await snapshots.TryReadEquipmentPublicationAsync(session, token).ConfigureAwait(false);
+            if (now is not null)
+            {
+                if (now.Value.Session != session || !now.Value.CanEquip) return false;
+                if (ObserveEquipmentResult(submission, now)) return true;
+                if (submission.Finished) return false;
+            }
+            var ui = await snapshots.TryReadEquipmentUiAsync(session, token).ConfigureAwait(false);
             if (ui is not null && ui.Session != session) return false;
             if (ui is not { Blocked: true } || bindSent) continue;
             if (!AutoEquipRules.RequiresBindConfirmation(upgrade.Item, upgrade.Stats) ||
                 ui.BindConfirmation is not { } popup || !popup.Matches(upgrade)) return false;
             await MoveToInventoryControlAsync(session, popup.Bounds, token).ConfigureAwait(false);
-            if (!await snapshots.TryConfirmEquipmentBindAsync(session, upgrade, popup, settings,
+            if (!await snapshots.TryConfirmEquipmentBindAsync(session, upgrade, popup, settings, submission.Stamp,
                     cancellation => ClickInventoryAsync(InputMouseButton.Left, cancellation), token).ConfigureAwait(false)) return false;
             bindSent = true;
         }
         return false;
+    }
+
+    private bool ObserveEquipmentResult(EquipmentSubmission submission, PublishedWowSnapshot<EquipmentInventory> snapshot)
+    {
+        if (submission.Finished) return false;
+        if (snapshot.Stamp.Generation != submission.Stamp.Generation)
+        {
+            submission.Finished = true;
+            return false;
+        }
+        var upgrade = submission.Upgrade;
+        if (!snapshot.Stamp.IsAfter(submission.Stamp) ||
+            !snapshot.Value.Equipped.Any(item => item.Id == upgrade.Item.Id && item.Slot == upgrade.Stats.Slot)) return false;
+        submission.Finished = true;
+        LogEquipmentResult("hunt.equipment.confirmed", upgrade);
+        return true;
+    }
+
+    private void LogEquipmentResult(string eventName, EquipmentUpgrade upgrade) => logger?.Info(eventName,
+        new Dictionary<string, object?> { ["item"] = upgrade.Item.Name, ["slot"] = upgrade.Stats.Slot });
+
+    private sealed record EquipmentSubmission(EquipmentUpgrade Upgrade, WowSnapshotStamp Stamp)
+    {
+        internal bool Finished { get; set; }
     }
 
     private async Task ClickInventoryAsync(InputMouseButton button, CancellationToken token)

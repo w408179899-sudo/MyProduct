@@ -30,7 +30,7 @@ internal sealed class MerchantTradingPausedException() : Exception("角色状态
 
 internal interface IHuntMaintenanceSession
 {
-    Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false);
+    Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
     Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
     Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token);

@@ -1,6 +1,7 @@
 using System.Drawing;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
+using Wow.Core.Skills;
 using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Vmm;
@@ -9,7 +10,8 @@ internal sealed partial class WowSkillSnapshotProvider
 {
     internal const uint HearthstoneEntryId = 6948;
 
-    internal Task<BagInventory?> TryReadHearthstoneInventoryAsync(CancellationToken token) => TryCaptureAsync(Inventory, token);
+    internal Task<BagInventory?> TryReadHearthstoneInventoryAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(Inventory, session, token);
 
     internal async Task<bool> TryOpenHearthstoneBagAsync(HuntWorld expected, BagItem item, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token)

@@ -2,76 +2,101 @@
 using Vmmsharp;
 using Wow.Application.Accounts;
 using Wow.Application.Input;
+using Wow.Core.Diagnostics;
+using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowLoginSnapshotProvider(WowReadOnlyVmm vmm, WowSkillReader reader, WowSkillSnapshotProvider snapshots)
+internal sealed class WowLoginSnapshotProvider : IDisposable
 {
     private static readonly Rectangle DesktopShortcut = new(31, 31, 9, 9);
-    private readonly WowLoginWindows _windows = new(vmm);
-    private uint _selectionProcess;
+    private readonly WowReadOnlyVmm _vmm;
+    private readonly WowSkillReader _reader;
+    private readonly WowSkillSnapshotProvider _snapshots;
+    private readonly WowLoginWindows _windows;
+    private readonly WowDesktopPointerProvider _pointer;
+    private readonly WowDesktopSnapshotChannel<LoginScope, GameLoginSnapshot> _login;
+    private Guid _selectionGeneration;
     private bool _scannedDown;
 
-    internal CursorSnapshot ReadCursor() => _windows.ReadCursor();
-
-    internal bool IsForeground(uint processId, CancellationToken token) =>
-        _windows.ReadForeground(token)?.Owner.dwPID == processId;
-
-    public async Task<GameLoginSnapshot> ReadAsync(string characterName, CancellationToken token)
+    internal WowLoginSnapshotProvider(WowReadOnlyVmm vmm, WowSkillReader reader, WowSkillSnapshotProvider snapshots,
+        string characterName, IAppLogger logger)
     {
-        token.ThrowIfCancellationRequested();
-        try
-        {
-            var wow = vmm.Process("Wow.exe");
-            if (wow is { IsValid: true })
-            {
-                if (reader.GetSession() is { } actor)
-                {
-                    var identity = await snapshots.TryReadCharacterAsync(token, requireCurrent: true).ConfigureAwait(false);
-                    return identity?.Session == actor
-                        ? new(LoginStage.InWorld, ProcessId: actor.ProcessId, CharacterName: identity.Name)
-                        : new(LoginStage.Waiting, ProcessId: wow.PID, Detail: "等待游戏发布当前角色名字。");
-                }
-                return ReadCharacterSelection(wow, characterName, token);
-            }
-
-            if (characterName.Length == 0) return new(LoginStage.Blocked, Detail: GameAutoLogin.CharacterNameRequired);
-
-            var foreground = _windows.ReadForeground(token);
-            if (foreground is null)
-                return new(LoginStage.Waiting, Detail: "等待目标机显示桌面或战网主窗口。");
-            var open = _windows.ReadWindows(foreground, token);
-            var processId = foreground.Owner.dwPID;
-            if (foreground.Is("Battle.net.exe"))
-            {
-                var launcher = BattleNetLoginLayout.Read(_windows.ReadLauncherHeader(foreground), open);
-                return launcher is { } ready
-                    ? new(LoginStage.Launcher, LoginAction.LaunchGame, processId, ready.Window, ready.PlayButton)
-                    : new(LoginStage.Launcher, ProcessId: processId, Detail: "等待战网显示已验证的进入游戏布局。");
-            }
-            if (foreground.Is("explorer.exe"))
-            {
-                var desktop = open.SingleOrDefault(window => window.Style == 0x96000000 && window.Title.Length == 0 &&
-                    window.Client == WowLoginWindows.DesktopBounds);
-                if (desktop is not null)
-                    return new(LoginStage.Desktop, LoginAction.OpenBattleNet, processId, desktop.Handle, DesktopShortcut);
-            }
-            return new(LoginStage.Waiting, Detail: "等待目标机显示桌面或战网主窗口。");
-        }
-        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
-        {
-            return new(LoginStage.Waiting, Detail: error.Message);
-        }
+        _vmm = vmm;
+        _reader = reader;
+        _snapshots = snapshots;
+        _windows = new(vmm);
+        _pointer = new(_windows, logger);
+        _login = new("login.ui", ReadScope, (scope, generation, token) => CaptureAsync(scope, generation, characterName.Trim(), token), logger);
     }
 
-    private GameLoginSnapshot ReadCharacterSelection(VmmProcess process, string characterName, CancellationToken token)
+    internal Task<CursorSnapshot> ReadCursorAsync(CancellationToken token) => _pointer.ReadAsync(token);
+    internal Task<GameLoginSnapshot> ReadAsync(CancellationToken token) => _login.ReadAsync(token);
+    internal Task<bool> VerifyAsync(GameLoginSnapshot expected, CancellationToken token) =>
+        _login.VerifyAsync(current => current == expected, token);
+    internal async Task<bool> VerifyPointerAsync(GameLoginSnapshot expected, CancellationToken token) =>
+        await VerifyAsync(expected, token).ConfigureAwait(false) && await VerifyForegroundPointerAsync(expected, token).ConfigureAwait(false);
+    internal Task<bool> VerifyForegroundPointerAsync(GameLoginSnapshot expected, CancellationToken token) =>
+        _pointer.VerifyAsync(expected.ProcessId, expected.ForegroundProcessIdentity, expected.Bounds, token);
+
+    private LoginScope ReadScope()
     {
-        if (_selectionProcess != process.PID)
+        var wow = DesktopProcessIdentity.From(_vmm.Process("Wow.exe")?.GetInfo());
+        var explorer = DesktopProcessIdentity.From(_vmm.Process("explorer.exe")?.GetInfo());
+        var launcher = wow.Pid == 0 ? DesktopProcessIdentity.From(_vmm.Process("Battle.net.exe")?.GetInfo()) : default;
+        var actor = wow.Pid == 0 ? null : _reader.GetSession();
+        return new(wow, explorer, launcher, actor);
+    }
+
+    private async Task<GameLoginSnapshot> CaptureAsync(LoginScope scope, Guid generation, string characterName, CancellationToken token)
+    {
+        if (scope.Actor is { } actor)
         {
-            _selectionProcess = process.PID;
+            var identity = await _snapshots.ReadCharacterInSessionAsync(actor, token).ConfigureAwait(false);
+            if (identity?.Session != actor) throw new IOException("等待游戏发布当前角色名字。");
+            return new(LoginStage.InWorld, ProcessId: actor.ProcessId, CharacterName: identity.Name) { SessionGeneration = generation };
+        }
+        var snapshot = scope.Wow.Pid != 0
+            ? ReadCharacterSelection(_vmm.GetProcessByPID(scope.Wow.Pid), characterName, generation, token) with
+            { ForegroundProcessIdentity = scope.Wow.Process }
+            : ReadDesktop(characterName, token);
+        return snapshot with { SessionGeneration = generation };
+    }
+
+    private GameLoginSnapshot ReadDesktop(string characterName, CancellationToken token)
+    {
+        if (characterName.Length == 0) return new(LoginStage.Blocked, Detail: GameAutoLogin.CharacterNameRequired);
+        var foreground = _windows.ReadForeground(token);
+        if (foreground is null) return new(LoginStage.Waiting, Detail: "等待目标机显示桌面或战网主窗口。");
+        var open = _windows.ReadWindows(foreground, token);
+        var processId = foreground.Owner.dwPID;
+        if (foreground.Is("Battle.net.exe"))
+        {
+            var launcher = BattleNetLoginLayout.Read(_windows.ReadLauncherHeader(foreground), open);
+            return launcher is { } ready
+                ? new GameLoginSnapshot(LoginStage.Launcher, LoginAction.LaunchGame, processId, ready.Window, ready.PlayButton)
+                    { ForegroundProcessIdentity = foreground.Owner.vaEPROCESS }
+                : new(LoginStage.Launcher, ProcessId: processId, Detail: "等待战网显示已验证的进入游戏布局。");
+        }
+        if (foreground.Is("explorer.exe"))
+        {
+            var desktop = open.SingleOrDefault(window => window.Style == 0x96000000 && window.Title.Length == 0 &&
+                window.Client == WowLoginWindows.DesktopBounds);
+            if (desktop is not null)
+                return new(LoginStage.Desktop, LoginAction.OpenBattleNet, processId, desktop.Handle, DesktopShortcut)
+                    { ForegroundProcessIdentity = foreground.Owner.vaEPROCESS };
+        }
+        return new(LoginStage.Waiting, Detail: "等待目标机显示桌面或战网主窗口。");
+    }
+
+    private GameLoginSnapshot ReadCharacterSelection(VmmProcess process, string characterName, Guid generation, CancellationToken token)
+    {
+        if (_selectionGeneration != generation)
+        {
+            _selectionGeneration = generation;
             _scannedDown = false;
         }
-        var selection = reader.ObserveCharacterSelection(process, characterName, token);
+        var selection = _reader.ObserveCharacterSelection(process, characterName, token);
         if (selection.Screen != "charselect")
             return new(LoginStage.Waiting, ProcessId: process.PID, Detail: "等待魔兽世界角色选择页。请在战网处理登录提示。");
         if (selection.Ambiguous)
@@ -95,4 +120,12 @@ internal sealed class WowLoginSnapshotProvider(WowReadOnlyVmm vmm, WowSkillReade
         return new(LoginStage.CharacterSelection, ProcessId: process.PID, Detail: $"角色列表尚未找到「{characterName}」。");
     }
 
+    public void Dispose()
+    {
+        _login.Dispose();
+        _pointer.Dispose();
+    }
+
+    private readonly record struct LoginScope(DesktopProcessIdentity Wow, DesktopProcessIdentity Explorer,
+        DesktopProcessIdentity Launcher, SkillGameSession? Actor);
 }

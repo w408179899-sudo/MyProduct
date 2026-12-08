@@ -6,13 +6,13 @@ internal sealed partial class DmaHuntSession
 {
     public async Task<bool?> TryReadBrokenEquipmentForRecoveryAsync(HuntWorld expected, CancellationToken token)
     {
-        var equipment = await snapshots.TryReadRecoveryEquipmentAsync(token).ConfigureAwait(false);
+        var equipment = await snapshots.TryReadRecoveryEquipmentAsync(expected.Session, token).ConfigureAwait(false);
         return equipment?.Session == expected.Session ? equipment.Broken : null;
     }
 
     public async Task<HuntSpiritHealer?> TryReadSpiritHealerAsync(HuntWorld expected, CancellationToken token)
     {
-        var healer = await snapshots.TryReadSpiritHealerAsync(token).ConfigureAwait(false);
+        var healer = await snapshots.TryReadSpiritHealerAsync(expected.Session, token).ConfigureAwait(false);
         return healer?.Session == expected.Session ? healer.Healer : null;
     }
 
@@ -30,7 +30,7 @@ internal sealed partial class DmaHuntSession
         SpiritHealerProgress previous, CancellationToken token)
     {
         if (!healer.InReach(expected) || previous == SpiritHealerProgress.ResurrectionRequested) return SpiritHealerProgress.None;
-        var ui = await snapshots.TryReadSpiritHealerUiAsync(token).ConfigureAwait(false);
+        var ui = await snapshots.TryReadSpiritHealerUiAsync(expected.Session, token).ConfigureAwait(false);
         if (ui?.Session != expected.Session) return SpiritHealerProgress.None;
         if (ui.SpiritHealer is not null &&
             await ClickResurrectionPopupAsync(expected, HuntInput.ConfirmSpiritHealer, token, healer).ConfigureAwait(false))

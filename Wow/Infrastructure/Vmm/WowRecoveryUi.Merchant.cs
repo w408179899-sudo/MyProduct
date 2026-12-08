@@ -27,9 +27,10 @@ internal sealed partial class WowRecoveryUi
     private uint? _merchantGuid;
     private uint? _merchantCursorMode;
     private WowMerchantLayout? _merchantLayout;
+    private (uint Offset, byte Mask)? _merchantButtonEnabled;
 
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
-        WowInventoryLayout? inventoryLayout = null)
+        WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
     {
         _merchantGuid ??= ResolveMerchantGuid();
         _merchantCursorMode ??= Resolve(memory, 0x12E37B7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
@@ -49,7 +50,7 @@ internal sealed partial class WowRecoveryUi
             merchant = new Guid(firstMerchant);
             if (readSlots && shown.Length == 0)
                 slots.AddRange(ReadBagSlots(globals, viewport, vendorHit, token));
-            if (inventoryLayout is not null && shown.Length == 0)
+            if ((readRepair || inventoryLayout is not null) && shown.Length == 0)
                 controls = ReadControls(inventoryLayout);
         }
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
@@ -65,18 +66,21 @@ internal sealed partial class WowRecoveryUi
 
         Rectangle FrameHit((byte Kind, ulong Address) value) => VisibleFrame(viewport, value);
 
-        MerchantControls ReadControls(WowInventoryLayout layout)
+        MerchantControls ReadControls(WowInventoryLayout? layout)
         {
-            var merchantLayout = _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
+            var merchantLayout = layout is null ? null : _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
+            var (enabledOffset, enabledMask) = merchantLayout is { } shop
+                ? (shop.EnabledOffset, shop.EnabledMask)
+                : _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
             var frame = Table(vendor);
             var tab = Integer(Get(frame, "selectedTab"), 1, 2);
             var page = Integer(Get(frame, "page"), 1, 100);
             Require(tab.HasValue && page.HasValue, "商人窗口页码或标签无效。");
-            var repair = Button("MerchantRepairAllButton");
-            var shopTab = tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
-            var previous = tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
-            var next = tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
-            var offers = tab == 1 ? merchantLayout.ReadArrowOffers(memory, new(memory, layout)) : [];
+            var repair = readRepair ? Button("MerchantRepairAllButton") : Rectangle.Empty;
+            var shopTab = layout is not null && tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
+            var previous = layout is not null && tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
+            var next = layout is not null && tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
+            var offers = layout is not null && tab == 1 ? merchantLayout!.ReadArrowOffers(memory, new(memory, layout)) : [];
             List<MerchantArrowButton> productButtons = [];
             if (offers.Length != 0)
             {
@@ -114,7 +118,7 @@ internal sealed partial class WowRecoveryUi
                 var native = Native(Table(field));
                 var bounds = VisibleFrame(viewport, native);
                 return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
-                    (memory.Read(native + merchantLayout.EnabledOffset, 1)[0] & merchantLayout.EnabledMask) != 0
+                    (memory.Read(native + enabledOffset, 1)[0] & enabledMask) != 0
                     ? bounds : Rectangle.Empty;
             }
         }

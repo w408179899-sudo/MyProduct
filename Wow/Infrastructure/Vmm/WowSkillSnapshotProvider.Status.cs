@@ -8,12 +8,8 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
     private static readonly Channel<StatusSkillFrame> Status = new("skill.status",
         (source, session, _, token) => ((IWowStatusObservationSource)source).ObserveStatus(session, token));
 
-    public async Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { return Capture(Status, token); }
-        finally { _gate.Release(); }
-    }
+    public async Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) =>
+        await ReadAsync(Status, token).ConfigureAwait(false);
 
     public async Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action,
         CancellationToken token)

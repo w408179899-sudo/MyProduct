@@ -23,6 +23,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
     private readonly RouteCameraInputState _cameraInput = new();
     private SkillGameSession? _cameraSession;
+    private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
 
@@ -45,6 +46,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) => snapshots.TryReadCurrentMonstersAsync(token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
+    public Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
+        _lootSubmitted is { } submitted && submitted.Partition == id
+            ? snapshots.ReadLootAfterAsync(id, submitted, token)
+            : Task.FromResult<HuntLoot?>(null);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
         => snapshots.TryCastAsync(expected, spellId, token);
@@ -74,7 +79,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }, token, action: action);
 
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
-        snapshots.TryLootInputAsync(expected, async (now, cancellation) =>
+        snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>
         {
             if (now is not { InteractKey: { } key, Corpse: { } corpse, Busy: false, WindowOpen: false } ||
                 key != expected.InteractKey || !now.CanDirectInteraction(action) ||
@@ -83,6 +88,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 return false;
 
             // The interaction can reach the game even if the device acknowledgement is lost.
+            _lootSubmitted = submitted;
             await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
             return true;
         }, token);
@@ -287,7 +293,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }, token, healer).ConfigureAwait(false);
 
         async Task<HuntRecoveryUi?> ReadUiAsync(CancellationToken cancellation) => healer is not null
-            ? await snapshots.TryReadSpiritHealerUiAsync(cancellation).ConfigureAwait(false)
+            ? await snapshots.TryReadSpiritHealerUiAsync(expected.Session, cancellation).ConfigureAwait(false)
             : await snapshots.ReadRecoveryUiAsync(cancellation, forHunt: true).ConfigureAwait(false);
 
         bool CanClick(HuntWorld world) => action switch

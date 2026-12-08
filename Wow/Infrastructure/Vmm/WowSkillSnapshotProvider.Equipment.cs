@@ -70,17 +70,12 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<EquipmentPointer> GearPointer = new("inventory.equipment_pointer",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentPointer(session, token));
 
-    internal Task<EquipmentInventory?> TryReadEquipmentAsync(CancellationToken token) => TryCaptureAsync(EquipmentItems, token);
-    internal Task<EquipmentUi?> TryReadEquipmentUiAsync(CancellationToken token) => TryCaptureAsync(GearUi, token);
+    internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryReadEquipmentPublicationAsync(SkillGameSession session, CancellationToken token) =>
+        ReadPublishedAsync(EquipmentItems, token, expectedSession: session);
+    internal Task<EquipmentUi?> TryReadEquipmentUiAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(GearUi, session, token);
     internal Task<EquipmentPointer> ReadEquipmentPointerAsync(CancellationToken token) =>
         ReadForHuntAsync(GearPointer, token);
-
-    private async Task<T?> TryCaptureAsync<T>(Channel<T> channel, CancellationToken token) where T : class
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { return Capture(channel, token); }
-        finally { _gate.Release(); }
-    }
 
     internal Task<bool> TryToggleEquipmentWindowAsync(SkillGameSession session, AutoEquipSettings settings,
         bool character, bool open, string key, Func<string, CancellationToken, Task> press, CancellationToken token) =>
@@ -105,26 +100,28 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryEquipAsync(EquipmentInventory expected, EquipmentUpgrade upgrade, GearStats? wornStats,
-        Rectangle bounds, AutoEquipSettings settings, Func<CancellationToken, Task> dispatch, CancellationToken token)
+        Rectangle bounds, AutoEquipSettings settings, Func<WowSnapshotStamp, CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (!CanDispatchEquip(expected.Session, upgrade, settings, token)) return false;
-            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != expected.Session ||
+            var generation = _publicationGeneration;
+            if (Capture(GearUi, token) is not { Blocked: false } ui || generation != _publicationGeneration || ui.Session != expected.Session ||
                 ui.Find(upgrade.Item)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
                 AutoEquipRules.ReadTooltip(upgrade.Item.Name, upgrade.Item.Kind, ui.Tooltip) != upgrade.Stats ||
                 !AutoEquipRules.Improves(upgrade.Stats, wornStats) ||
                 (upgrade.Replaced is null) != (wornStats is null))
                 return false;
-            await dispatch(token).ConfigureAwait(false);
+            await dispatch(PublicationBoundary(EquipmentItems), token).ConfigureAwait(false);
             return true;
         }
         finally { _gate.Release(); }
     }
 
     internal async Task<bool> TryConfirmEquipmentBindAsync(SkillGameSession session, EquipmentUpgrade upgrade,
-        EquipmentBindConfirmation expected, AutoEquipSettings settings, Func<CancellationToken, Task> dispatch, CancellationToken token)
+        EquipmentBindConfirmation expected, AutoEquipSettings settings, WowSnapshotStamp submitted,
+        Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -132,7 +129,8 @@ internal sealed partial class WowSkillSnapshotProvider
             if (!AutoEquipRules.RequiresBindConfirmation(upgrade.Item, upgrade.Stats) || !expected.Matches(upgrade) ||
                 !CanDispatchEquip(session, upgrade, settings, token) ||
                 Capture(GearUi, token) is not { Blocked: true } ui || ui.Session != session ||
-                ui.BindConfirmation != expected || !expected.Bounds.Contains(ui.Cursor.Position)) return false;
+                submitted.Generation != _publicationGeneration || ui.BindConfirmation != expected ||
+                !expected.Bounds.Contains(ui.Cursor.Position)) return false;
             await dispatch(token).ConfigureAwait(false);
             return true;
         }

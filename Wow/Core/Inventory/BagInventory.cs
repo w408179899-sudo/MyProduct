@@ -38,8 +38,8 @@ internal sealed record QuiverArrowStock(long Quantity, int SlotCount = 0, int Fr
         Stacks.Where(stack => stack.EntryId == entryId).Sum(stack => StackSize - (int)stack.Quantity);
 }
 
-internal enum RepairOutcome { Skipped, Repaired, Interrupted, Unconfirmed }
-internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots, InsufficientFunds, StockLimitReached }
+internal enum RepairOutcome { Skipped, Repaired, Interrupted, Unconfirmed, Unavailable }
+internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots, InsufficientFunds, StockLimitReached, Unavailable }
 
 internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagItem[] NoVendorValue, BagItem? Unconfirmed)
 {

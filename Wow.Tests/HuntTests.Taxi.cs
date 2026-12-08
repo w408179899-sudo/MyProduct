@@ -123,6 +123,102 @@ internal static partial class HuntTests
             "航线图上的阻挡窗口必须阻止购票，并记录具体原因。" + fixture.Failures);
     }
 
+    internal static async Task TaxiPurchaseChecksCurrentOfferAsync(string scenario)
+    {
+        var walletReads = 0;
+        var destinationReads = 0;
+        var fixture = new TaxiBoardingFixture();
+        fixture.ReadWallet = session =>
+        {
+            walletReads++;
+            if (scenario == "wallet_recovers" && walletReads == 1 || scenario == "wallet_unavailable")
+                throw new IOException("钱包短读。");
+            return new(session, scenario == "insufficient" ? 476UL : 500UL);
+        };
+        fixture.ObserveWindow = window =>
+        {
+            if (fixture.PurchaseChecks == 0 || fixture.Failures.Length != 0) return window;
+            destinationReads++;
+            if (destinationReads == 1 && scenario == "map_recovers") throw new IOException("航线图短读。");
+            return destinationReads == 1 && scenario == "wrong_offer" ? window with { Label = "别的航点" } : window;
+        };
+
+        await fixture.BoardAsync();
+
+        var shouldSubmit = scenario is "wallet_recovers" or "map_recovers";
+        Check(fixture.Submissions == (shouldSubmit ? 1 : 0) && fixture.TicketClicks == fixture.Submissions,
+            "购票前只复核短读，核对通过后只提交一次。" + fixture.Failures);
+        if (scenario == "wallet_unavailable") Check(walletReads > 1, "持续短读应在限时内复核后退出。");
+        if (scenario == "insufficient") Check(walletReads == 1, "已确认余额不足就退出。");
+        if (scenario == "wrong_offer") Check(destinationReads == 1 && fixture.PurchaseChecks == 1, "航点已确认不符就退出。");
+    }
+
+    internal static async Task TaxiConfirmationRecoversAsync(string scenario)
+    {
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
+        var to = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
+        var clock = new Clock();
+        var game = new Fake { World = FrameWorld() with { Position = Position(from.Master), OnTaxi = false } };
+        var taxi = new TaxiFake(game, available: true);
+        var logger = new InMemoryAppLogger();
+        var navigation = new FakeHuntNavigation
+        {
+            Near = (start, goal, _) => new(start.MapId, start.Point, [goal], PathRecordingBuffer.Distance(start.Point, goal))
+        };
+        var travel = new TaxiTravel(game, taxi, navigation, logger, clock, 800);
+        var flightCallbacks = 0;
+        await TryTravelAsync();
+        Check(taxi.Tickets.Count == 1, "先从起点购票一次。");
+
+        switch (scenario)
+        {
+            case "grounded":
+                Check(Observe(false, from.Master, 10_100), "先等待第二份地面读数。");
+                Check(TimedOut("departure"), "到期仍未确认起飞时进入恢复。");
+                Check(Observe(false, from.Master, 800) && !travel.WaitForFlight(game.World), "新鲜地面读数确认后继续地面流程。");
+                Check(flightCallbacks == 0, "未起飞不能按飞行抵达处理。");
+                break;
+            case "unknown":
+                Check(Observe(null, from.Master, 10_100) && TimedOut("departure"), "起飞状态持续短读也要进入恢复。");
+                Check(await TryTravelAsync() == HuntMove.Interrupted && taxi.Tickets.Count == 1, "恢复期间不能重新购票或转地面。");
+                Check(Observe(true, from.Master, 100), "读数恢复且已起飞时继续观察。");
+                goto case "landed";
+            case "late_landing":
+                Check(Observe(true, from.Master, 100), "先确认起飞。");
+                Check(Observe(true, to.Landing, 361_000) && TimedOut("landing"), "飞行超过落地时限也要记录，仍在空中时等落地。");
+                Check(await TryTravelAsync() == HuntMove.Interrupted && taxi.Tickets.Count == 1, "空中不转为地面行动。");
+                goto case "landed";
+            case "stale_ground":
+                Check(Observe(true, from.Master, 100), "先确认起飞。");
+                game.World = game.World with { OnTaxi = false, Position = Position(to.Landing) };
+                Check(travel.WaitForFlight(game.World), "比购票和起飞都早的地面数据不能用于落地确认。");
+                Check(Observe(false, to.Landing, 800) && travel.WaitForFlight(game.World) && flightCallbacks == 0,
+                    "旧数据不能充当地面稳定期的第一帧，同一份新数据也不能确认两次。");
+                Check(Observe(false, to.Landing, 800) && !travel.WaitForFlight(game.World) && flightCallbacks == 1,
+                    "两份新鲜的稳定地面读数才能确认落地。");
+                break;
+            case "landed":
+                Check(Observe(false, to.Landing, 100) && Observe(false, to.Landing, 800) &&
+                    !travel.WaitForFlight(game.World) && flightCallbacks == 1, "确认落地后从实际落点续走。");
+                break;
+        }
+        Check(await TryTravelAsync() is null && taxi.Tickets.Count == 1, "同一段路恢复后不重复购票。");
+
+        bool Observe(bool? onTaxi, HuntRoutePoint point, long milliseconds)
+        {
+            clock.Advance(milliseconds);
+            game.World = game.World with { OnTaxi = onTaxi, Position = Position(point) with { CapturedAt = clock.GetUtcNow() } };
+            return travel.WaitForFlight(game.World);
+        }
+
+        bool TimedOut(string stage) => logger.Entries.Count(entry => entry.EventName == "hunt.travel.taxi_confirmation_timeout" &&
+            Equals(entry.Fields.GetValueOrDefault("stage"), stage)) == 1;
+
+        Task<HuntMove?> TryTravelAsync() => travel.TryTravelAsync("free_start", game.World, to.Landing, 2, null,
+            HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
+            (_, _, _) => throw new InvalidOperationException("该测试从航点出发。"), default, () => flightCallbacks++);
+    }
+
     private sealed class TaxiBoardingFixture
     {
         private readonly TaxiStation _from = TaxiStation.Catalog.Single(point => point.EntryId == 12616);
@@ -137,9 +233,11 @@ internal static partial class HuntTests
         internal TaxiButton Destination { get; } = new(3, new(314, 349, 15, 15));
         internal Stopwatch ServiceClick { get; } = new();
         internal Func<TaxiWindow, TaxiWindow> ObserveWindow { get; set; } = window => window;
-        internal int ServiceClicks { get; private set; }
+        internal Func<SkillGameSession, MerchantWallet> ReadWallet { get; set; } = session => new(session, 500);
         internal int TicketClicks { get; private set; }
+        internal int ServiceClicks { get; private set; }
         internal int Submissions { get; private set; }
+        internal int PurchaseChecks { get; private set; }
         internal string Failures => string.Join(", ", _log.Entries
             .Where(entry => entry.EventName == "hunt.maintenance.taxi_unavailable")
             .Select(entry => entry.Fields["reason"]));
@@ -164,8 +262,13 @@ internal static partial class HuntTests
             var reader = new FakeReader
             {
                 World = FrameWorld() with { Position = Position(_from.Master), OnTaxi = false },
-                TaxiInteractionRead = () => new(Scope, true, false, _from.Master, _npc, _npc, _from.EntryId, _from.Master, "F"),
-                TaxiWindowRead = ReadWindow
+                TaxiInteractionRead = () =>
+                {
+                    if (Destination.Bounds.Contains(_cursor) && Failures.Length == 0) PurchaseChecks++;
+                    return new(Scope, true, false, _from.Master, _npc, _npc, _from.EntryId, _from.Master, "F");
+                },
+                TaxiWindowRead = ReadWindow,
+                TaxiWalletRead = ReadWallet
             };
             using var provider = new WowSkillSnapshotProvider(reader, _log);
             var game = new DmaHuntSession(provider, _input, _input, logger: _log);
@@ -191,6 +294,7 @@ internal static partial class HuntTests
     {
         internal Func<TaxiInteraction>? TaxiInteractionRead;
         internal Func<TaxiWindow>? TaxiWindowRead;
+        internal Func<SkillGameSession, MerchantWallet>? TaxiWalletRead;
 
         public SkillObservation<TaxiInteraction> ObserveTaxiInteraction(SkillGameSession session, CancellationToken token) =>
             new(TaxiInteractionRead!(), true);
@@ -199,7 +303,7 @@ internal static partial class HuntTests
             new(TaxiWindowRead!(), true);
 
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
-            new(new(session, 500), true);
+            new(TaxiWalletRead?.Invoke(session) ?? new(session, 500), true);
     }
 
     internal static async Task FreeHuntStartupUsesTaxiAsync()

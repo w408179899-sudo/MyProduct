@@ -291,7 +291,7 @@ internal static class WorkerSnapshotTests
             Task.FromResult(Empty ? new SelectedCleanupNpc(null) : Cleanup);
         public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => Task.FromResult(Empty ? new BagInventory([]) : Inventory);
         public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => Task.FromResult(Empty ? new QuiverArrowStock(0) : Arrows);
-        public Task<CharacterIdentity?> TryReadCharacterAsync(CancellationToken token) => Task.FromResult<CharacterIdentity?>(Character);
+        public Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => Task.FromResult(Character);
         public async Task<SkillCatalog> ReadCatalogAsync(CancellationToken token)
         {
             if (!BlockCatalog) return Catalog;

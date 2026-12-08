@@ -80,7 +80,7 @@ internal static partial class HuntTests
         Check(await provider.ReadCharacterAsync(deadline.Token) == first && reads == 2, "首次短读在提供层等待正式角色名。");
         available = first with { Level = 25, ClassId = null };
         var leveled = first with { Level = 25 };
-        Check(await provider.TryReadCharacterAsync(deadline.Token) == leveled, "升级时仍保留同一角色上次核实的职业。");
+        Check(await provider.ReadCharacterAsync(deadline.Token) == leveled, "升级时仍保留同一角色上次核实的职业。");
         reader.Fail = true;
         Check(await provider.ReadCharacterAsync(deadline.Token) == leveled, "同会话暂时读不到仍返回已发布的角色资料。");
         var next = Scope with { Player = Guid.NewGuid() };

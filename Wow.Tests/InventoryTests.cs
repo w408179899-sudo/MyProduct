@@ -9,10 +9,17 @@ namespace Wow.Tests;
 
 internal static class InventoryTests
 {
-    internal static void ReadsBagsWithUnmappedTradeAndMailFrames()
+    internal static void ReadsBagsWithUnmappedTradeAndMailFrames() => VerifyUi(shortNodeTail: false);
+
+    internal static void ReadsNativeControlWithShortNodeTail() => VerifyUi(shortNodeTail: true);
+
+    internal static void ReadsRepairWithoutGoodsLayout() => VerifyUi(shortNodeTail: false, repairOnly: true);
+
+    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false)
     {
         const ulong module = 0x10000, heap = 0x40000000;
         const int nodeSize = 0x38;
+        const ulong shortNodes = heap + 0xC410, pageEnd = heap + 0xE000;
         var bytes = new byte[0x10000];
         var instructions = new Dictionary<ulong, byte[]>();
         uint next = 0;
@@ -33,10 +40,25 @@ internal static class InventoryTests
         var mail = Table(0x50001000);
         var panels = Table(0);
         Set(panels, "GetUIPanel", 6, Closure(Table(0)));
-        var button = Table(Frame());
+        var buttonFrame = Frame();
+        var button = Table(buttonFrame);
         Set(button, "hasItem", 1, 1);
         Set(button, "bagID", 3, 0);
         Set(button, "count", 3, BitConverter.DoubleToUInt64Bits(1));
+        if (shortNodeTail)
+        {
+            var original = ReadUInt64LittleEndian(At(button + 0x28, 8));
+            var last = shortNodes + 127 * nodeSize;
+            Value(last, 2, buttonFrame);
+            At(last + 0x20, 1)[0] = 3;
+            foreach (var key in new[] { "hasItem", "bagID", "count" })
+            {
+                var hash = Hash(key);
+                At(original + (hash & 31) * nodeSize, nodeSize).CopyTo(At(shortNodes + (hash & 127) * nodeSize, nodeSize));
+            }
+            At(button + 0x13, 1)[0] = 7;
+            WriteUInt64LittleEndian(At(button + 0x28, 8), shortNodes);
+        }
         var slots = Table(0);
         var slotValues = Allocate(0x18);
         WriteUInt32LittleEndian(At(slots + 0x40, 4), 1);
@@ -53,15 +75,45 @@ internal static class InventoryTests
         Set(globals, "ContainerFrameCombinedBags", 5, bags);
         Value(state + 0x90, 5, globals);
 
+        if (repairOnly)
+        {
+            Code(0x2D64A20, "4883EC28E8", "C744243005000000C644243401", 0x3000);
+            Code(0x3020, "488D05", "4883C428C3", 0x2038);
+            var guid = new byte[16];
+            WriteUInt64LittleEndian(guid.AsSpan(8), (8UL << 58) | (3488UL << 6));
+            instructions[module + 0x2048] = guid;
+            instructions[module + 0x98FEEC] = Convert.FromHexString("488B5D408B8348010000894538");
+            instructions[module + 0x9A232C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+            instructions[module + 0xB2934C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
+            var merchant = Table(Frame());
+            Set(merchant, "selectedTab", 3, BitConverter.DoubleToUInt64Bits(1));
+            Set(merchant, "page", 3, BitConverter.DoubleToUInt64Bits(1));
+            var repair = Frame(0x259);
+            At(repair + 0x258, 1)[0] = 1;
+            Set(globals, "MerchantFrame", 5, merchant);
+            Set(globals, "MerchantRepairAllButton", 5, Table(repair));
+        }
+
         var memory = new WowSkillMemory(module, null!, (address, size) =>
         {
             if (instructions.TryGetValue(address, out var instruction)) return instruction;
+            if (shortNodeTail && address == shortNodes && address + (uint)size > pageEnd)
+            {
+                var availableBytes = (int)(pageEnd - address);
+                throw new WowDmaShortReadException("控件 Lua 节点末尾短读。", address, size, availableBytes, availableBytes);
+            }
             if (address < heap || address + (uint)size > heap + (uint)bytes.Length)
                 throw new IOException("窗口原生页未映射。");
             return At(address, size).ToArray();
         });
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
+        if (repairOnly)
+        {
+            Check(ui.ReadMerchant(session, readSlots: false, default, readRepair: true).Controls is { RepairAll.IsEmpty: false },
+                "货物布局不能读取时，独立的修理快照仍可发布全部修理按钮。");
+            return;
+        }
         var available = ui.ReadEquipmentUi(session, default);
         Check(!available.Blocked && available.Find(0, 1) is not null, "关闭的交易、邮件窗口不应阻止读取背包第一格。");
         Set(panels, "left", 5, trade);
@@ -93,9 +145,7 @@ internal static class InventoryTests
         }
         void Set(ulong table, string key, byte kind, ulong value)
         {
-            var hash = (uint)key.Length;
-            for (var i = key.Length - 1; i >= 0; i--) hash ^= (hash << 5) + (hash >> 2) + key[i];
-            var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (hash & 31) * nodeSize;
+            var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (Hash(key) & 31) * nodeSize;
             var text = Allocate((uint)(0x20 + key.Length));
             At(text + 0x10, 1)[0] = 4;
             WriteUInt64LittleEndian(At(text + 0x18, 8), (uint)key.Length);
@@ -103,9 +153,15 @@ internal static class InventoryTests
             Value(node + 0x18, 4, text);
             Value(node, kind, value);
         }
-        ulong Frame()
+        static uint Hash(string key)
         {
-            var frame = Allocate(0x160);
+            var hash = (uint)key.Length;
+            for (var i = key.Length - 1; i >= 0; i--) hash ^= (hash << 5) + (hash >> 2) + key[i];
+            return hash;
+        }
+        ulong Frame(uint size = 0x160)
+        {
+            var frame = Allocate(size);
             At(frame + 0x10, 1)[0] = 0x20;
             At(frame + 0x11C, 1)[0] = 2;
             WriteSingleLittleEndian(At(frame + 0x48, 4), 1);

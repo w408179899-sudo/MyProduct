@@ -7,7 +7,10 @@ internal enum GameExitStage { Waiting, World, Menu, Confirmation, Exiting, Exite
 internal enum GameExitAction { None, OpenMenu, ExitGame, QuitNow }
 
 internal sealed record GameExitSnapshot(GameExitStage Stage, GameExitAction Action = GameExitAction.None,
-    uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? Detail = null, uint Window = 0);
+    uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? Detail = null, uint Window = 0)
+{
+    internal Guid SessionGeneration { get; init; }
+}
 
 internal interface IGameExitSession
 {

@@ -17,6 +17,14 @@ internal sealed record LoginForeground(VmmProcess Process, VmmProcess.ProcessInf
     internal bool Is(string image) => Owner.sName.Equals(image, StringComparison.OrdinalIgnoreCase);
 }
 
+internal readonly record struct DesktopSessionIdentity(uint SessionId, ulong Process, ulong Module);
+
+internal readonly record struct DesktopProcessIdentity(uint Pid, ulong Process, ulong Peb)
+{
+    internal static DesktopProcessIdentity From(VmmProcess.ProcessInfo? info) =>
+        info is { fValid: true, dwState: 0 } value ? new(value.dwPID, value.vaEPROCESS, value.vaPEB) : default;
+}
+
 internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
 {
     private const string ScreenSessionImage = "win32kbase.sys";
@@ -33,6 +41,12 @@ internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
     internal static readonly Rectangle DesktopBounds = new(0, 0, 1280, 720);
     private sealed record Session(VmmProcess Process, VmmProcess.ProcessInfo Identity, ulong Module);
     private Session? _session;
+
+    internal DesktopSessionIdentity ReadIdentity()
+    {
+        var session = ReadSession();
+        return new(session.Identity.dwSessionId, session.Identity.vaEPROCESS, session.Module);
+    }
 
     internal LoginForeground? ReadForeground(CancellationToken token)
     {
@@ -116,9 +130,9 @@ internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
                     ReadUInt64LittleEndian(entry[16..]) != desktopId) continue;
                 var handle = (uint)(first + index) | ((uint)ReadUInt16LittleEndian(entry[26..]) << 16);
                 var address = mapping + ReadUInt64LittleEndian(entry);
-                if (!UserPointer(address)) continue;
-                var header = owner.MemRead(address, 0x78, NativeVmm.FLAG_NOCACHE);
-                if (header?.Length != 0x78 || ReadUInt64LittleEndian(header) != handle) continue;
+                if (!UserPointer(address)) throw new IOException("目标窗口的映射地址无效。");
+                var header = Read(owner, address, 0x78);
+                if (ReadUInt64LittleEndian(header) != handle) throw new IOException("目标窗口句柄在读取期间发生变化。");
                 var style = ReadUInt32LittleEndian(header.AsSpan(0x1C));
                 var client = ReadRectangle(header.AsSpan(0x68, 16));
                 if ((style & 0x78000000) != 0x10000000 || client.IsEmpty) continue;

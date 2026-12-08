@@ -25,7 +25,8 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<BagExpansionInventory> BagExpansion = new("inventory.bag_expansion",
         (source, session, _, token) => ((IWowBagExpansionObservationSource)source).ObserveBagExpansion(session, token));
 
-    internal Task<BagExpansionInventory?> TryReadBagExpansionAsync(CancellationToken token) => TryCaptureAsync(BagExpansion, token);
+    internal Task<PublishedWowSnapshot<BagExpansionInventory>?> TryReadBagExpansionPublicationAsync(SkillGameSession session, CancellationToken token) =>
+        ReadPublishedAsync(BagExpansion, token, expectedSession: session);
 
     internal Task<bool> TryToggleBagExpansionWindowAsync(SkillGameSession session, bool open, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token) =>
@@ -34,18 +35,19 @@ internal sealed partial class WowSkillSnapshotProvider
             inventory.Session == session && inventory.Candidates.Length != 0, press, token);
 
     internal async Task<bool> TryInstallBagAsync(SkillGameSession session, BagExpansionCandidate candidate, Rectangle bounds,
-        Func<BagExpansionAttempt, CancellationToken, Task> dispatch, CancellationToken token)
+        Func<BagExpansionAttempt, WowSnapshotStamp, CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (Capture(BagExpansion, token) is not { CanEquip: true, HasOpenSlot: true } now || now.Session != session ||
                 !now.Candidates.Contains(candidate)) return false;
-            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != session ||
+            var generation = _publicationGeneration;
+            if (Capture(GearUi, token) is not { Blocked: false } ui || generation != _publicationGeneration || ui.Session != session ||
                 ui.Find(candidate.Bag, candidate.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
                 BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is not int capacity) return false;
             token.ThrowIfCancellationRequested();
-            await dispatch(new(now, candidate, capacity), token).ConfigureAwait(false);
+            await dispatch(new(now, candidate, capacity), PublicationBoundary(BagExpansion), token).ConfigureAwait(false);
             return true;
         }
         finally { _gate.Release(); }

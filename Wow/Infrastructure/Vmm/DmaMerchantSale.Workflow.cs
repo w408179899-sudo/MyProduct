@@ -55,7 +55,8 @@ internal sealed partial class DmaMerchantSale
 
     private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger,
-        Func<CancellationToken, Task<bool>>? keepTrading, CancellationToken open, CancellationToken token)
+        Func<CancellationToken, Task<bool>>? keepTrading,
+        CancellationToken open, CancellationToken token)
     {
         var inventory = await snapshots.ReadBagInventoryAsync(open).ConfigureAwait(false);
         var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
@@ -86,13 +87,13 @@ internal sealed partial class DmaMerchantSale
             if (slot is null) continue;
             await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
             await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
-            var sent = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
+            var submitted = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
                 cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
-            if (!sent) continue;
+            if (submitted is not { } stamp) continue;
             using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
             confirmation.CancelAfter(TimeSpan.FromSeconds(3));
             var confirmed = false;
-            try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, confirmation.Token).ConfigureAwait(false); }
+            try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, stamp, confirmation.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
             logger.Info(confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
                 new Dictionary<string, object?> { ["entryId"] = item.EntryId, ["item"] = item.Name, ["quantity"] = item.Quantity });

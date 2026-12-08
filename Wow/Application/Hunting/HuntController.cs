@@ -178,7 +178,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await TickCorpseRecoveryAsync(frame, token).ConfigureAwait(false);
             return;
         }
-        if ((_pointTaxi?.WaitForFlight(frame) ?? frame.OnTaxi == true) || await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
+        if (_pointTaxi?.WaitForFlight(frame) ?? frame.OnTaxi == true)
+        {
+            if (_pointTaxi?.TakeRecoveryRequest() == true) await RecoverInputAsync(token).ConfigureAwait(false);
+            return;
+        }
+        if (await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
         if (_recoveryState is not (null or HuntState.ReviveReturn))
         {
             // The healer is in the graveyard. A corpse return can lead a character with broken gear away from repairs.

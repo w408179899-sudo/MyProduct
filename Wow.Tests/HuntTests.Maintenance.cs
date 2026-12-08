@@ -510,6 +510,93 @@ internal static partial class HuntTests
             "满包但战斗库存够用时，已中断的整备返程且不重发交易。");
     }
 
+    internal static async Task MaintenanceRecoversMerchantCloseAsync(string scenario)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(0, 2000), CanClose = false };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(3, 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        var bot = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } },
+            game, logger, [], [], clock, new FakeHuntNavigation(), service);
+        await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
+        Check(logger.Entries.Count(entry => entry.EventName == "hunt.maintenance.window_unresolved") == 1 &&
+            service.Events.Count(entry => entry == "close_failed:3488") == 3,
+            "初次关窗三次未确认后，应记录一次恢复状态。");
+        var movesWhileClosing = game.Moves.Count;
+        switch (scenario)
+        {
+            case "manual":
+                service.WindowOpen = false;
+                break;
+            case "popup":
+                service.CloseBlockedByPopup = true;
+                service.CanClose = true;
+                clock.Advance(30_000);
+                await bot.TickAsync(default);
+                Check(service.WindowOpen && service.Events.All(entry => entry != "close:3488") &&
+                    game.Moves.Count == movesWhileClosing, "出现其它弹窗时，下一轮恢复也不能按 Escape 或走路。");
+                service.CloseBlockedByPopup = false;
+                break;
+            case "persistent":
+                clock.Advance(30_000);
+                await bot.TickAsync(default);
+                Check(service.Events.Count(entry => entry == "close_failed:3488") == 4 && service.WindowOpen &&
+                    game.Moves.Count == movesWhileClosing && game.Releases > 0,
+                    "持续关不掉时释放输入，冷却后重试一次，避免持键或盲走。");
+                break;
+        }
+        service.CanClose = true;
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start);
+        Check(service.Work.Count == 1 && !service.WindowOpen, "窗口恢复后自动返程，已经执行的整备不能重发。");
+    }
+
+    internal static async Task MaintenanceDefersUnreadableMerchantServicesAsync(bool critical)
+    {
+        var game = FreeGame();
+        game.World = game.World with { HasActivePet = true };
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 55);
+        var arrows = critical ? 0 : 150;
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: arrows) with { NeedsRepair = !critical } };
+        var bot = new HuntController(Settings with { HunterEnabled = true, Maintenance = new() { CleanupNpc = merchant } },
+            game, logger, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 7, arrows: arrows) with { NeedsRepair = !critical };
+            return Task.FromResult(new MerchantSaleResult(7, [], [], null)
+                { Repair = RepairOutcome.Unavailable, Arrows = ArrowSupplyOutcome.Unavailable });
+        };
+
+        var expectedEvent = critical ? "hunt.maintenance.supplies_deferred" : "hunt.maintenance.resumed";
+        await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == expectedEvent) &&
+            bot.State == (critical ? HuntState.MaintenanceBlocked : HuntState.Acquire));
+        Check(!service.WindowOpen && service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "服务持续短读后应完成关窗，结束本次访问。");
+        if (!critical)
+            Check(game.World.Position.Point == Start, "还有弹药、装备仍可用时，整备部分失败后应实际返程。");
+
+        for (var tick = 0; tick < 5; tick++)
+        {
+            clock.Advance(1000);
+            await bot.TickAsync(default);
+        }
+        Check(service.Work.Count == 1 && !service.WindowOpen, "补给恢复等待期间不应立即重进商人窗口。");
+        if (critical)
+        {
+            service.Supplies = Supplies(free: 7, arrows: 2000);
+            clock.Advance(30_000);
+            await TickUntilAsync(bot, clock, () => bot.State == HuntState.Acquire);
+            Check(service.Work.Count == 1, "补给恢复后应续接挂机，无需重发本次交易。");
+        }
+    }
+
     internal static async Task MaintenanceDefenseAndSessionAsync()
     {
         var clock = new Clock();
@@ -655,11 +742,12 @@ internal static partial class HuntTests
         internal bool CanOpen = true;
         internal bool CanClose = true;
         internal bool WindowOpen;
+        internal bool CloseBlockedByPopup;
         internal ulong? WalletCopper;
         internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
 
-        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token, bool requireCurrent = false) => Task.FromResult(Supplies);
+        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
         public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
             Task.FromResult(HearthstoneUseResult.Unavailable);
         public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => Task.FromResult(new CarriedArrowStock(
@@ -687,6 +775,7 @@ internal static partial class HuntTests
         public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)
         {
             Check(expected.Session == game.World.Session, "只关闭本会话打开的商人窗口。");
+            if (CloseBlockedByPopup) return Task.FromResult(false);
             if (!WindowOpen) return Task.FromResult(true);
             if (!allowInput) return Task.FromResult(false);
             if (!CanClose)

@@ -115,6 +115,8 @@ internal interface IHuntSession : ISkillCombatSession
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
     Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token);
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
+    async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
+        await ReadLootAsync(id, token).ConfigureAwait(false);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
