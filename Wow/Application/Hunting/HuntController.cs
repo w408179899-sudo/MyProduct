@@ -164,6 +164,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ClearLoot();
             ResetBagExpansion();
             ResetMaintenance();
+            _pointTaxi = null;
             _nextAutoEquip = default;
             ResetCare();
             _returnAfterFight = false;
@@ -171,12 +172,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (frame.Life != HuntLife.Alive)
         {
+            _pointTaxi = null;
             _hearthstoneAttempt = null;
             ResetCare();
             await TickCorpseRecoveryAsync(frame, token).ConfigureAwait(false);
             return;
         }
-        if (WaitForMaintenanceTaxi(frame) || await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
+        if ((_pointTaxi?.WaitForFlight(frame) ?? frame.OnTaxi == true) || await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
         if (_recoveryState is not (null or HuntState.ReviveReturn))
         {
             // The healer is in the graveyard. A corpse return can lead a character with broken gear away from repairs.
@@ -681,7 +683,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         SetState(HuntState.Patrol);
         var keepMoving = HuntTravelMovementGuard();
         var moved = await MoveToPlannedPointAsync(frame, route.Points[point], settings.PathReachDistance,
-            keepMoving, token).ConfigureAwait(false);
+            keepMoving, token, useStairNavigation: true).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
             if (await TryRecoverNavigationAsync(frame, route.Points[point], keepMoving, token).ConfigureAwait(false)
@@ -703,7 +705,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         SetState(HuntState.ReturnHome);
         var keepMoving = searchWhileMoving ? HuntTravelMovementGuard() : DefenseMovementGuard();
-        var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token).ConfigureAwait(false);
+        var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token, useStairNavigation: true).ConfigureAwait(false);
         return moved != HuntMove.Blocked ||
             await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false) != HuntMove.Blocked;
     }
@@ -773,6 +775,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private void SetState(HuntState state)
     {
         if (State == state) return;
+        if (state is HuntState.Approach or HuntState.Fight) _pointTaxi?.AbandonUnsubmittedPlan();
         State = state;
         logger.Info("hunt.state", new Dictionary<string, object?> { ["state"] = state.ToString() });
     }

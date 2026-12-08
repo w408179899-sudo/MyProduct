@@ -60,12 +60,12 @@ internal sealed partial class HuntController
             await StartFreeTargetAsync(frame, target, defense: false, started, monsterObstacles, token).ConfigureAwait(false);
             return false;
         }
-        await ReturnToFreeCenterAsync(frame, start, monsterObstacles, token).ConfigureAwait(false);
+        await ReturnToFreeCenterAsync(frame, start, monsterObstacles, token, allowFlight: true).ConfigureAwait(false);
         return false;
     }
 
     private async Task ReturnToFreeCenterAsync(HuntWorld frame, FreeHuntStart center,
-        HuntMonsterObstacles monsterObstacles, CancellationToken token)
+        HuntMonsterObstacles monsterObstacles, CancellationToken token, bool allowFlight = false)
     {
         var point = frame.Position.Point;
         if (center.MapId == frame.Position.MapId && (IsAtNavigationPoint(point, center.Point, FreeCenterReach) ||
@@ -85,10 +85,6 @@ internal sealed partial class HuntController
             return;
         }
 
-        var route = FreeNavigation.PlanStart(frame.Position, center.Point, token, monsterObstacles);
-        if (route is not null && monsterObstacles.Blocks(route)) route = null;
-        if (route is null)
-            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = center.MapId });
         var routeChanged = false;
         var routeProgress = new HuntRouteProgress();
         var keepMoving = HuntTravelMovementGuard((next, observed) =>
@@ -96,6 +92,15 @@ internal sealed partial class HuntController
             routeChanged = routeProgress.Blocks(next, observed);
             return !routeChanged;
         });
+        var route = Math.Abs(point.Z - center.Point.Z) > 2.5m
+            ? FreeNavigation.PlanTravelLeg(frame.Position, center.Point, (double)FreeCenterReach, token, monsterObstacles)
+            : null;
+        route ??= FreeNavigation.PlanStart(frame.Position, center.Point, token, monsterObstacles);
+        if (allowFlight && await TryTravelByTaxiAsync("free_start", frame, center.Point, FreeCenterReach, route, monsterObstacles,
+                HuntTravelMovementGuard(), token).ConfigureAwait(false) is not null) return;
+        if (route is not null && monsterObstacles.Blocks(route)) route = null;
+        if (route is null)
+            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = center.MapId });
         var moved = route is null ? HuntMove.Blocked :
             await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
@@ -119,6 +124,7 @@ internal sealed partial class HuntController
 
     private void WaitAtFreeCenter()
     {
+        FinishTaxiLeg("free_start");
         _freeStarted = true;
         _nextFreeCenterRetry = default;
         SetState(HuntState.Acquire);

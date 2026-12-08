@@ -2,10 +2,13 @@ using System.Diagnostics;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hardware;
+using Wow.Core.Hunting;
 using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
@@ -44,13 +47,15 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         var stage = request.Walk ? "acquire_devices" : "read_position";
         long lastPositionReport = 0;
         RouteExecutionProgress? lastWaypoint = null;
+        CoordinateRoute? preparedGround = null;
+        var movementProgress = new NavigationMovementProgress(progress, point => lastWaypoint = point);
         logger?.Info("coordinate_navigation.started", LogFields());
         try
         {
             if (request.Walk)
                 await executor.ExecutePreparedAsync(account, PrepareWalkAsync,
-                    new NavigationMovementProgress(progress, point => lastWaypoint = point), token,
-                    request.ExpectedMapId.HasValue ? ReportPosition : null).ConfigureAwait(false);
+                    movementProgress, token, request.ExpectedMapId.HasValue ? ReportPosition : null, TryCompleteFlightTravelAsync)
+                    .ConfigureAwait(false);
             else
                 Plan(await snapshots.ReadPositionAsync(account, token).ConfigureAwait(false), token);
             logger?.Info("coordinate_navigation.completed", LogFields());
@@ -69,9 +74,76 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
 
         void ReportPosition(RoutePosition position)
         {
-            if (position.MapId != request.ExpectedMapId || Stopwatch.GetElapsedTime(lastPositionReport) < PositionProgressInterval) return;
+            if (request.ExpectedMapId is { } expected && position.MapId != expected ||
+                Stopwatch.GetElapsedTime(lastPositionReport) < PositionProgressInterval) return;
             lastPositionReport = Stopwatch.GetTimestamp();
             progress.Report(new("", CurrentPosition: position));
+        }
+
+        async Task<bool> TryCompleteFlightTravelAsync(HardwareProfile binding, CancellationToken exclusive)
+        {
+            stage = "flight_comparison";
+            using var vmm = new WowReadOnlyVmm(binding.DmaReadEndpoint);
+            var log = logger ?? NoOpAppLogger.Instance;
+            using var provider = new WowSkillSnapshotProvider(new WowSkillReader(vmm), log);
+            var address = binding.KmBox;
+            using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
+            var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,
+                logger: log, movementProgress: movementProgress);
+            using var navigation = new DmaHuntNavigation(() => request.ClientDirectory, radarMaps, account.Automation.Obstacle,
+                cache, log, request.RadarDoors);
+            var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
+            request.EnsureStart(start.Position);
+            if (start.Life != HuntLife.Alive) throw new InvalidOperationException(UiText.Get("角色死亡，地面寻路已停止。"));
+            if (start.OnTaxi == true) throw new InvalidOperationException(UiText.Get("角色正在飞行，请落地后再开始移动。"));
+            progress.Report(new(UiText.Format("正在规划 · 地图 {0}", start.Position.MapId), PlanningStart: start.Position));
+            const decimal reach = .85m;
+            var initial = navigation.PlanTravelLeg(start.Position, request.Destination, (double)reach, exclusive);
+            var reportedFlight = false;
+            var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
+                request.Destination, reach, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
+                initial, log, exclusive, ReportFlight, releaseInput: true).ConfigureAwait(false);
+            if (end.Position.Point == start.Position.Point)
+            {
+                preparedGround = initial;
+                return false;
+            }
+
+            for (var attempt = 0; ; attempt++)
+            {
+                var route = Plan(end.Position, exclusive, navigation.PlanTravelLeg(end.Position, request.Destination, (double)reach, exclusive));
+                if (route.Waypoints.Count == 0) return true;
+                var current = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
+                if (!StillMoving(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 0.75)
+                    throw new InvalidOperationException(UiText.Get("规划期间角色位置已变化，请停下后重新开始。"));
+                stage = "walk";
+                try
+                {
+                    if (await game.MoveAsync(current, route.ToWalkRequest(), (frame, _) => Task.FromResult(StillMoving(frame)), exclusive)
+                            .ConfigureAwait(false) != HuntMove.Arrived)
+                        throw new InvalidOperationException(UiText.Get("规划期间角色状态或地图已变化。"));
+                    return true;
+                }
+                catch (RouteWalkBlockedException) when (attempt == 0 && !exclusive.IsCancellationRequested)
+                {
+                    end = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
+                    if (!StillMoving(end)) throw;
+                    logger?.Info("coordinate_navigation.walk_retry", LogFields());
+                }
+            }
+            void ReportFlight(HuntWorld current)
+            {
+                ReportPosition(current.Position);
+                if (reportedFlight || current.OnTaxi != true) return;
+                reportedFlight = true;
+                progress.Report(new(UiText.Get("正在乘坐飞行路线"), CurrentPosition: current.Position));
+            }
+
+            bool StillMoving(HuntWorld frame)
+            {
+                ReportPosition(frame.Position);
+                return frame.Session == start.Session && frame.Life == HuntLife.Alive && frame.OnTaxi == false;
+            }
         }
 
         async Task<RouteExecutionRequest?> PrepareWalkAsync(Func<CancellationToken, Task<RouteFollowPose>> read, CancellationToken exclusive)
@@ -79,7 +151,10 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             stage = "read_position";
             var start = await read(exclusive).ConfigureAwait(false);
             if (start.IsDead) throw new InvalidOperationException(UiText.Get("角色死亡，地面寻路已停止。"));
-            var route = Plan(start.Position, exclusive);
+            var known = preparedGround is { } candidate && candidate.MapId == start.Position.MapId &&
+                RouteFollower.Distance(candidate.Start, start.Position.Point) <= 0.75 && Math.Abs(candidate.Start.Z - start.Position.Point.Z) <= 0.75m
+                ? candidate : null;
+            var route = Plan(start.Position, exclusive, known);
             stage = "confirm_start";
             var current = await read(exclusive).ConfigureAwait(false);
             if (current.IsDead || current.Position.MapId != route.MapId)
@@ -92,7 +167,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             return route.ToWalkRequest() with { CameraCalibration = request.CameraCalibration };
         }
 
-        CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation)
+        CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation, CoordinateRoute? known = null)
         {
             stage = "plan";
             fields["mapId"] = position.MapId;
@@ -104,7 +179,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", position.MapId), PlanningStart: position));
             logger?.Info("coordinate_navigation.plan_started", LogFields());
             var planning = Stopwatch.StartNew();
-            var route = ClientGroundNavigation.Plan(request.ClientDirectory, position, request.Destination, cancellation,
+            var route = known ?? ClientGroundNavigation.Plan(request.ClientDirectory, position, request.Destination, cancellation,
                 logger is null ? null : details =>
                 {
                     var attempt = LogFields();

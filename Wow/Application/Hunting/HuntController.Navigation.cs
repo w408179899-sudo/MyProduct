@@ -11,12 +11,15 @@ internal sealed partial class HuntController
     private DateTimeOffset _nextNavigationRecovery;
 
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
+        bool useStairNavigation = false, bool preciseEnd = true)
     {
         if (navigation is not { } planner) return HuntMove.Blocked;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
-        var route = planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
+        var route = useStairNavigation
+            ? planner.PlanTravelLeg(frame.Position, point, (double)reach, token, monsterObstacles)
+            : planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
         if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route))
             return EliteBlocksGroundRoute(frame, point, reach, monsterObstacles, route, token) ? HuntMove.Interrupted : HuntMove.Blocked;
 
@@ -29,7 +32,7 @@ internal sealed partial class HuntController
             return IsAtNavigationPoint(current.Position.Point, point, reach) ? HuntMove.Arrived : HuntMove.Blocked;
         }
 
-        if (CreatePointWalk(route, point, reach) is not { } request) return HuntMove.Blocked;
+        if (CreatePointWalk(route, point, reach, preciseEnd) is not { } request) return HuntMove.Blocked;
         LogPlannedPoint(route);
         var progress = new HuntRouteProgress();
         var guard = GuardMovementAgainstMonsterGroups(current, keepMoving, (next, observed) => !progress.Blocks(next, observed));

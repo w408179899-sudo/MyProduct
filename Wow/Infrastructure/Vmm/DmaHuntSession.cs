@@ -15,7 +15,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
-    CameraTurnCalibration cameraCalibration = default) : IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
+    CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null) :
+    IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();
@@ -173,7 +174,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         RouteFollower? follower = null;
         try
         {
-            follower = new RouteFollower(ReadMovementPoseAsync, input, dragOptions: _dragOptions,
+            follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
                 cameraInput: _cameraInput, logger: logger);
             return await move(follower, token).ConfigureAwait(false);
         }

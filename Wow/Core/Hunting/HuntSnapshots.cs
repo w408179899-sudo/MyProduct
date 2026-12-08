@@ -132,7 +132,7 @@ internal interface IHuntNavigation
 {
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
-    CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+    CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
         CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);

@@ -270,6 +270,7 @@ internal sealed partial class HuntController
             if (!onMap) return;
             var moved = await MoveReviveRoutePointAsync(frame, route.Points[_revivePoint], token).ConfigureAwait(false);
             if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
+            FinishTaxiLeg("revive_return");
             ResetReviveRouteRetry();
             if (++_revivePoint < route.Points.Count) return;
         }
@@ -281,6 +282,7 @@ internal sealed partial class HuntController
             SetState(HuntState.ReturnHome);
             var moved = await MoveReviveRoutePointAsync(frame, home, token).ConfigureAwait(false);
             if (moved is not (HuntMove.Arrived or HuntMove.Blocked)) return;
+            FinishTaxiLeg("revive_return");
         }
 
         ResetReviveRouteRetry();
@@ -299,7 +301,9 @@ internal sealed partial class HuntController
         var reach = settings.PathReachDistance;
         var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (obstacles is null) return HuntMove.Interrupted;
-        var route = navigation?.PlanNear(frame.Position, point, (double)reach, token, obstacles);
+        var route = navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
+        if (await TryTravelByTaxiAsync("revive_return", frame, point, reach, route, obstacles, keepMoving, token)
+                .ConfigureAwait(false) is { } flight) return flight;
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
         {
             if (EliteBlocksGroundRoute(frame, point, reach, obstacles, route, token))

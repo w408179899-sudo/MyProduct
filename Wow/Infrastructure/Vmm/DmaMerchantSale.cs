@@ -49,7 +49,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
                     if (start.Session != window.Session)
                         throw new InvalidOperationException("整备期间角色或地图已变化。");
-                    var arrived = await ApproachMerchantAsync(npc, game, navigation, start, exclusive).ConfigureAwait(false);
+                    var arrived = await ApproachMerchantAsync(npc, game, navigation, start, exclusive,
+                        settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
                     window = await game.OpenManualMerchantAsync(arrived, npc, exclusive).ConfigureAwait(false);
                 }
 
@@ -67,7 +68,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
     }
 
     internal static async Task<HuntWorld> ApproachMerchantAsync(CleanupNpcBinding npc, IHuntSession game,
-        IHuntNavigation navigation, HuntWorld start, CancellationToken token)
+        IHuntNavigation navigation, HuntWorld start, CancellationToken token,
+        int taxiThreshold = MaintenanceSettings.DefaultTaxiDistanceThreshold, IAppLogger? logger = null)
     {
         var destination = npc.Position ?? throw new InvalidOperationException("请先绑定清包商人。");
         if (start.Position.MapId != npc.MapId)
@@ -76,7 +78,16 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             throw new InvalidOperationException("角色死亡，地面寻路已停止。");
         if (AtMerchant(start.Position.Point, ManualMerchantReach)) return start;
 
-        var route = navigation.PlanNear(start.Position, destination, ManualMerchantReach, token);
+        var route = navigation.PlanTravelLeg(start.Position, destination, ManualMerchantReach, token);
+        if (game is IHuntTaxiSession taxi)
+        {
+            var afterFlight = await DmaPointTaxi.BeforeGroundWalkAsync("manual_merchant", game, taxi, navigation, start, destination,
+                (decimal)ManualMerchantReach, taxiThreshold, route, logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
+            if (afterFlight.OnTaxi == true) throw new InvalidOperationException("角色仍在飞行中，无法打开商人。");
+            if (AtMerchant(afterFlight.Position.Point, ManualMerchantReach)) return afterFlight;
+            if (afterFlight.Position.Point != start.Position.Point)
+                route = navigation.PlanTravelLeg(afterFlight.Position, destination, ManualMerchantReach, token);
+        }
         if (route is null || route.MapId != npc.MapId || route.Waypoints.Count == 0 ||
             !AtMerchant(route.Waypoints[^1], ManualMerchantReach))
             throw new InvalidOperationException("找不到前往清包商人的可走路线。");

@@ -1158,7 +1158,7 @@ internal static partial class HuntTests
             return Near(start, destination, reach);
         }
 
-        public CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+        public CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
             HuntMonsterObstacles? monsterObstacles = null)
         {
             token.ThrowIfCancellationRequested();

@@ -26,6 +26,7 @@ internal sealed partial class HuntController
 
     private void ResetMaintenance()
     {
+        FinishTaxiLeg("maintenance");
         _maintenanceTrip = null;
         _nextSupplyCheck = default;
         _waitingForCriticalSupplies = false;
@@ -351,16 +352,20 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntMove> TravelForMaintenanceAsync(MaintenanceTrip trip, HuntWorld frame, HuntRoutePoint destination,
-        decimal reach, CancellationToken token, bool considerTaxi = true)
+        decimal reach, CancellationToken token)
     {
         trip.WaitingForSafeRoute = false;
-        if (AtMaintenancePoint(frame.Position.Point, destination, reach)) return HuntMove.Arrived;
+        if (AtMaintenancePoint(frame.Position.Point, destination, reach))
+        {
+            FinishTaxiLeg("maintenance");
+            return HuntMove.Arrived;
+        }
         var keepMoving = DefenseMovementGuard();
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
-        var route = navigation!.PlanMaintenanceLeg(frame.Position, destination, (double)reach, token, monsterObstacles);
-        if (considerTaxi && taxi is not null && (trip.TaxiPlan is not null || trip.TaxiCompared != destination) && frame.OnTaxi == false &&
-            await TryTravelByTaxiAsync(trip, frame, destination, reach, route, monsterObstacles, token).ConfigureAwait(false) is { } flight)
+        var route = navigation!.PlanTravelLeg(frame.Position, destination, (double)reach, token, monsterObstacles);
+        if (await TryTravelByTaxiAsync("maintenance", frame, destination, reach, route, monsterObstacles, keepMoving, token,
+                onFlight: () => trip.UsedTaxi = true).ConfigureAwait(false) is { } flight)
             return flight;
         if (route is null || route.MapId != frame.Position.MapId || route.Waypoints.Count == 0 ||
             monsterObstacles.Blocks(route) || CreatePointWalk(route, destination, reach, preciseEnd: false) is not { } request)
@@ -386,7 +391,9 @@ internal sealed partial class HuntController
         if (moved != HuntMove.Arrived) return moved;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive) return HuntMove.Interrupted;
-        return AtMaintenancePoint(current.Position.Point, destination, reach) ? HuntMove.Arrived : HuntMove.Blocked;
+        if (!AtMaintenancePoint(current.Position.Point, destination, reach)) return HuntMove.Blocked;
+        FinishTaxiLeg("maintenance");
+        return HuntMove.Arrived;
     }
 
     private static bool AtMaintenancePoint(HuntRoutePoint current, HuntRoutePoint point, decimal reach) =>
@@ -466,9 +473,6 @@ internal sealed partial class HuntController
     {
         internal bool WaitingForSafeRoute;
         internal bool UsedTaxi;
-        internal HuntRoutePoint? TaxiCompared;
-        internal MaintenanceTaxiRoute? TaxiPlan;
-        internal TaxiTransit? TaxiTransit;
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; } = stops;
         internal bool BagsFull { get; } = bagsFull;

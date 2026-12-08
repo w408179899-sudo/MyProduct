@@ -1,6 +1,7 @@
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hardware;
 using Wow.Core.Paths;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
@@ -15,13 +16,15 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
 
     internal async Task ExecutePreparedAsync(AccountProfile account,
         Func<Func<CancellationToken, Task<RouteFollowPose>>, CancellationToken, Task<RouteExecutionRequest?>> prepare,
-        IProgress<RouteExecutionProgress>? progress, CancellationToken token, Action<RoutePosition>? observePosition = null)
+        IProgress<RouteExecutionProgress>? progress, CancellationToken token, Action<RoutePosition>? observePosition = null,
+        Func<HardwareProfile, CancellationToken, Task<bool>>? tryCompleteTravel = null)
     {
         var binding = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
         var address = binding.KmBox;
         await guard.UseDmaLeaseAsync(binding, Path.GetDirectoryName(executable)!,
             cancellation => guard.UseKmBoxExclusiveAsync(address, async exclusive =>
             {
+                if (tryCompleteTravel is not null && await tryCompleteTravel(binding, exclusive).ConfigureAwait(false)) return true;
                 await using var stream = new RoutePoseStream(executable, binding.DmaReadEndpoint);
                 var request = await prepare(stream.ReadAsync, exclusive).ConfigureAwait(false);
                 if (request is null) return true;

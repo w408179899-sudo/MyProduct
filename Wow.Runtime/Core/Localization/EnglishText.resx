@@ -2357,6 +2357,15 @@
   <data name="角色死亡，地面寻路已停止。" xml:space="preserve">
     <value>The character died. Ground navigation stopped.</value>
   </data>
+  <data name="角色正在飞行，请落地后再开始移动。" xml:space="preserve">
+    <value>The character is already flying. Start navigation after landing.</value>
+  </data>
+  <data name="未能确认飞行落地，移动已停止。" xml:space="preserve">
+    <value>Landing could not be confirmed. Navigation stopped.</value>
+  </data>
+  <data name="正在乘坐飞行路线" xml:space="preserve">
+    <value>Flying to the next flight point</value>
+  </data>
   <data name="角色组件布局无效。" xml:space="preserve">
     <value>The character component layout is invalid.</value>
   </data>

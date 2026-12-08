@@ -9,8 +9,8 @@ using Wow.Infrastructure.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationRadarStore radar, ObstacleSettings obstacles,
-    NavigationMeshCache cache, IAppLogger logger) : IHuntNavigation, IDisposable
+internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationRadarStore? radar, ObstacleSettings obstacles,
+    NavigationMeshCache? cache, IAppLogger logger, IReadOnlyList<RadarDoor>? doorOverrides = null) : IHuntNavigation, IDisposable
 {
     private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
     private DateTimeOffset _nextFailureLog;
@@ -23,7 +23,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
 
-    public CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+    public CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
     {
         var localStairs = Math.Abs(start.Point.Z - destination.Z) > 2.5m &&
@@ -39,9 +39,9 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         budget.CancelAfter(detailed ? TimeSpan.FromSeconds(15) : HuntPlanBudget);
         try
         {
-            var map = radar.Load(start.MapId);
+            var map = LoadMap(start.MapId);
             return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
-                doors: map.Doors, cache: cache, goalReach: goalReach,
+                doors: doorOverrides ?? map.Doors, cache: cache, goalReach: goalReach,
                 acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z),
                 monsterObstacles: monsterObstacles, detailed: detailed);
         }
@@ -62,7 +62,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     {
         try
         {
-            var map = radar.Load(start.MapId);
+            var map = LoadMap(start.MapId);
             var recoveryMap = map with { Walls = PlanningWalls(map, start.Point.Z) };
             return ClientGroundNavigation.PlanRecovery(GetArchive(token), start, goal, tried, recoveryMap,
                 point => monsterObstacles?.Blocks(start.Point, point) != true &&
@@ -81,7 +81,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         if (destinations.Count == 0) return [];
         try
         {
-            var map = radar.Load(start.MapId);
+            var map = LoadMap(start.MapId);
             return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token, monsterObstacles)
                 .Select(route => route is null ? null : RespectWalls(route, map)).ToArray();
         }
@@ -100,7 +100,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             if (!obstacles.Enabled)
                 return ClientGroundNavigation.FindDirect(GetArchive(token), start, destinations, cache, token);
 
-            var map = radar.Load(start.MapId);
+            var map = LoadMap(start.MapId);
             var allowed = destinations.Select((point, index) => (Point: point, Index: index))
                 .Where(candidate => HandDrawnRadar.IsDirect(start.Point, candidate.Point, map, obstacles)).ToArray();
             if (allowed.Length == 0) return -1;
@@ -131,6 +131,8 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     }
 
     public void Dispose() => ReleaseArchive();
+
+    private NavigationRadarMap LoadMap(uint mapId) => radar?.Load(mapId) ?? new(mapId, 0, [], []);
 
     private void ReleaseArchive()
     {

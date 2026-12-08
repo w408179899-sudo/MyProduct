@@ -75,6 +75,129 @@ internal static partial class HuntTests
             "当前点、不可达说明和重复币种均不得当成票价。");
     }
 
+    internal static async Task FreeHuntStartupUsesTaxiAsync()
+    {
+        var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == 2995);
+        var away = origin.Master with { X = origin.Master.X + 60 };
+        var home = target.Landing with { Y = target.Landing.Y - 7, Z = target.Landing.Z - 12 };
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { Position = Position(away), OnTaxi = false };
+        game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
+        var planner = new FakeHuntNavigation
+        {
+            Near = (from, to, _) => new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to))
+        };
+        var taxi = new TaxiFake(game, true);
+        var options = Settings with
+        {
+            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, home) }
+        };
+        var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
+
+        await controller.TickAsync(default);
+        Check(taxi.Tickets.SequenceEqual([(origin.EntryId, target.EntryId)]), "自由打怪启动前往远处挂机点应比较航线。");
+        var departureWalks = game.Moves.Count;
+        await controller.TickAsync(default);
+        game.World = game.World with { OnTaxi = null };
+        await controller.TickAsync(default);
+        Check(game.Moves.Count == departureWalks && taxi.Tickets.Count == 1, "短读和飞行中不能提交第二张票或发送步行命令。");
+        game.World = game.World with { OnTaxi = false, Position = Position(target.Landing) };
+        await TickUntilAsync(controller, clock, () => game.World.Position.Point == home);
+        Check(game.Moves[^1].Route.Points[^1] == home, "应按实际落点重算到原目的地的地面路线。");
+    }
+
+    internal static async Task RoutineHuntTravelStaysOnGroundAsync(HuntMode mode)
+    {
+        var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == 2995);
+        var away = origin.Master with { X = origin.Master.X + 60 };
+        var home = target.Landing with { Y = target.Landing.Y - 8 };
+        var game = FreeGame();
+        game.World = game.World with { Position = Position(mode == HuntMode.Path ? away : home), OnTaxi = false };
+        var clock = new Clock();
+        var planned = new List<HuntRoutePoint>();
+        var planner = new FakeHuntNavigation { Start = Ground, Near = (from, to, _) => Ground(from, to) };
+        var taxi = new TaxiFake(game, true);
+        var options = Settings with
+        {
+            Mode = mode, EnableLoot = false, ReturnHomeWhenIdle = true,
+            FreeHunt = new() { Start = new(Scope.Map, home) },
+            HuntRoute = new() { MapId = Scope.Map, Points = [away, home], Loop = false }
+        };
+        var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
+        await controller.TickAsync(default);
+        planned.Clear();
+        game.Moves.Clear();
+        game.World = game.World with { Position = Position(away) };
+
+        await controller.TickAsync(default);
+        Check(planned.Count != 0 && planned.All(point => point == home) && taxi.Attempts == 0 &&
+            game.Moves.Single().Route.Points[^1] == home && game.World.Position.Point == home,
+            "空闲回中心、定点回位和巡逻接点超过门槛时仍只规划到目标的地面路径。");
+
+        CoordinateRoute Ground(RoutePosition from, HuntRoutePoint to)
+        {
+            planned.Add(to);
+            return new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to));
+        }
+    }
+
+    internal static async Task NonCombatTravelFallsBackAsync(bool shortTrip)
+    {
+        var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == 2995);
+        var start = origin.Master with { X = origin.Master.X + 60 };
+        var end = shortTrip ? start with { X = start.X + 100 } : target.Landing with { Y = target.Landing.Y - 8 };
+        var game = FreeGame();
+        game.World = game.World with { Position = Position(start), OnTaxi = false };
+        var clock = new Clock();
+        var taxi = new TaxiFake(game, available: false);
+        var planner = new FakeHuntNavigation
+        {
+            Near = (from, to, _) => new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to))
+        };
+        var controller = new HuntController(Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, end) } },
+            game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
+
+        await TickUntilAsync(controller, clock, () => game.World.Position.Point == end);
+        Check(taxi.Tickets.Count == 0 && taxi.Attempts == (shortTrip ? 0 : 1) && game.Moves[^1].Route.Points[^1] == end,
+            "短程直接步行，长程的航线不可用时只尝试一次，再走到原目标。");
+        game.World = game.World with { Position = Position(start) };
+        await TickUntilAsync(controller, clock, () => game.World.Position.Point == end);
+        Check(taxi.Attempts == (shortTrip ? 0 : 1), "进入挂机后的空闲回中心只走地面。");
+    }
+
+    internal static async Task ManualMerchantTravelComparesTaxiAsync()
+    {
+        var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == 2995);
+        var destination = target.Landing with { Y = target.Landing.Y - 8 };
+        var game = MaintenanceGame();
+        game.World = game.World with { Position = Position(origin.Master with { X = origin.Master.X + 60 }), OnTaxi = false };
+        var taxi = new TaxiFake(game, available: false);
+        game.ManualTaxi = taxi;
+        var planner = new FakeHuntNavigation
+        {
+            Near = (from, to, _) => new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to))
+        };
+        var merchant = Merchant(3488, destination.X) with { Position = destination };
+        var arrived = await DmaMerchantSale.ApproachMerchantAsync(merchant, game, planner, game.World, default);
+        Check(taxi.Attempts == 1 && taxi.Tickets.Count == 0 && arrived.Position.Point == destination &&
+            game.Moves.Select(move => move.Route.Points[^1]).SequenceEqual([origin.Master, destination]),
+            "手动整备应尝试合适的航线，无法购票时从实际位置走到原商人。");
+    }
+
+    private sealed partial class Fake : IHuntTaxiSession
+    {
+        internal IHuntTaxiSession? ManualTaxi;
+
+        public Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
+            Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token) =>
+            ManualTaxi?.TryBoardTaxiAsync(expected, from, to, keepSafe, submitted, token) ?? Task.CompletedTask;
+    }
+
     internal static async Task MaintenanceTaxiWalksShortStairsBothWaysAsync()
     {
         var lower = new HuntRoutePoint(-1197.062m, 23.18438m, 164.85210m);
@@ -138,7 +261,7 @@ internal static partial class HuntTests
         stairs = 2600;
         Check(Choose(800) is null, "绕路过长且不能节时的航线应被放弃。");
 
-        MaintenanceTaxiRoute? Choose(int threshold) => MaintenanceTaxiRoute.Choose(planner, start, end, 2.75m,
+        PointTaxiRoute? Choose(int threshold) => PointTaxiRoute.Choose(planner, start, end, 2.75m,
             threshold, ground, obstacles, default);
     }
 
@@ -161,11 +284,13 @@ internal static partial class HuntTests
     private sealed class TaxiFake(Fake game, bool available) : IHuntTaxiSession
     {
         public List<(uint From, uint To)> Tickets { get; } = [];
+        public int Attempts { get; private set; }
 
         public Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
             Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
         {
             Check(expected.Session == game.World.Session && game.World.Position.Point == from.Master, "从确认抵达的飞行管理员上机。");
+            Attempts++;
             if (available)
             {
                 submitted();
