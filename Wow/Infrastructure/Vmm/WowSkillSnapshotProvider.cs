@@ -460,6 +460,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         SkillCombatFrame combat => combat.Session == session,
         StatusSkillFrame status => status.Session == session,
         HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
+        TaxiInteraction target => target.Session == session,
+        TaxiWindow window => window.Session == session,
         HuntCareSnapshot care => care.Session == session && care.Player.Id == session.Player,
         HuntMonsters monsters => monsters.Session == session,
         HuntLoot loot => loot.Session == session && loot.Position.MapId == session.Map && loot.Id == partition,

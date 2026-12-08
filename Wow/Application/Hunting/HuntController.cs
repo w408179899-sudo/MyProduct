@@ -12,7 +12,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
     IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
-    IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null)
+    IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -176,7 +176,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await TickCorpseRecoveryAsync(frame, token).ConfigureAwait(false);
             return;
         }
-        if (await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
+        if (WaitForMaintenanceTaxi(frame) || await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
         if (_recoveryState is not (null or HuntState.ReviveReturn))
         {
             // The healer is in the graveyard. A corpse return can lead a character with broken gear away from repairs.

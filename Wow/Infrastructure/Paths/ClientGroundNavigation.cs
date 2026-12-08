@@ -27,6 +27,11 @@ internal static partial class ClientGroundNavigation
     private static readonly RcConfig Config = new(true, CellsPerTile, CellsPerTile, Border,
         RcPartition.WATERSHED, CellSize, CellHeight, 42, AgentHeight, AgentRadius, AgentClimb,
         1.0f, 4.0f, 12, 1.0f, PolygonVertices, 6, 1, true, true, true, new RcAreaModification(1), true);
+    private const float DetailedCellSize = .25f;
+    private const float DetailedRadius = .6f;
+    private static readonly RcConfig DetailedConfig = new(true, 384, 384, Border,
+        RcPartition.WATERSHED, DetailedCellSize, .10f, 42, AgentHeight, DetailedRadius, AgentClimb,
+        1.0f, 4.0f, 12, 1.0f, PolygonVertices, 6, 1, true, true, true, new RcAreaModification(1), true);
 
     public static CoordinateRoute Plan(string selectedDirectory, RoutePosition position, HuntRoutePoint goal, CancellationToken token,
         Action<IReadOnlyDictionary<string, object?>>? reportSearch = null, IReadOnlyList<RadarDoor>? doors = null,
@@ -41,19 +46,19 @@ internal static partial class ClientGroundNavigation
         CancellationToken token, Action<IReadOnlyDictionary<string, object?>>? reportSearch = null,
         IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null, double goalReach = 0,
         Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null,
-        HuntMonsterObstacles? monsterObstacles = null)
+        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
         token.ThrowIfCancellationRequested();
         var source = new WowMapGeometry(archive, position.MapId);
-        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
+        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token, detailed: detailed);
         var nav = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var built = new HashSet<(int X, int Z)>();
         var meshTiles = 0;
         var triedDoors = false;
-        foreach (var margin in new[] { 72f, 180f, 360f, 720f })
+        foreach (var margin in detailed ? new[] { 72f } : new[] { 72f, 180f, 360f, 720f })
         {
             var started = Stopwatch.StartNew();
             var tiles = Corridor(start, end, margin).Where(tile => !built.Contains(tile)).ToArray();
@@ -99,15 +104,15 @@ internal static partial class ClientGroundNavigation
             var goalMesh = nav;
             if (outcome == SearchOutcome.Reached)
             {
-                var exact = CreateRoute(position, start, route, details);
+                var exact = CreateRoute(position, start, route, details) with { DetailedGround = detailed };
                 if (Accept(exact)) return exact;
                 if (monsterObstacles?.Blocks(exact) == true)
                 {
-                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles);
+                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles, detailed);
                     details = [];
                     if (FindPath(goalMesh, start, end, out route, details) == SearchOutcome.Reached)
                     {
-                        var detour = CreateRoute(position, start, route, details);
+                        var detour = CreateRoute(position, start, route, details) with { DetailedGround = detailed };
                         if (Accept(detour)) return detour;
                     }
                 }
@@ -117,7 +122,7 @@ internal static partial class ClientGroundNavigation
             {
                 var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, Accept, goalWalls ?? [], token,
                     out hasNearbyGround);
-                if (nearby is not null) return nearby;
+                if (nearby is not null) return nearby with { DetailedGround = detailed };
             }
             if (outcome == SearchOutcome.StartOutside)
                 throw new InvalidOperationException("当前位置附近没有可走的地面，请先移动到开阔地。");
@@ -249,10 +254,10 @@ internal static partial class ClientGroundNavigation
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
         float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null)
+        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false)
     {
         var source = new WowMapGeometry(archive, map);
-        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles);
+        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles, detailed);
         var mesh = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var covered = new HashSet<(int X, int Z)>();
@@ -285,9 +290,9 @@ internal static partial class ClientGroundNavigation
     }
 
     private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token,
-        IReadOnlyList<HuntMonsterCircle>? monsterCircles = null)
+        IReadOnlyList<HuntMonsterCircle>? monsterCircles = null, bool detailed = false)
     {
-        const float pad = CellSize * Border;
+        var pad = (detailed ? DetailedCellSize : CellSize) * Border;
         var minX = Origin + x * TileSize;
         var minZ = Origin + z * TileSize;
         var geometry = source.Read(minX - pad, minZ - pad, minX + TileSize + pad, minZ + TileSize + pad, token);
@@ -296,7 +301,7 @@ internal static partial class ClientGroundNavigation
         if (monsterCircles is not null) AddMonsterVolumes(input, monsterCircles);
         var boundsMin = new RcVec3f(Origin, input.GetMeshBoundsMin().Y - 2, Origin);
         var boundsMax = new RcVec3f(-Origin, input.GetMeshBoundsMax().Y + 2, -Origin);
-        var result = new RcBuilder().Build(input, new RcBuilderConfig(Config, boundsMin, boundsMax, x, z), false);
+        var result = new RcBuilder().Build(input, new RcBuilderConfig(detailed ? DetailedConfig : Config, boundsMin, boundsMax, x, z), false);
         var mesh = result.Mesh;
         if (mesh.npolys == 0) return null;
         Array.Fill(mesh.flags, 1);
@@ -308,7 +313,8 @@ internal static partial class ClientGroundNavigation
             detailMeshes = detail.meshes, detailVerts = detail.verts, detailVertsCount = detail.nverts,
             detailTris = detail.tris, detailTriCount = detail.ntris, tileX = x, tileZ = z,
             bmin = mesh.bmin, bmax = mesh.bmax, cs = mesh.cs, ch = mesh.ch,
-            walkableHeight = AgentHeight, walkableRadius = AgentRadius, walkableClimb = AgentClimb, buildBvTree = true
+            walkableHeight = AgentHeight, walkableRadius = detailed ? DetailedRadius : AgentRadius,
+            walkableClimb = AgentClimb, buildBvTree = true
         };
     }
 

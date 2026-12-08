@@ -54,9 +54,10 @@ internal static partial class ClientGroundNavigation
     }
 
     private sealed class NavigationTiles(IWowNavigationArchive archive, WowMapGeometry source, uint map,
-        NavigationMeshCache? cache, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
+        NavigationMeshCache? cache, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null, bool detailed = false)
     {
-        private readonly string? _identity = cache is null ? null : NavigationMeshCache.Identity(archive);
+        private readonly string? _identity = cache is null ? null : NavigationMeshCache.Identity(archive) +
+            (detailed ? "-local-stairs-v1" : "");
         private int _built;
         private int _disk;
         private int _memory;
@@ -70,7 +71,7 @@ internal static partial class ClientGroundNavigation
                 var minY = Origin + z * TileSize;
                 var circles = monsterObstacles.Circles.Where(IntersectsTile).ToArray();
                 // Runtime exclusions belong to this query. Cache only the original ground tiles.
-                if (circles.Length != 0) return BuildTile(source, x, z, token, circles);
+                if (circles.Length != 0) return BuildTile(source, x, z, token, circles, detailed);
 
                 bool IntersectsTile(HuntMonsterCircle circle)
                 {
@@ -80,8 +81,8 @@ internal static partial class ClientGroundNavigation
                         (float)center.Y >= minY - padding && (float)center.Y <= minY + TileSize + padding;
                 }
             }
-            if (cache is null) return BuildTile(source, x, z, token);
-            var result = cache.Get(_identity!, map, x, z, () => BuildTile(source, x, z, token), token);
+            if (cache is null) return BuildTile(source, x, z, token, detailed: detailed);
+            var result = cache.Get(_identity!, map, x, z, () => BuildTile(source, x, z, token, detailed: detailed), token);
             switch (result.Source)
             {
                 case NavigationTileSource.Built: _built++; break;

@@ -106,12 +106,14 @@ internal sealed partial class WowRecoveryUi
         }
     }
 
-    private bool HasTradeOrMailPanel(ulong globals)
+    private bool HasTradeOrMailPanel(ulong globals, bool includeMerchant = false)
     {
         var trade = Get(globals, "TradeFrame");
         var mail = Get(globals, "MailFrame");
-        Require(trade.Kind is Nil or TableType && mail.Kind is Nil or TableType, "交易或邮件面板类型无效。");
-        if (trade.Kind == Nil && mail.Kind == Nil) return false;
+        var merchant = includeMerchant ? Get(globals, "MerchantFrame") : default;
+        Require(trade.Kind is Nil or TableType && mail.Kind is Nil or TableType && (!includeMerchant || merchant.Kind is Nil or TableType),
+            "交易、邮件或商人面板类型无效。");
+        if (trade.Kind == Nil && mail.Kind == Nil && (!includeMerchant || merchant.Kind == Nil)) return false;
 
         // GetUIPanel captures the panel manager. Closed windows can have unmapped native pages.
         var function = Get(globals, "GetUIPanel");
@@ -128,8 +130,9 @@ internal sealed partial class WowRecoveryUi
         Require(panels.All(panel => panel.Kind == Nil || panel.Kind == TableType && IsPointer(panel.Address)) &&
             panels.SequenceEqual(ManagedPanelSlots.Select(key => Get(manager, key))) && PanelsStable() &&
             Get(globals, "GetUIPanel") == function && memory.Read(address, ValueSize).AsSpan().SequenceEqual(value) &&
-            Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail, "活动游戏面板在读取期间变化。");
-        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail));
+            Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail &&
+            (!includeMerchant || Get(globals, "MerchantFrame") == merchant), "活动游戏面板在读取期间变化。");
+        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail || includeMerchant && panel == merchant));
 
         bool PanelsStable() => Get(manager, "updatingPanels") is { Kind: Nil } or { Kind: Boolean, Address: 0 };
     }

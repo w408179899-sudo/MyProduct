@@ -21,9 +21,9 @@ internal static class WowClientOffsetTests
             && business.SourceExecutableSha256 == BusinessSha256);
         Require(navigation.SourceBuild == NavigationBuild && navigation.SourceExecutableSha256 == NavigationSha256);
         Require(world.CodeSignatures.Count == 0 && business.CodeSignatures.Count == 0);
-        Require(navigation.CodeSignatures.Count == 47
-            && navigation.CodeSignatures.Count(signature => signature.SourceLine.HasValue) == 44
-            && navigation.CodeSignatures.Select(signature => signature.Pattern).Distinct(StringComparer.Ordinal).Count() == 47);
+        Require(navigation.CodeSignatures.Count == 48
+            && navigation.CodeSignatures.Count(signature => signature.SourceLine.HasValue) == 45
+            && navigation.CodeSignatures.Select(signature => signature.Pattern).Distinct(StringComparer.Ordinal).Count() == 48);
         Require(business.FindSection("world") is null && business.FindSection("position") is null
             && business.FindSection("camera") is null && business.FindSection("entities") is null);
         Require(navigation.FindSection("actions") is null && navigation.FindSection("inventory") is null);

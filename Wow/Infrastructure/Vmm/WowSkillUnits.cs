@@ -66,7 +66,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
         bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null,
-        bool checkPetSummon = false, bool readTargetLevel = true)
+        bool checkPetSummon = false, bool readTargetLevel = true, WowTaxiLayout? taxi = null)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -120,7 +120,8 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             select.Key, interact.Key, playerLevel)
         {
             LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
-            PlayerMana = checkPetRecovery && !busy ? ObservePlayerMana(player.Object) : null
+            PlayerMana = checkPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
+            OnTaxi = ReadTaxiFlag(player, taxi)
         };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");

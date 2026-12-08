@@ -304,6 +304,15 @@ internal sealed partial class HuntController
             trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
             return true;
         }
+        if (trip.UsedTaxi)
+        {
+            trip.Phase = MaintenancePhase.Return;
+            trip.WaitingForSafeRoute = true;
+            trip.RetryAt = _clock.GetUtcNow() + UnreachableMerchantRetry;
+            trip.RouteFailures = 0;
+            logger.Warn("hunt.maintenance.taxi_return_deferred");
+            return true;
+        }
         ResetMaintenance();
         _nextSupplyCheck = _clock.GetUtcNow() + UnreachableMerchantRetry;
         logger.Warn("hunt.maintenance.route_deferred", new Dictionary<string, object?> { ["phase"] = trip.Phase.ToString() });
@@ -342,14 +351,17 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntMove> TravelForMaintenanceAsync(MaintenanceTrip trip, HuntWorld frame, HuntRoutePoint destination,
-        decimal reach, CancellationToken token)
+        decimal reach, CancellationToken token, bool considerTaxi = true)
     {
         trip.WaitingForSafeRoute = false;
         if (AtMaintenancePoint(frame.Position.Point, destination, reach)) return HuntMove.Arrived;
         var keepMoving = DefenseMovementGuard();
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
-        var route = navigation!.PlanNear(frame.Position, destination, (double)reach, token, monsterObstacles);
+        var route = navigation!.PlanMaintenanceLeg(frame.Position, destination, (double)reach, token, monsterObstacles);
+        if (considerTaxi && taxi is not null && (trip.TaxiPlan is not null || trip.TaxiCompared != destination) && frame.OnTaxi == false &&
+            await TryTravelByTaxiAsync(trip, frame, destination, reach, route, monsterObstacles, token).ConfigureAwait(false) is { } flight)
+            return flight;
         if (route is null || route.MapId != frame.Position.MapId || route.Waypoints.Count == 0 ||
             monsterObstacles.Blocks(route) || CreatePointWalk(route, destination, reach, preciseEnd: false) is not { } request)
         {
@@ -453,6 +465,10 @@ internal sealed partial class HuntController
         bool lowArrows, bool refillArrows)
     {
         internal bool WaitingForSafeRoute;
+        internal bool UsedTaxi;
+        internal HuntRoutePoint? TaxiCompared;
+        internal MaintenanceTaxiRoute? TaxiPlan;
+        internal TaxiTransit? TaxiTransit;
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; } = stops;
         internal bool BagsFull { get; } = bagsFull;

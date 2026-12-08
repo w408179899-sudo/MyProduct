@@ -62,6 +62,7 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     public bool PlayerCastingOrChanneling { get; init; }
     public CareResource? PlayerMana { get; init; }
     internal double? ForwardYaw { get; init; }
+    internal bool? OnTaxi { get; init; }
     internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;
     internal bool CanSummonPet => MeetsPetLevelRequirement && Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
     internal bool CanRevivePet => CanSummonPet && PlayerMana is { Maximum: > 0 } mana && !mana.Below(PetReviveManaPercent);
@@ -131,6 +132,8 @@ internal interface IHuntNavigation
 {
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
+    CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
         CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     // Returns the first directly reachable destination in input order, or -1.

@@ -1131,6 +1131,7 @@ internal static partial class HuntTests
         internal int RecoveryCalls;
         internal Func<RoutePosition, HuntRoutePoint, CoordinateRoute?> Start = (position, target) => GroundRoute(position, target);
         internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? Near;
+        internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? MaintenanceLeg;
         internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
         internal Func<RoutePosition, HuntRoutePoint, bool, CoordinateRoute?> Local =
@@ -1155,6 +1156,13 @@ internal static partial class HuntTests
             token.ThrowIfCancellationRequested();
             StartCalls++;
             return Near(start, destination, reach);
+        }
+
+        public CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+            HuntMonsterObstacles? monsterObstacles = null)
+        {
+            token.ThrowIfCancellationRequested();
+            return MaintenanceLeg is null ? PlanNear(start, destination, reach, token, monsterObstacles) : MaintenanceLeg(start, destination, reach);
         }
 
         public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,

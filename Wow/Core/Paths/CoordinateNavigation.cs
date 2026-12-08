@@ -32,10 +32,11 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     bool ThroughDoor = false)
 {
     internal HuntRoutePoint? ProjectedGoal { get; init; }
+    internal bool DetailedGround { get; init; }
 
     public RouteExecutionRequest ToWalkRequest() =>
         new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, .85m,
-            FromStart: true, PreciseNavigation: true, CornerReachDistance: ThroughDoor ? .6m : null);
+            FromStart: true, PreciseNavigation: true, CornerReachDistance: DetailedGround ? .45m : ThroughDoor ? .6m : null);
 }
 
 internal sealed record CoordinateNavigationProgress(string Message, CoordinateRoute? Route = null,

@@ -23,18 +23,27 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
 
+    public CoordinateRoute? PlanMaintenanceLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null)
+    {
+        var localStairs = Math.Abs(start.Point.Z - destination.Z) > 2.5m &&
+            PathRecordingBuffer.Distance(start.Point, destination) <= 160;
+        return localStairs ? PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles, detailed: true) ??
+            PlanNear(start, destination, reach, token, monsterObstacles) : PlanNear(start, destination, reach, token, monsterObstacles);
+    }
+
     private CoordinateRoute? PlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,
-        HuntMonsterObstacles? monsterObstacles)
+        HuntMonsterObstacles? monsterObstacles, bool detailed = false)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(HuntPlanBudget);
+        budget.CancelAfter(detailed ? TimeSpan.FromSeconds(15) : HuntPlanBudget);
         try
         {
             var map = radar.Load(start.MapId);
             return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
                 doors: map.Doors, cache: cache, goalReach: goalReach,
                 acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z),
-                monsterObstacles: monsterObstacles);
+                monsterObstacles: monsterObstacles, detailed: detailed);
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
         {

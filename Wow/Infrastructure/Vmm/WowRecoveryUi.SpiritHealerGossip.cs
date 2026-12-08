@@ -8,7 +8,11 @@ internal sealed partial class WowRecoveryUi
     private const int SpiritHealerOptionIcon = 132054;
     private const int SpiritHealerOptionId = 96031;
 
-    private (bool Open, RecoveryButton? Button) ReadSpiritHealerGossip(ulong globals, UiViewport viewport, CancellationToken token)
+    private (bool Open, RecoveryButton? Button) ReadSpiritHealerGossip(ulong globals, UiViewport viewport, CancellationToken token) =>
+        ReadGossipButton(globals, viewport, IsSpiritHealerOption, token);
+
+    private (bool Open, RecoveryButton? Button) ReadGossipButton(ulong globals, UiViewport viewport,
+        Func<ulong, bool> accepts, CancellationToken token)
     {
         var gossip = Get(globals, "GossipFrame");
         var panel = VisibleFrame(viewport, gossip);
@@ -16,7 +20,7 @@ internal sealed partial class WowRecoveryUi
         var frame = Table(gossip);
         var options = Get(frame, "gossipOptions");
         if (options.Kind != TableType) return (true, null);
-        var matches = ReadShownDialogArray(memory, Table(options)).Where(IsSpiritHealerOption).ToArray();
+        var matches = ReadShownDialogArray(memory, Table(options)).Where(accepts).ToArray();
         if (matches.Length != 1) return (true, null);
 
         var greeting = Get(frame, "GreetingPanel");
@@ -38,14 +42,14 @@ internal sealed partial class WowRecoveryUi
             var bounds = VisibleFrame(viewport, Native(child));
             if (bounds.IsEmpty || !panel.Contains(bounds)) continue;
             if (button is not null) return (true, null);
-            button = new(SpiritHealerOptionId, bounds);
+            button = new((int)(NumberField(matches[0], "gossipOptionID") ?? 0), bounds);
             Require(GetGossipElementData(child) == data && VisibleFrame(viewport, Native(child)) == bounds,
-                "灵魂医者对话选项正在变化。");
+                "NPC 对话选项正在变化。");
         }
 
         Require(Get(globals, "GossipFrame") == gossip && VisibleFrame(viewport, gossip) == panel &&
-            Get(frame, "gossipOptions") == options && IsSpiritHealerOption(matches[0]) &&
-            Get(view.Address, "frames") == frames, "灵魂医者对话窗口正在变化。");
+            Get(frame, "gossipOptions") == options && accepts(matches[0]) &&
+            Get(view.Address, "frames") == frames, "NPC 对话窗口正在变化。");
         return (true, button);
     }
 

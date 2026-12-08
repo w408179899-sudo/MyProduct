@@ -7,17 +7,20 @@ namespace Wow.Core.Accounts;
 internal sealed record MaintenanceSettings
 {
     internal const int MaximumArrowRestockThreshold = 128_000;
+    internal const int DefaultTaxiDistanceThreshold = 800;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? SchemeId { get; init; }
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }
     public int ArrowRestockThreshold { get; init; } = QuiverArrowStock.StackSize;
+    public int TaxiDistanceThreshold { get; init; } = DefaultTaxiDistanceThreshold;
     public BagFilterSettings BagFilter { get; init; } = new();
 
     internal MaintenanceSettings Normalize() => MaintenanceNpcSettings.From(this).Normalize().ApplyTo(this with
     {
         SchemeId = SchemeId == Guid.Empty ? null : SchemeId,
+        TaxiDistanceThreshold = TaxiDistanceThreshold > 0 ? TaxiDistanceThreshold : DefaultTaxiDistanceThreshold,
         BagFilter = (BagFilter ?? new()).Normalize()
     });
 }
