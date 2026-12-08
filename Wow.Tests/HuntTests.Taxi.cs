@@ -1,10 +1,14 @@
+using System.Diagnostics;
+using System.Drawing;
 using System.Text.Json;
 using Wow.Application.Hunting;
+using Wow.Application.Input;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -73,6 +77,129 @@ internal static partial class HuntTests
         Check(!TaxiWindow.TryReadFare("你在这里", out _) && !TaxiWindow.TryReadFare("到不了 77|A:coin-copper:14:14:2:0|a", out _) &&
             !TaxiWindow.TryReadFare("77|A:coin-copper:14:14:2:0|a 77|A:coin-copper:14:14:2:0|a", out _),
             "当前点、不可达说明和重复币种均不得当成票价。");
+    }
+
+    internal static async Task TaxiWaitsForPanelAsync(bool mapAlreadyVisible)
+    {
+        var fixture = new TaxiBoardingFixture();
+        fixture.ObserveWindow = window =>
+            fixture.ServiceClick.Elapsed < TimeSpan.FromMilliseconds(2200) && window.MapOpen
+                ? window with { MapOpen = mapAlreadyVisible, Buttons = [] }
+                : window;
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == 1 && fixture.TicketClicks == 1 && fixture.Submissions == 1,
+            "点击空运服务后，应等航线图和航点都就绪再选点，并只提交一次购票。" + fixture.Failures);
+    }
+
+    internal static async Task TaxiWaitsForDestinationTooltipAsync()
+    {
+        var fixture = new TaxiBoardingFixture();
+        var offerDelay = new Stopwatch();
+        fixture.ObserveWindow = window =>
+        {
+            if (!fixture.Destination.Bounds.Contains(window.Cursor.Position)) return window;
+            if (!offerDelay.IsRunning) offerDelay.Start();
+            if (offerDelay.Elapsed < TimeSpan.FromMilliseconds(240)) throw new IOException("航点提示正在切换。");
+            return window;
+        };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.TicketClicks == 1 && fixture.Submissions == 1,
+            "航点提示切换期间应继续等待同一个航点的报价，确认后只购票一次。" + fixture.Failures);
+    }
+
+    internal static async Task TaxiStopsAtBlockedPanelAsync()
+    {
+        var fixture = new TaxiBoardingFixture();
+        fixture.ObserveWindow = window => window with { Blocked = window.MapOpen };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == 1 && fixture.TicketClicks == 0 && fixture.Submissions == 0 &&
+            fixture.Failures.Contains("window_blocked", StringComparison.Ordinal),
+            "航线图上的阻挡窗口必须阻止购票，并记录具体原因。" + fixture.Failures);
+    }
+
+    private sealed class TaxiBoardingFixture
+    {
+        private readonly TaxiStation _from = TaxiStation.Catalog.Single(point => point.EntryId == 12616);
+        private readonly TaxiStation _to = TaxiStation.Catalog.Single(point => point.EntryId == 3615);
+        private readonly TaxiButton _origin = new(14, new(313, 287, 15, 15));
+        private readonly RecoveryButton _service = new(1, new(22, 213, 282, 15));
+        private readonly Guid _npc = Guid.NewGuid();
+        private readonly InMemoryAppLogger _log = new();
+        private readonly RecordingInput _input = new();
+        private Point _cursor = new(164, 220);
+
+        internal TaxiButton Destination { get; } = new(3, new(314, 349, 15, 15));
+        internal Stopwatch ServiceClick { get; } = new();
+        internal Func<TaxiWindow, TaxiWindow> ObserveWindow { get; set; } = window => window;
+        internal int ServiceClicks { get; private set; }
+        internal int TicketClicks { get; private set; }
+        internal int Submissions { get; private set; }
+        internal string Failures => string.Join(", ", _log.Entries
+            .Where(entry => entry.EventName == "hunt.maintenance.taxi_unavailable")
+            .Select(entry => entry.Fields["reason"]));
+
+        internal TaxiBoardingFixture()
+        {
+            _input.OnMouseMove = (x, y) => _cursor.Offset(x, y);
+            _input.OnLeftDown = () =>
+            {
+                if (!ServiceClick.IsRunning && _service.Bounds.Contains(_cursor))
+                {
+                    ServiceClicks++;
+                    ServiceClick.Start();
+                }
+                else if (ServiceClick.IsRunning && Destination.Bounds.Contains(_cursor)) TicketClicks++;
+                else throw new InvalidOperationException("飞行流程点击了意料之外的位置。");
+            };
+        }
+
+        internal async Task BoardAsync()
+        {
+            var reader = new FakeReader
+            {
+                World = FrameWorld() with { Position = Position(_from.Master), OnTaxi = false },
+                TaxiInteractionRead = () => new(Scope, true, false, _from.Master, _npc, _npc, _from.EntryId, _from.Master, "F"),
+                TaxiWindowRead = ReadWindow
+            };
+            using var provider = new WowSkillSnapshotProvider(reader, _log);
+            var game = new DmaHuntSession(provider, _input, _input, logger: _log);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await game.TryBoardTaxiAsync(reader.World, _from, _to, (_, _) => Task.FromResult(true),
+                () => Submissions++, limit.Token);
+        }
+
+        private TaxiWindow ReadWindow()
+        {
+            var map = ServiceClick.IsRunning;
+            var gossip = !map && _input.Keys.Contains("F");
+            var atOrigin = map && _origin.Bounds.Contains(_cursor);
+            var atDestination = map && Destination.Bounds.Contains(_cursor);
+            return ObserveWindow(new(Scope, new CursorSnapshot(_cursor, new(0, 0, 1280, 720)), false,
+                gossip, gossip ? _service : null, map, map ? [_origin, Destination] : [],
+                atOrigin ? _from.ChineseName : atDestination ? _to.ChineseName : "",
+                atOrigin ? "你在这里" : atDestination ? "4|A:coin-silver:14:14:2:0|a 77|A:coin-copper:14:14:2:0|a" : ""));
+        }
+    }
+
+    private sealed partial class FakeReader : IWowTaxiObservationSource, IWowWalletObservationSource
+    {
+        internal Func<TaxiInteraction>? TaxiInteractionRead;
+        internal Func<TaxiWindow>? TaxiWindowRead;
+
+        public SkillObservation<TaxiInteraction> ObserveTaxiInteraction(SkillGameSession session, CancellationToken token) =>
+            new(TaxiInteractionRead!(), true);
+
+        public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token) =>
+            new(TaxiWindowRead!(), true);
+
+        public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
+            new(new(session, 500), true);
     }
 
     internal static async Task FreeHuntStartupUsesTaxiAsync()

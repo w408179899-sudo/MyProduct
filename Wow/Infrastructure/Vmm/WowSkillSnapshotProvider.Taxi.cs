@@ -16,12 +16,8 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
-    internal async Task<TaxiWindow?> ReadCurrentTaxiWindowAsync(CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { return CaptureComplete(TaxiMap, token); }
-        finally { _gate.Release(); }
-    }
+    internal Task<TaxiWindow> ReadTaxiWindowAsync(CancellationToken token) =>
+        ReadAsync(TaxiMap, token, requireCurrent: true, requireComplete: true);
 
     internal async Task<bool> TryTaxiInputAsync(HuntWorld expected, Func<TaxiInteraction, TaxiWindow, bool> verify,
         Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null)

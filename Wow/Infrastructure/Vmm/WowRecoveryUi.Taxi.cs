@@ -51,7 +51,7 @@ internal sealed partial class WowRecoveryUi
         if (!blocked && !map.IsEmpty)
         {
             var count = NumberField(globals, "NUM_TAXI_BUTTONS");
-            Require(count is > 0 and <= 512 && Math.Truncate(count.Value) == count, "航线图航点数量无效。");
+            Require(count is >= 0 and <= 512 && Math.Truncate(count.Value) == count, "航线图航点数量无效。");
             for (var i = 1; i <= (int)count!.Value; i++)
             {
                 token.ThrowIfCancellationRequested();
