@@ -20,8 +20,6 @@ internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Curso
     private static readonly Regex Coins = new(@"\G\s*(\d+)\|A:coin-(gold|silver|copper):14:14:2:0\|a",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
 
-    internal bool CurrentStation => Detail is "你在这里" or "You are here" or "You are here.";
-
     internal static bool TryReadFare(string detail, out ulong fare)
     {
         fare = 0;

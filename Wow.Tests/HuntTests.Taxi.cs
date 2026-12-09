@@ -218,6 +218,52 @@ internal static partial class HuntTests
             "航点提示切换期间应继续等待同一个航点的报价，确认后只购票一次。" + fixture.Failures);
     }
 
+    internal static async Task TaxiWaitsBeforeMovingOnMapAsync()
+    {
+        var mapOpened = new Stopwatch();
+        TimeSpan? firstMove = null;
+        var fixture = new TaxiBoardingFixture
+        {
+            MoveOnMap = (_, target) =>
+            {
+                firstMove ??= mapOpened.Elapsed;
+                return target;
+            }
+        };
+        fixture.ObserveWindow = window =>
+        {
+            if (window.MapOpen) mapOpened.Start();
+            return window;
+        };
+
+        await fixture.BoardAsync();
+
+        var search = fixture.Logs.First(entry => entry.EventName == "hunt.maintenance.taxi_button_search");
+        Check(search.Fields.GetValueOrDefault("settleDelayMs") is int delay && delay is >= 300 and <= 500 &&
+            firstMove is { } move && move.TotalMilliseconds >= delay - 15 && fixture.TicketClicks == 1,
+            "面板打开后，应先完成选定的 300–500 毫秒等待，再移动光标。");
+    }
+
+    internal static async Task TaxiFindsDestinationPublishedAfterSearchStartsAsync()
+    {
+        var fixture = new TaxiBoardingFixture();
+        var readsDuringSearch = 0;
+        fixture.ObserveWindow = window =>
+        {
+            if (!window.MapOpen) return window;
+            var searching = fixture.Logs.Any(entry => entry.EventName == "hunt.maintenance.taxi_button_search" &&
+                Equals(entry.Fields["phase"], "destination"));
+            return searching && ++readsDuringSearch >= 3
+                ? window
+                : window with { Buttons = window.Buttons.Where(button => button != fixture.Destination).ToArray() };
+        };
+
+        await fixture.BoardAsync();
+
+        Check(readsDuringSearch >= 3 && fixture.TicketClicks == 1 && fixture.Submissions == 1,
+            "开始查找后才发布的目的地航点也应纳入候选，并只购票一次。" + fixture.Failures);
+    }
+
     internal static async Task TaxiLogsButtonSearchAsync(string scenario)
     {
         var fixture = new TaxiBoardingFixture
@@ -238,32 +284,23 @@ internal static partial class HuntTests
         {
             using var file = new FileAppLogger(directory.FullName);
             await fixture.BoardAsync(additionalLogger: file);
-            Check(fixture.TicketClicks == 0 && fixture.Submissions == 0,
-                "航点未通过校验时不能提交购票。");
+            var hasValidFare = scenario != "invalid_destination_fare";
+            var expectedPurchases = hasValidFare ? 1 : 0;
+            Check(fixture.TicketClicks == expectedPurchases && fixture.Submissions == expectedPurchases,
+                "出发航点缺失或提示变化时仍可购买有效目的地，目的地无有效票价时不提交。" + fixture.Failures);
 
             var entries = File.ReadLines(Path.Combine(directory.FullName, "latest.log")).Select(FileLogCodec.Parse).ToArray();
-            var phase = scenario == "invalid_destination_fare" ? "destination" : "origin";
-            var expectedSlot = phase == "origin" ? 14 : 3;
-            var hitSlot = scenario == "missing_origin" ? 3 : expectedSlot;
-            var search = entries.SingleOrDefault(entry => entry.EventName == "hunt.maintenance.taxi_button_search" &&
-                Text(entry, "phase") == phase);
-            Check(search is not null && Number(search, "expectedSlot") == expectedSlot &&
-                Text(search, "taxiButtonSlots") == (scenario == "missing_origin" ? "3" : "14,3") &&
-                Boolean(search, "expectedSlotVisible") == (scenario != "missing_origin"),
-                "实际 R1 日志应记录正在找哪个航点、候选槽位和预期槽位是否可见。");
-            var hover = entries.SingleOrDefault(entry => entry.EventName == "hunt.maintenance.taxi_button_hover" &&
-                Text(entry, "phase") == phase && Number(entry, "slot") == hitSlot);
-            var (reason, label, detail) = scenario switch
-            {
-                "missing_origin" => ("station_name_mismatch", "十字路口，贫瘠之地",
-                    "4|A:coin-silver:14:14:2:0|a 77|A:coin-copper:14:14:2:0|a"),
-                "wrong_origin_detail" => ("current_station_text_mismatch", "碎木岗哨，灰谷", "你就在这里"),
-                _ => ("fare_invalid", "十字路口，贫瘠之地", "无法直达")
-            };
-            Check(hover is not null && Text(hover, "outcome") == "window_timeout" && Text(hover, "reason") == reason &&
-                Text(hover, "label") == label && Text(hover, "detail") == detail && Boolean(hover, "cursorInside") &&
-                Number(hover, "cursorX") > 0 && Number(hover, "cursorY") > 0 && Number(hover, "elapsedMs") >= 600,
-                "实际 R1 日志应保留候选航点坐标、完整悬停文案、等待耗时和具体失败条件。");
+            var search = entries.Single(entry => entry.EventName == "hunt.maintenance.taxi_button_search");
+            Check(Text(search, "phase") == "destination" && Number(search, "expectedSlot") == 3 &&
+                Text(search, "taxiButtonSlots") == (scenario == "missing_origin" ? "3" : "14,3") && Boolean(search, "expectedSlotVisible"),
+                "实际 R1 日志只应记录目的地查找，并保留候选槽位。");
+            var hover = entries.Single(entry => entry.EventName == "hunt.maintenance.taxi_button_hover" &&
+                Text(entry, "phase") == "destination" && Number(entry, "slot") == 3);
+            Check(Text(hover, "label") == "十字路口，贫瘠之地" && Boolean(hover, "cursorInside") &&
+                Number(hover, "cursorX") > 0 && Number(hover, "cursorY") > 0 &&
+                (hasValidFare ? Text(hover, "outcome") == "matched" :
+                    Text(hover, "reason") == "fare_invalid" && Text(hover, "detail") == "无法直达" && Number(hover, "elapsedMs") >= 600),
+                "实际 R1 日志应保留目的地坐标、完整悬停文案和匹配结果。");
             Check(entries.Any(entry => entry.EventName == "skill.snapshot.taxi_map" && Text(entry, "outcome") == "published" &&
                 Text(entry, "taxiButtonSlots") == Text(search!, "taxiButtonSlots") &&
                 (scenario != "missing_origin" || Text(entry, "rejectedSlots") == "14:hidden")),
@@ -374,16 +411,16 @@ internal static partial class HuntTests
 
     internal static async Task TaxiAcceptsCursorInsideVerifiedButtonAsync(bool startsInside)
     {
-        var observedHit = new Point(323, 295);
+        var observedHit = new Point(324, 357);
         var fixture = new TaxiBoardingFixture
         {
-            CursorWhenMapOpens = startsInside ? observedHit : new Point(320, 270),
-            MoveOnMap = (_, target) => target == new Point(320, 294) ? observedHit : target
+            CursorWhenMapOpens = startsInside ? observedHit : new Point(321, 330),
+            MoveOnMap = (_, target) => target == new Point(321, 356) ? observedHit : target
         };
 
         await fixture.BoardAsync();
 
-        Check(fixture.TicketClicks == 1 && fixture.Submissions == 1 && fixture.MapMoves == (startsInside ? 1 : 2),
+        Check(fixture.TicketClicks == 1 && fixture.Submissions == 1 && fixture.MapMoves == (startsInside ? 0 : 1),
             "光标命中已核对的航点后应停止定位，避免继续向按钮中心微调，并只购票一次。" + fixture.Failures);
     }
 

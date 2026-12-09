@@ -57,24 +57,32 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 { Unavailable("open_map"); return; }
             }
 
-            if (!opened.MapOpen || opened.Buttons.Length == 0)
+            if (!opened.MapOpen)
             {
                 var waitStarted = Stopwatch.GetTimestamp();
-                var map = await WaitForWindowAsync(ui => ui.MapOpen && ui.Buttons.Length > 0, TaxiMapTimeout)
-                    .ConfigureAwait(false);
-                if (map.Window is not { } ready || map.Failure is { })
+                var map = await WaitForWindowAsync(ui => ui.MapOpen, TaxiMapTimeout).ConfigureAwait(false);
+                if (map.Failure is { } failure)
                 {
-                    Unavailable(map.Failure ?? "window_timeout", "flight_map", map.Window,
+                    Unavailable(failure, "flight_map", map.Window,
                         (long)Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds);
                     return;
                 }
-                opened = ready;
             }
 
-            var origin = await FindButtonAsync(opened, from, origin: true).ConfigureAwait(false);
-            if (origin is not { Window: { } originWindow }) { Unavailable("origin_button", "origin"); return; }
-            var destination = await FindButtonAsync(originWindow, to, origin: false)
+            var settleDelayMs = Random.Shared.Next(300, 501);
+            await Task.Delay(settleDelayMs, token).ConfigureAwait(false);
+
+            var buttonsWaitStarted = Stopwatch.GetTimestamp();
+            var buttons = await WaitForWindowAsync(ui => ui.Buttons.Length > 0, TaxiMapTimeout, requireOpenMap: true)
                 .ConfigureAwait(false);
+            if (buttons.Window is not { } ready || buttons.Failure is { })
+            {
+                Unavailable(buttons.Failure ?? "window_timeout", "flight_map", buttons.Window,
+                    (long)Stopwatch.GetElapsedTime(buttonsWaitStarted).TotalMilliseconds);
+                return;
+            }
+
+            var destination = await FindDestinationAsync(ready, settleDelayMs).ConfigureAwait(false);
             if (destination is not { Button: { } button, Window: { } hovered } ||
                 !TaxiWindow.TryReadFare(hovered.Detail, out var fare) || !await IsSafeAsync(token).ConfigureAwait(false))
             { Unavailable("destination_offer", "destination"); return; }
@@ -144,20 +152,36 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             { return (last, "window_timeout"); }
         }
 
-        async Task<(TaxiButton Button, TaxiWindow Window)?> FindButtonAsync(TaxiWindow window, TaxiStation station, bool origin)
+        async Task<(TaxiButton Button, TaxiWindow Window)?> FindDestinationAsync(TaxiWindow window, int settleDelayMs)
         {
-            var phase = origin ? "origin" : "destination";
             logger?.Info("hunt.maintenance.taxi_button_search", new Dictionary<string, object?>
             {
                 ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
-                ["phase"] = phase, ["station"] = station.ChineseName, ["expectedSlot"] = station.Slot,
+                ["phase"] = "destination", ["station"] = to.ChineseName, ["expectedSlot"] = to.Slot,
                 ["mouseMovementMode"] = pointMouseMovement.ToString(),
-                ["expectedSlotVisible"] = window.Buttons.Any(button => button.Slot == station.Slot),
-                ["taxiButtonSlots"] = string.Join(",", window.Buttons.Select(button => button.Slot))
+                ["expectedSlotVisible"] = window.Buttons.Any(button => button.Slot == to.Slot),
+                ["taxiButtonSlots"] = string.Join(",", window.Buttons.Select(button => button.Slot)),
+                ["settleDelayMs"] = settleDelayMs
             });
 
-            foreach (var candidate in window.Buttons.OrderByDescending(item => item.Slot == station.Slot).Take(24))
+            var searchStarted = Stopwatch.GetTimestamp();
+            var tried = new HashSet<TaxiButton>();
+            while (tried.Count < 24)
             {
+                var candidate = window.Buttons.OrderByDescending(button => button.Slot == to.Slot)
+                    .FirstOrDefault(button => !tried.Contains(button));
+                if (candidate is null)
+                {
+                    var remaining = TaxiMapTimeout - Stopwatch.GetElapsedTime(searchStarted);
+                    if (remaining <= TimeSpan.Zero) return null;
+                    var updated = await WaitForWindowAsync(ui => ui.Buttons.Any(button => !tried.Contains(button)),
+                        remaining, requireOpenMap: true).ConfigureAwait(false);
+                    if (updated is not { Window: { } next, Failure: null }) return null;
+                    window = next;
+                    continue;
+                }
+
+                tried.Add(candidate);
                 var started = Stopwatch.GetTimestamp();
                 TaxiWindow? moveWindow = null;
                 try
@@ -171,12 +195,12 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 }
                 var waitStarted = Stopwatch.GetTimestamp();
                 var hover = await WaitForWindowAsync(ui => ui.Buttons.Contains(candidate) &&
-                    candidate.Bounds.Contains(ui.Cursor.Position) && station.MatchesName(ui.Label) &&
-                    (origin ? ui.CurrentStation : TaxiWindow.TryReadFare(ui.Detail, out _)),
+                    candidate.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) && TaxiWindow.TryReadFare(ui.Detail, out _),
                     TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
                 LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
                 if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
-                if (hover is not { Window: not null, Failure: "window_timeout" }) return null;
+                if (hover is not { Window: { } latest, Failure: "window_timeout" }) return null;
+                window = latest;
             }
             return null;
 
@@ -185,7 +209,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 if (logger is null) return;
                 var observedButton = ui?.Buttons.FirstOrDefault(button => button.Slot == candidate.Slot);
                 var inside = ui is null ? (bool?)null : candidate.Bounds.Contains(ui.Cursor.Position);
-                var nameMatches = ui is null ? (bool?)null : station.MatchesName(ui.Label);
+                var nameMatches = ui is null ? (bool?)null : to.MatchesName(ui.Label);
                 var reason = outcome switch
                 {
                     "matched" => null,
@@ -196,20 +220,18 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     "window_timeout" when string.IsNullOrEmpty(ui?.Label) => "tooltip_missing",
                     "window_timeout" when nameMatches == false => "station_name_mismatch",
                     "window_timeout" when string.IsNullOrEmpty(ui?.Detail) => "tooltip_detail_missing",
-                    "window_timeout" when origin => "current_station_text_mismatch",
                     "window_timeout" => "fare_invalid",
                     _ => outcome
                 };
                 logger.Info("hunt.maintenance.taxi_button_hover", new Dictionary<string, object?>
                 {
                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
-                    ["phase"] = phase, ["station"] = station.ChineseName, ["expectedSlot"] = station.Slot,
+                    ["phase"] = "destination", ["station"] = to.ChineseName, ["expectedSlot"] = to.Slot,
                     ["slot"] = candidate.Slot, ["buttonBounds"] = candidate.Bounds.ToString(),
                     ["observedButtonBounds"] = observedButton?.Bounds.ToString(),
                     ["cursorX"] = ui?.Cursor.Position.X, ["cursorY"] = ui?.Cursor.Position.Y, ["cursorInside"] = inside,
                     ["mapOpen"] = ui?.MapOpen, ["blocked"] = ui?.Blocked,
                     ["label"] = ui?.Label, ["detail"] = ui?.Detail, ["stationNameMatches"] = nameMatches,
-                    ["currentStation"] = ui?.CurrentStation,
                     ["outcome"] = outcome, ["reason"] = reason, ["error"] = error,
                     ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                     ["waitElapsedMs"] = waitStarted is { } wait ? (long)Stopwatch.GetElapsedTime(wait).TotalMilliseconds : null
