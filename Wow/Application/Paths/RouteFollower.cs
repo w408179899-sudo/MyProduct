@@ -79,14 +79,14 @@ internal sealed partial class RouteFollower(
                     if (precise)
                     {
                         if (distance <= reach && _clock.GetElapsedTime(lastAdvance) >= StuckTime)
-                            throw new RouteWalkBlockedException("角色与航点高度不符，寻路已停止。");
+                            throw Blocked("waypoint_height", "角色与航点高度不符，寻路已停止。", lastAdvance);
                         if (distance < bestDistance - 0.15)
                         {
                             bestDistance = distance;
                             lastAdvance = _clock.GetTimestamp();
                         }
                         if (_clock.GetElapsedTime(lastAdvance) >= waypointAdvanceTimeout)
-                            throw new RouteWalkBlockedException("角色无法继续向航点前进，寻路已停止。");
+                            throw Blocked("waypoint_not_approached", "角色无法继续向航点前进，寻路已停止。", lastAdvance);
                         if (distance <= reach)
                         {
                             await StopForwardAsync(token, refreshRoute is null ? null : "waypoint_height").ConfigureAwait(false);
@@ -150,9 +150,9 @@ internal sealed partial class RouteFollower(
                         if (_clock.GetElapsedTime(lastProgress, now) >= forwardProgressTimeout &&
                             _clock.GetElapsedTime(lastJump, now) >= forwardProgressTimeout)
                         {
-                            if (precise) throw new RouteWalkBlockedException("角色停止前进，寻路已停止。");
+                            if (precise) throw Blocked("no_forward_progress", "角色停止前进，寻路已停止。", lastProgress);
                             if (jumpsWithoutProgress == 2)
-                                throw new RouteWalkBlockedException("跳跃脱困两次后角色仍未前进，路径已停止。");
+                                throw Blocked("jump_recovery_exhausted", "跳跃脱困两次后角色仍未前进，路径已停止。", lastProgress);
                             lastJump = now;
                             Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false), "按下空格");
                             jumpsWithoutProgress++;
@@ -161,6 +161,25 @@ internal sealed partial class RouteFollower(
                     previousForwardPoint = precise && _forward ? pose.Position.Point : null;
                     await Delay(PollInterval, token).ConfigureAwait(false);
                     pose = await read(token).ConfigureAwait(false);
+                }
+
+                RouteWalkBlockedException Blocked(string reason, string message, long lastProgressAt)
+                {
+                    if (logger is not null)
+                    {
+                        var point = pose.Position.Point;
+                        logger.Warn("route.walk_blocked", new Dictionary<string, object?>
+                        {
+                            ["reason"] = reason, ["mapId"] = map, ["waypoint"] = index + 1, ["waypointCount"] = points.Length,
+                            ["currentX"] = point.X, ["currentY"] = point.Y, ["currentZ"] = point.Z,
+                            ["targetX"] = target.X, ["targetY"] = target.Y, ["targetZ"] = target.Z,
+                            ["distanceToWaypoint"] = Distance(point, target), ["heightDelta"] = target.Z - point.Z,
+                            ["reach"] = reach, ["yawError"] = AngleErrors(pose, target).Yaw,
+                            ["idleMs"] = _clock.GetElapsedTime(lastProgressAt).TotalMilliseconds, ["forwardHeld"] = _forward,
+                            ["precise"] = precise, ["jumps"] = jumpsWithoutProgress
+                        });
+                    }
+                    return new RouteWalkBlockedException(message);
                 }
 
                 if (replacement is not null)

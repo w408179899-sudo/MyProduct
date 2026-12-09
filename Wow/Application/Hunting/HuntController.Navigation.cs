@@ -49,7 +49,9 @@ internal sealed partial class HuntController
         logger.Info("hunt.navigation.point_planned", new Dictionary<string, object?>
         {
             ["state"] = State.ToString(), ["mapId"] = route.MapId,
-            ["waypointCount"] = route.Waypoints.Count, ["length"] = route.Length
+            ["waypointCount"] = route.Waypoints.Count, ["length"] = route.Length,
+            ["detailedGround"] = route.DetailedGround, ["startZ"] = route.Start.Z,
+            ["targetZ"] = route.Waypoints.LastOrDefault(route.Start).Z
         });
 
     private static RouteExecutionRequest? CreatePointWalk(CoordinateRoute route, HuntRoutePoint point, decimal reach,

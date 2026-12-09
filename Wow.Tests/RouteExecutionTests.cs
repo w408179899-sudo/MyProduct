@@ -2,6 +2,7 @@ using Wow.Application.Hardware;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hardware;
 using Wow.Core.Input;
 using Wow.Core.Paths;
@@ -133,6 +134,35 @@ internal static class RouteExecutionTests
             _ => Task.FromResult(Pose(near with { Z = 6 }, wrongFloor)), wrongFloor, clock: new FastClock())
             .ExecuteAsync(request, CancellationToken.None));
         Check(wrongFloor.Events.Count == 0, "Same XY on a different floor does not complete or send movement");
+    }
+
+    public static async Task LogsBlockedWaypointAsync()
+    {
+        var input = new SimulatedInput(90, 10);
+        var logger = new InMemoryAppLogger();
+        var start = new HuntRoutePoint(0, 0, 6);
+        var target = new HuntRoutePoint(0, 30, 6);
+        var request = new RouteExecutionRequest(new() { MapId = 1, Points = [target] }, .85m,
+            FromStart: true, PreciseNavigation: true);
+        await ThrowsAsync<RouteWalkBlockedException>(() => new RouteFollower(
+            _ => Task.FromResult(Pose(start, input)), input, clock: new FastClock(), logger: logger)
+            .ExecuteAsync(request, default));
+
+        var blocked = logger.Entries.Single(entry => entry.EventName == "route.walk_blocked");
+        Check(blocked.Fields["reason"] is "no_forward_progress" && blocked.Fields["waypoint"] is 1 &&
+            blocked.Fields["currentZ"] is 6m && blocked.Fields["targetY"] is 30m &&
+            blocked.Fields["forwardHeld"] is true && blocked.Fields["idleMs"] is double idle && idle >= 2500,
+            "A walking stall records the failed waypoint and observed pose before releasing input.");
+        Check(!input.Walking && !input.Right, "Failure logging preserves input release.");
+
+        var wrongFloor = new SimulatedInput(90, 10);
+        await ThrowsAsync<RouteWalkBlockedException>(() => new RouteFollower(
+            _ => Task.FromResult(Pose(target with { Z = 12 }, wrongFloor)), wrongFloor, clock: new FastClock(), logger: logger)
+            .ExecuteAsync(request, default));
+        Check(logger.Entries.Count(entry => entry.EventName == "route.walk_blocked") == 2 &&
+            logger.Entries.Last().Fields["reason"] is "waypoint_height" &&
+            logger.Entries.Last().Fields["forwardHeld"] is false,
+            "An arrival on the wrong floor has its own reason and sends no movement.");
     }
 
     public static async Task StopsAtPlannedDestinationAsync()

@@ -190,6 +190,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["waypointCount"] = route.Waypoints.Count;
             fields["length"] = route.Length;
             fields["throughDoor"] = route.ThroughDoor;
+            fields["detailedGround"] = route.DetailedGround;
             logger?.Info("coordinate_navigation.planned", LogFields());
             progress.Report(new(route.Waypoints.Count == 0 ? UiText.Get("角色已在目标附近。") :
                 UiText.Format("路线已生成 · {0} 个航点 · {1:F1} 码{2}", route.Waypoints.Count, route.Length, (route.ThroughDoor ? UiText.Get(" · 经过门口") : "")), route));

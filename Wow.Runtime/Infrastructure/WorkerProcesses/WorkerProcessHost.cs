@@ -31,17 +31,25 @@ public static class WorkerProcessHost
         await AtomicJsonFile.WriteAsync(launch.StateFile, descriptor, WorkerProcessFiles.Json, token).ConfigureAwait(false);
         var fields = WorkerProcessFiles.Fields(launch.Id);
         logger.Info("worker.started", fields);
+        var elapsed = Stopwatch.StartNew();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         using var execution = new SemaphoreSlim(1);
         var completed = 0L;
+        var shutdownRequested = 0;
         var server = new WorkerRpcServer(launch.PipeName, launch.Token, Handle,
-            method => { if (method == "shutdown") lifetime.Cancel(); });
+            method =>
+            {
+                if (method != "shutdown") return;
+                Volatile.Write(ref shutdownRequested, 1);
+                lifetime.Cancel();
+            });
         var rpc = server.RunAsync(lifetime.Token);
         var work = PeriodicWork.RunAsync(ExecuteOnceAsync, logger, interval, maxRetries: 2,
             TimeSpan.FromMilliseconds(250), lifetime.Token);
+        Task? first = null;
         try
         {
-            var first = await Task.WhenAny(rpc, work).ConfigureAwait(false);
+            first = await Task.WhenAny(rpc, work).ConfigureAwait(false);
             await first.ConfigureAwait(false);
             return 0;
         }
@@ -54,7 +62,15 @@ public static class WorkerProcessHost
             finally
             {
                 TryDelete(launch.StateFile);
-                logger.Info("worker.loop.exit", fields);
+                var reason = rpc.IsFaulted || work.IsFaulted ? "loop_faulted" :
+                    Volatile.Read(ref shutdownRequested) != 0 ? "shutdown_requested" :
+                    token.IsCancellationRequested ? "host_cancelled" : "loop_completed";
+                logger.Info("worker.loop.exit", new Dictionary<string, object?>
+                {
+                    ["workerId"] = launch.Id, ["processId"] = descriptor.ProcessId, ["reason"] = reason,
+                    ["loop"] = work.IsFaulted || (!rpc.IsFaulted && first == work) ? "work" : "rpc",
+                    ["elapsedMs"] = elapsed.ElapsedMilliseconds, ["completed"] = Interlocked.Read(ref completed)
+                });
             }
         }
 

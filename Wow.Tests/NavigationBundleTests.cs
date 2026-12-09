@@ -236,6 +236,40 @@ internal static class NavigationBundleTests
         });
     }
 
+    public static void LogsFailedStairPlanning()
+    {
+        WithHuntPlatforms([(0, 40, 0, 40, 7), (60, 100, 0, 40, 14)], (directory, cache) =>
+        {
+            var logger = new InMemoryAppLogger();
+            var start = new RoutePosition(34, new(-10, -20, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-75, -20, 14);
+            using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, logger);
+
+            Check(navigation.PlanTravelLeg(start, goal, 2.75, default) is null, "Disconnected floors have no route.");
+            var failure = logger.Entries.Single(entry => entry.EventName == "hunt.free.navigation_failed");
+            Check(failure.Fields.TryGetValue("operation", out var operation) && operation is "travel" &&
+                failure.Fields["targetZ"] is 14m && failure.Fields["failureKind"] is "path_unavailable" &&
+                failure.Fields["searchOutcome"] is "PartialCorridor" &&
+                failure.Fields["detailedSearchOutcome"] is "PartialCorridor" &&
+                failure.Fields["detailedBudgetMs"] is 15000,
+                "A failed travel leg records both search modes and the target floor.");
+
+            Check(navigation.PlanTravelLeg(start, goal, 2.75, default) is null &&
+                logger.Entries.Count(entry => entry.EventName == "hunt.free.navigation_failed") == 1,
+                "Retries share the existing log throttle.");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            try { navigation.PlanTravelLeg(start, goal, 2.75, cancelled.Token); }
+            catch (OperationCanceledException)
+            {
+                Check(logger.Entries.Count(entry => entry.EventName == "hunt.free.navigation_failed") == 1,
+                    "Caller cancellation sends no planner failure warning.");
+                return;
+            }
+            throw new InvalidOperationException("Caller cancellation was swallowed.");
+        });
+    }
+
     internal static void WithHuntPlatforms((float Left, float Right, float Bottom, float Top, float Height)[] platforms,
         Action<string, NavigationMeshCache> test)
     {

@@ -389,13 +389,18 @@ internal sealed partial class HuntController
                 trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
                 return HuntMove.Interrupted;
             }
-            logger.Warn("hunt.maintenance.route_unreachable", new Dictionary<string, object?> { ["mapId"] = frame.Position.MapId });
+            logger.Warn("hunt.maintenance.route_unreachable", new Dictionary<string, object?>
+            {
+                ["mapId"] = frame.Position.MapId, ["phase"] = trip.Phase.ToString(),
+                ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z
+            });
             return await TryRecoverNavigationAsync(frame, destination, keepMoving, token).ConfigureAwait(false);
         }
         var plannedFrom = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (plannedFrom.Session != frame.Session || plannedFrom.Life != HuntLife.Alive ||
             !AtMaintenancePoint(plannedFrom.Position.Point, route.Start, 1.5m))
             return HuntMove.Interrupted;
+        LogPlannedPoint(route);
         var progress = new HuntRouteProgress();
         var guard = GuardMovementAgainstMonsterGroups(plannedFrom, keepMoving, (next, observed) => !progress.Blocks(next, observed));
         var moved = await MoveAsync(plannedFrom, progress.Track(request), guard, token).ConfigureAwait(false);

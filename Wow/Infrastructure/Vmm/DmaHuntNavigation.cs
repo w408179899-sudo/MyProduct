@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -13,46 +14,80 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     NavigationMeshCache? cache, IAppLogger logger, IReadOnlyList<RadarDoor>? doorOverrides = null) : IHuntNavigation, IDisposable
 {
     private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan DetailedPlanBudget = TimeSpan.FromSeconds(15);
     private DateTimeOffset _nextFailureLog;
     private string? _directory;
     private IWowNavigationArchive? _archive;
 
     public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
-        => PlanRoute(start, destination, token, goalReach: 7, monsterObstacles);
+        => PlanRoute("start", start, destination, token, goalReach: 7, monsterObstacles);
 
     public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null) => PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
+        HuntMonsterObstacles? monsterObstacles = null)
+        => PlanRoute("near", start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
 
     public CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
     {
         var localStairs = Math.Abs(start.Point.Z - destination.Z) > 2.5m &&
             PathRecordingBuffer.Distance(start.Point, destination) <= 160;
-        return localStairs ? PlanRoute(start, destination, token, Math.Max(0, reach - .85), monsterObstacles, detailed: true) ??
-            PlanNear(start, destination, reach, token, monsterObstacles) : PlanNear(start, destination, reach, token, monsterObstacles);
+        return PlanRoute("travel", start, destination, token, Math.Max(0, reach - .85), monsterObstacles, localStairs);
     }
 
-    private CoordinateRoute? PlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,
-        HuntMonsterObstacles? monsterObstacles, bool detailed = false)
+    private CoordinateRoute? PlanRoute(string operation, RoutePosition start, HuntRoutePoint destination, CancellationToken token,
+        double goalReach, HuntMonsterObstacles? monsterObstacles, bool tryDetailed = false)
     {
+        PlanFailure? detailedFailure = null;
+        if (tryDetailed && TryPlanRoute(start, destination, token, goalReach, monsterObstacles, true, out detailedFailure) is { } detailed)
+            return detailed;
+
+        var route = TryPlanRoute(start, destination, token, goalReach, monsterObstacles, false, out var failure);
+        if (failure is null || !CanLogFailure()) return route;
+
+        logger.Warn("hunt.free.navigation_failed", new Dictionary<string, object?>
+        {
+            ["operation"] = operation, ["mapId"] = start.MapId,
+            ["startX"] = start.Point.X, ["startY"] = start.Point.Y, ["startZ"] = start.Point.Z,
+            ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
+            ["goalReach"] = goalReach,
+            ["reason"] = failure.Reason, ["failureKind"] = failure.Kind, ["elapsedMs"] = failure.ElapsedMs,
+            ["budgetMs"] = (int)HuntPlanBudget.TotalMilliseconds, ["searchOutcome"] = failure.Search?.GetValueOrDefault("outcome"),
+            ["testedTileCount"] = failure.Search?.GetValueOrDefault("testedTileCount"),
+            ["corridorPolygons"] = failure.Search?.GetValueOrDefault("corridorPolygons"),
+            ["detailedFailureKind"] = detailedFailure?.Kind, ["detailedReason"] = detailedFailure?.Reason,
+            ["detailedElapsedMs"] = detailedFailure?.ElapsedMs,
+            ["detailedBudgetMs"] = detailedFailure is null ? null : (int)DetailedPlanBudget.TotalMilliseconds,
+            ["detailedSearchOutcome"] = detailedFailure?.Search?.GetValueOrDefault("outcome")
+        });
+        return route;
+    }
+
+    private CoordinateRoute? TryPlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,
+        HuntMonsterObstacles? monsterObstacles, bool detailed, out PlanFailure? failure)
+    {
+        failure = null;
+        IReadOnlyDictionary<string, object?>? lastSearch = null;
+        var started = Stopwatch.GetTimestamp();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(detailed ? TimeSpan.FromSeconds(15) : HuntPlanBudget);
+        budget.CancelAfter(detailed ? DetailedPlanBudget : HuntPlanBudget);
         try
         {
             var map = LoadMap(start.MapId);
             return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
+                reportSearch: details => lastSearch = details,
                 doors: doorOverrides ?? map.Doors, cache: cache, goalReach: goalReach,
                 acceptRoute: route => RespectWalls(route, map) is not null, goalWalls: PlanningWalls(map, destination.Z),
                 monsterObstacles: monsterObstacles, detailed: detailed);
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
         {
-            LogFailure(start.MapId, error);
+            failure = new("budget_exhausted", error.Message, Stopwatch.GetElapsedTime(started).TotalMilliseconds, lastSearch);
             return null;
         }
         catch (Exception error) when (IsNavigationFailure(error))
         {
-            LogFailure(start.MapId, error);
+            failure = new(lastSearch is null ? "navigation_error" : "path_unavailable", error.Message,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, lastSearch);
             return null;
         }
     }
@@ -161,11 +196,19 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     private static bool IsNavigationFailure(Exception error) =>
         error is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException;
 
-    private void LogFailure(uint map, Exception error)
+    private sealed record PlanFailure(string Kind, string Reason, double ElapsedMs, IReadOnlyDictionary<string, object?>? Search);
+
+    private bool CanLogFailure()
     {
         var now = DateTimeOffset.UtcNow;
-        if (now < _nextFailureLog) return;
+        if (now < _nextFailureLog) return false;
         _nextFailureLog = now.AddSeconds(5);
-        logger.Warn("hunt.free.navigation_failed", new Dictionary<string, object?> { ["mapId"] = map, ["reason"] = error.Message });
+        return true;
+    }
+
+    private void LogFailure(uint map, Exception error)
+    {
+        if (CanLogFailure())
+            logger.Warn("hunt.free.navigation_failed", new Dictionary<string, object?> { ["mapId"] = map, ["reason"] = error.Message });
     }
 }

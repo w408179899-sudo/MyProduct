@@ -222,8 +222,12 @@ internal static class RuntimeTests
             Require(!ended.Active && ended.KillCount is null && !File.Exists(Path.Combine(root.FullName, "workers", id.ToString("N"), "worker.json")),
                 "Worker exits and clears its discovery record.");
             var log = Path.Combine(root.FullName, "workers", id.ToString("N"), "logs", "latest.log");
-            Require(File.ReadAllLines(log).Select(FileLogCodec.Parse).Any(item => item.EventName == "worker.loop.exit"),
-                "Real child writes exit telemetry.");
+            var exit = File.ReadAllLines(log).Select(FileLogCodec.Parse).Single(item => item.EventName == "worker.loop.exit");
+            Require(exit.Fields.TryGetValue("reason", out var reason) && reason is JsonElement outcome &&
+                outcome.GetString() == "shutdown_requested" &&
+                exit.Fields["processId"] is JsonElement processId && processId.GetInt32() == first.ProcessId &&
+                exit.Fields["elapsedMs"] is JsonElement elapsed && elapsed.GetInt64() >= 0,
+                "The real child's exit telemetry identifies an acknowledged stop and the affected process.");
         }
         finally
         {
@@ -450,6 +454,8 @@ internal static class RuntimeTests
 
     private static string LocateClient()
     {
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "WOWwow.Hardware.exe")))
+            return AppContext.BaseDirectory;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
             if (File.Exists(Path.Combine(dir.FullName, "WOWwow.sln")))
                 return Path.Combine(dir.FullName, "Wow", "bin",

@@ -500,8 +500,9 @@ internal static partial class HuntTests
         };
         var taxi = new TaxiFake(game, true);
         var merchant = Merchant(3488, upper.X) with { Position = upper };
+        var logger = new InMemoryAppLogger();
         var controller = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } }, game,
-            NoOpAppLogger.Instance, [], [], clock, planner, service, taxi: taxi);
+            logger, [], [], clock, planner, service, taxi: taxi);
 
         await controller.TickAsync(default);
         Check(game.Moves.Any(move => move.Route.Points.SequenceEqual([stairs, upper])),
@@ -509,6 +510,9 @@ internal static partial class HuntTests
         await TickUntilAsync(controller, clock, () => game.World.Position.Point == lower && service.Work.Count == 1);
         Check(taxi.Tickets.Count == 0 && game.Moves.Count == 2 && game.Moves[1].Route.Points.SequenceEqual([stairs, lower]) &&
             game.Moves.All(move => move.CornerReachDistance == .45m), "短距离整备往返应双向走楼梯，保持转角精度且不购票。");
+        var planned = logger.Entries.Where(entry => entry.EventName == "hunt.navigation.point_planned").ToArray();
+        Check(planned.Length == 2 && planned.All(entry => entry.Fields.GetValueOrDefault("detailedGround") is true),
+            "整备去程和返程日志都应标明已生成细网格路线。");
     }
 
     internal static void TaxiComparisonUsesGateAndBothWalkingLegs()
@@ -543,7 +547,28 @@ internal static partial class HuntTests
         Check(Choose(800) is null, "绕路过长且不能节时的航线应被放弃。");
 
         PointTaxiRoute? Choose(int threshold) => PointTaxiRoute.Choose(planner, start, end, 2.75m,
-            threshold, ground, obstacles, default);
+            threshold, ground, obstacles, default, out _);
+    }
+
+    internal static async Task TaxiLogsUnreachableLandingLegAsync()
+    {
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
+        var to = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
+        var game = new Fake { World = FrameWorld() with { Position = Position(from.Master), OnTaxi = false } };
+        var destination = to.Landing with { Y = to.Landing.Y - 100, Z = to.Landing.Z - 25 };
+        var taxi = new TaxiFake(game, available: true);
+        var logger = new InMemoryAppLogger();
+        var travel = new TaxiTravel(game, taxi, new FakeHuntNavigation { Near = (_, _, _) => null }, logger, new Clock(), 800);
+
+        var result = await travel.TryTravelAsync("coordinate_navigation", game.World, destination, .85m, null,
+            HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
+            (_, _, _) => throw new InvalidOperationException("Should not walk to a flight that cannot finish the trip."), default);
+
+        Check(result is null && taxi.Attempts == 0, "A disconnected landing leg must not submit a ticket.");
+        var fallback = logger.Entries.Single(entry => entry.EventName == "hunt.travel.taxi_walk_selected");
+        Check(fallback.Fields["reason"] is "landing_walk_unavailable" && fallback.Fields["groundRouteAvailable"] is false &&
+            fallback.Fields["targetZ"] is decimal targetZ && targetZ == destination.Z,
+            "Distinguish a disconnected landing route from a slower flight or a short ground trip.");
     }
 
     internal static void TaxiLayoutComesFromVerifiedInstructions()
