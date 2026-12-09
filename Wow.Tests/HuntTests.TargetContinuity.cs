@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -16,7 +15,9 @@ internal static partial class HuntTests
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         var game = FreeGame(original, other);
         game.MonsterRead = provider.ReadMonstersAsync;
-        game.CurrentMonsterRead = provider.TryReadCurrentMonstersAsync;
+        game.CurrentMonsterRead = token => provider.ReadMonstersInSessionAsync(Scope, token);
+        game.AuthorizeCandidate = (candidate, token) => provider.TryHuntInputAsync(reader.World,
+            (_, _) => Task.FromResult(true), token, selection: candidate);
         var updated = other with { Position = Point2 };
         game.OnFace = () => reader.Monsters = new(new(Scope, [updated]), false);
         var controller = FreeBot(game, new Clock(), new FakeHuntNavigation());
@@ -26,7 +27,7 @@ internal static partial class HuntTests
         Check(game.Inputs.Count == 0 && game.FacedPoints.All(point => point == original.Position),
             "候选临时漏读时保留原怪，等待复核期间不发送选怪键，也不面向备选怪。");
         var partial = await provider.ReadMonstersAsync(default);
-        Check(partial.Units.ToHashSet().SetEquals([original, updated]) && partial.UnverifiedIds.SetEquals([original.Id]),
+        Check(partial.Units.ToHashSet().SetEquals([original, updated]),
             "局部读取保留漏读的原怪，并发布另一只怪的位置更新。");
 
         game.OnFace = null;
@@ -51,7 +52,8 @@ internal static partial class HuntTests
 
             if (lockAnother) ConfirmTarget(game, other);
             else game.World = game.World with { Target = NoTarget };
-            game.Monsters = new(Scope, [other]) { Complete = false };
+            game.Monsters = new(Scope, [original, other]);
+            game.AuthorizeCandidate = (_, _) => Task.FromResult(false);
             game.Loot = LootFrame(original.Id, Start, null) with { Selected = game.World.Target.Id };
             await controller.TickAsync(default);
             Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Spells.Count == 1 && game.LootActions.Count == 0,
@@ -112,7 +114,7 @@ internal static partial class HuntTests
             game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(null);
             game.Loot = LootFrame(original.Id, Start, null) with { Selected = Guid.Empty };
             if (lookupTimesOut)
-                game.LootRead = (id, _) => Task.FromException<HuntLoot>(new HuntSnapshotTimeoutException("hunt.loot", id, null, true));
+                game.LootRead = (id, _) => Task.FromException<HuntLoot>(new HuntSnapshotTimeoutException("hunt.loot", id));
             clock.Advance(12_000);
             await controller.TickAsync(default);
             Check(game.Inputs.Count == 1 && game.Spells.Count == 1, "第一次恢复检查失败时仍保留原战斗。");
@@ -136,7 +138,7 @@ internal static partial class HuntTests
         await controller.TickAsync(default);
 
         ConfirmTarget(game, other);
-        game.Monsters = new(Scope, [other]) { Complete = false };
+        game.Monsters = new(Scope, [other]);
         game.Loot = LootFrame(original.Id, Start, null) with { Selected = other.Id };
         clock.Advance(12_000);
         await controller.TickAsync(default);
@@ -150,7 +152,7 @@ internal static partial class HuntTests
             "恢复期内重新看到原 GUID 时，面向原怪并重锁。误锁另一只同名怪时不输出。");
     }
 
-    internal static async Task TargetContinuityIgnoresUnverifiedCandidatesDuringTravelAsync()
+    internal static async Task TargetContinuityUsesPublishedCandidatesDuringTravelAsync()
     {
         foreach (var hasCenter in new[] { false, true })
         {
@@ -164,14 +166,11 @@ internal static partial class HuntTests
             game.OnMove = () =>
             {
                 clock.Advance(750);
-                game.Monsters = new(Scope, [original])
-                {
-                    Complete = false, UnverifiedIds = ImmutableHashSet.Create(original.Id)
-                };
+                game.Monsters = new(Scope, [original]);
             };
             await controller.TickAsync(default);
-            Check(game.Moves.Count == 1 && game.World.Position.Point != Start && game.Inputs.Count == 0,
-                "回中心或探索途中，只从旧快照保留的怪不能打断行走去选怪。");
+            Check(game.Moves.Count == 1 && game.World.Position.Point == Start && game.Inputs.Count == 0,
+                "回中心或探索途中发现已发布的候选时先停步，尚未进行选怪发键。");
         }
     }
 }

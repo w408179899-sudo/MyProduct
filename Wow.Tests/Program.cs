@@ -70,7 +70,7 @@ internal static partial class Program
             ("雷达走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
             ("雷达走路距离默认 3000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
             ("雷达中英文导航文案", NavigationRadarTests.NavigationLabelsAreLocalized),
-            ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
+            ("雷达复用已发布位置，忙时保留，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
@@ -120,7 +120,7 @@ internal static partial class Program
             ("目标延续：确认消失或死亡后正常交接", () => HuntTests.TargetContinuityReleasesOnVerifiedOutcomeAsync().GetAwaiter().GetResult()),
             ("目标延续：始终无法复核时仍按原恢复时限退出", () => HuntTests.TargetContinuityReleasesAfterRecoveryWindowAsync().GetAwaiter().GetResult()),
             ("目标延续：第一次恢复未找到原怪后仍可重新锁定", () => HuntTests.TargetContinuityReacquiresAfterFirstRetryMissesAsync().GetAwaiter().GetResult()),
-            ("目标延续：回中心和探索途中按已复核候选停步", () => HuntTests.TargetContinuityIgnoresUnverifiedCandidatesDuringTravelAsync().GetAwaiter().GetResult()),
+            ("目标延续：回中心和探索途中按已发布候选停步", () => HuntTests.TargetContinuityUsesPublishedCandidatesDuringTravelAsync().GetAwaiter().GetResult()),
             ("怪物快照分块短读与合法字段合并", () => MonsterSnapshotTests.PartialFieldsAndSlotBlocksAsync().GetAwaiter().GetResult()),
             ("怪物特征码解析与错误版本拒绝", MonsterSnapshotTests.SignatureLayout),
             ("怪物按阵营、声望、强制反应和攻击标志筛选", MonsterSnapshotTests.FactionAndAttackFlags),
@@ -201,6 +201,12 @@ internal static partial class Program
             ("手动整备 商人短读保留已确认的补箭组数", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 1)),
             ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
+            ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
+            ("技能名称索引短读保留已核实的技能名称", SkillTests.SpellNamesSurviveShortIndex),
+            ("维护消耗品通过背包右键使用", () => MerchantSaleTests.CareBagItemAsync(false).GetAwaiter().GetResult()),
+            ("维护消耗品悬停名称不符时禁止右键", () => MerchantSaleTests.CareBagItemAsync(true).GetAwaiter().GetResult()),
+            ("维护消耗品悬停期间进入冷却时禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, cooldownOnHover: true).GetAwaiter().GetResult()),
+            ("维护消耗品悬停期间进入战斗时禁止吃食品", () => MerchantSaleTests.CareBagItemAsync(false, enterCombatOnHover: true).GetAwaiter().GetResult()),
             ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
             ("维护坐地按血蓝恢复线起身，进战和无恢复时退出", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
             ("坐地宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
@@ -358,6 +364,7 @@ internal static partial class Program
             ("灵魂医者 先核对耐久并转向未选中的医者", () => HuntTests.SpiritHealerWaitsForDurabilityAndFacesUnselectedHealerAsync().GetAwaiter().GetResult()),
             ("灵魂医者 第一次接受后等待第二次接受", () => HuntTests.SpiritHealerWaitsForSecondAcceptanceAsync().GetAwaiter().GetResult()),
             ("灵魂医者 F 打开后依次复核对话选项和复活确认窗", () => HuntTests.SpiritHealerVerifiesInteractionGossipAndPopupAsync().GetAwaiter().GetResult()),
+            ("灵魂医者 从正式快照选择候选并确认归属交互键", () => HuntTests.SpiritHealerSelectionUsesPublishedCandidatesAsync().GetAwaiter().GetResult()),
             ("安全复活 绕开四只精英并在尸体外围点击", () => HuntTests.SafeRevivalBypassesEliteCampAsync().GetAwaiter().GetResult()),
             ("安全复活 跑动中出现按钮立即停步点击", () => HuntTests.SafeRevivalStopsWhenButtonAppearsAsync().GetAwaiter().GetResult()),
             ("安全复活 外围路线受阻后尝试另一个落点", () => HuntTests.SafeRevivalTriesAnotherLandingAfterBlockedRouteAsync().GetAwaiter().GetResult()),
@@ -431,6 +438,9 @@ internal static partial class Program
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
             ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
             ("WOWwow 正式快照约束 业务判断接口禁止原始采集", HuntTests.DecisionsRequirePublishedSnapshots),
+            ("WOWwow 正式快照约束 采集器不持有业务状态或决策", HuntTests.CollectorsDoNotOwnBusinessDecisions),
+            ("WOWwow 正式快照约束 模块未核实保留会话发布", () => HuntTests.UnconfirmedSessionLookupRetainsPublicationsAsync().GetAwaiter().GetResult()),
+            ("WOWwow 正式快照约束 拒绝的采集不改变防守或冷却", () => HuntTests.RejectedObservationDoesNotChangeDefenseOrCooldownAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 发键判断使用合并后的角色快照", () => HuntTests.InputPredicateReceivesPublishedWorldAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 选角滚动进度只随正式快照前进", () => GameAutoLoginTests.CharacterListProgressRequiresPublishedWindowAsync().GetAwaiter().GetResult()),
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
@@ -2552,6 +2562,48 @@ internal static partial class Program
             Require(status.Contains("已出售 7 格") && status.Contains("修理未执行") && status.Contains(expectedArrows));
             dialog.Close();
         });
+    }
+
+    private static void CareActionSelections()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var skills = new SkillCatalog(1,
+            [new(136, "治疗宠物", false), new(13165, "雄鹰守护", false), new(5116, "技能 #5116", false), new(2649, "低吼", true)],
+            [new(4, false, SkillBarActionKind.Spell, 136, ["D4"]), new(5, false, SkillBarActionKind.Spell, 13165, []),
+                new(6, false, SkillBarActionKind.Spell, 5116, ["D6"]), new(1, true, SkillBarActionKind.PetSpell, 2649, ["Ctrl+D1"])]);
+        var potion = new BagItem(Guid.NewGuid(), 118, "初级治疗药水", 0, null, 1, 5);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+            readSkills: _ => Task.FromResult(skills), readInventory: _ => Task.FromResult(new BagInventory([potion])));
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
+            Find<Button>(dialog, "careRefreshSkills").PerformClick();
+            Find<Button>(dialog, "careRefreshInventory").PerformClick();
+            var add = Find<Button>(dialog, "careAddRule");
+            var grid = Find<DataGridView>(dialog, "careRules");
+            add.PerformClick();
+            var skill = grid.Rows[0];
+            Require(((DataGridViewComboBoxCell)skill.Cells["actionChoice"]).Items.Count == 2);
+            skill.Cells["actionId"].Value = "136";
+            skill.Cells["key"].Value = "D7";
+            Require(Equals(skill.Cells["actionChoice"].Value, 0u));
+            skill.Cells["actionChoice"].Value = 136u;
+            Require(Convert.ToString(skill.Cells["actionChoice"].FormattedValue) is { } label &&
+                label.Contains("治疗宠物") && label.Contains("[4]") && Equals(skill.Cells["key"].Value, ""));
+            add.PerformClick();
+            var item = grid.Rows[1];
+            item.Cells["method"].Value = CareMethod.Potion;
+            item.Cells["actionChoice"].Value = 118u;
+            Require(Convert.ToString(item.Cells["actionChoice"].FormattedValue) == potion.Name);
+            var save = Find<Button>(dialog, "saveAccountSettings");
+            save.PerformClick();
+            PumpUntil(() => form.HasSaved && save.Enabled);
+        });
+        Require(accounts.Load().Single().Automation.Care.Rules.Select(rule => rule.Action)
+            .SequenceEqual([new(CareMethod.Skill, 136), new(CareMethod.Potion, 118)]));
     }
 
     private static void CareSettingsFlow()

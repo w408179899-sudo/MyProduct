@@ -13,8 +13,8 @@ internal static partial class HuntTests
         foreach (var (stage, reason) in new[]
         {
             ("plan", "route_unavailable"), ("candidate", "position_unavailable"),
-            ("face", "facing_not_arrived"), ("face", "target_unverified"),
-            ("recheck", "target_unverified"), ("recheck", "outside_acquire_range"),
+            ("face", "facing_not_arrived"), ("face", "session_changed"),
+            ("recheck", "session_changed"), ("recheck", "outside_acquire_range"),
             ("recheck", "direct_path_unavailable")
         })
         {
@@ -33,14 +33,11 @@ internal static partial class HuntTests
                 nav.Local = (_, _, _) => null;
             }
             if (reason == "facing_not_arrived") game.FaceOutcome = HuntMove.Blocked;
-            if (reason == "target_unverified")
+            if (reason == "session_changed")
                 game.OnFace = () =>
                 {
                     if (stage == "face") clock.Advance(750);
-                    game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(game.Monsters with
-                    {
-                        UnverifiedIds = game.Monsters.UnverifiedIds.Add(target.Id)
-                    });
+                    game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(new HuntMonsters(Scope with { World = Scope.World + 1 }, []));
                 };
             if (reason == "outside_acquire_range")
                 game.OnFace = () => game.World = game.World with { Position = Position(new(-50, 0, 0)) };
@@ -61,7 +58,7 @@ internal static partial class HuntTests
                 Equals(blocked.Fields["stage"], stage) && Equals(blocked.Fields["reason"], reason) &&
                 Equals(blocked.Fields["petAttacking"], true), $"缺少 {stage}/{reason} 的防守选怪日志。");
             if (stage == "face")
-                Check(Equals(blocked!.Fields["result"], reason == "target_unverified" ? "Interrupted" : "Blocked"),
+                Check(Equals(blocked!.Fields["result"], reason == "session_changed" ? "Interrupted" : "Blocked"),
                     "保留转向结果。");
             if (stage != "plan") continue;
 

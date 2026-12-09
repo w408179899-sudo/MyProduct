@@ -15,8 +15,14 @@ internal sealed record EquipmentUi(SkillGameSession Session, CursorSnapshot Curs
     internal MerchantBagSlot? Find(BagGear item) =>
         Find(item.Bag, item.Slot);
 
-    internal MerchantBagSlot? Find(int bag, int slot) =>
-        Bags.SingleOrDefault(candidate => (candidate.Bag, candidate.Slot, candidate.Quantity) == (bag, slot, 1u));
+    internal MerchantBagSlot? Find(BagItem item) => Find(item.Bag, item.Slot, item.Quantity);
+
+    internal MerchantBagSlot? Find(int bag, int slot, uint quantity = 1) =>
+        Bags.SingleOrDefault(candidate => (candidate.Bag, candidate.Slot, candidate.Quantity) == (bag, slot, quantity));
+
+    internal bool IsHovering(BagItem item, Rectangle bounds) =>
+        Find(item)?.Bounds == bounds && bounds.Contains(Cursor.Position) && Tooltip.Length != 0 &&
+        AutoEquipRules.CleanTooltipText(Tooltip[0].Left) == item.Name;
 }
 
 internal sealed record EquipmentBindConfirmation(ulong Dialog, int Bag, int BagSlot, HunterGearSlot? Destination, Rectangle Bounds)
@@ -62,9 +68,10 @@ internal sealed partial class WowRecoveryUi
             foreach (var (slot, key) in EquipmentFrames)
                 if (Frame(key) is { IsEmpty: false } bounds) equipped.Add(slot, bounds);
 
-        var overEquipment = bags.Any(slot => slot.Quantity == 1 && slot.Bounds.Contains(viewport.Cursor.Position)) ||
+        var hoveredBag = bags.FirstOrDefault(slot => slot.Quantity > 0 && slot.Bounds.Contains(viewport.Cursor.Position));
+        var hasItem = hoveredBag is not null ||
             equipped.Values.Any(bounds => bounds.Contains(viewport.Cursor.Position));
-        var tooltip = blocked || !overEquipment ? [] : ReadTooltip();
+        var tooltip = blocked || !hasItem ? [] : ReadTooltip(hoveredBag is { Quantity: > 1 });
         var bindConfirmation = shown.Length == 1 && !HasBlockingWindow()
             ? ReadEquipmentBindConfirmation(globals, viewport, shown[0]) : null;
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
@@ -77,7 +84,7 @@ internal sealed partial class WowRecoveryUi
         Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key));
         bool HasBlockingWindow() => EquipmentBlockingFrames.Any(key => !Frame(key).IsEmpty) || HasTradeOrMailPanel(globals);
 
-        GearTooltipLine[] ReadTooltip()
+        GearTooltipLine[] ReadTooltip(bool titleOnly)
         {
             var frame = Get(globals, "GameTooltip");
             if (frame.Kind != TableType || !ReadRect(Native(Table(frame))).Visible) return [];
@@ -85,7 +92,7 @@ internal sealed partial class WowRecoveryUi
             if (headline.Length == 0) return [];
             var lines = new List<GearTooltipLine> { new(headline) };
             var empty = 0;
-            for (var i = 2; i <= 32 && empty < 3; i++)
+            for (var i = 2; !titleOnly && i <= 32 && empty < 3; i++)
             {
                 token.ThrowIfCancellationRequested();
                 var line = new GearTooltipLine(Line("Left", i), Line("Right", i));

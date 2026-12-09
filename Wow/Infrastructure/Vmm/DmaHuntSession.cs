@@ -41,11 +41,14 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
     public async Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token)
     {
-        var ui = await snapshots.TryReadCurrentRecoveryUiAsync(token).ConfigureAwait(false);
+        var ui = await snapshots.ReadRecoveryUiInSessionAsync(expected.Session, token).ConfigureAwait(false);
         return ui is not null && ui.Session == expected.Session ? ui.ReclaimCorpse is not null : null;
     }
 
-    public Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) => snapshots.TryReadCurrentMonstersAsync(token);
+    public Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token) =>
+        snapshots.ReadMonstersInSessionAsync(session, token);
+    public Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token) =>
+        snapshots.ReadRevivalSurveyAsync(session, token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
     public Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
         _lootSubmitted is { } submitted && submitted.Partition == id
@@ -63,12 +66,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         snapshots.TryStatusSkillAsync(expected, skill, action, token);
 
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
-        snapshots.TryCareActionAsync(expected, rule, token);
+        rule.Action.UsesBagItem ? TryUseCareBagItemAsync(expected, rule, token) : snapshots.TryCareActionAsync(expected, rule, token);
 
     public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
         snapshots.TryCarePostureAsync(expected, rest, sit, token);
 
-    public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default) =>
+    public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
+        Guid candidate = default) =>
         action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse ? ClickResurrectionPopupAsync(expected, action, token) :
         snapshots.TryHuntInputAsync(expected, async (now, cancellation) => action switch
         {
@@ -77,7 +81,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 (petEnemy == Guid.Empty || now.IsPetAttacking(petEnemy)) =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
             _ => false
-        }, token, action: action);
+        }, token, action: action, selection: candidate);
 
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
         snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>

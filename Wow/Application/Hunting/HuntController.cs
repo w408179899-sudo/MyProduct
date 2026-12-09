@@ -204,7 +204,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
         if (survey.Session != frame.Session) return;
-        var nearby = survey.VerifiedUnits;
+        var nearby = survey.Units;
         var monsterObstacles = MonsterObstacles(survey.Units);
         if (_careRecovery is not null && HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return;
@@ -239,7 +239,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (IsFreeHunt)
         {
-            if (survey.UnverifiedIds.Contains(_nominated) && HasFreeTargetProgressTime) return;
             await TickFreeTargetAsync(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray(),
                 defense: false, token, monsterObstacles, allUnits: nearby)
                 .ConfigureAwait(false);
@@ -483,13 +482,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             }
             if (!checkNow && now < nextScan) return true;
             nextScan = now + MovingScanInterval;
-            var snapshot = await game.TryReadCurrentMonstersAsync(cancellation).ConfigureAwait(false);
-            if (snapshot is null || snapshot.Session != current.Session || snapshot.UnverifiedIds.Contains(candidate)) return false;
+            var snapshot = await game.ReadMonstersInSessionAsync(current.Session, cancellation).ConfigureAwait(false);
+            if (snapshot is null || snapshot.Session != current.Session) return false;
             var unit = snapshot.Units.FirstOrDefault(value => value.Id == candidate);
             return unit is not null && IsSelectable(current, unit) && RouteFollower.Distance(unit.Position!.Value, position) < 3 &&
                 (_nominatedDefense || !MonsterObstacles(snapshot.Units).CoversElite(unit.Position.Value)) &&
                 (!_nominatedDefense || IsPriorityCombatTarget(current, unit)) &&
-                !HasHigherCombatPriority(current, unit, snapshot.VerifiedUnits);
+                !HasHigherCombatPriority(current, unit, snapshot.Units);
         }
     }
 

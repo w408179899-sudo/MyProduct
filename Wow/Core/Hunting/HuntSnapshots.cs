@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -9,13 +8,11 @@ internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
-internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, DateTimeOffset? lastRead, bool sessionAvailable)
+internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject)
     : TimeoutException($"等待挂机快照 {channel} 超时。")
 {
     internal string Channel { get; } = channel;
     internal Guid Subject { get; } = subject;
-    internal DateTimeOffset? LastRead { get; } = lastRead;
-    internal bool SessionAvailable { get; } = sessionAvailable;
 }
 
 internal sealed class HuntInputReleaseException(string message, Exception? inner = null) : InvalidOperationException(message, inner);
@@ -87,12 +84,9 @@ internal sealed record HuntContact(Guid Id, HuntRoutePoint Position, Guid? Targe
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units)
 {
     public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
-    internal ImmutableHashSet<Guid> UnverifiedIds { get; init; } = ImmutableHashSet<Guid>.Empty;
-    internal bool Complete { get; init; } = true;
-    internal bool RevivalCoverageComplete { get; init; }
-    internal IReadOnlyList<NearbyMonster> VerifiedUnits => UnverifiedIds.Count == 0
-        ? Units : Units.Where(unit => !UnverifiedIds.Contains(unit.Id)).ToArray();
 }
+internal sealed record HuntRevivalSurvey(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units,
+    IReadOnlyList<HuntContact> Contacts);
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
     Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse, string? InteractKey,
@@ -113,12 +107,14 @@ internal interface IHuntSession : ISkillCombatSession
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
-    Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token);
+    Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token);
+    Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token);
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
     async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
         await ReadLootAsync(id, token).ConfigureAwait(false);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
-    Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default);
+    Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
+        Guid candidate = default);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);

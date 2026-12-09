@@ -184,13 +184,15 @@ internal sealed partial class AccountSettingsForm
         foreach (var skill in settings.Status) AddStatusRow(skill);
     }
 
-    private async Task RefreshSkillCatalogAsync(bool updateConfigured)
+    private async Task RefreshSkillCatalogAsync(bool updateConfigured, Label? careStatus = null)
     {
         if (_readSkills is null || _skillRefresh is not null) return;
         using var refresh = new CancellationTokenSource();
         _skillRefresh = refresh;
         _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = false;
-        _skillReadStatus.Text = UiText.Get("正在读取当前技能栏…");
+        if (_careRefreshSkills is not null) _careRefreshSkills.Enabled = false;
+        var status = careStatus ?? _skillReadStatus;
+        status.Text = UiText.Get("正在读取当前技能栏…");
         try
         {
             var result = await _readSkills(refresh.Token);
@@ -201,9 +203,14 @@ internal sealed partial class AccountSettingsForm
             RefreshList(_skillOpening);
             RefreshList(_skillMelee);
             RefreshStatusBindings(result);
+            UpdateCareSkills(result);
             if (updateConfigured) MarkDirty();
-            _skillReadStatus.Text = UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
-                (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"));
+            status.Text = careStatus is null
+                ? UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
+                    (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"))
+                : _careSkills.Length == 0
+                    ? UiText.Get("暂未读到名称和键位都已确认的快捷栏技能。")
+                    : UiText.Format("已识别 {0} 个带键位的快捷栏技能。", _careSkills.Length);
 
             void RefreshList(ListBox list)
             {
@@ -213,15 +220,19 @@ internal sealed partial class AccountSettingsForm
                 list.SelectedIndex = Math.Min(selected, list.Items.Count - 1);
             }
         }
-        catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) _skillReadStatus.Text = UiText.Get("等待技能栏读取超时。"); }
+        catch (OperationCanceledException) { if (!refresh.IsCancellationRequested && !IsDisposed) status.Text = UiText.Get("等待技能栏读取超时。"); }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or TimeoutException)
         {
-            if (!IsDisposed && !refresh.IsCancellationRequested) _skillReadStatus.Text = UiText.Get(error.Message);
+            if (!IsDisposed && !refresh.IsCancellationRequested) status.Text = UiText.Get(error.Message);
         }
         finally
         {
             _skillRefresh = null;
-            if (!IsDisposed) _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = true;
+            if (!IsDisposed)
+            {
+                _refreshSkills.Enabled = _refreshConfiguredSkills.Enabled = true;
+                if (_careRefreshSkills is not null) _careRefreshSkills.Enabled = true;
+            }
         }
     }
 

@@ -9,6 +9,7 @@ internal enum CareMethod { Skill, Potion, Food }
 internal sealed record CareAction(CareMethod Method, uint ActionId = 0, string Key = "")
 {
     internal bool IsConfigured => ActionId != 0 || Key.Length != 0;
+    internal bool UsesBagItem => Method is CareMethod.Potion or CareMethod.Food && ActionId != 0 && Key.Length == 0;
     internal CareAction Normalize() => this with { Key = NormalizeKey(Key) };
 
     internal static string NormalizeKey(string? key) => string.Join("+",

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Drawing;
 using Wow.Application.Hunting;
 using Wow.Core.Accounts;
@@ -15,6 +16,59 @@ namespace Wow.Tests;
 
 internal static class MerchantSaleTests
 {
+    internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false)
+    {
+        var item = Item("初级治疗药水", ItemQuality.Common, 7) with { EntryId = 118, Quantity = 5 };
+        var action = new CareAction(enterCombatOnHover ? CareMethod.Food : CareMethod.Potion, item.EntryId);
+        var rule = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, action);
+        var source = new CareBagSource(item, action)
+        {
+            BagsOpen = false, WrongTooltip = wrongTooltip, CooldownOnHover = cooldownOnHover, EnterCombatOnHover = enterCombatOnHover
+        };
+        var input = new Input(source)
+        {
+            HandleOutsideMerchantClick = button =>
+                Check(button == InputMouseButton.Right && source.BagsOpen && Source.Hit(item.Slot).Contains(source.Cursor),
+                    "药水必须在对应背包格用右键使用。")
+        };
+        using var provider = new WowSkillSnapshotProvider(source, new InMemoryAppLogger(), input);
+        var session = new DmaHuntSession(provider, input, input);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var expected = await session.ReadCareAsync(deadline.Token);
+        var dispatched = await session.TryCareActionAsync(expected, rule, deadline.Token);
+        var shouldClick = !wrongTooltip && !cooldownOnHover && !enterCombatOnHover;
+        Check(dispatched == shouldClick && input.Clicks == (shouldClick ? 1 : 0) &&
+            input.Keys.SequenceEqual(["Shift+B", "Shift+B"]) && input.Moves.Count > 0 && !source.BagsOpen,
+            "打开背包并移动到物品格，仅在提示和维护条件均有效时右键，随后关闭背包。");
+    }
+
+    private sealed class CareBagSource(BagItem item, CareAction action)
+        : HearthstoneMaintenanceSource(new CleanupNpcBinding(1, "商人", 1) { Position = new(0, 0, 0) }, [item], new(0, 0, 0)),
+            IWowHuntCareObservationSource
+    {
+        internal bool WrongTooltip;
+        internal bool CooldownOnHover;
+        internal bool EnterCombatOnHover;
+        private bool _hovered;
+
+        public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
+            new(new(session, HuntLife.Alive, EnterCombatOnHover && _hovered, false, new(session.Player, new(20, 100), new(100, 100), []), null,
+                ImmutableDictionary<CareAction, string?>.Empty), true)
+            {
+                RequiredCareActionCount = 1,
+                CareActions = new(10, CooldownOnHover && _hovered ? [new(0, 1, 500, 0, 0, 0, 0, 0, 0, ItemId: action.ActionId)] : [],
+                    false, [action], ImmutableDictionary<CareAction, ImmutableArray<CareBindingReadings>>.Empty)
+            };
+
+        public override SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        {
+            var observed = base.ObserveEquipmentUi(session, token);
+            _hovered |= observed.Value.Tooltip.Length != 0;
+            return !WrongTooltip || observed.Value.Tooltip.Length == 0 ? observed :
+                observed with { Value = observed.Value with { Tooltip = [new("其他物品")] } };
+        }
+    }
+
     internal static async Task BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(bool crossMap = false, bool returnTimesOut = false)
     {
         var field = new HuntRoutePoint(300, 0, 0);
@@ -112,7 +166,7 @@ internal static class MerchantSaleTests
         internal void Advance(int milliseconds) => _now = _now.AddMilliseconds(milliseconds);
     }
 
-    private sealed class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
+    private class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
         IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
     {
         internal HuntWorld World;
@@ -148,7 +202,7 @@ internal static class MerchantSaleTests
                 [new(Gear[0].Id, "皮甲手套", HunterGearSlot.Hands), new(Gear[1].Id, "皮甲靴", HunterGearSlot.Feet)]), true);
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(session, new(Cursor, new(0, 0, 800, 600))), true);
-        public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        public virtual SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
         {
             var slots = BagsOpen ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray() : [];
             var hovered = BagsOpen ? Bags.SingleOrDefault(item => Hit(item.Slot).Contains(Cursor)) : null;

@@ -43,43 +43,34 @@ internal sealed partial class WowSkillUnits
     internal RepairInventory ReadRepairInventory(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
         ReadCarriedItems(session, layout, InventoryRead.Durability, token).Durability;
 
-    internal EquipmentInventory ReadEquipmentInventory(SkillGameSession session, WowInventoryLayout layout, WowHuntLayout hunt,
-        WowUnitLevelLayout levels, WowPetCombatLayout combat, CancellationToken token)
+    internal EquipmentInventory ReadEquipmentInventory(SkillGameSession session, WowInventoryLayout layout,
+        CancellationToken token)
     {
-        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
-        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
-        var classId = memory.Read(player.Object + ManaLayout.ClassOffset, 1)[0];
-        var level = levels.Observe(player.Object, memory.Read);
-        var canEquip = classId == 3 && CanEquipFromInventory(session, manager, player, hunt, combat, token);
-        Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
-            "读取穿装条件时角色对象已变化。");
-        if (!canEquip) return new(session, level, false, [], []);
         var items = ReadCarriedItems(session, layout, InventoryRead.Equipment, token);
-        return new(session, level, true, items.Candidates, items.Equipped);
+        return new(session, null, true, items.Candidates, items.Equipped);
     }
 
-    internal BagExpansionInventory ReadBagExpansionInventory(SkillGameSession session, WowInventoryLayout layout,
-        WowHuntLayout hunt, WowPetCombatLayout combat, CancellationToken token)
+    internal InventoryAccess ReadInventoryAccess(SkillGameSession session, WowHuntLayout hunt,
+        WowUnitLevelLayout? levels, WowPetCombatLayout combat, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
-        var canEquip = CanEquipFromInventory(session, manager, player, hunt, combat, token);
+        var classId = levels is null ? (byte)0 : memory.Read(player.Object + ManaLayout.ClassOffset, 1)[0];
+        var level = levels?.Observe(player.Object, memory.Read);
+        var life = Life(player, hunt);
+        var inCombat = life == HuntLife.Alive &&
+            ((ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) != 0 ||
+                ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat));
+        var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
+            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0;
+        var target = new Guid(memory.Relative(memory.Layout.SelectedTarget, 16));
         Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
-            "读取扩容条件时角色对象已变化。");
-        return canEquip ? ReadBagExpansionContents(session, layout, token) : new(session, false, 0, [], []);
+            "Inventory access player changed during capture.");
+        return new(session, classId, level, life, inCombat, casting, target);
     }
 
     internal BagExpansionInventory ReadBagExpansionContents(SkillGameSession session, WowInventoryLayout layout,
         CancellationToken token) => ReadCarriedItems(session, layout, InventoryRead.BagExpansion, token).Expansion!;
-
-    private bool CanEquipFromInventory(SkillGameSession session, ulong manager, UnitRef player, WowHuntLayout hunt,
-        WowPetCombatLayout combat, CancellationToken token) =>
-            Life(player, hunt) == HuntLife.Alive &&
-            (ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) == 0 &&
-            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) == 0 &&
-            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) == 0 &&
-            !ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat) &&
-            !HasLockedDefenseTarget(session);
 
     internal CarriedArrowStock ReadCarriedArrows(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {

@@ -30,7 +30,7 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
         try { await provider.ReadWorldAsync(stop.Token, forHunt: true); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        Check(await provider.TryReadCurrentMonstersAsync(default) is null, "未发布的怪物表不能用来核实动作。");
+        Check(await provider.ReadRevivalSurveyAsync(Scope, default) is null, "未发布的怪物表不能用来核实动作。");
 
         var world = logger.Entries.Single(entry => entry.EventName == "skill.snapshot.read" &&
             Equals(entry.Fields["channel"], "hunt.world"));
@@ -48,7 +48,7 @@ internal static partial class HuntTests
             "角色通道限流不能吞掉怪物通道的首条诊断，日志保留首次失败的槽位块。");
         reader.MonsterRead = () => throw new MonsterSlotReadException("怪物对象表读取期间发生变化。",
             new("capture", 1, 0, 4096, 0, 0x20000));
-        Check(await provider.TryReadCurrentMonstersAsync(default) is null, "丢失整表读取后没有可用于动作的发布值。");
+        Check(await provider.ReadRevivalSurveyAsync(Scope, default) is null, "丢失整表读取后没有可用于动作的发布值。");
         var failure = logger.Entries.Last();
         Check(Equals(failure.Fields.GetValueOrDefault("slotReadAddress"), "0x20000") &&
               Equals(failure.Fields.GetValueOrDefault("slotReadPass"), "capture"),
@@ -68,7 +68,8 @@ internal static partial class HuntTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await bot.TickAsync(deadline.Token);
         Check(!deadline.IsCancellationRequested && input.Releases == 1 && input.Keys.Count == 0 &&
-              logger.Entries.Any(entry => entry.EventName == "hunt.operation.deferred" && Equals(entry.Fields["channel"], "hunt.world") &&
+              logger.Entries.Any(entry => entry.EventName == "hunt.operation.deferred" && Equals(entry.Fields["channel"], "hunt.world")) &&
+              logger.Entries.Any(entry => entry.EventName == "skill.snapshot.wait_timeout" && Equals(entry.Fields["channel"], "hunt.world") &&
                   Equals(entry.Fields["sessionAvailable"], false) && entry.Fields["lastReadAt"] is DateTimeOffset),
             "丢失角色会话时，在调用者超时前结束该轮，释放输入并记录等待通道。");
 

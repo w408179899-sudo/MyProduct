@@ -1,6 +1,8 @@
 using System.Globalization;
 using Wow.Core.Accounts;
+using Wow.Core.Inventory;
 using Wow.Core.Localization;
+using Wow.Core.Skills;
 using Wow.Desktop.Shared;
 
 namespace Wow.Desktop.Accounts;
@@ -18,8 +20,12 @@ internal sealed partial class AccountSettingsForm
     private NumericUpDown _careResumeMana = null!;
     private NumericUpDown _careResumePetHealth = null!;
     private DataGridView _careRules = null!;
+    private Button? _careRefreshSkills;
+    private CareChoice[] _careItems = [];
+    private CareChoice[] _careSkills = [];
+    private bool _updatingCareChoice;
 
-    private void PopulateCarePage()
+    private void PopulateCarePage(Func<CancellationToken, Task<BagInventory>>? readInventory)
     {
         var body = Stack();
         _careRest = Check(UiText.Get("脱战后坐地恢复"), "careRestEnabled");
@@ -46,6 +52,30 @@ internal sealed partial class AccountSettingsForm
             Caption(UiText.Get("填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。")));
 
         var add = Button(UiText.Get("添加规则"), "careAddRule");
+        var skillRefresh = Button(UiText.Get("刷新技能"), "careRefreshSkills");
+        _careRefreshSkills = skillRefresh;
+        skillRefresh.Enabled = _readSkills is not null && _skillRefresh is null;
+        var inventoryRefresh = Button(UiText.Get("刷新背包"), "careRefreshInventory");
+        inventoryRefresh.Enabled = readInventory is not null;
+        var readStatus = Caption("");
+        skillRefresh.Click += async (_, _) => await RefreshSkillCatalogAsync(updateConfigured: false, readStatus);
+        inventoryRefresh.Click += async (_, _) => await EditSettingsAsync(async () =>
+        {
+            if (readInventory is null) return;
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            readStatus.Text = UiText.Get("正在读取背包…");
+            try
+            {
+                var inventory = await readInventory(request.Token);
+                _careItems = inventory.Items.Where(item => item.EntryId != 0 && !string.IsNullOrWhiteSpace(item.Name))
+                    .DistinctBy(item => item.EntryId).Select(item => new CareChoice(item.EntryId, item.Name!))
+                    .OrderBy(item => item.Label, StringComparer.CurrentCulture).ToArray();
+                RefreshCareChoices();
+                readStatus.Text = UiText.Format("已读 {0} 种背包物品。", _careItems.Length);
+            }
+            catch (OperationCanceledException) { readStatus.Text = UiText.Get("等待背包读取超时。"); }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error)) { readStatus.Text = UiText.Get(error.Message); }
+        });
         add.Click += (_, _) =>
         {
             var index = AddCareRow(new(CareSubject.PlayerHealth, CareTiming.Always, new(CareMethod.Skill)));
@@ -64,10 +94,12 @@ internal sealed partial class AccountSettingsForm
         };
         _careRules.RowsAdded += (_, _) => MarkDirty();
         _careRules.RowsRemoved += (_, _) => MarkDirty();
-        _careRules.CellValueChanged += (_, _) => MarkDirty();
-        Section(body, UiText.Get("血蓝、状态与消耗品"), Row(add), _careRules,
+        _careRules.CellValueChanged += CareCellValueChanged;
+        if (_skillCatalog is { } catalog) UpdateCareSkills(catalog);
+        Section(body, UiText.Get("血蓝、状态与消耗品"), Row(add, skillRefresh, inventoryRefresh, readStatus), _careRules,
             Caption(UiText.Get("从上到下执行。战斗后可在脱战时使用，食品只在脱战时使用。")),
-            Caption(UiText.Get("填动作 ID 可匹配已绑定的快捷栏。手填按键可使用游戏内宏，例如给宝宝施法。")),
+            Caption(UiText.Get("刷新后从下拉选择技能或物品。技能自动匹配快捷栏按键，药水和食品使用背包右键。")),
+            Caption(UiText.Get("手动按键可用于游戏内宏，例如给宝宝施法。")),
             Caption(UiText.Get("状态规则在指定光环缺失时执行。光环 ID 与使用的技能或物品 ID 可不同。")));
         TrackChanges(_careRest, _pickCareRestKey, _careLowHealth, _careLowMana, _careLowPetHealth,
             _careResumeHealth, _careResumeMana, _careResumePetHealth);
@@ -130,8 +162,90 @@ internal sealed partial class AccountSettingsForm
         _pickCareRestKey.Text = KeyboardPickerDialog.DisplayKey(key);
     }
 
-    private int AddCareRow(CareRule rule) => _careRules.Rows.Add(rule.Enabled, rule.Subject, rule.Timing,
-        rule.Action.Method, rule.BelowPercent, IdText(rule.AuraId), IdText(rule.Action.ActionId), rule.Action.Key, rule.RepeatSeconds);
+    private int AddCareRow(CareRule rule)
+    {
+        var index = _careRules.Rows.Add(rule.Enabled, rule.Subject, rule.Timing, rule.Action.Method, rule.BelowPercent,
+            IdText(rule.AuraId), null, IdText(rule.Action.ActionId), rule.Action.Key, rule.RepeatSeconds);
+        UpdateCareChoice(_careRules.Rows[index]);
+        return index;
+    }
+
+    private void UpdateCareSkills(SkillCatalog catalog)
+    {
+        if (_careRules is null) return;
+        var slots = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell &&
+            !slot.Keys.IsDefaultOrEmpty).ToLookup(slot => slot.Id);
+        var learned = catalog.Learned.Where(skill => !skill.Pet && slots.Contains(skill.SpellId) && HasCareSkillName(skill))
+            .DistinctBy(skill => skill.SpellId).ToArray();
+        var names = learned.ToLookup(skill => skill.Name, StringComparer.CurrentCulture);
+        _careSkills = learned.Select(skill =>
+        {
+            var label = names[skill.Name].Count() > 1 ? $"{skill.Name} (#{skill.SpellId})" : skill.Name;
+            return new CareChoice(skill.SpellId, label + KeyText(slots[skill.SpellId]));
+        }).OrderBy(skill => skill.Label, StringComparer.CurrentCulture).ToArray();
+        RefreshCareChoices();
+    }
+
+    private static bool HasCareSkillName(LearnedSkill skill) =>
+        !string.IsNullOrWhiteSpace(skill.Name) && skill.Name != $"技能 #{skill.SpellId}";
+
+    private void RefreshCareChoices()
+    {
+        _careRules.EndEdit();
+        foreach (DataGridViewRow row in _careRules.Rows) UpdateCareChoice(row);
+    }
+
+    private void CareCellValueChanged(object? sender, DataGridViewCellEventArgs args)
+    {
+        if (_updatingCareChoice || args.RowIndex < 0 || args.ColumnIndex < 0) return;
+        var row = _careRules.Rows[args.RowIndex];
+        switch (_careRules.Columns[args.ColumnIndex].Name)
+        {
+            case "method":
+                row.Cells["actionId"].Value = "";
+                row.Cells["key"].Value = "";
+                UpdateCareChoice(row);
+                break;
+            case "actionId":
+            case "key":
+                UpdateCareChoice(row);
+                break;
+            case "actionChoice" when row.Cells["actionChoice"].Value is uint id:
+                _updatingCareChoice = true;
+                try
+                {
+                    row.Cells["actionId"].Value = IdText(id);
+                    row.Cells["key"].Value = "";
+                }
+                finally { _updatingCareChoice = false; }
+                break;
+        }
+        MarkDirty();
+    }
+
+    private void UpdateCareChoice(DataGridViewRow row)
+    {
+        var isSkill = Equals(row.Cells["method"].Value, CareMethod.Skill);
+        var choices = isSkill ? _careSkills : _careItems;
+        var cell = (DataGridViewComboBoxCell)row.Cells["actionChoice"];
+        uint.TryParse(CellText(row, "actionId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id);
+        var blank = new CareChoice(0, "");
+        _updatingCareChoice = true;
+        try
+        {
+            cell.Value = null;
+            cell.DataSource = id != 0 && !choices.Any(choice => choice.Id == id)
+                ? new[] { blank, new CareChoice(id, SavedChoiceLabel()) }.Concat(choices).ToArray()
+                : new[] { blank }.Concat(choices).ToArray();
+            cell.Value = CellText(row, "key").Length == 0 ? id : 0u;
+        }
+        finally { _updatingCareChoice = false; }
+
+        string SavedChoiceLabel() => isSkill && _skillCatalog?.Learned.FirstOrDefault(skill =>
+            skill.SpellId == id && !skill.Pet && HasCareSkillName(skill)) is { } saved
+            ? saved.Name + UiText.Get("  [未匹配键位]")
+            : UiText.Format("动作 #{0}", id);
+    }
 
     private HuntCareSettings ReadCareSettings()
     {
@@ -139,8 +253,8 @@ internal sealed partial class AccountSettingsForm
         _careRules.EndEdit();
         var rules = _careRules.Rows.Cast<DataGridViewRow>().Select(row => new CareRule(
             (CareSubject)row.Cells["subject"].Value, (CareTiming)row.Cells["timing"].Value,
-            new((CareMethod)row.Cells["method"].Value, (uint)NumberValue(row, "actionId"), CellText(row, "key")),
-            NumberValue(row, "below"), (uint)NumberValue(row, "aura"), NumberValue(row, "interval"),
+            new((CareMethod)row.Cells["method"].Value, IdValue(row, "actionId"), CellText(row, "key")),
+            NumberValue(row, "below"), IdValue(row, "aura"), NumberValue(row, "interval"),
             row.Cells["enabled"].Value is true)).ToArray();
         return new HuntCareSettings
         {
@@ -181,8 +295,14 @@ internal sealed partial class AccountSettingsForm
         }));
         AddText("below", "低于 %", 65);
         AddText("aura", "光环 ID", 77);
+        grid.Columns.Add(new DataGridViewComboBoxColumn
+        {
+            Name = "actionChoice", HeaderText = UiText.Get("技能 / 物品"), FillWeight = 220,
+            DisplayMember = nameof(CareChoice.Label), ValueMember = nameof(CareChoice.Id), FlatStyle = FlatStyle.Flat,
+            DropDownWidth = 340, MaxDropDownItems = 12
+        });
         AddText("actionId", "动作 ID", 77);
-        AddText("key", "按键", 77);
+        AddText("key", "手动按键", 82);
         AddText("interval", "间隔秒", 67);
         grid.Columns.Add(new DataGridViewButtonColumn
         {
@@ -213,5 +333,11 @@ internal sealed partial class AccountSettingsForm
             throw new InvalidOperationException(UiText.Get("维护规则的百分比、ID 和间隔请填写非负整数。"))
         : 0;
 
+    private static uint IdValue(DataGridViewRow row, string column) => CellText(row, column) is { Length: > 0 } value
+        ? uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id :
+            throw new InvalidOperationException(UiText.Get("维护规则的百分比、ID 和间隔请填写非负整数。"))
+        : 0;
+
+    private sealed record CareChoice(uint Id, string Label);
     private sealed record EnumChoice<T>(T Value, string Label);
 }

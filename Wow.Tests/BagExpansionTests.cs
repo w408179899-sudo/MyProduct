@@ -110,7 +110,7 @@ internal static class BagExpansionTests
             (_, _, _) => { count++; return Task.CompletedTask; }, default);
 
         source.Busy = true;
-        Check(!await Click(), "进战时不点击。");
+        Check(!await Click() && source.InventoryReads == 0, "正式访问快照确认进战时不读取扩容物品，也不点击。");
         source.Busy = false;
         source.Blocked = true;
         Check(!await Click(), "出现商人窗口或弹窗时不点击。");
@@ -131,7 +131,8 @@ internal static class BagExpansionTests
     private static BagFixture Bag(uint entryId, string name, int bag, int slot, int slots) =>
         new(new(Guid.NewGuid(), entryId, name, bag, slot), slots);
 
-    private sealed class Source(BagFixture[] bags) : IWowSkillObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+    private sealed class Source(BagFixture[] bags) :
+        IWowSkillObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource, IWowInventoryAccessSource
     {
         internal SkillGameSession Scope = new(6, 0x10000, 0x34000, Guid.NewGuid(), 1);
         internal BagFixture[] Bags = bags;
@@ -144,6 +145,7 @@ internal static class BagExpansionTests
         internal bool Complete = true;
         internal bool SessionMissing;
         internal bool ApplyClick = true;
+        internal int InventoryReads;
         internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
             new(Guid.Empty, 0, false, false), null, null, null, 2);
         internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped], Bags.Select(bag => bag.Item).ToArray());
@@ -151,7 +153,14 @@ internal static class BagExpansionTests
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
-        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) => new(Inventory, Complete);
+        public SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token) =>
+            !equipment ? new(new(Scope, 0, null, World.Life, Busy, false, Guid.Empty), true)
+                : throw new InvalidOperationException("Bag expansion must not require equipment-only character fields.");
+        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token)
+        {
+            InventoryReads++;
+            return new(Inventory, Complete);
+        }
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(Scope, new(Cursor, new(0, 0, 800, 600))), true);
         public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)

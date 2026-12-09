@@ -45,7 +45,7 @@ internal sealed partial class HuntController
                 {
                     ["state"] = State, ["operation"] = operation, ["channel"] = read?.Channel,
                     ["targetId"] = read is { Subject: var id } && id != Guid.Empty ? id : _engaged,
-                    ["lastReadAt"] = read?.LastRead, ["sessionAvailable"] = read?.SessionAvailable, ["processId"] = _scope?.ProcessId,
+                    ["processId"] = _scope?.ProcessId,
                     ["elapsedMs"] = (_clock.GetUtcNow() - now).TotalMilliseconds, ["reason"] = error.Message
                 });
                 _nextRecoveryLog = _clock.GetUtcNow().AddSeconds(10);
@@ -124,12 +124,12 @@ internal sealed partial class HuntController
         if (now >= _nextEngagementScan)
         {
             _nextEngagementScan = now + MovingScanInterval;
-            nearby = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
+            nearby = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
             if (nearby?.Session != frame.Session) nearby = null;
         }
 
         if (original is { TargetAlive: false, Selected: var selected } && selected == Guid.Empty && frame.Target.Id == Guid.Empty &&
-            nearby is { Complete: true } && !nearby.Units.Any(unit => unit.Id == _engaged) &&
+            nearby is not null && !nearby.Units.Any(unit => unit.Id == _engaged) &&
             !nearby.Contacts.Any(contact => contact.Id == _engaged))
         {
             logger.Info("hunt.combat.target_missing", new Dictionary<string, object?> { ["targetId"] = _engaged });
@@ -138,13 +138,12 @@ internal sealed partial class HuntController
         }
 
         if (await RecoverStalledEngagementAsync(frame, token, selected: false, nearby).ConfigureAwait(false)) return false;
-        if (nearby is not null && GetVerifiedEngagedTarget(nearby) is { } target)
+        if (nearby is not null && GetEngagedTarget(nearby) is { } target)
             await TryReacquireEngagedTargetAsync(frame, target, token).ConfigureAwait(false);
         return true;
     }
 
-    private NearbyMonster? GetVerifiedEngagedTarget(HuntMonsters snapshot) => snapshot.UnverifiedIds.Contains(_engaged)
-        ? null : snapshot.Units.FirstOrDefault(unit => unit.Id == _engaged);
+    private NearbyMonster? GetEngagedTarget(HuntMonsters snapshot) => snapshot.Units.FirstOrDefault(unit => unit.Id == _engaged);
 
     private async Task TryReacquireEngagedTargetAsync(HuntWorld frame, NearbyMonster target, CancellationToken token)
     {
@@ -155,10 +154,10 @@ internal sealed partial class HuntController
         if (faced != HuntMove.Arrived) return;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        var snapshot = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
-        if (snapshot?.Session == frame.Session && GetVerifiedEngagedTarget(snapshot) is { } latest &&
+        var snapshot = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
+        if (snapshot?.Session == frame.Session && GetEngagedTarget(snapshot) is { } latest &&
             CanReacquire(current, latest) && PathRecordingBuffer.Distance(aim, latest.Position!.Value) < 3 &&
-            await SelectEnemyAsync(current, token).ConfigureAwait(false))
+            await SelectEnemyAsync(current, token, candidate: _engaged).ConfigureAwait(false))
             logger.Info("hunt.combat.reacquire_requested", new Dictionary<string, object?> { ["targetId"] = _engaged });
 
         bool CanReacquire(HuntWorld current, NearbyMonster unit) => current.Session == frame.Session && current.Life == HuntLife.Alive &&
@@ -174,11 +173,11 @@ internal sealed partial class HuntController
         var defending = selected && frame.Target.Defending;
         var alternativeThreat = false;
         if (selected && defending && _retriedEngagement)
-            nearby = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
+            nearby = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (nearby is not null && nearby.Session == frame.Session)
         {
-            if (!selected) defending = GetVerifiedEngagedTarget(nearby) is { } original && frame.IsDefenseTarget(original);
-            alternativeThreat = nearby.VerifiedUnits.Any(unit => unit.Id != _engaged &&
+            if (!selected) defending = GetEngagedTarget(nearby) is { } original && frame.IsDefenseTarget(original);
+            alternativeThreat = nearby.Units.Any(unit => unit.Id != _engaged &&
                 frame.IsDefenseTarget(unit) && IsSelectable(frame, unit));
         }
         if (!_retriedEngagement)

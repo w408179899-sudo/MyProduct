@@ -18,14 +18,23 @@ internal sealed record CareUnit(Guid Id, CareResource? Health, CareResource? Man
 internal sealed record HuntCareSnapshot(SkillGameSession Session, HuntLife Life, bool InCombat, bool Casting,
     CareUnit Player, CareUnit? Pet, ImmutableDictionary<CareAction, string?> ReadyKeys)
 {
+    internal ImmutableDictionary<CareAction, bool> ReadyBagItems { get; init; } = ImmutableDictionary<CareAction, bool>.Empty;
+    internal int ObservedActionCount => ReadyKeys.Count + ReadyBagItems.Count;
+
     internal CareUnit? Recipient(CareRule rule) => rule.TargetsPet ? Pet : Player;
 
     internal bool Needs(CareRule rule) => Recipient(rule) is { Health.Current: > 0 } unit && (rule.UsesAura
         ? unit.Auras?.Contains(rule.AuraId) == false
         : unit.Resource(rule.Subject)?.Below(rule.BelowPercent) == true);
 
-    internal string? ReadyKey(CareRule rule) => Life == HuntLife.Alive && !Casting && rule.Allows(InCombat) && Needs(rule)
-        ? ReadyKeys.GetValueOrDefault(rule.Action) : null;
+    internal string? ReadyKey(CareRule rule) => CanTrigger(rule) ? ReadyKeys.GetValueOrDefault(rule.Action) : null;
+
+    internal bool CanUseBagItem(CareRule rule) => rule.IsConfigured && rule.Action.UsesBagItem &&
+        CanTrigger(rule) && ReadyBagItems.GetValueOrDefault(rule.Action);
+
+    internal bool CanActivate(CareRule rule) => rule.Action.UsesBagItem ? CanUseBagItem(rule) : ReadyKey(rule) is not null;
+
+    private bool CanTrigger(CareRule rule) => Life == HuntLife.Alive && !Casting && rule.Allows(InCombat) && Needs(rule);
 
     internal CareResource? LivePetHealth => Pet?.Health is { Current: > 0 } health ? health : null;
 

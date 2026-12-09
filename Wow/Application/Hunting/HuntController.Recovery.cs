@@ -77,9 +77,9 @@ internal sealed partial class HuntController
         var distance = PathRecordingBuffer.Distance(frame.Position.Point, corpse.Point);
         var survey = button == true || distance <= RecoveryUiWatchRange
             ? await ReadReviveSurveyAsync(frame, token).ConfigureAwait(false) : null;
-        if (button == true && (survey is null || HuntReviveArea.Clearance(frame.Position.Point, survey) > 0))
+        if (button == true && (survey is null || HuntReviveArea.CanLand(frame, survey)))
         {
-            if (HuntReviveArea.HasCoverage(frame, survey))
+            if (survey is not null)
                 await ReclaimAtLandingAsync(frame, token).ConfigureAwait(false);
             return;
         }
@@ -134,13 +134,10 @@ internal sealed partial class HuntController
         if (_reclaimSubmitted) logger.Info("hunt.revive.request");
     }
 
-    private async Task<HuntMonsters?> ReadReviveSurveyAsync(HuntWorld frame, CancellationToken token)
-    {
-        var survey = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
-        return survey?.Session == frame.Session ? survey : null;
-    }
+    private Task<HuntRevivalSurvey?> ReadReviveSurveyAsync(HuntWorld frame, CancellationToken token) =>
+        game.ReadRevivalSurveyAsync(frame.Session, token);
 
-    private async Task ReachCorpseAsync(HuntWorld frame, RoutePosition corpse, HuntMonsters? hazards, CancellationToken token)
+    private async Task ReachCorpseAsync(HuntWorld frame, RoutePosition corpse, HuntRevivalSurvey? hazards, CancellationToken token)
     {
         var stoppedForButton = false;
         var nextDistantPopupRead = _clock.GetUtcNow() + DistantPopupPoll;
@@ -213,7 +210,7 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private CoordinateRoute? PlanReviveLanding(RoutePosition start, HuntRoutePoint corpse, HuntMonsters hazards,
+    private CoordinateRoute? PlanReviveLanding(RoutePosition start, HuntRoutePoint corpse, HuntRevivalSurvey hazards,
         CancellationToken token)
     {
         if (navigation is null) return null;

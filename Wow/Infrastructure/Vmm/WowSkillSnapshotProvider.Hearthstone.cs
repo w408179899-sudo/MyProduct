@@ -10,7 +10,7 @@ internal sealed partial class WowSkillSnapshotProvider
 {
     internal const uint HearthstoneEntryId = 6948;
 
-    internal Task<BagInventory?> TryReadHearthstoneInventoryAsync(SkillGameSession session, CancellationToken token) =>
+    internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
 
     internal async Task<bool> TryOpenHearthstoneBagAsync(HuntWorld expected, BagItem item, string key,
@@ -36,9 +36,7 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             if (!CanUseHearthstone(expected, item, token) ||
                 Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != expected.Session ||
-                ui.Find(item.Bag, item.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
-                ui.Tooltip.Length == 0 ||
-                AutoEquipRules.CleanTooltipText(ui.Tooltip[0].Left) != item.Name) return false;
+                !ui.IsHovering(item, bounds)) return false;
             token.ThrowIfCancellationRequested();
             await dispatch(token).ConfigureAwait(false);
             return true;

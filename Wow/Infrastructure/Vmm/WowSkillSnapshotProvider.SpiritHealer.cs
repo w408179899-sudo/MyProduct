@@ -1,7 +1,12 @@
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
+
+internal sealed record SpiritHealerReadings(HuntRoutePoint Position, Guid SoftTarget, Guid Selected, string? InteractKey,
+    IReadOnlyList<HuntSpiritHealer> Candidates);
 
 internal sealed partial class WowSkillSnapshotProvider
 {
@@ -9,8 +14,19 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveRecoveryEquipment(session, token));
     private static readonly Channel<SpiritHealerObservation> SpiritHealer = new("hunt.spirit_healer",
         (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveSpiritHealer(session, token));
+    private static readonly Channel<SpiritHealerReadings> SpiritHealerFacts = new("hunt.spirit_healer_candidates", null);
     private static readonly Channel<HuntRecoveryUi> SpiritHealerUi = new("hunt.spirit_healer_ui",
         (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveSpiritHealerUi(session, token));
+
+    private static HuntSpiritHealer? SelectSpiritHealer(PublishedWowSnapshot<SpiritHealerReadings> publication)
+    {
+        var facts = publication.Value;
+        var selected = facts.Candidates.FirstOrDefault(candidate => candidate.Id == facts.SoftTarget) ??
+            facts.Candidates.FirstOrDefault(candidate => candidate.Id == facts.Selected) ??
+            facts.Candidates.Reverse().MinBy(candidate => PathRecordingBuffer.Distance(facts.Position, candidate.Position));
+        var interact = facts.SoftTarget != Guid.Empty ? facts.SoftTarget : facts.Selected;
+        return selected is { } healer && healer.Id == interact ? healer with { InteractKey = facts.InteractKey } : selected;
+    }
 
     internal Task<RecoveryEquipmentObservation?> TryReadRecoveryEquipmentAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(RecoveryEquipment, session, token);

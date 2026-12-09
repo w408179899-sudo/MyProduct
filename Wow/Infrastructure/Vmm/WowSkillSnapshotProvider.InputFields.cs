@@ -7,7 +7,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillSnapshotProvider
 {
-    private readonly record struct InputSubject(uint SpellId = 0, CareAction? CareAction = null, Guid ItemId = default);
+    private readonly record struct InputSubject(uint SpellId = 0, CareAction? CareAction = null, Guid ItemId = default,
+        Guid MonsterId = default);
 
     private readonly record struct CareFields(bool Health, bool Mana, bool Auras);
 
@@ -20,11 +21,13 @@ internal sealed partial class WowSkillSnapshotProvider
         internal bool PlayerLevel { get; init; }
         internal bool PlayerMana { get; init; }
         internal bool CareKey { get; init; }
+        internal bool CareBagItem { get; init; }
         internal CareFields Player { get; init; }
         internal CareFields Pet { get; init; }
         internal bool EquipmentDamage { get; init; }
         internal bool ItemDetails { get; init; }
         internal bool ItemEquipment { get; init; }
+        internal bool Monster { get; init; }
     }
 
     // Field evidence stays in the provider. Input rules only receive the publication's values.
@@ -38,9 +41,17 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             SkillCombatFrame combat => fields with { SkillKey = combat.Keys.ContainsKey(subject.SpellId) },
             HuntWorld world => fields with { PlayerLevel = world.PlayerLevel.HasValue, PlayerMana = world.PlayerMana.HasValue },
+            HuntMonsters roster => fields with
+            {
+                Monster = subject.MonsterId != Guid.Empty &&
+                    roster.Units.Any(unit => unit.Id == subject.MonsterId && unit.Position is not null) &&
+                    !sample.UnobservedMonsterFactions.Contains(subject.MonsterId) &&
+                    !sample.UnobservedMonsterTargets.Contains(subject.MonsterId)
+            },
             HuntCareSnapshot care => fields with
             {
                 CareKey = subject.CareAction is { } action && care.ReadyKeys.ContainsKey(action),
+                CareBagItem = subject.CareAction is { } itemAction && care.ReadyBagItems.ContainsKey(itemAction),
                 Player = VerifyCareFields(care.Player),
                 Pet = VerifyCareFields(care.Pet)
             },

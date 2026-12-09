@@ -13,8 +13,10 @@ internal sealed partial class WowSkillUnits
     private bool _careAuraLayoutVerified;
 
     internal HuntCareSnapshot ReadCare(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout petLayout,
-        IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token, bool readStatusBuffs = false)
+        IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token,
+        out Guid selectedLivingTarget, bool readStatusBuffs = false)
     {
+        selectedLivingTarget = Guid.Empty;
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
         var hp = Health(player.Object);
@@ -25,7 +27,8 @@ internal sealed partial class WowSkillUnits
 
         var pets = ReadLocalPets(session, manager, petLayout, token, out _);
         var inCombat = (ReadUInt32LittleEndian(memory.Read(player.Object + petLayout.CombatFlagsOffset, 4)) &
-            petLayout.InCombatMask) != 0 || pets.Any(pet => pet.InCombat) || HasLockedDefenseTarget(session);
+            petLayout.InCombatMask) != 0 || pets.Any(pet => pet.InCombat);
+        if (!inCombat) selectedLivingTarget = ReadLivingSelectedTarget();
         var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
             ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0;
 
@@ -57,11 +60,6 @@ internal sealed partial class WowSkillUnits
         return new(session, life, inCombat, casting, carePlayer, carePet,
             ImmutableDictionary<CareAction, string?>.Empty);
     }
-
-    private bool HasLockedDefenseTarget(SkillGameSession session) =>
-        _target is { } target && _defenseLock == (session, target.Guid) &&
-        new Guid(memory.Relative(memory.Layout.SelectedTarget, 16)) == target.Guid &&
-        Valid(target) && Health(target.Object).Alive;
 
     private WowPlayerManaLayout ManaLayout => _playerMana ??= WowPlayerManaLayout.Resolve(memory.Relative);
 

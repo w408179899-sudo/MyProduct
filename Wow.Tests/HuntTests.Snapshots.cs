@@ -1,4 +1,5 @@
 using Wow.Core.Diagnostics;
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
@@ -7,6 +8,130 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task UnconfirmedSessionLookupRetainsPublicationsAsync()
+    {
+        var reader = new FakeReader();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var published = await provider.ReadWorldAsync(stop.Token);
+        reader.SessionMissing = true;
+        reader.SessionReadIssue = new("module_missing", Scope.ProcessId);
+
+        Check(ReferenceEquals(published, await provider.ReadWorldAsync(stop.Token)),
+            "A failed module lookup in the same process retains the official world publication.");
+        var dispatched = await provider.TryHuntInputAsync(published,
+            (_, _) => throw new InvalidOperationException("A failed session lookup cannot authorize input."), stop.Token);
+        Check(!dispatched, "Input still requires a verified session.");
+    }
+
+    internal static async Task RejectedObservationDoesNotChangeDefenseOrCooldownAsync()
+    {
+        var reader = new FakeReader();
+        var enemy = Guid.NewGuid();
+        var target = new HuntTarget(enemy, 100, true, false, Point2, 15);
+        var world = FrameWorld() with { Target = target };
+        var tap = new TargetReadings(enemy, true, true, false, Guid.Empty, []);
+        const uint aimed = 20900;
+        const uint category = 55;
+        var requirements = new byte[] { 1 };
+        var resources = new byte[] { 0 };
+        var slots = new SkillBarEntry(1, false, SkillBarActionKind.Spell, aimed, ["D1"]);
+        var action = new CombatSpellReadings(aimed, false, [slots], new(0, 35, 0), true);
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var token = stop.Token;
+        reader.WorldRead = () => new(world, true) { TargetReadings = tap };
+        var first = await provider.ReadWorldAsync(token);
+        reader.WorldRead = () =>
+        {
+            FailScopeCheck();
+            return new(world, true) { TargetReadings = tap with { EnemyTarget = Scope.Player } };
+        };
+        Check(ReferenceEquals(first, await provider.ReadWorldAsync(token)),
+            "A target observation rejected by the session check leaves the prior publication unchanged.");
+        reader.SessionMissing = false;
+        reader.WorldRead = () => new(world, true) { TargetReadings = tap };
+        Check((await provider.ReadWorldAsync(token)).Target is { Eligible: false, Defending: false },
+            "A rejected defense observation must not grant eligibility on the next capture.");
+
+        reader.CombatRead = () => Combat([]);
+        var initial = await provider.ReadAsync(token);
+        Check(initial.ReadyKey(aimed) == "D1", "The fixture must publish a usable spell.");
+        reader.CombatRead = () =>
+        {
+            FailScopeCheck();
+            return Combat([new(aimed, 0, 0, category, 0, 0, 0, 0, 0)]);
+        };
+        Check(ReferenceEquals(initial, await provider.ReadAsync(token)), "A rejected combat observation must not publish.");
+        reader.SessionMissing = false;
+        reader.CombatRead = () => Combat([new(44, 0, 0, category, 1, 500, 0, 0, 0)]);
+        Check((await provider.ReadAsync(token)).ReadyKey(aimed) == "D1",
+            "The unpublished category cannot block a spell in the next official snapshot.");
+        reader.CombatRead = () => Combat([new(aimed, 0, 0, category, 0, 0, 0, 0, 0)]);
+        await provider.ReadAsync(token);
+        reader.CombatRead = () => Combat([new(44, 0, 0, category, 1, 500, 0, 0, 0)]);
+        Check((await provider.ReadAsync(token)).ReadyKey(aimed) is null,
+            "A published category still blocks the spell through shared cooldown.");
+
+        void FailScopeCheck()
+        {
+            reader.SessionMissing = true;
+            reader.SessionReadIssue = new("module_missing", Scope.ProcessId);
+        }
+
+        SkillObservation<SkillCombatFrame> Combat(System.Collections.Immutable.ImmutableArray<SkillCooldown> cooldowns) =>
+            new(Frame(enemy, 100), true)
+            {
+                TargetReadings = tap with { Claimed = false },
+                CombatActions = new(100, cooldowns, 15, 0, false, false, 1, false, 1, requirements, resources, [action])
+            };
+    }
+
+    internal static void CollectorsDoNotOwnBusinessDecisions()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        Check(root is not null, "Source tree required for the snapshot boundary audit.");
+        var prohibited = new Dictionary<string, string[]>
+        {
+            ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,"],
+            ["Wow/Infrastructure/Vmm/WowSkillUnits.cs"] = ["ConfirmDefenseLock(", "contest ||", "HuntPetCombat.Priority(", "PetMinimumLevel"],
+            ["Wow/Infrastructure/Vmm/WowSkillUnits.Pets.cs"] = ["_defenseLock"],
+            ["Wow/Infrastructure/Vmm/WowSkillUnits.Inventory.cs"] = ["CanEquipFromInventory("],
+            ["Wow/Infrastructure/Vmm/WowSkillUnits.SpiritHealer.cs"] = ["FindNearest("],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.Status.cs"] = [".Allows(inCombat)", ".MatchBound(", ".Blocks(now,"],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.Care.cs"] = ["IsCareOnCooldown("],
+            ["Wow/Application/Hunting/HuntController.Free.cs"] = ["UnverifiedIds", "VerifiedUnits"],
+            ["Wow/Core/Hunting/HuntReviveArea.cs"] = ["RevivalCoverageComplete", "UnverifiedIds"]
+        };
+        var violations = prohibited.SelectMany(pair =>
+        {
+            var source = File.ReadAllText(Path.Combine(root!.FullName, pair.Key));
+            return pair.Value.Where(token => source.Contains(token, StringComparison.Ordinal))
+                .Select(token => $"{pair.Key}: {token}");
+        }).ToArray();
+        Check(violations.Length == 0, string.Join(Environment.NewLine, violations));
+    }
+
+    internal static async Task SpiritHealerSelectionUsesPublishedCandidatesAsync()
+    {
+        var near = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6491, "Near", new(2, 0, 0));
+        var far = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6492, "Far", new(9, 0, 0));
+        var candidates = new SpiritHealerReadings(default, Guid.Empty, Guid.Empty, null, [far, near]);
+        var reader = new FakeReader { HealerCandidates = candidates };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == near,
+            "The nearest published healer is the fallback when neither a soft nor a selected target matches.");
+        reader.HealerCandidates = candidates with { SoftTarget = far.Id, Selected = near.Id, InteractKey = "F" };
+        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { InteractKey = "F" },
+            "The published soft target takes priority and owns the interaction key.");
+        reader.Fail = true;
+        reader.HealerCandidates = candidates;
+        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { InteractKey = "F" },
+            "A failed scan cannot replace the published choice.");
+    }
+
     internal static async Task InputPredicateReceivesPublishedWorldAsync()
     {
         var target = new HuntTarget(Guid.NewGuid(), 100, true, false, Point2, 15) { Name = "已确认目标" };
@@ -52,8 +177,8 @@ internal static partial class HuntTests
         try
         {
             await reading.Task.WaitAsync(token);
-            Check(await provider.TryReadRadarPositionAsync(token) is null && reader.PositionReads == 0,
-                "已有读取占用提供层时，过期坐标不再显示，雷达也不排队抢 DMA。");
+            Check(await provider.TryReadRadarPositionAsync(token) == reader.World.Position && reader.PositionReads == 0,
+                "保留同会话最后发布的位置，雷达不排队抢 DMA。");
         }
         finally
         {

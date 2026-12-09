@@ -1,0 +1,284 @@
+using System.Collections.Immutable;
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
+using Wow.Core.Skills;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record TargetReadings(Guid Id, bool Attackable, bool Claimed, bool Contest, Guid EnemyTarget,
+    IReadOnlyList<HuntPetCombat> Pets)
+{
+    internal static TargetReadings Empty(bool contest) => new(Guid.Empty, false, false, contest, Guid.Empty, []);
+}
+
+internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableArray<SkillBarEntry>? Slots,
+    WowSpellRange? Range, bool RangeVerified);
+
+internal sealed record CombatActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, float Distance, float Reach,
+    bool Hunter, bool LimitReach, int Page, bool Special, int? BoundPage, byte[] Requirements, byte[] Resources,
+    ImmutableArray<CombatSpellReadings> Spells, ushort? Difficulty = null);
+
+internal sealed record SkillNamesSnapshot(ImmutableDictionary<uint, string> Names);
+
+internal sealed record CareBindingReadings(byte Requirements, byte Resources, string? Key, bool Verified);
+
+internal sealed record CareActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, bool Special,
+    IReadOnlyList<CareAction> Actions, ImmutableDictionary<CareAction, ImmutableArray<CareBindingReadings>> Bindings);
+
+internal sealed record StatusBindingReadings(string Key, byte Requirements, byte Resources);
+
+internal sealed record StatusActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, bool InCombat, IReadOnlyList<StatusSkill> Skills,
+    ImmutableDictionary<uint, string> Names, ImmutableDictionary<uint, StatusBindingReadings> Bindings);
+
+internal sealed partial class WowSkillSnapshotProvider
+{
+    private sealed record DefenseTarget(Guid Id);
+    private sealed record CooldownCategories(ImmutableDictionary<uint, uint> BySpell);
+    private sealed record CareActivity(bool InCombat, Guid SelectedLivingTarget);
+
+    private static readonly Channel<TargetReadings> TargetFacts = new("hunt.target_facts", null);
+    private static readonly Channel<DefenseTarget> Defense = new("hunt.defense", null);
+    private static readonly Channel<CooldownCategories> Categories = new("skill.cooldown_categories", null);
+    private static readonly Channel<CombatActionReadings> CombatFacts = new("combat.action_facts", null);
+    private static readonly Channel<CareActionReadings> CareFacts = new("hunt.care_action_facts", null);
+    private static readonly Channel<CareActivity> CareActivityFacts = new("hunt.care_activity", null);
+    private static readonly Channel<StatusActionReadings> StatusFacts = new("skill.status_action_facts", null);
+    private static readonly Channel<SkillNamesSnapshot> SkillNames = new("skill.names", null);
+    private static readonly Channel<HuntRevivalSurvey> RevivalSurvey = new("hunt.revival_survey", null);
+
+    internal async Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            CaptureRevivalSurvey(token);
+            return _session == session ? GetPublication(RevivalSurvey)?.Value : null;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private HuntRevivalSurvey? CaptureRevivalSurvey(CancellationToken token)
+    {
+        var before = GetPublication(RevivalSurvey);
+        CapturePublication(Nearby, token);
+        var current = GetPublication(RevivalSurvey);
+        return current != before ? current?.Value : null;
+    }
+
+    private SkillObservation<T> ProjectReadings<T>(SkillObservation<T> observation, SkillGameSession session) where T : class
+    {
+        var observedNames = observation.SkillNames ?? observation.StatusActions?.Names;
+        if (observedNames is { Count: > 0 })
+        {
+            var names = GetPublication(SkillNames)?.Value.Names ?? ImmutableDictionary<uint, string>.Empty;
+            var merged = names.SetItems(observedNames);
+            if (!ReferenceEquals(names, merged))
+                reader.AcceptSkillNames(Publish(SkillNames, Guid.Empty, new(merged)));
+        }
+        if (observation is SkillObservation<HuntWorld> world && world.TargetReadings is { } target)
+        {
+            var (eligible, defending) = TargetEligibility(Publish(TargetFacts, Guid.Empty, target), session);
+            return (SkillObservation<T>)(object)(world with
+            {
+                Value = world.Value with
+                {
+                    Target = world.Value.Target with { Eligible = eligible, Defending = defending },
+                    PlayerMana = world.Value.PlayerLevel is < HuntWorld.PetMinimumLevel ? null : world.Value.PlayerMana
+                }
+            });
+        }
+        if (observation is SkillObservation<SkillCombatFrame> combat && combat.CombatActions is { } actions &&
+            combat.TargetReadings is { } selection)
+        {
+            var (eligible, _) = TargetEligibility(Publish(TargetFacts, Guid.Empty, selection), session);
+            var facts = Publish(CombatFacts, Guid.Empty, actions);
+            reader.AcceptCombatActionFacts(facts);
+            var categories = PublishCooldownCategories(facts.Value.Cooldowns);
+            var value = EvaluateCombat(combat.Value with { CanFight = eligible }, facts, categories, out var complete);
+            return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete });
+        }
+        if (observation is SkillObservation<HuntCareSnapshot> care)
+        {
+            var activity = Publish(CareActivityFacts, Guid.Empty, new(care.Value.InCombat, care.SelectedLivingTarget));
+            var value = care.Value with { InCombat = activity.Value.InCombat || HoldsDefense(activity.Value.SelectedLivingTarget) };
+            if (care.CareActions is { } readings)
+            {
+                var facts = Publish(CareFacts, Guid.Empty, readings);
+                var categories = PublishCooldownCategories(facts.Value.Cooldowns);
+                value = EvaluateCare(value, facts, categories);
+            }
+            var complete = care.Complete && value.ObservedActionCount == care.RequiredCareActionCount;
+            return (SkillObservation<T>)(object)(care with { Value = value, Complete = complete });
+        }
+        if (observation is SkillObservation<StatusSkillFrame> status && status.StatusActions is { } statusActions)
+        {
+            var facts = Publish(StatusFacts, Guid.Empty, statusActions);
+            var categories = PublishCooldownCategories(facts.Value.Cooldowns);
+            return (SkillObservation<T>)(object)(status with { Value = EvaluateStatus(status.Value, facts, categories) });
+        }
+        if (observation is SkillObservation<SpiritHealerObservation> healer && healer.SpiritHealers is { } candidates)
+        {
+            var facts = Publish(SpiritHealerFacts, Guid.Empty, candidates);
+            return (SkillObservation<T>)(object)(healer with
+            {
+                Value = healer.Value with { Healer = SelectSpiritHealer(facts) }
+            });
+        }
+        return observation;
+    }
+
+    private (bool Eligible, bool Defending) TargetEligibility(PublishedWowSnapshot<TargetReadings> target,
+        SkillGameSession session)
+    {
+        var facts = target.Value;
+        var defending = facts.Attackable && (HoldsDefense(facts.Id) ||
+            HuntPetCombat.TargetsLocalSide(facts.EnemyTarget, session.Player, facts.Pets));
+        var eligible = facts.Attackable && (facts.Contest || !facts.Claimed || defending ||
+            HuntPetCombat.Priority(facts.Pets, facts.Id, Guid.Empty) > 0);
+        var nextDefense = defending ? facts.Id : Guid.Empty;
+        if ((GetPublication(Defense)?.Value.Id ?? Guid.Empty) != nextDefense)
+            Publish(Defense, Guid.Empty, new(nextDefense));
+        return (eligible, defending);
+    }
+
+    private bool HoldsDefense(Guid target) => target != Guid.Empty && GetPublication(Defense)?.Value.Id == target;
+
+    private PublishedWowSnapshot<CooldownCategories> PublishCooldownCategories(ImmutableArray<SkillCooldown> cooldowns)
+    {
+        var prior = GetPublication(Categories);
+        var categories = prior?.Value.BySpell ?? ImmutableDictionary<uint, uint>.Empty;
+        var updated = categories.SetItems(cooldowns.Where(row => row.SpellId != 0 && row.Category != 0 && row.ItemId == 0)
+            .Select(row => KeyValuePair.Create(row.SpellId, row.Category)));
+        return prior is not null && ReferenceEquals(categories, updated) ? prior :
+            Publish(Categories, Guid.Empty, new(updated));
+    }
+
+    private static SkillCombatFrame EvaluateCombat(SkillCombatFrame frame, PublishedWowSnapshot<CombatActionReadings> evidence,
+        PublishedWowSnapshot<CooldownCategories> categories, out bool complete)
+    {
+        var facts = evidence.Value;
+        var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
+        var melee = ImmutableDictionary.CreateBuilder<uint, SkillReadiness>();
+        var ranged = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
+        var approach = 0f;
+        complete = true;
+        if (frame.CanFight)
+        {
+            var pageBlock = facts.Special ? SkillReadiness.SpecialActionBar :
+                facts.BoundPage is { } page && page != facts.Page ? SkillReadiness.ActionBarPageChanged : (SkillReadiness?)null;
+            foreach (var spell in facts.Spells)
+            {
+                var id = spell.SpellId;
+                if (facts.LimitReach && facts.Distance >= HuntWorld.SkillReach)
+                {
+                    if (!spell.Melee) Record(spell, SkillReadiness.OutsideSkillRange);
+                    continue;
+                }
+                if (pageBlock is { } blocked)
+                {
+                    Record(spell, blocked);
+                    continue;
+                }
+                if (facts.Hunter && !HunterCombatDistance.AllowsInput(spell.Melee, facts.Distance))
+                {
+                    keys[id] = null;
+                    Record(spell, spell.Melee ? SkillReadiness.OutsideMeleeReach : SkillReadiness.OutsideSkillRange);
+                    continue;
+                }
+                // 71346 lists the Arcane Shot ranks in category 1173 before any rank has fired.
+                var category = categories.Value.BySpell.GetValueOrDefault(id, id is 3044 or >= 14281 and <= 14287 ? 1173u : 0u);
+                var cooldown = facts.Cooldowns.FirstOrDefault(row => row.Blocks(facts.Tick, id, category));
+                if (cooldown != default)
+                {
+                    keys[id] = null;
+                    Record(spell, SkillReadiness.Cooldown, cooldown);
+                    continue;
+                }
+                var (key, readiness, action) = WowCombatBindings.Resolve(spell.Slots, facts.Requirements, facts.Resources);
+                if (key is not null && !spell.RangeVerified)
+                {
+                    complete = false;
+                    if (spell.Melee) Record(spell, SkillReadiness.ReadIncomplete);
+                    continue;
+                }
+                var range = spell.Range;
+                var withinRange = range?.Contains(facts.Distance, facts.Reach) == true;
+                if (!spell.Melee)
+                    approach = Math.Max(approach, range?.ApproachRange(facts.Distance, facts.Reach) ?? 0);
+                keys[id] = withinRange ? key : null;
+                Record(spell, key is null ? readiness : range is null ? SkillReadiness.RangeUnavailable :
+                    withinRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange, action: action);
+            }
+        }
+        return frame with
+        {
+            GlobalCooldown = HasGlobalCooldown(facts.Tick, facts.Cooldowns),
+            Keys = keys.ToImmutable(), MeleeReadiness = melee.ToImmutable(), RangedReadiness = ranged.ToImmutable(),
+            MeleeDistance = facts.Hunter && frame.CanFight ? facts.Distance : null,
+            ApproachRange = approach > 0 ? approach : null
+        };
+
+        void Record(CombatSpellReadings spell, SkillReadiness readiness, SkillCooldown? cooldown = null,
+            SkillActionState? action = null)
+        {
+            if (!spell.Melee)
+                ranged[spell.SpellId] = new(readiness, facts.Distance, cooldown, action);
+            else if (facts.Distance <= HunterCombatDistance.ReturnToRanged)
+                melee[spell.SpellId] = readiness;
+        }
+    }
+
+    private static HuntCareSnapshot EvaluateCare(HuntCareSnapshot snapshot, PublishedWowSnapshot<CareActionReadings> evidence,
+        PublishedWowSnapshot<CooldownCategories> categories)
+    {
+        var facts = evidence.Value;
+        var gcd = HasGlobalCooldown(facts.Tick, facts.Cooldowns);
+        var keys = ImmutableDictionary.CreateBuilder<CareAction, string?>();
+        var bagItems = ImmutableDictionary.CreateBuilder<CareAction, bool>();
+        foreach (var action in facts.Actions)
+        {
+            var skill = action.Method == CareMethod.Skill;
+            var blocked = facts.Special || skill && gcd || action.ActionId != 0 && facts.Cooldowns.Any(row => skill
+                    ? row.Blocks(facts.Tick, action.ActionId, categories.Value.BySpell.GetValueOrDefault(action.ActionId))
+                    : row.ItemId == action.ActionId && (row.Held || SkillCooldown.IsActive(facts.Tick, row.Start, row.Duration) ||
+                        SkillCooldown.IsActive(facts.Tick, row.CategoryStart, row.CategoryDuration)));
+            if (action.UsesBagItem) bagItems.Add(action, !blocked);
+            else if (blocked) keys.Add(action, null);
+            else if (facts.Bindings.TryGetValue(action, out var slots))
+            {
+                var key = slots.FirstOrDefault(slot => slot.Requirements != 0 && slot.Resources == 0 && slot.Key is not null);
+                if (key is not null || slots.All(slot => slot.Verified)) keys.Add(action, key?.Key);
+            }
+        }
+        return snapshot with { ReadyKeys = keys.ToImmutable(), ReadyBagItems = bagItems.ToImmutable() };
+    }
+
+    private static StatusSkillFrame EvaluateStatus(StatusSkillFrame frame, PublishedWowSnapshot<StatusActionReadings> evidence,
+        PublishedWowSnapshot<CooldownCategories> categories)
+    {
+        var facts = evidence.Value;
+        var gcd = HasGlobalCooldown(facts.Tick, facts.Cooldowns);
+        var result = ImmutableDictionary.CreateBuilder<uint, StatusSkillAction>();
+        foreach (var skill in facts.Skills)
+        {
+            var id = skill.SpellId;
+            if (!facts.Bindings.TryGetValue(id, out var binding))
+            {
+                var name = facts.Names.GetValueOrDefault(id) ?? skill.Name;
+                var alternatives = facts.Bindings.Keys.Where(candidate => facts.Names.GetValueOrDefault(candidate) == name);
+                if (skill.MatchBound(alternatives, facts.Names) is not { } match ||
+                    !facts.Bindings.TryGetValue(match, out binding)) continue;
+                WowSkillMemory.Require(!facts.Bindings.Keys.Any(candidate => !facts.Names.ContainsKey(candidate)),
+                    "快捷栏中仍有未确认名称的绑定技能，暂不能匹配状态技能等级。");
+                id = match;
+            }
+            var ready = skill.Allows(facts.InCombat) && !gcd && binding.Requirements != 0 && binding.Resources == 0 &&
+                !facts.Cooldowns.Any(row => row.Blocks(facts.Tick, id, categories.Value.BySpell.GetValueOrDefault(id)));
+            result.Add(skill.SpellId, new(id, skill.AuraFor(id), binding.Key, ready));
+        }
+        return frame with { Bindings = result.ToImmutable() };
+    }
+
+    private static bool HasGlobalCooldown(uint tick, ImmutableArray<SkillCooldown> cooldowns) => cooldowns.Any(row =>
+        row.GlobalCategory != 0 && SkillCooldown.IsActive(tick, row.GlobalStart, row.GlobalDuration));
+}

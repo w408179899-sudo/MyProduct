@@ -2907,7 +2907,17 @@
   <data name="添加规则" xml:space="preserve"><value>Add rule</value></data>
   <data name="血蓝、状态与消耗品" xml:space="preserve"><value>Health, mana, effects and consumables</value></data>
   <data name="从上到下执行。战斗后可在脱战时使用，食品只在脱战时使用。" xml:space="preserve"><value>Rules run from top to bottom. After-combat rules and food apply when out of combat.</value></data>
-  <data name="填动作 ID 可匹配已绑定的快捷栏。手填按键可使用游戏内宏，例如给宝宝施法。" xml:space="preserve"><value>Enter an action ID to match a bound action slot. Enter a key to use a game macro, such as casting on your pet.</value></data>
+  <data name="刷新技能" xml:space="preserve"><value>Refresh skills</value></data>
+  <data name="暂未读到名称和键位都已确认的快捷栏技能。" xml:space="preserve"><value>No action bar skills with verified names and keys were found.</value></data>
+  <data name="已识别 {0} 个带键位的快捷栏技能。" xml:space="preserve"><value>Found {0} action bar skills with verified keys.</value></data>
+  <data name="技能 / 物品" xml:space="preserve"><value>Skill / Item</value></data>
+  <data name="手动按键" xml:space="preserve"><value>Manual key</value></data>
+  <data name="动作 #{0}" xml:space="preserve"><value>Action #{0}</value></data>
+  <data name="正在读取背包…" xml:space="preserve"><value>Reading bags…</value></data>
+  <data name="已读 {0} 种背包物品。" xml:space="preserve"><value>Found {0} distinct bag items.</value></data>
+  <data name="等待背包读取超时。" xml:space="preserve"><value>Reading bags timed out.</value></data>
+  <data name="刷新后从下拉选择技能或物品。技能自动匹配快捷栏按键，药水和食品使用背包右键。" xml:space="preserve"><value>Refresh to choose a skill or item. Skills use their action bar keys. Potions and food are right-clicked in your bags.</value></data>
+  <data name="手动按键可用于游戏内宏，例如给宝宝施法。" xml:space="preserve"><value>Use a manual key for a game macro, such as casting on your pet.</value></data>
   <data name="状态规则在指定光环缺失时执行。光环 ID 与使用的技能或物品 ID 可不同。" xml:space="preserve"><value>Effect rules run when the selected aura is absent. Its ID can differ from the spell or item ID.</value></data>
   <data name="启用" xml:space="preserve"><value>Enabled</value></data>
   <data name="维护对象" xml:space="preserve"><value>Target</value></data>

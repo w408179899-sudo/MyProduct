@@ -216,7 +216,7 @@ internal sealed partial class AccountSettingsForm : Form
         {
             if (args.TabPage == _maintenancePage) await RefreshMaintenanceSchemesAsync();
         };
-        BuildOnSelection(_tabs, _carePage, PopulateCarePage);
+        BuildOnSelection(_tabs, _carePage, () => PopulateCarePage(readInventory));
         _tabs.Selected += (_, _) => RefreshRouteLibraries();
         _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
         FormClosing += async (_, args) =>

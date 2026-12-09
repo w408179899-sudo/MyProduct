@@ -1,5 +1,6 @@
 using System.Drawing;
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Skills;
 
@@ -12,7 +13,15 @@ internal interface IWowEquipmentObservationSource
     SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token);
 }
 
-internal sealed partial class WowSkillReader
+internal sealed record InventoryAccess(SkillGameSession Session, byte ClassId, int? Level, HuntLife Life,
+    bool InCombat, bool Casting, Guid Selected);
+
+internal interface IWowInventoryAccessSource
+{
+    SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token);
+}
+
+internal sealed partial class WowSkillReader : IWowInventoryAccessSource
 {
     private WowSkillMemory? _equipmentMemory;
     private WowSkillUnits _equipmentUnits = null!;
@@ -38,10 +47,16 @@ internal sealed partial class WowSkillReader
     public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token)
     {
         var memory = EquipmentMemory(session);
-        var hunt = HuntLayout(session);
         _equipmentLayout ??= WowInventoryLayout.Resolve(memory.Relative).WithDurability(memory.Relative);
-        _equipmentLevel ??= WowUnitLevelLayout.Resolve(memory.Relative);
-        return new(_equipmentUnits.ReadEquipmentInventory(session, _equipmentLayout, hunt, _equipmentLevel, _petCombat!, token), true);
+        return new(_equipmentUnits.ReadEquipmentInventory(session, _equipmentLayout, token), true);
+    }
+
+    public SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token)
+    {
+        var memory = EquipmentMemory(session);
+        var hunt = HuntLayout(session);
+        var levels = equipment ? _equipmentLevel ??= WowUnitLevelLayout.Resolve(memory.Relative) : null;
+        return new(_equipmentUnits.ReadInventoryAccess(session, hunt, levels, _petCombat!, token), true);
     }
 
     public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
@@ -63,12 +78,34 @@ internal sealed partial class WowSkillReader
 
 internal sealed partial class WowSkillSnapshotProvider
 {
+    private static readonly Channel<InventoryAccess> InventoryAccessFacts = new("inventory.access",
+        (source, session, _, token) => ((IWowInventoryAccessSource)source).ObserveInventoryAccess(session, equipment: true, token));
+    private static readonly Channel<InventoryAccess> BagAccessFacts = new("inventory.bag_access",
+        (source, session, _, token) => ((IWowInventoryAccessSource)source).ObserveInventoryAccess(session, equipment: false, token));
     private static readonly Channel<EquipmentInventory> EquipmentItems = new("inventory.equipment",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentInventory(session, token));
     private static readonly Channel<EquipmentUi> GearUi = new("inventory.equipment_ui",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentUi(session, token));
     private static readonly Channel<EquipmentPointer> GearPointer = new("inventory.equipment_pointer",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentPointer(session, token));
+
+    private SkillObservation<T> ObserveInventoryWithAccess<T>(Channel<T> channel,
+        PublishedWowSnapshot<InventoryAccess> publication, CancellationToken token) where T : class
+    {
+        var current = publication.Value;
+        var collect = channel.Observe!;
+        var allowed = current.Life == HuntLife.Alive && !current.InCombat && !current.Casting && !HoldsDefense(current.Selected);
+        if (ReferenceEquals(channel, EquipmentItems))
+        {
+            if (!allowed || current.ClassId != 3)
+                return (SkillObservation<T>)(object)new SkillObservation<EquipmentInventory>(
+                    new(current.Session, current.Level, false, [], []), true);
+            var items = (SkillObservation<EquipmentInventory>)(object)collect(reader, current.Session, Guid.Empty, token);
+            return (SkillObservation<T>)(object)(items with { Value = items.Value with { Level = current.Level } });
+        }
+        return allowed ? collect(reader, current.Session, Guid.Empty, token) :
+            (SkillObservation<T>)(object)new SkillObservation<BagExpansionInventory>(new(current.Session, false, 0, [], []), true);
+    }
 
     internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryReadEquipmentPublicationAsync(SkillGameSession session, CancellationToken token) =>
         ReadPublishedAsync(EquipmentItems, token, expectedSession: session);

@@ -90,8 +90,8 @@ internal static partial class HuntTests
         reader.StatusRead = () => throw new IOException("模拟状态技能短读");
 
         Check(ReferenceEquals(status, await provider.ReadStatusAsync(stop.Token)), "状态技能短读应返回原有正式快照。");
-        Check(ReferenceEquals(monsters, await game.TryReadCurrentMonstersAsync(stop.Token)), "搜怪分支应继续读取正式快照。");
-        Check(ReferenceEquals(recovery, await provider.TryReadCurrentRecoveryUiAsync(stop.Token)), "复活窗口读取应保留正式快照。");
+        Check(ReferenceEquals(monsters, await game.ReadMonstersInSessionAsync(Scope, stop.Token)), "搜怪分支应继续读取正式快照。");
+        Check(ReferenceEquals(recovery, await provider.ReadRecoveryUiInSessionAsync(Scope, stop.Token)), "复活窗口读取应保留正式快照。");
         Check(ReferenceEquals(world, await game.ReadWorldAsync(stop.Token)), "世界读取应保留正式快照。");
         Check(ReferenceEquals(combat, await game.ReadAsync(stop.Token)), "战斗读取应保留正式快照。");
         Check(!await provider.TryStatusSkillAsync(status!, Hawk, HawkAction, stop.Token) && input.Keys.Count == 0,

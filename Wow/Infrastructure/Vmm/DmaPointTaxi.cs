@@ -54,7 +54,7 @@ internal static class DmaPointTaxi
                 frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return false;
             if (DateTimeOffset.UtcNow < nextScan) return true;
             var nearby = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
-            if (nearby.Session != frame.Session || nearby.VerifiedUnits.Any(unit => frame.CombatPriority(unit) > 0)) return false;
+            if (nearby.Session != frame.Session || nearby.Units.Any(unit => frame.CombatPriority(unit) > 0)) return false;
             nextScan = DateTimeOffset.UtcNow.AddMilliseconds(650);
             return true;
         }

@@ -12,7 +12,7 @@ internal sealed partial class WowSkillUnits
     private const int SpiritHealerSearchRange = 75;
     private UnitRef? _spiritHealerTarget;
 
-    internal HuntSpiritHealer? ReadSpiritHealer(SkillGameSession session, WowHuntLayout hunt, uint softAddress,
+    internal SpiritHealerReadings? ReadSpiritHealers(SkillGameSession session, WowHuntLayout hunt, uint softAddress,
         WowActionBindings bindings, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -23,18 +23,19 @@ internal sealed partial class WowSkillUnits
         var soft = memory.Relative(softAddress, 16);
         var selected = ReadUInt32LittleEndian(selector.AsSpan(16)) != 4 ? new Guid(selector.AsSpan(0, 16)) : Guid.Empty;
         var interact = new Guid(soft);
-        var target = TryTarget(interact) ?? (interact != selected ? TryTarget(selected) : null) ?? FindNearest();
-        if (target is { } healer && (interact != Guid.Empty ? healer.Id == interact : healer.Id == selected))
-        {
-            var binding = bindings.ObserveCommandKey("INTERACTTARGET", "F", token);
-            if (binding.Observed) target = healer with { InteractKey = binding.Key };
-        }
+        var candidates = new List<HuntSpiritHealer>();
+        if (TryTarget(interact) is { } softTarget) candidates.Add(softTarget);
+        if (candidates.Count == 0 && interact != selected && TryTarget(selected) is { } hardTarget) candidates.Add(hardTarget);
+        if (candidates.Count == 0) ReadNearbyCandidates();
+        var interactId = interact != Guid.Empty ? interact : selected;
+        var key = candidates.Any(candidate => candidate.Id == interactId)
+            ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && Life(player, hunt) == HuntLife.Ghost &&
             memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager &&
             memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selector) &&
             memory.Relative(softAddress, 16).AsSpan().SequenceEqual(soft),
             "读取灵魂医者时角色或交互目标变化。");
-        return target;
+        return new(origin, interact, selected, key.Observed ? key.Key : null, candidates.ToArray());
 
         HuntSpiritHealer? TryTarget(Guid id)
         {
@@ -43,18 +44,16 @@ internal sealed partial class WowSkillUnits
                 ? ReadHealer(unit) : null;
         }
 
-        HuntSpiritHealer? FindNearest()
+        void ReadNearbyCandidates()
         {
             const int stride = 32;
             var table = manager + 0x88;
             var header = memory.Read(table, 16);
             var capacity = BoundedCount(ReadUInt64LittleEndian(header), 524288);
-            if (capacity == 0) return null;
+            if (capacity == 0) return;
             var rows = Pointer(header.AsSpan(8));
             var slots = MonsterObjectSlots.Read(capacity * stride, stride,
                 (offset, size) => memory.Read(rows + (uint)offset, size), token);
-            HuntSpiritHealer? nearest = null;
-            var best = (double)SpiritHealerSearchRange;
             for (var index = 0; index < capacity * stride; index += stride)
             {
                 token.ThrowIfCancellationRequested();
@@ -64,15 +63,13 @@ internal sealed partial class WowSkillUnits
                 {
                     var unit = ResolveEntity(manager, new Guid(row[..16]), row);
                     if (ReadHealer(unit) is not { } candidate) continue;
-                    var distance = PathRecordingBuffer.Distance(origin, candidate.Position);
-                    if (distance > best || !memory.Read(rows + (uint)index, stride).AsSpan().SequenceEqual(row)) continue;
-                    nearest = candidate;
-                    best = distance;
+                    if (memory.Read(rows + (uint)index, stride).AsSpan().SequenceEqual(row))
+                        candidates.Add(candidate);
                 }
                 catch (Exception error) when (IsReadIssue(error)) { }
             }
             Require(memory.Read(table, 16).AsSpan().SequenceEqual(header), "寻找灵魂医者时怪物对象表发生变化。");
-            return nearest;
+            Require(slots.Complete || candidates.Count != 0, "尚未核实灵魂医者候选。");
         }
 
         HuntSpiritHealer? ReadHealer(UnitRef unit)

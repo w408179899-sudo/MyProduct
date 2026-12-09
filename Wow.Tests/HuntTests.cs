@@ -749,9 +749,9 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "BagExpansion", "Care", "CarriedArrows", "Catalog", "Character", "CleanupNpc", "Combat", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
-                "RecoveryUi", "RepairItems", "SpiritHealer", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
+                "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -785,7 +785,7 @@ internal static partial class HuntTests
         };
         var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "DmaScheduledGame.cs", "DmaCoordinateNavigator.cs",
             "WowSkillProbe.cs", "WowHuntProbe.cs" };
-        var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater",
+        var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater", "Wow.Tools",
             "Hardware.Dma", "Hardware.KmBox", "SkillScheduling" };
         foreach (var project in projects)
         foreach (var file in Directory.EnumerateFiles(Path.Combine(sourceRoot.FullName, project), "*.cs", SearchOption.AllDirectories))
@@ -796,11 +796,11 @@ internal static partial class HuntTests
             var name = Path.GetFileName(file);
             var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
             if (!providerDirectory || !rawReaders.Contains(name))
-                Check(!new[] { "MemRead(", ".MemRead)", "ReadProcessMemory(", ".GetModuleBase(" }
-                    .Any(token => content.Contains(token, StringComparison.Ordinal)), $"客户端原始读取越界 · {path}");
+                Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
+                    @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -810,7 +810,8 @@ internal static partial class HuntTests
                     name != "DmaMerchantSale.cs" && name.StartsWith("DmaMerchantSale.", StringComparison.Ordinal)))
                 Check(!new[] { "Vmmsharp", "WowSkillReader", "ObservationSource", "RequireFresh", "requireCurrent", "SkillObservation<",
                         "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
-                        "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(" }
+                        "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(", "UnverifiedIds",
+                        "RevivalCoverageComplete", "LastReadAt", "SessionAvailable" }
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");
         }
     }
@@ -826,10 +827,14 @@ internal static partial class HuntTests
             return type.GetGenericArguments().Any(argument => argument.IsGenericType &&
                 argument.GetGenericTypeDefinition() == typeof(SkillObservation<>));
         })).Select(method => method.Name).Distinct().ToList();
-        var accept = typeof(IWowSkillObservationSource).GetMethod("AcceptStartupBindings");
-        var input = accept?.GetParameters().Single().ParameterType;
-        if (input is null || !input.IsGenericType || input.GetGenericTypeDefinition() != typeof(PublishedWowSnapshot<>))
-            violations.Add("AcceptStartupBindings");
+        foreach (var owner in new[] { typeof(IWowSkillObservationSource), typeof(WowSkillBook), typeof(WowSkillRanges) })
+        foreach (var accept in owner.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+            .Where(method => method.Name.StartsWith("Accept", StringComparison.Ordinal)))
+        {
+            var input = accept.GetParameters().Single().ParameterType;
+            if (!input.IsGenericType || input.GetGenericTypeDefinition() != typeof(PublishedWowSnapshot<>))
+                violations.Add($"{owner.Name}.{accept.Name}");
+        }
         Check(violations.Count == 0, "业务判断回调和启动绑定入口不能接收采集对象。" + string.Join(", ", violations));
     }
 
@@ -1024,8 +1029,16 @@ internal static partial class HuntTests
                 PathRecordingBuffer.Distance(World.Position.Point, World.Corpse!.Point) <= 5);
         public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => DirectMovementClear;
         public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => MonsterRead?.Invoke(token) ?? Task.FromResult(Monsters);
-        public async Task<HuntMonsters?> TryReadCurrentMonstersAsync(CancellationToken token) =>
-            CurrentMonsterRead is { } read ? await read(token) : await ReadMonstersAsync(token);
+        public async Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token)
+        {
+            var value = CurrentMonsterRead is { } read ? await read(token) : await ReadMonstersAsync(token);
+            return value?.Session == session ? value : null;
+        }
+        public async Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token)
+        {
+            var value = await ReadMonstersInSessionAsync(session, token);
+            return value is null ? null : new(value.Session, value.Units, value.Contacts);
+        }
         public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token)
         {
             if (LootRead is { } read) return read(id, token);
@@ -1051,12 +1064,16 @@ internal static partial class HuntTests
             OnCast?.Invoke(spellId);
             return Task.FromResult<SkillCombatFrame?>(Combat);
         }
-        public Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default)
+        internal Func<Guid, CancellationToken, Task<bool>>? AuthorizeCandidate;
+        public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
+            Guid candidate = default)
         {
-            if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return Task.FromResult(false);
+            if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return false;
+            if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&
+                !await authorize(candidate, token).ConfigureAwait(false)) return false;
             Inputs.Add(action);
             OnInput?.Invoke(action);
-            return Task.FromResult(true);
+            return true;
         }
         public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token)
         {
@@ -1116,6 +1133,7 @@ internal static partial class HuntTests
         internal bool RecoveryUiComplete = true;
         internal Func<HuntRecoveryUi>? RecoveryUiRead;
         internal HuntSpiritHealer? Healer;
+        internal SpiritHealerReadings? HealerCandidates;
         internal Func<SkillObservation<HuntWorld>>? WorldRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
@@ -1141,7 +1159,7 @@ internal static partial class HuntTests
         public SkillObservation<RecoveryEquipmentObservation> ObserveRecoveryEquipment(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<RecoveryEquipmentObservation>(new(session, false), true));
         public SkillObservation<SpiritHealerObservation> ObserveSpiritHealer(SkillGameSession session, CancellationToken token) =>
-            Observe(new SkillObservation<SpiritHealerObservation>(new(session, Healer), true));
+            Observe(new SkillObservation<SpiritHealerObservation>(new(session, Healer), true) { SpiritHealers = HealerCandidates });
         public SkillObservation<HuntRecoveryUi> ObserveSpiritHealerUi(SkillGameSession session, CancellationToken token) =>
             ObserveRecoveryUi(session, token);
         public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token)

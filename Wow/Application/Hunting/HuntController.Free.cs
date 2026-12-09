@@ -443,17 +443,16 @@ internal sealed partial class HuntController
         }
         if (SkipExpiredFreeSelection(nowFacing)) return;
 
-        if (!await TryRequestFreeSelectionAsync(nowFacing, id, started, bufferedStanding: !InAcquireRange(nowFacing, latest), token)
-                .ConfigureAwait(false))
-            Exclude(id);
+        await TryRequestFreeSelectionAsync(nowFacing, id, started, bufferedStanding: !InAcquireRange(nowFacing, latest), token)
+            .ConfigureAwait(false);
 
         async Task<bool> RefreshTargetAsync(HuntWorld current, CancellationToken cancellation)
         {
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            var snapshot = await game.TryReadCurrentMonstersAsync(cancellation).ConfigureAwait(false);
-            if (snapshot is null || snapshot.Session != current.Session || snapshot.UnverifiedIds.Contains(id))
+            var snapshot = await game.ReadMonstersInSessionAsync(current.Session, cancellation).ConfigureAwait(false);
+            if (snapshot is null || snapshot.Session != current.Session)
             {
-                stopReason = "target_unverified";
+                stopReason = "session_changed";
                 return false;
             }
             var target = snapshot.Units.FirstOrDefault(unit => unit.Id == id);
@@ -475,7 +474,7 @@ internal sealed partial class HuntController
                     stopReason = "dangerous_monster_nearby";
                     return false;
                 }
-                var verified = snapshot.VerifiedUnits;
+                var verified = snapshot.Units;
                 if (!_nominatedDefense && !MatchesLowAggressorPriority(current, target, choice.ClearsFor, verified, monsterObstacles))
                 {
                     stopReason = "low_aggressor_priority_changed";
@@ -498,26 +497,25 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task<bool> TryRequestFreeSelectionAsync(HuntWorld frame, Guid target, long started, bool bufferedStanding,
+    private async Task TryRequestFreeSelectionAsync(HuntWorld frame, Guid target, long started, bool bufferedStanding,
         CancellationToken token)
     {
         _freeBufferedTabPending = false;
         if (IsSelectedFreeCandidate(frame, target))
         {
             _selectedAt = _clock.GetUtcNow();
-            return true;
+            return;
         }
         if (!await SelectEnemyAsync(frame, token).ConfigureAwait(false))
         {
             LogFreeSelection("input_rejected", frame.Target.Id, _clock.GetElapsedTime(started));
-            return false;
+            return;
         }
 
         _freeSelectAttempts++;
         _selectedAt = _clock.GetUtcNow();
         _freeBufferedTabPending = bufferedStanding;
         LogFreeSelection("sent", frame.Target.Id, _clock.GetElapsedTime(started));
-        return true;
     }
 
     private static bool IsSelectedFreeCandidate(HuntWorld frame, Guid target) =>
@@ -566,7 +564,7 @@ internal sealed partial class HuntController
         {
             if (_clearedLowAggressor != Guid.Empty && !snapshot.Units.Any(unit => unit.Id == _clearedLowAggressor))
                 _clearedLowAggressor = Guid.Empty;
-            ReportPetCandidate(frame, snapshot.VerifiedUnits);
+            ReportPetCandidate(frame, snapshot.Units);
         }
         return snapshot;
     }
@@ -650,7 +648,7 @@ internal sealed partial class HuntController
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var snapshot = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
             var obstacles = HuntMonsterObstacles.From(snapshot.Units);
-            var verified = snapshot.VerifiedUnits;
+            var verified = snapshot.Units;
             return snapshot.Session == next.Session && !HasPriorityCombatTarget(next, verified, obstacles) &&
                 routeProgress?.Blocks(next, obstacles) != true && !SelectFreeHuntCandidates(next, verified, obstacles).Any();
         }

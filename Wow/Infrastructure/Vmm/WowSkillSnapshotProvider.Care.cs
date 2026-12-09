@@ -1,5 +1,7 @@
+using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Inventory;
 using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
@@ -20,14 +22,52 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
     {
         var key = expected.ReadyKey(rule);
-        return key is null ? Task.FromResult(false) : TryCareInputAsync(expected, key, new(CareAction: rule.Action), (now, fields) =>
+        return key is null ? Task.FromResult(false) : TryCareInputAsync(expected, key, new(CareAction: rule.Action),
+            (now, fields) => fields.CareKey && IsCareRecipientVerified(expected, rule, now, fields) && now.ReadyKey(rule) == key,
+            token);
+    }
+
+    private static bool IsCareRecipientVerified(HuntCareSnapshot expected, CareRule rule, HuntCareSnapshot now, InputFields fields)
+    {
+        var recipient = rule.TargetsPet ? fields.Pet : fields.Player;
+        var resourceVerified = rule.UsesAura ? recipient.Auras :
+            rule.Subject is CareSubject.PlayerMana or CareSubject.PetMana ? recipient.Mana : recipient.Health;
+        return recipient.Health && resourceVerified && now.Recipient(rule)?.Id == expected.Recipient(rule)?.Id;
+    }
+
+    internal Task<bool> TryToggleCareBagAsync(HuntCareSnapshot expected, CareRule rule, BagItem item, bool open,
+        string key, Func<string, CancellationToken, Task> press, CancellationToken token) =>
+        TryToggleInventoryWindowAsync(expected.Session, character: false, open, key,
+            current => VerifyCareBagItem(expected, rule, item, current), press, token);
+
+    internal async Task<bool> TryClickCareBagItemAsync(HuntCareSnapshot expected, CareRule rule, BagItem item,
+        Rectangle bounds, Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            var recipient = rule.TargetsPet ? fields.Pet : fields.Player;
-            var resourceVerified = rule.UsesAura ? recipient.Auras :
-                rule.Subject is CareSubject.PlayerMana or CareSubject.PetMana ? recipient.Mana : recipient.Health;
-            return fields.CareKey && recipient.Health && resourceVerified &&
-                now.Recipient(rule)?.Id == expected.Recipient(rule)?.Id && now.ReadyKey(rule) == key;
-        }, token);
+            var generation = _publicationGeneration;
+            if (!VerifyCareBagItem(expected, rule, item, token) ||
+                Capture(GearUi, token, requireComplete: true) is not { Blocked: false } ui ||
+                _publicationGeneration != generation || ui.Session != expected.Session || !ui.IsHovering(item, bounds))
+                return false;
+            token.ThrowIfCancellationRequested();
+            await dispatch(token).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private bool VerifyCareBagItem(HuntCareSnapshot expected, CareRule rule, BagItem item, CancellationToken token)
+    {
+        if (item.EntryId != rule.Action.ActionId || item.Quantity == 0 || item.Name is not { Length: > 0 }) return false;
+        var generation = _publicationGeneration;
+        var care = CaptureInputPublication(Care, token, new(CareAction: rule.Action), out var fields)?.Value;
+        return care is not null && care.Session == expected.Session && fields.CareBagItem && care.CanUseBagItem(rule) &&
+            IsCareRecipientVerified(expected, rule, care, fields) &&
+            Capture(Inventory, token)?.Items.Any(now => now.Id == item.Id && now.EntryId == item.EntryId &&
+                now.Bag == item.Bag && now.Slot == item.Slot && now.Quantity == item.Quantity && now.Name == item.Name) == true &&
+            generation == _publicationGeneration;
     }
 
     internal Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
@@ -65,7 +105,8 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             Player = MergeUnit(now.Player, prior.Player),
             Pet = now.Pet is { } pet ? MergeUnit(pet, prior.Pet) : null,
-            ReadyKeys = prior.ReadyKeys.SetItems(now.ReadyKeys)
+            ReadyKeys = prior.ReadyKeys.SetItems(now.ReadyKeys),
+            ReadyBagItems = prior.ReadyBagItems.SetItems(now.ReadyBagItems)
         };
 
         static CareUnit MergeUnit(CareUnit now, CareUnit? prior) => prior?.Id == now.Id

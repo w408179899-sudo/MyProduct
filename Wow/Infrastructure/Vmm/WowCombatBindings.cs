@@ -58,10 +58,13 @@ internal sealed class WowCombatBindings
         }
     }
 
-    internal (string? Key, SkillReadiness Readiness, SkillActionState? Action) Resolve(uint id,
-        byte[] requirements, byte[] resources)
+    internal ImmutableArray<SkillBarEntry>? Slots(uint id) =>
+        _confirmed.TryGetValue(id, out var confirmed) ? confirmed : null;
+
+    internal static (string? Key, SkillReadiness Readiness, SkillActionState? Action) Resolve(
+        ImmutableArray<SkillBarEntry>? candidates, byte[] requirements, byte[] resources)
     {
-        if (!_confirmed.TryGetValue(id, out var slots)) return (null, SkillReadiness.ReadIncomplete, null);
+        if (candidates is not { } slots) return (null, SkillReadiness.ReadIncomplete, null);
 
         var readiness = SkillReadiness.ActionMissing;
         SkillActionState? action = null;

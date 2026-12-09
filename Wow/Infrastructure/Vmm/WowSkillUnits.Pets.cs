@@ -55,16 +55,8 @@ internal sealed partial class WowSkillUnits
             (ReadUInt32LittleEndian(memory.Read(pet.Object + layout.CombatFlagsOffset, 4)) & layout.InCombatMask) != 0;
     }
 
-    private (SkillGameSession Session, Guid Target)? _defenseLock;
-
-    private bool IsDefending(SkillGameSession session, UnitRef unit, WowPetCombatLayout? layout,
-        IReadOnlyList<HuntPetCombat> pets) => layout is not null &&
-        (_defenseLock == (session, unit.Guid) || HuntPetCombat.TargetsLocalSide(
-            layout.ReadTarget(unit.Object, memory.Read), session.Player, pets));
-
-    private void ConfirmDefenseLock(SkillGameSession session, Guid selected, bool defending)
-    {
-        if (defending) _defenseLock = (session, selected);
-        else if (_defenseLock != (session, selected)) _defenseLock = null;
-    }
+    private Guid ReadLivingSelectedTarget() =>
+        _target is { } target &&
+        new Guid(memory.Relative(memory.Layout.SelectedTarget, 16)) == target.Guid &&
+        Valid(target) && Health(target.Object).Alive ? target.Guid : Guid.Empty;
 }

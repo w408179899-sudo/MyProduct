@@ -829,14 +829,6 @@ internal static partial class HuntTests
                 "前三次没锁准后第四次仍面向原候选，期间不对误锁的怪出手。");
 
             clock.Advance(9_000);
-            game.Monsters = new(Scope, [first, fallback])
-            {
-                Complete = false, UnverifiedIds = ImmutableHashSet.Create(first.Id)
-            };
-            await bot.TickAsync(default);
-            Check(game.Inputs.Count == 4 && game.FacedPoints.Last() == first.Position,
-                "60 秒内原候选短读时暂缓选怪，保留原候选等复核。");
-
             game.Monsters = new(Scope, [first, fallback]);
             await bot.TickAsync(default);
             Check(game.Inputs.Count == 5 && game.FacedPoints.Last() == first.Position && game.Spells.Count == 0,

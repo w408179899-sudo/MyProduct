@@ -298,7 +298,7 @@ internal sealed partial class HuntController
             {
                 _nextSupplyReadLog = now.AddSeconds(10);
                 logger.Warn("hunt.maintenance.snapshot_timeout", new Dictionary<string, object?>
-                    { ["channel"] = error.Channel, ["lastReadAt"] = error.LastRead });
+                    { ["channel"] = error.Channel });
             }
             return null;
         }

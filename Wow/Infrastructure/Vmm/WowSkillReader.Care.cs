@@ -24,61 +24,79 @@ internal sealed partial class WowSkillReader
         var hunt = HuntLayout(session);
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
-        var snapshot = _units.ReadCare(session, hunt, _petCombat!, _careRules, care?.Rest, now, token);
+        var snapshot = _units.ReadCare(session, hunt, _petCombat!, _careRules, care?.Rest, now, token, out var selectedLivingTarget);
         if (snapshot.Life != HuntLife.Alive) return new(snapshot, true);
 
-        var keys = ImmutableDictionary.CreateBuilder<CareAction, string?>();
+        CareActionReadings? actions = null;
         if (_careActions.Length != 0)
         {
-            try { ReadCareKeys(now, keys, token); }
-            catch (Exception error) when (IsReadIssue(error)) { keys.Clear(); }
+            try { actions = ReadCareActions(now, token); }
+            catch (Exception error) when (IsReadIssue(error)) { }
         }
-        var complete = WowSkillSnapshotProvider.HasCareVitals(snapshot) && keys.Count == _careActions.Length;
-        return new(snapshot with { ReadyKeys = keys.ToImmutable() }, complete)
+        return new(snapshot, WowSkillSnapshotProvider.HasCareVitals(snapshot) && (actions is not null || _careActions.Length == 0))
         {
             RequiredCareActionCount = _careActions.Length,
-            Issue = complete ? null : "维护快照采集未完整确认血蓝、光环或动作栏按键。"
+            CareActions = actions,
+            SelectedLivingTarget = selectedLivingTarget
         };
     }
 
-    private void ReadCareKeys(uint now, ImmutableDictionary<CareAction, string?>.Builder keys, CancellationToken token)
+    private CareActionReadings ReadCareActions(uint now, CancellationToken token)
     {
         var cooldowns = ReadCooldowns(token);
         var page = ReadPage();
         var layout = _memory.Layout;
-        var actions = _memory.Relative(layout.ActionSlots, ActionBytes);
-        var requirements = _memory.Relative(layout.ActionRequirements, SlotCount);
-        var resources = _memory.Relative(layout.ActionResources, SlotCount);
-        var gcd = cooldowns.Any(row => row.GlobalCategory != 0 &&
-            SkillCooldown.IsActive(now, row.GlobalStart, row.GlobalDuration));
+        var readSlots = !page.Special && _careActions.Any(action => !action.UsesBagItem && action.Key.Length == 0);
+        var actions = readSlots ? _memory.Relative(layout.ActionSlots, ActionBytes) : [];
+        var requirements = readSlots ? _memory.Relative(layout.ActionRequirements, SlotCount) : [];
+        var resources = readSlots ? _memory.Relative(layout.ActionResources, SlotCount) : [];
+        var bindings = ImmutableDictionary.CreateBuilder<CareAction, ImmutableArray<CareBindingReadings>>();
         foreach (var action in _careActions)
         {
             token.ThrowIfCancellationRequested();
-            var skill = action.Method == CareMethod.Skill;
-            if (page.Special || skill && gcd || action.ActionId != 0 && IsCareOnCooldown(action, skill, now, cooldowns))
-            {
-                keys[action] = null;
-                continue;
-            }
+            if (page.Special) break;
+            if (action.UsesBagItem) continue;
             if (action.Key.Length != 0)
             {
-                keys[action] = KmBoxNetKeyboardInput.SupportsKey(action.Key) ? action.Key : null;
+                bindings[action] = [new(1, 0, KmBoxNetKeyboardInput.SupportsKey(action.Key) ? action.Key : null, true)];
                 continue;
             }
             try
             {
-                keys[action] = FindKey(action.ActionId, page.Page, actions, requirements, resources, token,
-                    skill ? SkillBarActionKind.Spell : SkillBarActionKind.Item).Key;
+                bindings[action] = ReadCareBindings(action.ActionId, SkillBarActionKind.Spell);
             }
             catch (Exception error) when (IsReadIssue(error)) { }
         }
-        Require(ReadPage() == page && _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions),
+        Require(ReadPage() == page && (!readSlots || _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions)),
             "维护动作栏读取期间发生变化。");
-    }
+        return new(now, cooldowns, page.Special, _careActions, bindings.ToImmutable());
 
-    private bool IsCareOnCooldown(CareAction action, bool skill, uint now, ImmutableArray<SkillCooldown> cooldowns) => skill
-        ? cooldowns.Any(row => row.Blocks(now, action.ActionId, _cooldownCategories.GetValueOrDefault(action.ActionId)))
-        : cooldowns.Any(row => row.ItemId == action.ActionId && (row.Held ||
-            SkillCooldown.IsActive(now, row.Start, row.Duration) ||
-            SkillCooldown.IsActive(now, row.CategoryStart, row.CategoryDuration)));
+        ImmutableArray<CareBindingReadings> ReadCareBindings(uint id, SkillBarActionKind kind)
+        {
+            var result = ImmutableArray.CreateBuilder<CareBindingReadings>();
+            foreach (var slot in WowActionBindings.PlayerButtonSlots(page.Page))
+            {
+                var entry = slot - 1;
+                if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id)) continue;
+                var requirement = requirements[entry];
+                var resource = resources[entry];
+                if (requirement == 0 || resource != 0)
+                {
+                    result.Add(new(requirement, resource, null, true));
+                    continue;
+                }
+                try
+                {
+                    var (keys, complete) = _bindings.ObserveKeys(slot, page.Page, pet: false, token);
+                    result.Add(new(requirement, resource, keys.IsDefaultOrEmpty ? null : keys[0], complete));
+                    if (!keys.IsDefaultOrEmpty) break;
+                }
+                catch (Exception error) when (IsReadIssue(error))
+                {
+                    result.Add(new(requirement, resource, null, false));
+                }
+            }
+            return result.ToImmutable();
+        }
+    }
 }

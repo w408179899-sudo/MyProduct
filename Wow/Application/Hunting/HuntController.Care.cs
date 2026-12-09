@@ -116,7 +116,7 @@ internal sealed partial class HuntController
     private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery) =>
         settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
             (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
-            snapshot.ReadyKey(rule) is not null);
+            snapshot.CanActivate(rule));
 
     private async Task<bool> ShouldPauseApproachForCareAsync(HuntWorld frame, CancellationToken token)
     {
@@ -137,7 +137,7 @@ internal sealed partial class HuntController
         {
             _nextCareRead = _clock.GetUtcNow().AddSeconds(5);
             logger.Warn("hunt.care.snapshot_timeout", new Dictionary<string, object?>
-                { ["channel"] = error.Channel, ["lastReadAt"] = error.LastRead });
+                { ["channel"] = error.Channel });
             return null;
         }
     }

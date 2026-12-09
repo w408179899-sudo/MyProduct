@@ -16,7 +16,7 @@ internal sealed partial class DmaHuntSession
         var sent = false;
         try
         {
-            var inventory = await snapshots.TryReadHearthstoneInventoryAsync(expected.Session, scan).ConfigureAwait(false);
+            var inventory = await snapshots.ReadInventoryInSessionAsync(expected.Session, scan).ConfigureAwait(false);
             if (inventory is null) return HearthstoneUseResult.Deferred;
             var item = inventory.Items.FirstOrDefault(item => item.EntryId == WowSkillSnapshotProvider.HearthstoneEntryId &&
                 item.Quantity == 1);
@@ -40,8 +40,7 @@ internal sealed partial class DmaHuntSession
             if (ui?.Find(item.Bag, item.Slot) is not { } slot) return HearthstoneUseResult.Deferred;
             await MoveToInventoryControlAsync(expected.Session, slot.Bounds, scan).ConfigureAwait(false);
             var hovered = await WaitForUiAsync(expected.Session, view =>
-                view.Find(item.Bag, item.Slot) == slot && slot.Bounds.Contains(view.Cursor.Position) &&
-                view.Tooltip.Length != 0 && AutoEquipRules.CleanTooltipText(view.Tooltip[0].Left) == item.Name, scan)
+                view.IsHovering(item, slot.Bounds), scan)
                 .ConfigureAwait(false);
             if (hovered is null) return HearthstoneUseResult.Deferred;
             await snapshots.TryClickHearthstoneAsync(expected, item, slot.Bounds, async cancellation =>

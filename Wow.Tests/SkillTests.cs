@@ -284,6 +284,46 @@ internal static class SkillTests
             melee.ApproachRange(9, 6) is > 7 and < 8);
     }
 
+    internal static void SpellNamesSurviveShortIndex()
+    {
+        const int module = 0x10000, table = module + 0x100, metadata = 0x11000, storage = 0x12000,
+            dense = 0x13000, index = 0x15000, sparse = 0x16FF0, unavailable = 0x17000, sparseRecord = 0x18000;
+        var layout = new WowSkillLayout(null!, Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: 0,
+            BonusPage: 0, PageFlags: 0, KeyByCommand: 0, CommandByKey: 0, SpellNames: table - module, SelectedTarget: 0,
+            History: 0, GameClock: 0, CastSpellOffset: 0, ChannelSpellOffset: 0, ActionRequirements: 0, ActionResources: 0,
+            SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
+            KeyCommandCount: 0, KeyCommandRows: 0, OverrideKeyCount: 0, OverrideKeyRows: 0, AlternateKeys: 0,
+            AlternateKeyFlag1: 0, AlternateKeyFlag2: 0, AlternateKeyFlag3: 0);
+        var data = new byte[0x19000];
+        WriteUInt64LittleEndian(data.AsSpan(table + 8), metadata);
+        WriteUInt64LittleEndian(data.AsSpan(metadata), metadata + 0x100);
+        "SpellName"u8.CopyTo(data.AsSpan(metadata + 0x100));
+        WriteUInt64LittleEndian(data.AsSpan(table + 0x160), storage);
+        WriteUInt64LittleEndian(data.AsSpan(storage + 8), dense);
+        WriteUInt32LittleEndian(data.AsSpan(storage + 0x38), 4);
+        WriteUInt32LittleEndian(data.AsSpan(storage + 0x40), 1);
+        WriteUInt32LittleEndian(data.AsSpan(storage + 0x44), 30000);
+        WriteUInt16LittleEndian(data.AsSpan(storage + 0x48), 1);
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xB0), index);
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xB8), 1);
+        WriteUInt32LittleEndian(data.AsSpan(index), 135);
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xD0), sparse);
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xD8), 2);
+        WriteUInt32LittleEndian(data.AsSpan(sparse), 13165);
+        WriteUInt64LittleEndian(data.AsSpan(sparse + 8), sparseRecord);
+        WriteInt32LittleEndian(data.AsSpan(dense), 0x100);
+        "治疗宠物"u8.CopyTo(data.AsSpan(dense + 0x100));
+        WriteInt32LittleEndian(data.AsSpan(sparseRecord), 0x100);
+        "雄鹰守护"u8.CopyTo(data.AsSpan(sparseRecord + 0x100));
+        var book = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+            address < unavailable + 0x1000 && address + (uint)length > unavailable ? [] :
+                data.AsSpan((int)address, length).ToArray()));
+
+        var names = book.ObserveNames([136u, 13165u, 20900u], default);
+        Check(names.Count == 2 && names.GetValueOrDefault(136u) == "治疗宠物" && names.GetValueOrDefault(13165u) == "雄鹰守护",
+            "稀疏索引缺页时仍需保留密集索引及已读取稀疏索引中的名称。");
+    }
+
     internal static void BindingBucketsSurviveShortReads()
     {
         const ulong module = 0x10000, buckets = 0x20000, rows = 0x30000, strings = 0x40000;
@@ -979,7 +1019,7 @@ internal static class SkillTests
             var readiness = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
             foreach (var spell in spells)
             {
-                var (key, reason, action) = _bindings.Resolve(spell, Requirements, Resources);
+                var (key, reason, action) = WowCombatBindings.Resolve(_bindings.Slots(spell), Requirements, Resources);
                 reason = _bindings.PageBlock(Page, Special) ?? reason;
                 if (reason == SkillReadiness.Ready && Cooldown is { } cooldown && cooldown.Blocks(frame.GameTick, spell, 0))
                     reason = SkillReadiness.Cooldown;

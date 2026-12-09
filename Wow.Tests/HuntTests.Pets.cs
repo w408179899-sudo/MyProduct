@@ -777,9 +777,8 @@ internal static partial class HuntTests
         memory.SetPetCount(0);
         memory.SetMana(2, 399, 500);
         memory.SetPlayerLevel(9);
-        Check(memory.ObserveWorld(checkPetSummon: true) is
-            { Complete: true, Value: { PlayerLevel: 9, CanSummonPet: false, PlayerMana: null } },
-            "本地角色等级字段为 9 时照常发布挂机快照，并跳过宠物蓝量读取。");
+        Check(memory.World(checkPetSummon: true) is { PlayerLevel: 9, CanSummonPet: false, PlayerMana: null },
+            "本地角色等级字段为 9 时照常发布挂机快照，角色等级不足不会授权召唤。");
         memory.SetPlayerLevel(10);
         memory.InvalidManaSignature = true;
         Check(memory.World(checkPetSummon: true) is { PlayerLevel: 10, CanSummonPet: true, PlayerMana: null },
@@ -949,6 +948,8 @@ internal static partial class HuntTests
         private readonly WowSkillLayout _layout;
         private readonly WowSkillUnits _units;
         private readonly WowActionBindings _bindings;
+        private readonly FakeReader _source = new();
+        private readonly WowSkillSnapshotProvider _published;
         private readonly WowPetCombatLayout _petLayout;
         private static readonly WowHuntLayout Hunt = new(0x26D8, 0x10, 0x1E58, 0x94, 0x10, 4, 0, 0, 0);
         private static readonly WowUnitLevelLayout Levels = new(0x1E38, 0x1E3C);
@@ -960,6 +961,7 @@ internal static partial class HuntTests
 
         internal PetMemory(WowPetCombatLayout layout)
         {
+            _published = new(_source, NoOpAppLogger.Instance);
             _petLayout = layout with { ActivePetsRva = ActivePets };
             var skill = new WowSkillLayout(new(0x8, 0x20, 0x1E28, 0x1E30, 0x1E60, 0x2000, 0x1DB0),
                 Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: ActivePets, BonusPage: 0, PageFlags: 0,
@@ -1052,8 +1054,16 @@ internal static partial class HuntTests
 
         internal void SetCombatTick(uint tick) => WriteUInt32LittleEndian(At(Module + 0x1050, 4), tick);
 
-        internal HuntWorld World(bool contest = false, bool checkPetSummon = false) =>
-            ObserveWorld(contest, checkPetSummon).Value;
+        internal HuntWorld World(bool contest = false, bool checkPetSummon = false)
+        {
+            _source.WorldRead = () =>
+            {
+                var read = ObserveWorld(contest, checkPetSummon);
+                return read with { Value = read.Value with { PlayerLevel = read.Value.PlayerLevel ?? 15 } };
+            };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            return _published.ReadWorldAsync(deadline.Token).GetAwaiter().GetResult();
+        }
 
         internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false) =>
             _units.ReadHunt(Scope, Hunt, _bindings, contest, default, checkPetSummon ? Levels : null, _petLayout,
@@ -1061,8 +1071,16 @@ internal static partial class HuntTests
 
         internal void SetPlayerLevel(int level) => WriteInt32LittleEndian(At(PlayerObject + Levels.BaseOffset, 4), level);
 
-        internal HuntCareSnapshot ReadCareVitals(CareRestSettings rest, params CareRule[] rules) =>
-            _units.ReadCare(Scope, Hunt, _petLayout, rules, rest, clock: 0, token: default);
+        internal HuntCareSnapshot ReadCareVitals(CareRestSettings rest, params CareRule[] rules)
+        {
+            _source.CareRead = () =>
+            {
+                var sample = _units.ReadCare(Scope, Hunt, _petLayout, rules, rest, 0, default, out var selected);
+                return new(sample, true) { SelectedLivingTarget = selected };
+            };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            return _published.ReadCareAsync(deadline.Token).GetAwaiter().GetResult();
+        }
 
         internal void SetPetPower(byte kind, int current, int maximum)
         {
@@ -1080,7 +1098,16 @@ internal static partial class HuntTests
         internal bool AllowsAttacking(bool contest = false)
         {
             var world = World(contest);
-            var combat = _units.Read(Scope, default, contest, Hunt, _petLayout);
+            _source.CombatRead = () =>
+            {
+                var evidence = _units.Read(Scope, default, contest, Hunt, _petLayout);
+                return new(Frame(evidence.Target.Id), true)
+                {
+                    TargetReadings = evidence.Target,
+                    CombatActions = new(0, [], evidence.Distance, evidence.Reach, false, false, 0, false, null, [], [], [])
+                };
+            };
+            var combat = _published.ReadAsync(default).GetAwaiter().GetResult();
             Check(world.Target.Eligible == combat.CanFight, "锁定快照与发技能入口对同一只怪的宠物归属一致。");
             return combat.CanFight;
         }

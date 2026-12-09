@@ -34,7 +34,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private WowSkillUnits _units = null!;
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
-    private readonly Dictionary<uint, uint> _cooldownCategories = [];
 
     internal void ConfigureCombatSkills(AccountAutomationSettings automation)
     {
@@ -49,6 +48,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     public bool NeedsCombatBindings => _combatBindings.NeedsCatalog;
     public void AcceptStartupBindings(PublishedWowSnapshot<StartupBindingSnapshot> publication) =>
         _combatBindings.Accept(publication);
+    public void AcceptCombatActionFacts(PublishedWowSnapshot<CombatActionReadings> publication) => _ranges.Accept(publication);
+    public void AcceptSkillNames(PublishedWowSnapshot<SkillNamesSnapshot> publication) => _book.Accept(publication);
 
     public SkillGameSession? GetSession() => GetSession(out _);
 
@@ -58,9 +59,17 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         vmm.RefreshReadCache();
         var process = vmm.Process("Wow.exe");
         if (process is null) return Reset(out issue, "process_missing");
-        if (!process.IsValid) return Reset(out issue, "process_invalid", process.PID);
+        if (!process.IsValid)
+        {
+            issue = new("process_invalid", process.PID);
+            return null;
+        }
         var module = process.GetModuleBase("Wow.exe");
-        if (module == 0) return Reset(out issue, "module_missing", process.PID);
+        if (module == 0)
+        {
+            issue = new("module_missing", process.PID);
+            return null;
+        }
         if (_session is { } previous)
         {
             if (previous.ProcessId != process.PID) return Reset(out issue, "process_changed", process.PID, module);
@@ -68,11 +77,24 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         }
         _process = process;
         var world = ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.world_pointer"));
-        if (world == 0) return Reset(out issue, "world_pointer_zero", process.PID, module);
+        if (world == 0)
+        {
+            if (ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.verify_world_pointer")) == 0)
+                return Reset(out issue, "world_pointer_zero", process.PID, module);
+            issue = new("identity_read_changed", process.PID, module);
+            return null;
+        }
         Require(IsPointer(world), "当前技能会话世界指针无效。");
         var actor = ReadUncached(world + 0x10, 20, "session.player_identity");
         var guid = new Guid(actor.AsSpan(0, 16));
-        if (guid == Guid.Empty) return Reset(out issue, "player_guid_empty", process.PID, module);
+        if (guid == Guid.Empty)
+        {
+            if (ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.verify_world_pointer")) == world &&
+                ReadUncached(world + 0x10, 20, "session.verify_player_identity").AsSpan().SequenceEqual(actor))
+                return Reset(out issue, "player_guid_empty", process.PID, module);
+            issue = new("identity_read_changed", process.PID, module);
+            return null;
+        }
         Require(ReadUInt64LittleEndian(actor.AsSpan(8)) >> 58 == 2, "游戏角色会话的对象类型校验失败。");
         Require(ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.verify_world_pointer")) == world,
             "采集期间游戏世界指针已变化。");
@@ -105,7 +127,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             _equipmentMemory = null;
             _characterName = null;
             _combatLifeLayout = null;
-            _cooldownCategories.Clear();
             _session = session;
         }
     }
@@ -145,9 +166,10 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         }
 
         ImmutableArray<LearnedSkill> learned;
+        var names = ImmutableDictionary<uint, string>.Empty;
         bool playerBookComplete;
         string? bookIssue = null;
-        try { (learned, playerBookComplete) = _book.Read(token, includePet); }
+        try { (learned, playerBookComplete, names) = _book.Read(token, includePet); }
         catch (Exception error) when (!includePet && IsReadIssue(error))
         {
             learned = [];
@@ -162,6 +184,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         return new(new(page.Page, learned, slots.ToImmutable()), incompleteKeys.Count == 0 && playerBookComplete)
         {
             SpecialActionBar = page.Special,
+            SkillNames = names,
             PlayerBookComplete = playerBookComplete,
             Issue = bookIssue,
             UnobservedSkillKeys = incompleteKeys.ToImmutable(),
@@ -190,97 +213,57 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
             _huntSession == session ? _petCombat : null);
         var cooldowns = ReadCooldowns(token);
-        var global = cooldowns.Any(row => row.GlobalCategory != 0 &&
-            SkillCooldown.IsActive(now, row.GlobalStart, row.GlobalDuration));
-        var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
-        var meleeReadiness = _hunterMelee.Count != 0 && units.CanFight && units.Distance <= HunterCombatDistance.ReturnToRanged
-            ? ImmutableDictionary.CreateBuilder<uint, SkillReadiness>() : null;
-        var complete = true;
-        var approachRange = 0f;
-        var rangedReadiness = units.CanFight && _configured.Length != 0
-            ? ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>() : null;
-        List<(uint SpellId, Exception Error)>? rangedReadFailures = null;
-
-        if (units.CanFight && _configured.Length != 0 && (!limitHuntSkillReach || units.Distance < HuntWorld.SkillReach))
+        var page = default((int Page, bool Special));
+        byte[] requirements = [], resources = [];
+        var actions = ImmutableArray.CreateBuilder<CombatSpellReadings>();
+        var failures = new List<(uint SpellId, Exception Error)>();
+        ushort? difficulty = null;
+        if (units.Target.Attackable && _configured.Length != 0)
         {
-            var page = ReadPage();
-            if (_combatBindings.PageBlock(page.Page, page.Special) is { } pageReason)
+            page = ReadPage();
+            if (!page.Special && (_combatBindings.Page is not { } startupPage || page.Page == startupPage))
             {
-                if (meleeReadiness is not null)
-                    foreach (var id in _hunterMelee) meleeReadiness[id] = pageReason;
-                RecordRangedReadiness(pageReason);
+                requirements = _memory.Relative(layout.ActionRequirements, SlotCount);
+                resources = _memory.Relative(layout.ActionResources, SlotCount);
             }
-            else
+            foreach (var id in _configured)
             {
-                var requirements = _memory.Relative(layout.ActionRequirements, SlotCount);
-                var resources = _memory.Relative(layout.ActionResources, SlotCount);
-                foreach (var id in _configured)
+                token.ThrowIfCancellationRequested();
+                var slots = _combatBindings.Slots(id);
+                WowSpellRange? range = null;
+                var rangeVerified = true;
+                if (requirements.Length != 0 && slots is { } candidates &&
+                    candidates.Any(slot => !slot.Keys.IsDefaultOrEmpty &&
+                        requirements[slot.Slot - 1] != 0 && resources[slot.Slot - 1] == 0))
                 {
-                    token.ThrowIfCancellationRequested();
-                    var melee = _hunterMelee.Contains(id);
-                    var readiness = melee ? meleeReadiness : null;
-                    try
-                    {
-                        if (_hunterMelee.Count != 0 && !HunterCombatDistance.AllowsInput(melee, units.Distance))
-                        {
-                            keys[id] = null;
-                            RecordReadiness(id, melee, melee ? SkillReadiness.OutsideMeleeReach : SkillReadiness.OutsideSkillRange);
-                            continue;
-                        }
-                        var category = CooldownCategory(id);
-                        var blockingCooldown = cooldowns.FirstOrDefault(row => row.Blocks(now, id, category));
-                        if (blockingCooldown != default)
-                        {
-                            keys[id] = null;
-                            RecordReadiness(id, melee, SkillReadiness.Cooldown, blockingCooldown);
-                            continue;
-                        }
-                        var (key, bindingReadiness, action) = _combatBindings.Resolve(id, requirements, resources);
-                        var range = key is not null ? _ranges.Read(id) : null;
-                        var inRange = range?.Contains(units.Distance, units.Reach) == true;
-                        if (!melee)
-                            approachRange = Math.Max(approachRange, range?.ApproachRange(units.Distance, units.Reach) ?? 0);
-                        keys[id] = inRange ? key : null;
-                        RecordReadiness(id, melee, key is null ? bindingReadiness : range is null ? SkillReadiness.RangeUnavailable :
-                            inRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange, action: action);
-                    }
+                    try { range = _ranges.Read(id, difficulty ??= _ranges.ReadDifficulty()); }
                     catch (Exception error) when (IsReadIssue(error))
                     {
-                        complete = false;
-                        if (readiness is not null) readiness[id] = SkillReadiness.ReadIncomplete;
-                        if (!melee) (rangedReadFailures ??= []).Add((id, error));
+                        rangeVerified = false;
+                        if (!_hunterMelee.Contains(id)) failures.Add((id, error));
                     }
                 }
-                Require(ReadPage() == page, "战斗动作页在读取期间变化。");
+                actions.Add(new(id, _hunterMelee.Contains(id), slots, range, rangeVerified));
             }
+            Require(ReadPage() == page, "战斗动作页在读取期间变化。");
+            if (difficulty is { } before)
+                Require(_ranges.ReadDifficulty() == before, "技能射程读取期间世界难度已变化。");
         }
-        else if (units.CanFight)
-            RecordRangedReadiness(SkillReadiness.OutsideSkillRange);
 
-        Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector), "锁定目标在技能读取期间变化。");
-        var frame = new SkillCombatFrame(session, units.Target, units.CanFight, now, units.Casting, units.CastStart, units.Channel,
-            units.CastEnd, units.ChannelStart, units.ChannelEnd, global, cooldowns, keys.ToImmutable(),
-            approachRange > 0 ? approachRange : null)
+        Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector),
+            "锁定目标在技能读取期间变化。");
+        var frame = new SkillCombatFrame(session, units.Target.Id, false, now, units.Casting, units.CastStart, units.Channel,
+            units.CastEnd, units.ChannelStart, units.ChannelEnd, false, cooldowns, ImmutableDictionary<uint, string?>.Empty)
         {
-            MeleeReadiness = meleeReadiness?.ToImmutable() ?? ImmutableDictionary<uint, SkillReadiness>.Empty,
-            MeleeDistance = _hunterMelee.Count != 0 && units.CanFight ? units.Distance : null,
-            RangedReadiness = rangedReadiness?.ToImmutable() ?? ImmutableDictionary<uint, RangedSkillStatus>.Empty,
             PlayerLife = observeCombatLife ? ReadCombatLife(session, token) : null
         };
-        return new(frame, complete) { RangedSkillReadFailures = rangedReadFailures };
-
-        void RecordRangedReadiness(SkillReadiness reason)
+        return new(frame, true)
         {
-            foreach (var id in _configured)
-                if (!_hunterMelee.Contains(id)) RecordReadiness(id, false, reason);
-        }
-
-        void RecordReadiness(uint id, bool melee, SkillReadiness reason, SkillCooldown? blockingCooldown = null,
-            SkillActionState? action = null)
-        {
-            if (melee && meleeReadiness is not null) meleeReadiness[id] = reason;
-            if (!melee && rangedReadiness is not null) rangedReadiness[id] = new(reason, units.Distance, blockingCooldown, action);
-        }
+            TargetReadings = units.Target,
+            RangedSkillReadFailures = failures,
+            CombatActions = new(now, cooldowns, units.Distance, units.Reach, _hunterMelee.Count != 0,
+                limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources, actions.ToImmutable(), difficulty)
+        };
     }
 
     private HuntLife? ReadCombatLife(SkillGameSession session, CancellationToken token)
@@ -291,43 +274,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
     // The 71346 SpellCategories table confirms these Arcane Shot ranks share cooldown 1173.
     // A different spell can start the shared cooldown before we observe an Arcane Shot row.
-    private uint CooldownCategory(uint spell) =>
-        _cooldownCategories.GetValueOrDefault(spell, spell is 3044 or >= 14281 and <= 14287 ? 1173u : 0u);
-
-    private (string? Key, SkillReadiness Readiness, SkillActionState? Action) FindKey(uint id, int page,
-        byte[] actions, byte[] requirements, byte[] resources, CancellationToken token,
-        SkillBarActionKind kind = SkillBarActionKind.Spell)
-    {
-        var unresolved = false;
-        var readiness = SkillReadiness.ActionMissing;
-        SkillActionState? action = null;
-        // Use the active main bar before a duplicate on a side bar.
-        foreach (var slot in WowActionBindings.PlayerButtonSlots(page))
-        {
-            var entry = slot - 1;
-            if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id)) continue;
-            var observed = new SkillActionState(slot, requirements[entry], resources[entry]);
-            if (observed.Requirements == 0)
-            {
-                if (readiness == SkillReadiness.ActionMissing)
-                    (readiness, action) = (SkillReadiness.ActionRequirements, observed);
-                continue;
-            }
-            if (observed.Resources != 0)
-            {
-                if (readiness is not (SkillReadiness.NoBinding or SkillReadiness.InsufficientResources))
-                    (readiness, action) = (SkillReadiness.InsufficientResources, observed);
-                continue;
-            }
-            var (keys, complete) = _bindings.ObserveKeys(slot, page, pet: false, token);
-            if (keys.Length > 0) return (keys[0], SkillReadiness.Ready, observed);
-            if (readiness != SkillReadiness.NoBinding) (readiness, action) = (SkillReadiness.NoBinding, observed);
-            unresolved |= !complete;
-        }
-        Require(!unresolved, "当前技能的实际键位无法完整读取。");
-        return (null, readiness, action);
-    }
-
     private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token, WowSkillMemory? source = null)
     {
         var memory = source ?? _memory;
@@ -343,7 +289,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             var node = memory.Read(pointer, 0x40);
             var spell = ReadUInt32LittleEndian(node.AsSpan(0x10));
             var category = ReadUInt32LittleEndian(node.AsSpan(0x24));
-            if (spell != 0 && category != 0 && U32(0x14) == 0) _cooldownCategories[spell] = category;
             output.Add(new(spell, U32(0x1C), U32(0x20), category, U32(0x28), U32(0x2C),
                 U32(0x38), U32(0x34), U32(0x3C), node[0x30] != 0, U32(0x14)));
             pointer = ReadUInt64LittleEndian(node.AsSpan(8));

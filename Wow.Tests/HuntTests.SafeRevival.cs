@@ -169,7 +169,7 @@ internal static partial class HuntTests
             await scene.TickAsync();
             Check(scene.Clicks.Count == 0, "上一份快照确认有精英时拦截复活。");
         }
-        scene.Reader.Monsters = new(new HuntMonsters(Scope, []) { RevivalCoverageComplete = true }, false);
+        scene.Reader.Monsters = new(new HuntMonsters(Scope, []), false) { RevivalCoverageVerified = true };
 
         await scene.TickAsync();
         await scene.TickAsync(650);

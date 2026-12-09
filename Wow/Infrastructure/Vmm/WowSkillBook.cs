@@ -8,9 +8,10 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowSkillBook(WowSkillMemory memory)
 {
-    private readonly Dictionary<uint, string> _verifiedNames = [];
+    private ImmutableDictionary<uint, string> _publishedNames = ImmutableDictionary<uint, string>.Empty;
 
-    internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete) Read(CancellationToken token, bool includePet = true)
+    internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete, ImmutableDictionary<uint, string> Names)
+        Read(CancellationToken token, bool includePet = true)
     {
         var book = memory.Relative(memory.Layout.Book, 0xA8);
         var (learned, playerComplete) = ReadPlayerBook(book, token);
@@ -18,18 +19,22 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
         var length = includePet ? 0x50 : 0x18;
         Require(memory.Relative(memory.Layout.Book + 0x58, length).AsSpan().SequenceEqual(book.AsSpan(0x58, length)),
             "技能簿在读取期间发生变化。");
-        ReadNames(learned.Concat(pets).ToHashSet(), token);
+        var names = ObserveNames(learned.Concat(pets), token);
         var entries = learned.Order().Select(id => new LearnedSkill(id, Name(id), false))
             .Concat(pets.Order().Select(id => new LearnedSkill(id, Name(id), true))).ToImmutableArray();
-        return (entries, playerComplete);
+        return (entries, playerComplete, names);
+
+        string Name(uint id) => names.TryGetValue(id, out var name) ? name : $"技能 #{id}";
     }
 
-    private string Name(uint id) => _verifiedNames.TryGetValue(id, out var name) ? name : $"技能 #{id}";
+    internal void Accept(PublishedWowSnapshot<SkillNamesSnapshot> publication) => _publishedNames = publication.Value.Names;
 
-    internal IReadOnlyDictionary<uint, string> ObserveNames(IEnumerable<uint> ids, CancellationToken token)
+    internal ImmutableDictionary<uint, string> ObserveNames(IEnumerable<uint> ids, CancellationToken token)
     {
-        ReadNames(ids.ToHashSet(), token);
-        return _verifiedNames;
+        var requested = ids.ToHashSet();
+        return ReadNames(requested.Where(id => !_publishedNames.ContainsKey(id)).ToHashSet(), token)
+            .Concat(requested.Where(_publishedNames.ContainsKey).Select(id => KeyValuePair.Create(id, _publishedNames[id])))
+            .ToImmutableDictionary();
     }
 
     internal (HashSet<uint> Skills, bool Complete) ReadPlayerBook(byte[] book, CancellationToken token)
@@ -98,10 +103,11 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
         return result;
     }
 
-    private void ReadNames(HashSet<uint> ids, CancellationToken token)
+    private static readonly IReadOnlyDictionary<uint, string> NoNames = ImmutableDictionary<uint, string>.Empty;
+
+    private IReadOnlyDictionary<uint, string> ReadNames(HashSet<uint> ids, CancellationToken token)
     {
-        ids.ExceptWith(_verifiedNames.Keys);
-        if (ids.Count == 0) return;
+        if (ids.Count == 0) return NoNames;
         try
         {
             var table = memory.Relative(memory.Layout.SpellNames, 0x168);
@@ -113,30 +119,58 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
             var low = ReadUInt32LittleEndian(storage.AsSpan(0x40));
             var high = ReadUInt32LittleEndian(storage.AsSpan(0x44));
             var physical = ReadUInt16LittleEndian(storage.AsSpan(0x48));
+            var packedRows = ReadUInt64LittleEndian(storage.AsSpan(8));
             Require(stride == 4 && low <= high, "技能名称表记录布局无效。");
             var indexCount = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 1000000);
             var sparseCount = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xD8)), 500000);
-            var index = indexCount == 0 ? [] : memory.Read(Pointer(storage.AsSpan(0xB0)), indexCount * 8);
-            var sparse = sparseCount == 0 ? [] : memory.Read(Pointer(storage.AsSpan(0xD0)), sparseCount * 16);
             var found = new Dictionary<uint, string>();
-            for (var offset = 0; offset < index.Length; offset += 8)
+            ReadIndex(0xB0, indexCount, 8, (tableRows, offset) =>
             {
-                var row = index.AsSpan(offset);
+                var row = tableRows.AsSpan(offset);
                 var id = (ulong)ReadUInt32LittleEndian(row) + low;
                 var rowNumber = ReadUInt16LittleEndian(row[4..]);
-                if (id <= high && ids.Contains((uint)id) && rowNumber < physical)
-                    ReadName((uint)id, Pointer(storage.AsSpan(8)) + stride * rowNumber);
-            }
-            for (var offset = 0; offset < sparse.Length; offset += 16)
+                if (id <= high && ids.Contains((uint)id) && rowNumber < physical && IsPointer(packedRows))
+                    ReadName((uint)id, packedRows + stride * rowNumber);
+            });
+            ReadIndex(0xD0, sparseCount, 16, (tableRows, offset) =>
             {
-                var row = sparse.AsSpan(offset);
+                var row = tableRows.AsSpan(offset);
                 var id = ReadUInt32LittleEndian(row);
                 if (ids.Contains(id) && ReadUInt64LittleEndian(row[8..]) is var pointer && IsPointer(pointer))
                     ReadName(id, pointer);
-            }
+            });
             Require(memory.Relative(memory.Layout.SpellNames + 0x160, 8).AsSpan().SequenceEqual(table.AsSpan(0x160)) &&
                 memory.Read(data + 0xB0, 0x30).AsSpan().SequenceEqual(storage.AsSpan(0xB0)), "技能名称表在读取期间变化。");
-            foreach (var entry in found) _verifiedNames[entry.Key] = entry.Value;
+            return found;
+
+            void ReadIndex(int field, int count, int rowSize, Action<byte[], int> readRow)
+            {
+                if (count == 0) return;
+                token.ThrowIfCancellationRequested();
+                var address = ReadUInt64LittleEndian(storage.AsSpan(field));
+                if (!IsPointer(address)) return;
+                if (ReadRows(address, count)) return;
+
+                // A short read on one page does not invalidate the other index rows.
+                for (var remaining = count; remaining > 0;)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var pageBytes = (int)(0x1000 - (address & 0xFFF));
+                    var rows = Math.Min(remaining, Math.Max(1, pageBytes / rowSize));
+                    ReadRows(address, rows);
+                    address += (uint)(rows * rowSize);
+                    remaining -= rows;
+                }
+
+                bool ReadRows(ulong start, int rows)
+                {
+                    byte[] bytes;
+                    try { bytes = memory.Read(start, rows * rowSize); }
+                    catch (Exception error) when (IsReadIssue(error)) { return false; }
+                    for (var offset = 0; offset < bytes.Length; offset += rowSize) readRow(bytes, offset);
+                    return true;
+                }
+            }
 
             void ReadName(uint id, ulong address)
             {
@@ -151,6 +185,6 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
                 catch (Exception error) when (IsReadIssue(error)) { }
             }
         }
-        catch (Exception error) when (IsReadIssue(error)) { }
+        catch (Exception error) when (IsReadIssue(error)) { return NoNames; }
     }
 }

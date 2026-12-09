@@ -103,9 +103,11 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default)
+    private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default,
+        Guid candidate = default)
     {
-        var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy).ConfigureAwait(false);
+        if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
+        var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy, candidate).ConfigureAwait(false);
         if (travelPetEnemy != Guid.Empty)
             _petDefenseSelection = new(travelPetEnemy, sent ? _clock.GetUtcNow() : null);
         else if (sent && _nominatedDefense && frame.IsPetAttacking(_nominated))
@@ -158,9 +160,9 @@ internal sealed partial class HuntController
         var now = _clock.GetUtcNow();
         if (now < _nextUrgentDefenseScan) return false;
         _nextUrgentDefenseScan = now + MovingScanInterval;
-        var snapshot = await game.TryReadCurrentMonstersAsync(token).ConfigureAwait(false);
+        var snapshot = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session != frame.Session) return false;
-        var attackers = snapshot.VerifiedUnits.Where(frame.IsDefenseTarget).ToArray();
+        var attackers = snapshot.Units.Where(frame.IsDefenseTarget).ToArray();
         if (attackers.Any(unit => unit.Id == currentEngagement) || !attackers.Any(unit =>
             (currentEngagement == Guid.Empty || unit.Target == frame.Session.Player) && IsSelectable(frame, unit))) return false;
 
@@ -201,7 +203,7 @@ internal sealed partial class HuntController
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
             var monsterObstacles = MonsterObstacles(survey.Units);
-            var verified = survey.VerifiedUnits;
+            var verified = survey.Units;
             if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles) ||
                 routeClear?.Invoke(frame, monsterObstacles) == false) return false;
             return IsFreeHunt ? FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null
@@ -213,6 +215,6 @@ internal sealed partial class HuntController
     {
         if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return true;
         var snapshot = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-        return snapshot.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.VerifiedUnits);
+        return snapshot.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.Units);
     }
 }

@@ -25,33 +25,31 @@ internal readonly record struct WowSpellRange(float Minimum, float Maximum, uint
 
 internal sealed class WowSkillRanges(WowSkillMemory memory)
 {
-    private readonly Dictionary<ushort, WowSpellRange> _rows = [];
-    private readonly Dictionary<uint, ushort> _spells = [];
+    private readonly Dictionary<uint, WowSpellRange> _published = [];
     private ushort? _difficulty;
 
-    internal WowSpellRange? Read(uint id)
+    internal ushort ReadDifficulty() => ReadUInt16LittleEndian(memory.Relative(memory.Layout.WorldDifficulty, 2));
+
+    internal WowSpellRange? Read(uint id, ushort difficulty)
     {
-        var difficulty = ReadUInt16LittleEndian(memory.Relative(memory.Layout.WorldDifficulty, 2));
+        if (_difficulty == difficulty && _published.TryGetValue(id, out var range)) return range;
+        var row = FindMisc(id, difficulty);
+        if (row == 0) return null;
+        var table = memory.Relative(memory.Layout.SpellMisc, 0x168);
+        var index = checked((ushort)ReadField(table, row, field: 5, unpackedOffset: 0x4C, bitBase: 0x44, unpackedSize: 2));
+        return index == 0 ? default(WowSpellRange) : ReadRange(index);
+    }
+
+    internal void Accept(PublishedWowSnapshot<CombatActionReadings> publication)
+    {
+        if (publication.Value.Difficulty is not { } difficulty) return;
         if (_difficulty != difficulty)
         {
-            _spells.Clear();
+            _published.Clear();
             _difficulty = difficulty;
         }
-        if (!_spells.TryGetValue(id, out var index))
-        {
-            var row = FindMisc(id, difficulty);
-            if (row == 0) return null;
-            var table = memory.Relative(memory.Layout.SpellMisc, 0x168);
-            index = checked((ushort)ReadField(table, row, field: 5, unpackedOffset: 0x4C, bitBase: 0x44, unpackedSize: 2));
-            _spells.Add(id, index);
-        }
-        if (index == 0) return default(WowSpellRange);
-        if (!_rows.TryGetValue(index, out var range))
-        {
-            range = ReadRange(index);
-            _rows.Add(index, range);
-        }
-        return range;
+        foreach (var spell in publication.Value.Spells)
+            if (spell.Range is { } range) _published[spell.SpellId] = range;
     }
 
     private ulong FindMisc(uint id, ushort difficulty)
