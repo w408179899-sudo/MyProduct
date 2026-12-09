@@ -233,7 +233,8 @@ internal sealed partial class AccountSettingsForm
         var sell = Button(UiText.Get("加入出售"), "maintenanceAddSell");
         var discard = Button(UiText.Get("加入丢弃"), "maintenanceAddDiscard");
         var keep = Button(UiText.Get("加入保留"), "maintenanceAddKeep");
-        foreach (var action in new[] { refresh, sell, discard, keep })
+        var auction = Button(UiText.Get("加入拍卖行"), "maintenanceAddAuction");
+        foreach (var action in new[] { refresh, sell, discard, keep, auction })
         {
             action.Margin = new Padding(2, 3, 4, 3);
             action.Padding = new Padding(6, 0, 6, 0);
@@ -294,7 +295,8 @@ internal sealed partial class AccountSettingsForm
         sell.Click += (_, _) => Assign(_bagSell, _bagSellMode);
         discard.Click += (_, _) => Assign(_bagDiscard, _bagDiscardMode);
         keep.Click += (_, _) => Assign(_bagKeep, _bagKeepMode);
-        var actions = Row(refresh, sell, discard, keep);
+        auction.Click += (_, _) => Assign(_bagAuction, _bagAuctionMode);
+        var actions = Row(refresh, sell, discard, keep, auction);
         var section = SettingsLayout.Section(UiText.Get("背包物品"), actions, grid);
         actions.WrapContents = true;
         return (section, Display);
@@ -334,7 +336,7 @@ internal sealed partial class AccountSettingsForm
         IEnumerable<DataGridViewRow> CheckedRows() => grid.Rows.Cast<DataGridViewRow>()
             .Where(row => row.Tag is string && row.Cells[selection.Index].Value is true);
 
-        void UpdateActions() => sell.Enabled = discard.Enabled = keep.Enabled = CheckedRows().Any();
+        void UpdateActions() => sell.Enabled = discard.Enabled = keep.Enabled = auction.Enabled = CheckedRows().Any();
 
         void Assign(DataGridView destination, RadioButton mode)
         {
@@ -347,10 +349,21 @@ internal sealed partial class AccountSettingsForm
                 var remaining = ReadBagEntries(list).Where(name => !names.Contains(name.Trim()));
                 SetBagEntries(list, list == destination ? remaining.Concat(names) : remaining);
             }
-            _bagAuction.EndEdit();
-            var reassigned = _bagAuction.Rows.Cast<DataGridViewRow>()
-                .Where(row => row.Cells["item"].Value is string name && names.Contains(name.Trim())).ToArray();
-            foreach (var row in reassigned) _bagAuction.Rows.Remove(row);
+            if (destination == _bagAuction)
+            {
+                var existing = ReadBagEntries(_bagAuction).Select(name => name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var name in names)
+                {
+                    if (existing.Add(name)) _bagAuction.Rows.Add(name);
+                }
+            }
+            else
+            {
+                _bagAuction.EndEdit();
+                var reassigned = _bagAuction.Rows.Cast<DataGridViewRow>()
+                    .Where(row => row.Cells["item"].Value is string name && names.Contains(name.Trim())).ToArray();
+                foreach (var row in reassigned) _bagAuction.Rows.Remove(row);
+            }
             mode.Checked = true;
             foreach (var row in rows) row.Cells[selection.Index].Value = false;
         }

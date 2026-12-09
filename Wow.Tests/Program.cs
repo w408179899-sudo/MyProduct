@@ -2191,11 +2191,16 @@ internal static partial class Program
                 var sell = Find<Button>(dialog, "maintenanceAddSell");
                 var discard = Find<Button>(dialog, "maintenanceAddDiscard");
                 var keep = Find<Button>(dialog, "maintenanceAddKeep");
+                var addToAuction = dialog.Controls.Find("maintenanceAddAuction", true).OfType<Button>().SingleOrDefault()
+                    ?? throw new InvalidOperationException("背包物品缺少「加入拍卖行」按钮。");
+                Require(addToAuction.Text == "加入拍卖行" && addToAuction.Parent == keep.Parent &&
+                    addToAuction.Left >= keep.Right && addToAuction.Top == keep.Top &&
+                    addToAuction.Parent!.ClientRectangle.Contains(addToAuction.Bounds));
                 Require(grid.Columns[0] is DataGridViewCheckBoxColumn { Name: "checked", ReadOnly: false });
                 Require(grid.Rows[2].Cells["checked"].ReadOnly && grid.Rows[2].Cells["item"].ReadOnly);
                 Require(grid.Rows[0].Cells["item"].ReadOnly && grid.Rows[0].Cells["quantity"].ReadOnly);
                 grid.Rows[4].Selected = true;
-                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled && !addToAuction.Enabled);
 
                 var toggle = typeof(DataGridViewCheckBoxCell).GetMethod("OnContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
                 void Toggle(int row)
@@ -2207,7 +2212,7 @@ internal static partial class Program
                 }
 
                 Toggle(0);
-                Require(sell.Enabled && discard.Enabled && keep.Enabled);
+                Require(sell.Enabled && discard.Enabled && keep.Enabled && addToAuction.Enabled);
                 Toggle(0);
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
                 Toggle(0);
@@ -2254,9 +2259,35 @@ internal static partial class Program
                     Equals(bagAuction.Rows[0].Cells[pricing.Index].FormattedValue, "手动输入价格") &&
                     Equals(bagAuction.Rows[1].Cells[pricing.Index].FormattedValue, "搜索后输入价格"));
 
+                saleList.Rows.Add("轻皮");
+                bagDiscard.Rows.Add("亚麻布");
+                Toggle(0);
+                Toggle(1);
+                Toggle(3);
+                addToAuction.PerformClick();
+                Require(auctionMode.Checked && bagAuction.Visible && !addToAuction.Enabled &&
+                    BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "轻皮", "亚麻布"]) &&
+                    BagEntries(bagKeep).SequenceEqual(["弓箭"]) &&
+                    !BagEntries(saleList).Contains("轻皮") && !BagEntries(bagDiscard).Contains("亚麻布") &&
+                    bagAuction.Rows[3].Cells[pricing.Index].Value is null && bagAuction.Rows[4].Cells[pricing.Index].Value is null);
+                SelectPricing(3, 0);
+                Toggle(0);
+                Toggle(3);
+                addToAuction.PerformClick();
+                Require(BagEntries(bagAuction).Count(name => name == "轻皮") == 1 &&
+                    Equals(bagAuction.Rows[3].Cells[pricing.Index].FormattedValue, "拍卖行最低价"));
+                Toggle(0);
+                Toggle(1);
+                keep.PerformClick();
+                Require(keepMode.Checked && BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布"]));
+
+                Toggle(4);
+                addToAuction.PerformClick();
+                Require(auctionMode.Checked && !addToAuction.Enabled &&
+                    BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "赤鳞迅猛龙的羽毛"]));
                 Toggle(4);
                 refresh.PerformClick();
-                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
+                Require(!sell.Enabled && !discard.Enabled && !keep.Enabled && !addToAuction.Enabled);
 
                 sellMode.PerformClick();
                 AddKeyword("  Cloth  ");
@@ -2327,10 +2358,10 @@ internal static partial class Program
                 BagEntries(Find<DataGridView>(dialog, "maintenanceBagDiscard")).SequenceEqual(["破布", "破损"]));
             var auction = Find<DataGridView>(dialog, "maintenanceBagAuction");
             Find<RadioButton>(dialog, "maintenanceBagAuctionMode").PerformClick();
-            Require(auction.Visible && BagEntries(auction).SequenceEqual(["Auction Roll", "厚皮", "未设置"]) &&
+            Require(auction.Visible && BagEntries(auction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "赤鳞迅猛龙的羽毛"]) &&
                 Equals(auction.Rows[0].Cells["auctionPriceMode"].FormattedValue, "手动输入价格") &&
                 Equals(auction.Rows[1].Cells["auctionPriceMode"].FormattedValue, "搜索后输入价格") &&
-                auction.Rows[2].Cells["auctionPriceMode"].Value is null);
+                auction.Rows[2].Cells["auctionPriceMode"].Value is null && auction.Rows[3].Cells["auctionPriceMode"].Value is null);
             Find<RadioButton>(dialog, "maintenanceBagKeepMode").PerformClick();
             var status = Find<Label>(dialog, "accountSettingsStatus");
             Require(status.Text.Contains("无未保存修改"));
@@ -2398,6 +2429,9 @@ internal static partial class Program
                     var price = inventory.Columns["vendorPrice"];
                     Require(price.HeaderText == (language == UiText.Chinese ? "商店售价" : "Vendor Price") &&
                         inventory.ClientRectangle.Contains(inventory.GetColumnDisplayRectangle(price.Index, false)));
+                    var addToAuction = Find<Button>(dialog, "maintenanceAddAuction");
+                    Require(addToAuction.Visible && addToAuction.Text == (language == UiText.Chinese ? "加入拍卖行" : "Add to Auction") &&
+                        addToAuction.Parent!.ClientRectangle.Contains(addToAuction.Bounds));
                     var guide = dialog.Controls.Find("maintenanceUsage", true).OfType<Label>().SingleOrDefault()
                         ?? throw new InvalidOperationException("整备页缺少使用说明。");
                     var bindingRow = Find<Button>(dialog, "maintenanceCleanupNpcBind").Parent!;

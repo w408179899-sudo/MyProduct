@@ -693,6 +693,9 @@
   <data name="加入保留" xml:space="preserve">
     <value>Add to Keep</value>
   </data>
+  <data name="加入拍卖行" xml:space="preserve">
+    <value>Add to Auction</value>
+  </data>
   <data name="背包物品" xml:space="preserve">
     <value>Bag Items</value>
   </data>
