@@ -150,6 +150,8 @@ internal static partial class Program
             ("整备飞行登机等待航线图显示", () => HuntTests.TaxiWaitsForPanelAsync(false).GetAwaiter().GetResult()),
             ("整备飞行登机等待可见面板的航点加载", () => HuntTests.TaxiWaitsForPanelAsync(true).GetAwaiter().GetResult()),
             ("整备飞行追踪空航点和快照沿用", () => HuntTests.TaxiLogsEmptyMapAndRetainedSnapshotAsync().GetAwaiter().GetResult()),
+            ("整备飞行追踪空运选项缺失和对话快照沿用", () => HuntTests.TaxiLogsMissingServiceAndRetainedGossipAsync().GetAwaiter().GetResult()),
+            ("整备飞行追踪选项筛选和滚动列表按钮绑定", InventoryTests.ReadsTaxiGossipDiagnostics),
             ("整备飞行登机等待目的地提示刷新", () => HuntTests.TaxiWaitsForDestinationTooltipAsync().GetAwaiter().GetResult()),
             ("整备飞行登机阻挡窗口禁止购票并记录原因", () => HuntTests.TaxiStopsAtBlockedPanelAsync().GetAwaiter().GetResult()),
             ("整备飞行距离门槛、跨楼层路线和节时比较", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),

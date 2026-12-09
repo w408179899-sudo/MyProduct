@@ -15,7 +15,9 @@ internal static class InventoryTests
 
     internal static void ReadsRepairWithoutGoodsLayout() => VerifyUi(shortNodeTail: false, repairOnly: true);
 
-    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false)
+    internal static void ReadsTaxiGossipDiagnostics() => VerifyUi(shortNodeTail: false, taxiGossip: true);
+
+    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false)
     {
         const ulong module = 0x10000, heap = 0x40000000;
         const int nodeSize = 0x38;
@@ -108,6 +110,48 @@ internal static class InventoryTests
         });
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
+        if (taxiGossip)
+        {
+            var gossip = Table(Frame());
+            var option = Table(0);
+            var greeting = Table(0);
+            var scroll = Table(0);
+            var view = Table(0);
+            var optionFrame = Table(Frame());
+            var element = Table(0);
+            Set(globals, "GossipFrame", 5, gossip);
+            Set(gossip, "gossipOptions", 5, ArrayOf(option));
+            Set(gossip, "GreetingPanel", 5, greeting);
+            Set(greeting, "ScrollBox", 5, scroll);
+            Set(scroll, "view", 5, view);
+            Set(view, "frames", 5, ArrayOf(optionFrame));
+            Set(optionFrame, "GetElementData", 6, Closure(element));
+            Set(element, "buttonType", 3, BitConverter.DoubleToUInt64Bits(3));
+            Set(element, "info", 5, Table(0));
+            Set(option, "icon", 3, BitConverter.DoubleToUInt64Bits(132057));
+            Set(option, "status", 3, BitConverter.DoubleToUInt64Bits(1));
+            Set(option, "gossipOptionID", 3, BitConverter.DoubleToUInt64Bits(95852));
+
+            var rejected = ui.ReadTaxiWindow(session, default, out _, out var rejection);
+            Check(rejected.GossipOpen && rejected.Service is null &&
+                rejection is { Result: "no_service_option", OptionCount: 1, MatchCount: 0 } &&
+                rejection.Options is [{ Icon: 132057, Status: 1, Result: "status_mismatch" }],
+                "对话里有选项但状态不符时，应记录具体值和筛选结果。");
+
+            Set(option, "status", 3, 0);
+            var unbound = ui.ReadTaxiWindow(session, default, out _, out var binding);
+            Check(unbound.GossipOpen && unbound.Service is null &&
+                binding is { Result: "no_clickable_button", MatchCount: 1, FrameCount: 1 } &&
+                binding.Options is [{ Id: 95852, Result: "id_match" }] &&
+                binding.FrameRejections.GetValueOrDefault("different_option_table") == 1,
+                "匹配到空运选项时，应记录是否找到绑定到同一选项的按钮。");
+
+            Set(element, "info", 5, option);
+            var ready = ui.ReadTaxiWindow(session, default, out _, out var identified);
+            Check(ready is { GossipOpen: true, Service.Slot: 95852 } && identified is { Result: "ready" } &&
+                identified.Options.Count == 1, "按钮核对通过应发布有效的按钮，且一致性复查不重复记录选项。");
+            return;
+        }
         if (repairOnly)
         {
             Check(ui.ReadMerchant(session, readSlots: false, default, readRepair: true).Controls is { RepairAll.IsEmpty: false },
@@ -141,6 +185,15 @@ internal static class InventoryTests
                 Value(nodes, 2, native);
                 At(nodes + 0x20, 1)[0] = 3;
             }
+            return table;
+        }
+        ulong ArrayOf(ulong child)
+        {
+            var table = Table(0);
+            var values = Allocate(0x18);
+            WriteUInt32LittleEndian(At(table + 0x40, 4), 1);
+            WriteUInt64LittleEndian(At(table + 0x20, 8), values);
+            Value(values, 5, child);
             return table;
         }
         void Set(ulong table, string key, byte kind, ulong value)

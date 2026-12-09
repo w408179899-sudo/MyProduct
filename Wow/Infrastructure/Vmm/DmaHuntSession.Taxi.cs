@@ -36,10 +36,15 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         var committed = false;
         try
         {
+            var masterWaitStarted = Stopwatch.GetTimestamp();
             var master = await WaitForWindowAsync(ui => ui.MapOpen || ui.GossipOpen && ui.Service is not null,
                 TaxiMasterWindowTimeout).ConfigureAwait(false);
             if (master.Window is not { } opened || master.Failure is { })
-            { Unavailable(master.Failure ?? "window_timeout", "master_window", master.Window); return; }
+            {
+                Unavailable(master.Failure ?? "window_timeout", "master_window", master.Window,
+                    (long)Stopwatch.GetElapsedTime(masterWaitStarted).TotalMilliseconds);
+                return;
+            }
 
             if (!opened.MapOpen && opened.Service is { } service)
             {
@@ -96,7 +101,8 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         {
             ["from"] = from.EntryId, ["to"] = to.EntryId, ["reason"] = reason, ["phase"] = phase,
             ["mapOpen"] = window?.MapOpen, ["gossipOpen"] = window?.GossipOpen, ["taxiButtonCount"] = window?.Buttons.Length,
-            ["waitElapsedMs"] = waitElapsedMs
+            ["serviceFound"] = window is null ? null : window.Service is not null, ["waitElapsedMs"] = waitElapsedMs,
+            ["processId"] = expected.Session.ProcessId
         });
 
         async Task<bool> IsSafeAsync()

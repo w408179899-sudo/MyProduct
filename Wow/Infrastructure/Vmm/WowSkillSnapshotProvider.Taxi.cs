@@ -10,7 +10,9 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<TaxiWindow> TaxiMap = new("maintenance.taxi_map",
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token));
     private (Guid Generation, bool HasButtons, long At)? _lastTaxiMapPublicationLog;
-    private (Guid Generation, long At)? _lastTaxiMapRetentionLog;
+    private (Guid Generation, bool GossipOpen, long At)? _lastTaxiMapRetentionLog;
+    private (Guid Generation, string? Result, RecoveryButton? Service, long At)? _lastTaxiGossipPublicationLog;
+    private (WowSnapshotStamp Stamp, GossipButtonScan? Scan)? _lastPublishedTaxiGossip;
 
     internal async Task<TaxiInteraction?> ReadCurrentTaxiTargetAsync(CancellationToken token) =>
         await ReadForHuntAsync(TaxiTarget, token).ConfigureAwait(false);
@@ -18,9 +20,28 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<TaxiWindow> ReadTaxiWindowAsync(CancellationToken token) =>
         ReadAsync(TaxiMap, token);
 
-    private void LogPublishedTaxiMap(PublishedWowSnapshot<TaxiWindow> publication, TaxiButtonScan? scan)
+    private void LogPublishedTaxiWindow(PublishedWowSnapshot<TaxiWindow> publication, TaxiButtonScan? scan,
+        GossipButtonScan? gossip)
     {
         var window = publication.Value;
+        if (!window.GossipOpen || window.Blocked)
+        {
+            _lastTaxiGossipPublicationLog = null;
+            _lastPublishedTaxiGossip = null;
+        }
+        else
+        {
+            _lastPublishedTaxiGossip = (publication.Stamp, gossip);
+            var at = Environment.TickCount64;
+            var scope = publication.Stamp.Generation;
+            if (_lastTaxiGossipPublicationLog is not { } prior || prior.Generation != scope ||
+                prior.Result != gossip?.Result || prior.Service != window.Service || at - prior.At >= 1000)
+            {
+                _lastTaxiGossipPublicationLog = (scope, gossip?.Result, window.Service, at);
+                LogTaxiGossipSnapshot(publication, "published", gossip);
+            }
+        }
+
         if (!window.MapOpen || window.Blocked)
         {
             _lastTaxiMapPublicationLog = null;
@@ -40,9 +61,38 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         var now = Environment.TickCount64;
         var generation = publication.Stamp.Generation;
-        if (_lastTaxiMapRetentionLog is { } last && last.Generation == generation && now - last.At < 1000) return;
-        _lastTaxiMapRetentionLog = (generation, now);
-        LogTaxiMapSnapshot(publication, "retained", null);
+        var gossipOpen = publication.Value.GossipOpen;
+        if (_lastTaxiMapRetentionLog is { } last && last.Generation == generation && last.GossipOpen == gossipOpen &&
+            now - last.At < 1000) return;
+        _lastTaxiMapRetentionLog = (generation, gossipOpen, now);
+        var scan = _lastPublishedTaxiGossip is { } observed && observed.Stamp == publication.Stamp ? observed.Scan : null;
+        if (gossipOpen) LogTaxiGossipSnapshot(publication, "retained", scan);
+        else LogTaxiMapSnapshot(publication, "retained", null);
+    }
+
+    private void LogTaxiGossipSnapshot(PublishedWowSnapshot<TaxiWindow> publication, string outcome, GossipButtonScan? scan)
+    {
+        var window = publication.Value;
+        var fields = new Dictionary<string, object?>
+        {
+            ["channel"] = TaxiMap.Name, ["outcome"] = outcome, ["processId"] = window.Session.ProcessId,
+            ["sessionGeneration"] = publication.Stamp.Generation, ["snapshotVersion"] = publication.Stamp.Version,
+            ["gossipOpen"] = window.GossipOpen, ["mapOpen"] = window.MapOpen, ["serviceFound"] = window.Service is not null,
+            ["serviceId"] = window.Service?.Slot, ["serviceBounds"] = window.Service?.Bounds.ToString()
+        };
+        if (scan is not null)
+        {
+            fields["result"] = scan.Result;
+            fields["panelBounds"] = scan.PanelBounds.ToString();
+            fields["optionCount"] = scan.OptionCount;
+            fields["matchCount"] = scan.MatchCount;
+            fields["optionSamples"] = scan.Options;
+            fields["scrollFrameCount"] = scan.FrameCount;
+            fields["frameRejections"] = scan.FrameRejections;
+            fields["firstWrongButtonType"] = scan.FirstWrongButtonType;
+            fields["firstOutsideBounds"] = scan.FirstOutsideBounds?.ToString();
+        }
+        logger.Info("skill.snapshot.taxi_gossip", fields);
     }
 
     private void LogTaxiMapSnapshot(PublishedWowSnapshot<TaxiWindow> publication, string outcome, TaxiButtonScan? scan)

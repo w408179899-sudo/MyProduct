@@ -32,6 +32,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal string? Issue { get; init; }
     internal MonsterSlotReadIssue? SlotReadIssue { get; init; }
     internal TaxiButtonScan? TaxiButtons { get; init; }
+    internal GossipButtonScan? TaxiGossip { get; init; }
     internal int RequiredCareActionCount { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
@@ -468,7 +469,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
-            if (publication is PublishedWowSnapshot<TaxiWindow> taxi) LogPublishedTaxiMap(taxi, observed.TaxiButtons);
+            if (publication is PublishedWowSnapshot<TaxiWindow> taxi)
+                LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip);
             var radarPosition = value switch
             {
                 HuntWorld frame => frame.Position,

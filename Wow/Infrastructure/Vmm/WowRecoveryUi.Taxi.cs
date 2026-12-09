@@ -41,14 +41,16 @@ internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Curso
 
 internal sealed partial class WowRecoveryUi
 {
-    internal TaxiWindow ReadTaxiWindow(SkillGameSession session, CancellationToken token, out TaxiButtonScan? scan)
+    internal TaxiWindow ReadTaxiWindow(SkillGameSession session, CancellationToken token,
+        out TaxiButtonScan? scan, out GossipButtonScan? gossipScan)
     {
         scan = null;
         var (state, globals, viewport) = ReadViewport();
         var menu = Get(globals, "TaxiFrame");
         var map = VisibleFrame(viewport, menu);
         var blocked = ShownDialogs(globals).Length > 0 || HasTradeOrMailPanel(globals, includeMerchant: true);
-        var gossip = blocked || !map.IsEmpty ? default : ReadGossipButton(globals, viewport, IsTaxiService, token);
+        gossipScan = blocked || !map.IsEmpty ? null : new GossipButtonScan();
+        var gossip = gossipScan is null ? default : ReadGossipButton(globals, viewport, IsTaxiService, token, gossipScan);
         List<TaxiButton> buttons = [];
         var label = "";
         var detail = "";
@@ -101,12 +103,27 @@ internal sealed partial class WowRecoveryUi
             return !VisibleFrame(viewport, value).IsEmpty
                 ? ReadLabel(memory, Native(Table(value)), maximum: 160) : "";
         }
-        bool IsTaxiService(ulong option)
+        bool IsTaxiService(ulong option, GossipButtonScan? diagnostic)
         {
-            if (NumberField(option, "icon") != 132057 || NumberField(option, "status") != 0) return false;
-            if (NumberField(option, "gossipOptionID") is 95583 or 95852 or 95853 or 98541 or 98025) return true;
-            var name = Get(option, "name");
-            return name.Kind == String && Text(name) is "我需要空运服务。" or "告诉我可以飞到哪里去。";
+            var icon = NumberField(option, "icon");
+            if (icon != 132057) return Record(false, "icon_mismatch");
+            var status = NumberField(option, "status");
+            if (status != 0) return Record(false, "status_mismatch", status);
+            var id = NumberField(option, "gossipOptionID");
+            if (id is 95583 or 95852 or 95853 or 98541 or 98025) return Record(true, "id_match", status, id);
+            var nameValue = Get(option, "name");
+            var name = nameValue.Kind == String ? Text(nameValue) : null;
+            var matches = name is "我需要空运服务。" or "告诉我可以飞到哪里去。";
+            return Record(matches, matches ? "name_match" : "name_mismatch", status, id, name);
+
+            bool Record(bool matches, string result, double? observedStatus = null, double? observedId = null, string? observedName = null)
+            {
+                if (diagnostic is { Options.Count: < 8 })
+                    diagnostic.Options.Add(new(Finite(observedId), Finite(icon), Finite(observedStatus), observedName, result));
+                return matches;
+            }
+
+            static double? Finite(double? number) => number is { } value && double.IsFinite(value) ? value : null;
         }
     }
 }

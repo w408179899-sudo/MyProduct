@@ -152,6 +152,45 @@ internal static partial class HuntTests
             "航线图等待超时应记录实际等待时间。");
     }
 
+    internal static async Task TaxiLogsMissingServiceAndRetainedGossipAsync()
+    {
+        var scan = new GossipButtonScan { Result = "no_clickable_button", OptionCount = 1, MatchCount = 1, FrameCount = 1 };
+        scan.Options.Add(new(95852, 132057, 0, null, "id_match"));
+        scan.RejectFrame("different_option_table");
+        var fixture = new TaxiBoardingFixture { GossipScan = scan };
+        var gossipReads = 0;
+        fixture.ObserveWindow = window =>
+        {
+            if (!window.GossipOpen) return window;
+            if (++gossipReads == 1) return window with { Service = null };
+            throw new IOException("对话选项持续短读。");
+        };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == 0 && fixture.TicketClicks == 0 && fixture.Submissions == 0,
+            "没有已验证的空运选项时不能点击对话或购票。");
+        var entries = fixture.Logs.Where(entry => entry.EventName == "skill.snapshot.taxi_gossip").ToArray();
+        var published = entries.FirstOrDefault(entry => Equals(entry.Fields.GetValueOrDefault("outcome"), "published"));
+        Check(published is not null && Equals(published.Fields.GetValueOrDefault("gossipOpen"), true) &&
+            Equals(published.Fields.GetValueOrDefault("serviceFound"), false) &&
+            Equals(published.Fields.GetValueOrDefault("result"), "no_clickable_button") &&
+            Equals(published.Fields.GetValueOrDefault("matchCount"), 1) &&
+            published.Fields["frameRejections"] is IReadOnlyDictionary<string, int> rejected &&
+            rejected.GetValueOrDefault("different_option_table") == 1,
+            "应记录对话已显示而空运按钮未通过核对的首次发布。");
+        var retained = entries.Where(entry => Equals(entry.Fields.GetValueOrDefault("outcome"), "retained")).ToArray();
+        Check(retained.Length >= 1 && retained.Length < gossipReads - 1 &&
+            retained.All(entry => Equals(entry.Fields["snapshotVersion"], published!.Fields["snapshotVersion"]) &&
+                Equals(entry.Fields.GetValueOrDefault("result"), "no_clickable_button")),
+            "对话短读应限频记录沿用的版本。");
+        var timeout = fixture.Logs.Single(entry => entry.EventName == "hunt.maintenance.taxi_unavailable");
+        Check(Equals(timeout.Fields.GetValueOrDefault("phase"), "master_window") &&
+            Equals(timeout.Fields.GetValueOrDefault("serviceFound"), false) &&
+            timeout.Fields.GetValueOrDefault("waitElapsedMs") is long elapsed && elapsed >= 1900,
+            "对话等待超时应记录实际等待耗时和最后一次按钮识别状态。");
+    }
+
     internal static async Task TaxiStopsAtBlockedPanelAsync()
     {
         var fixture = new TaxiBoardingFixture();
@@ -275,6 +314,7 @@ internal static partial class HuntTests
         internal Stopwatch ServiceClick { get; } = new();
         internal Func<TaxiWindow, TaxiWindow> ObserveWindow { get; set; } = window => window;
         internal TaxiButtonScan? ButtonScan { get; init; }
+        internal GossipButtonScan? GossipScan { get; init; }
         internal Func<SkillGameSession, MerchantWallet> ReadWallet { get; set; } = session => new(session, 500);
         internal int TicketClicks { get; private set; }
         internal int ServiceClicks { get; private set; }
@@ -317,6 +357,7 @@ internal static partial class HuntTests
                 },
                 TaxiWindowRead = ReadWindow,
                 TaxiButtonScan = ButtonScan,
+                TaxiGossipScan = GossipScan,
                 TaxiWalletRead = ReadWallet
             };
             using var provider = new WowSkillSnapshotProvider(reader, _log);
@@ -344,13 +385,14 @@ internal static partial class HuntTests
         internal Func<TaxiInteraction>? TaxiInteractionRead;
         internal Func<TaxiWindow>? TaxiWindowRead;
         internal TaxiButtonScan? TaxiButtonScan;
+        internal GossipButtonScan? TaxiGossipScan;
         internal Func<SkillGameSession, MerchantWallet>? TaxiWalletRead;
 
         public SkillObservation<TaxiInteraction> ObserveTaxiInteraction(SkillGameSession session, CancellationToken token) =>
             new(TaxiInteractionRead!(), true);
 
         public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token) =>
-            new(TaxiWindowRead!(), true) { TaxiButtons = TaxiButtonScan };
+            new(TaxiWindowRead!(), true) { TaxiButtons = TaxiButtonScan, TaxiGossip = TaxiGossipScan };
 
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
             new(TaxiWalletRead?.Invoke(session) ?? new(session, 500), true);
