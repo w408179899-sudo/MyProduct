@@ -144,6 +144,7 @@ internal static partial class Program
             ("路径录制界面读取、追加、撤销、共享和取消", AccountRouteRecordingFlow),
             ("清包路径绑定商人、地图校验、保存和单程试跑", CleanupRouteFlow),
             ("整备页绑定 NPC 坐标、背包过滤及账号方案保存", MaintenanceSettingsFlow),
+            ("背包物品按相同类型合并堆叠数量", MaintenanceInventoryGroupsStacks),
             ("整备使用说明在中英文界面可读", MaintenanceUsageLayout),
             ("账号设置中英文输入框、下拉框和按钮等高对齐", AccountSettingsFieldAlignment),
             ("手动整备 A* 抵达后才能打开商人", () => HuntTests.ManualMerchantApproachAsync().GetAwaiter().GetResult()),
@@ -281,6 +282,7 @@ internal static partial class Program
             ("挂机已知空桶与损坏按键链不阻塞角色快照", HuntTests.EmptyReverseBindingBucketsDoNotBlockHunting),
             ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
             ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
+            ("拍卖行 NPC 由选中目标及服务标志确认", HuntTests.SelectedAuctioneerSupportsMaintenanceBinding),
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
             ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
             ("路径执行就近开始、跨图和死亡停止、取消及输入失败清理", () => RouteExecutionTests.StopsSafelyAsync().GetAwaiter().GetResult()),
@@ -2183,7 +2185,7 @@ internal static partial class Program
                     (["轻皮", "亚麻布", "#4523", "轻皮", "赤鳞迅猛龙的羽毛"]));
                 Require(grid.Rows.Count == 5 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
                     Equals(grid.Rows[0].Cells["slot"].Value, 4) &&
-                    Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4u));
+                    Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4L));
                 Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["quality"].Value).SequenceEqual<object?>
                     (["普通（白）", "粗糙（灰）", "未知", "未知", "未知"]));
                 Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["vendorPrice"].FormattedValue).SequenceEqual<object?>
@@ -2243,12 +2245,10 @@ internal static partial class Program
                 AddKeyword("待删除");
                 AddKeyword("未设置");
                 Require(BagEntries(bagAuction).SequenceEqual(["轻皮", "Auction Roll", "待改名", "待删除", "未设置"]) &&
-                    bagAuction.Rows.Cast<DataGridViewRow>().All(row => row.Cells[pricing.Index].Value is null &&
-                        Equals(row.Cells[pricing.Index].FormattedValue, "选择定价方式")));
-                SelectPricing(0, 0);
+                    bagAuction.Rows.Cast<DataGridViewRow>().All(row => row.Cells[pricing.Index].Value is AuctionPriceMode.LowestAuction &&
+                        Equals(row.Cells[pricing.Index].FormattedValue, "拍卖行最低价")));
                 SelectPricing(1, 1);
                 SelectPricing(2, 2);
-                SelectPricing(3, 0);
                 bagAuction.Rows[2].Cells["item"].Value = "厚皮";
                 RemoveKeyword(bagAuction, 3);
                 Toggle(0);
@@ -2269,13 +2269,14 @@ internal static partial class Program
                     BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "轻皮", "亚麻布"]) &&
                     BagEntries(bagKeep).SequenceEqual(["弓箭"]) &&
                     !BagEntries(saleList).Contains("轻皮") && !BagEntries(bagDiscard).Contains("亚麻布") &&
-                    bagAuction.Rows[3].Cells[pricing.Index].Value is null && bagAuction.Rows[4].Cells[pricing.Index].Value is null);
-                SelectPricing(3, 0);
+                    bagAuction.Rows[3].Cells[pricing.Index].Value is AuctionPriceMode.LowestAuction &&
+                    bagAuction.Rows[4].Cells[pricing.Index].Value is AuctionPriceMode.LowestAuction);
+                SelectPricing(3, 1);
                 Toggle(0);
                 Toggle(3);
                 addToAuction.PerformClick();
                 Require(BagEntries(bagAuction).Count(name => name == "轻皮") == 1 &&
-                    Equals(bagAuction.Rows[3].Cells[pricing.Index].FormattedValue, "拍卖行最低价"));
+                    Equals(bagAuction.Rows[3].Cells[pricing.Index].FormattedValue, "手动输入价格"));
                 Toggle(0);
                 Toggle(1);
                 keep.PerformClick();
@@ -2335,7 +2336,7 @@ internal static partial class Program
                     bagAuction.CurrentCell = bagAuction.Rows[row].Cells[pricing.Index];
                     Require(bagAuction.BeginEdit(true));
                     var editor = (DataGridViewComboBoxEditingControl)bagAuction.EditingControl!;
-                    Require(editor.SelectedIndex == -1 && editor.Items.Cast<object>().Select(editor.GetItemText)
+                    Require(editor.SelectedIndex == 0 && editor.Items.Cast<object>().Select(editor.GetItemText)
                         .SequenceEqual(["拍卖行最低价", "手动输入价格", "搜索后输入价格"]));
                     editor.SelectedIndex = choice;
                     Require(bagAuction.EndEdit() && bagAuction.Rows[row].Cells[pricing.Index].Value is not null);
@@ -2361,7 +2362,8 @@ internal static partial class Program
             Require(auction.Visible && BagEntries(auction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "赤鳞迅猛龙的羽毛"]) &&
                 Equals(auction.Rows[0].Cells["auctionPriceMode"].FormattedValue, "手动输入价格") &&
                 Equals(auction.Rows[1].Cells["auctionPriceMode"].FormattedValue, "搜索后输入价格") &&
-                auction.Rows[2].Cells["auctionPriceMode"].Value is null && auction.Rows[3].Cells["auctionPriceMode"].Value is null);
+                auction.Rows[2].Cells["auctionPriceMode"].Value is AuctionPriceMode.LowestAuction &&
+                auction.Rows[3].Cells["auctionPriceMode"].Value is AuctionPriceMode.LowestAuction);
             Find<RadioButton>(dialog, "maintenanceBagKeepMode").PerformClick();
             var status = Find<Label>(dialog, "accountSettingsStatus");
             Require(status.Text.Contains("无未保存修改"));
@@ -2390,8 +2392,10 @@ internal static partial class Program
                 saved.BagFilter.Sell.SequenceEqual(["零件", "Cloth"]) && saved.BagFilter.Discard.SequenceEqual(["破布", "破损"]));
             var filter = JsonSerializer.SerializeToElement(saved.BagFilter);
             var modes = filter.GetProperty("AuctionPriceModes");
-            Require(modes.EnumerateObject().Count() == 2 && modes.GetProperty("Auction Roll").GetString() == "Manual" &&
-                modes.GetProperty("厚皮").GetString() == "SearchThenEnter");
+            Require(modes.EnumerateObject().Count() == 4 && modes.GetProperty("Auction Roll").GetString() == "Manual" &&
+                modes.GetProperty("厚皮").GetString() == "SearchThenEnter" &&
+                modes.GetProperty("未设置").GetString() == "LowestAuction" &&
+                modes.GetProperty("赤鳞迅猛龙的羽毛").GetString() == "LowestAuction");
             VerifyKeywordMatches(saved.BagFilter);
         }
 
@@ -2404,6 +2408,51 @@ internal static partial class Program
                 !rules.CanSell(sample with { Name = "Auction Roll Vest", IsEquipment = true }) &&
                 !rules.CanSell(sample with { Name = "破损 Cloth", Quality = ItemQuality.Poor }));
         }
+    }
+
+    private static void MaintenanceInventoryGroupsStacks()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var inventory = new BagInventory([
+            BagStack(4234, "重皮", 2, "蓝色皮包", 3, 20, 150),
+            BagStack(1015, "狼肋排", 2, "蓝色皮包", 8, 20, 24),
+            BagStack(1015, "狼肋排", 2, "蓝色皮包", 7, 13, 24),
+            BagStack(4234, "重皮", 0, null, 4, 5, 150),
+            BagStack(1015, "狼肋排", 2, "蓝色皮包", 9, 4, 25)
+        ]);
+        using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+            readInventory: _ => Task.FromResult(inventory));
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            Find<Button>(dialog, "maintenanceRefreshInventory").PerformClick();
+            var grid = Find<DataGridView>(dialog, "maintenanceInventory");
+            var rows = grid.Rows.Cast<DataGridViewRow>().ToArray();
+            if (rows.Length != 3) throw new InvalidOperationException("背包相同物品的堆叠应合并为一行。");
+            Require(rows.Select(row => row.Cells["item"].Value).SequenceEqual<object?>(["重皮", "狼肋排", "狼肋排"]) &&
+                rows.Select(row => row.Cells["quantity"].Value).SequenceEqual<object?>([25L, 33L, 4L]) &&
+                rows.Select(row => row.Cells["vendorPrice"].FormattedValue).SequenceEqual<object?>(["1银 50铜", "24铜", "25铜"]));
+            Require(Equals(rows[0].Cells["bag"].Value, "多个背包") &&
+                Equals(rows[1].Cells["bag"].Value, "蓝色皮包") &&
+                Equals(rows[1].Cells["slot"].Value, "2 格") &&
+                Equals(rows[2].Cells["slot"].Value, 9));
+            Require(rows[0].Cells["slot"].ToolTipText.Contains("行囊 · 格位 4") &&
+                rows[0].Cells["slot"].ToolTipText.Contains("蓝色皮包 · 格位 3") &&
+                rows[1].Cells["slot"].ToolTipText.Contains("蓝色皮包 · 格位 7") &&
+                rows[1].Cells["slot"].ToolTipText.Contains("蓝色皮包 · 格位 8"));
+            rows[1].Cells["checked"].Value = true;
+            Find<Button>(dialog, "maintenanceAddAuction").PerformClick();
+            var auction = Find<DataGridView>(dialog, "maintenanceBagAuction");
+            Require(auction.Visible && auction.Rows.Count == 1 && Equals(auction.Rows[0].Cells["item"].Value, "狼肋排") &&
+                Equals(rows[1].Cells["checked"].Value, false));
+        });
+
+        static BagItem BagStack(uint entry, string name, int bag, string? bagName, int slot, uint quantity, uint price) =>
+            new(Guid.NewGuid(), entry, name, bag, bagName, slot, quantity)
+            { Quality = ItemQuality.Common, VendorSellPriceCopper = price };
     }
 
     private static void MaintenanceUsageLayout()

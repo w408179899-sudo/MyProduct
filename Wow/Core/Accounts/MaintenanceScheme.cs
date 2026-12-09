@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Wow.Core.Paths;
 
 namespace Wow.Core.Accounts;
@@ -5,14 +6,19 @@ namespace Wow.Core.Accounts;
 internal sealed record MaintenanceNpcSettings(CleanupNpcBinding? CleanupNpc, CleanupNpcBinding? RepairNpc,
     CleanupNpcBinding? ArrowNpc, int ArrowRestockThreshold)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupNpcBinding? AuctionNpc { get; init; }
+
     internal static MaintenanceNpcSettings From(MaintenanceSettings settings) =>
-        new(settings.CleanupNpc, settings.RepairNpc, settings.ArrowNpc, settings.ArrowRestockThreshold);
+        new(settings.CleanupNpc, settings.RepairNpc, settings.ArrowNpc, settings.ArrowRestockThreshold)
+        { AuctionNpc = settings.AuctionNpc };
 
     internal MaintenanceNpcSettings Normalize() => this with
     {
         CleanupNpc = CleanupNpc is { IsValid: true, SellsGoods: true, Position: not null } ? CleanupNpc : null,
         RepairNpc = RepairNpc is { IsValid: true, CanRepair: true, Position: not null } ? RepairNpc : null,
         ArrowNpc = ArrowNpc is { IsValid: true, SellsGoods: true, Position: not null } ? ArrowNpc : null,
+        AuctionNpc = AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } ? AuctionNpc : null,
         ArrowRestockThreshold = Math.Clamp(ArrowRestockThreshold, 0, MaintenanceSettings.MaximumArrowRestockThreshold)
     };
 
@@ -21,6 +27,7 @@ internal sealed record MaintenanceNpcSettings(CleanupNpcBinding? CleanupNpc, Cle
         CleanupNpc = CleanupNpc,
         RepairNpc = RepairNpc,
         ArrowNpc = ArrowNpc,
+        AuctionNpc = AuctionNpc,
         ArrowRestockThreshold = ArrowRestockThreshold
     };
 }

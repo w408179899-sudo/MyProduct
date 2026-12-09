@@ -45,14 +45,14 @@ internal sealed partial class WowSkillUnits
         var mode = ReadUInt32LittleEndian(selector.AsSpan(16));
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var npc = mode != 4 && guid != Guid.Empty && high >> 58 is 8 or 10
-            ? ReadServiceNpc(Resolve(ref _target, manager, 0x88, guid, token), high, session.Map) : null;
+            ? ReadServiceNpc(Resolve(ref _target, manager, 0x88, guid, token), high, session.Map, includeAuctioneer: true) : null;
         Require(memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selector) &&
             memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager,
             "读取期间选中的清包 NPC 发生变化。");
         return new(npc);
     }
 
-    private CleanupNpcBinding? ReadServiceNpc(UnitRef unit, ulong guidHigh, uint map)
+    private CleanupNpcBinding? ReadServiceNpc(UnitRef unit, ulong guidHigh, uint map, bool includeAuctioneer = false)
     {
         var layout = memory.Layout.World;
         var kind = memory.Read(unit.Object + 0x24, 1)[0];
@@ -61,8 +61,10 @@ internal sealed partial class WowSkillUnits
         var flags = memory.UInt64(unit.Object + layout.NpcFlagsOffset);
         const ulong vendor = 0x80;
         const ulong repair = 0x1000; // See the repair NPC signature.
+        const ulong auctioneer = 0x200000; // Build 71346 tests bit 21 of the NPC service flags.
+        var services = vendor | repair | (includeAuctioneer ? auctioneer : 0);
         CleanupNpcBinding? result = null;
-        if ((typeMask & 0x60) == 0x20 && (flags & (vendor | repair)) != 0 && Health(unit.Object).Alive &&
+        if ((typeMask & 0x60) == 0x20 && (flags & services) != 0 && Health(unit.Object).Alive &&
             !memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0))
         {
             var entry = ReadUInt32LittleEndian(memory.Read(unit.Object + 0x90, 4));
@@ -72,7 +74,10 @@ internal sealed partial class WowSkillUnits
             var name = memory.String(Pointer(memory.Read(template + 0x170, 8)), 128).Trim();
             result = new(entry, name, map)
             {
-                Position = ToPoint(Position(unit)), SellsGoods = (flags & vendor) != 0, CanRepair = (flags & repair) != 0
+                Position = ToPoint(Position(unit)),
+                SellsGoods = (flags & vendor) != 0,
+                CanRepair = (flags & repair) != 0,
+                CanAuction = (flags & auctioneer) != 0
             };
             Require(result.IsValid, "清包 NPC 的编号或名称无效。");
         }

@@ -29,7 +29,8 @@ internal static partial class Program
             {"Maintenance":{"CleanupNpc":{"EntryId":7,"Name":"清包商人","MapId":1,"Position":{"X":9,"Y":8,"Z":7}},
               "ArrowRestockThreshold":400,"BagFilter":{"Sell":["灰色物品"]}}}
             """)!.Normalize();
-        Require(legacy.Maintenance.CleanupNpc?.EntryId == 7 && legacy.Maintenance.ArrowRestockThreshold == 400 &&
+        Require(legacy.Maintenance.CleanupNpc?.EntryId == 7 && legacy.Maintenance.AuctionNpc is null &&
+            legacy.Maintenance.ArrowRestockThreshold == 400 &&
             legacy.Maintenance.BagFilter.Sell.SequenceEqual(["灰色物品"]));
         using var legacyJson = JsonDocument.Parse(JsonSerializer.Serialize(legacy));
         Require(!legacyJson.RootElement.GetProperty("Maintenance").TryGetProperty("SchemeId", out _));
@@ -60,7 +61,11 @@ internal static partial class Program
 
         Save(first, "21级猎人", "轻皮");
         Save(second, "25级猎人", "亚麻布");
-        var changed = original with { CleanupNpc = original.CleanupNpc! with { Position = new(40, 41, 42) }, ArrowRestockThreshold = 400 };
+        var auctioneer = new CleanupNpcBinding(314, "拍卖师", 1)
+            { Position = new(40, 41, 42), SellsGoods = false, CanAuction = true };
+        var changed = original with { AuctionNpc = auctioneer, ArrowRestockThreshold = 400 };
+        Require((changed with { AuctionNpc = original.CleanupNpc }).Normalize().AuctionNpc is null &&
+            (changed with { AuctionNpc = auctioneer with { Position = null } }).Normalize().AuctionNpc is null);
         var updated = store.Save("阿瑟罗克新名", changed, draft);
         Require(updated.Id == draft.Id);
         Expect<InvalidOperationException>(() => store.Save("过期编辑", original, draft));
@@ -81,7 +86,9 @@ internal static partial class Program
         Require(MaintenanceNpcSettings.From(imported.Automation.Maintenance) == changed);
         var portable = new CloudPlanSettings { Automation = imported.Automation }.ToJson();
         var bundled = portable.GetProperty("automation").GetProperty("maintenance");
-        Require(!bundled.TryGetProperty("schemeId", out _) && bundled.GetProperty("arrowRestockThreshold").GetInt32() == 400);
+        Require(!bundled.TryGetProperty("schemeId", out _) && bundled.GetProperty("arrowRestockThreshold").GetInt32() == 400 &&
+            bundled.GetProperty("auctionNpc").GetProperty("entryId").GetUInt32() == auctioneer.EntryId &&
+            bundled.GetProperty("auctionNpc").GetProperty("canAuction").GetBoolean());
         var fallback = AccountRunConfiguration.FromLocal(whole.Settings, null, null,
             new JsonMaintenanceSchemeStore(Path.Combine(paths.Config, "missing.json")));
         Require(MaintenanceNpcSettings.From(fallback.Automation.Maintenance) == original &&
@@ -103,14 +110,19 @@ internal static partial class Program
         var store = new JsonMaintenanceSchemeStore(paths.MaintenanceSchemes);
         var firstNpc = new CleanupNpcBinding(311, "原清包商人", 1) { Position = new(11, 12, 13) };
         var secondNpc = new CleanupNpcBinding(312, "另一区域商人", 1) { Position = new(21, 22, 23) };
-        var second = store.Save("另一区域", new(secondNpc, null, null, 900));
+        var firstAuctioneer = new CleanupNpcBinding(313, "原拍卖师", 1)
+            { Position = new(31, 32, 33), SellsGoods = false, CanAuction = true };
+        var secondAuctioneer = firstAuctioneer with { EntryId = 314, Name = "另一区域拍卖师", Position = new(41, 42, 43) };
+        var second = store.Save("另一区域", new(secondNpc, null, null, 900) { AuctionNpc = secondAuctioneer });
+        var selectedNpc = firstNpc;
         accounts.SaveConfiguration(account, "21级猎人", new()
         {
             HunterEnabled = true, Maintenance = new() { CleanupNpc = firstNpc, ArrowRestockThreshold = 200,
                 BagFilter = new() { Keep = ["炉石"], Sell = ["猫眼"], Discard = ["破布"], SellWhiteEquipment = true } }
         }, schemes);
 
-        using (var editor = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes, maintenanceSchemes: store))
+        using (var editor = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
+                   readCleanupNpc: _ => Task.FromResult<CleanupNpcBinding?>(selectedNpc), maintenanceSchemes: store))
         DriveDialog(() => editor.ShowDialog(), dialog => dialog == editor, form =>
         {
             var tabs = Find<TabControl>(form, "accountSettingsTabs");
@@ -124,17 +136,34 @@ internal static partial class Program
             var title = header.Controls.OfType<Label>().Single();
             Require(frame.Top < title.Bottom && frame.Left > title.Left && frame.Right <= header.ClientSize.Width &&
                 choices.GetItemText(choices.Items[0]) == "账号自定义");
+            var auctionField = form.Controls.Find("maintenanceAuctionNpc", true).OfType<TextBox>().SingleOrDefault()
+                ?? throw new InvalidOperationException("整备方案缺少拍卖行 NPC 绑定行。");
+            var bindAuction = Find<Button>(form, "maintenanceAuctionNpcBind");
+            var clearAuction = Find<Button>(form, "maintenanceAuctionNpcClear");
+            var statusLabel = Find<Label>(form, "accountSettingsStatus");
+            Require(auctionField.Visible && auctionField.Text == "未绑定" && !clearAuction.Enabled);
+            bindAuction.PerformClick();
+            Require(auctionField.Text == "未绑定" && statusLabel.Text.Contains("拍卖师"));
+            selectedNpc = firstAuctioneer with { Position = null };
+            bindAuction.PerformClick();
+            Require(auctionField.Text == "未绑定" && statusLabel.Text.Contains("NPC 坐标"));
+            selectedNpc = firstAuctioneer;
+            bindAuction.PerformClick();
+            Require(auctionField.Text.Contains(firstAuctioneer.Name) && auctionField.Text.Contains("地图 1") && clearAuction.Enabled);
+            clearAuction.PerformClick();
+            Require(auctionField.Text == "未绑定" && !clearAuction.Enabled);
+            bindAuction.PerformClick();
             Find<TextBox>(form, "maintenanceSchemeName").Text = "阿瑟罗克";
             Find<Button>(form, "saveNewMaintenanceScheme").PerformClick();
             PumpUntil(() => tabs.Enabled && choices.SelectedItem is MaintenanceScheme { Name: "阿瑟罗克" });
             var first = (MaintenanceScheme)choices.SelectedItem!;
-            Require(first.Npcs.CleanupNpc == firstNpc && first.Npcs.ArrowRestockThreshold == 200);
+            Require(first.Npcs.CleanupNpc == firstNpc && first.Npcs.AuctionNpc == firstAuctioneer && first.Npcs.ArrowRestockThreshold == 200);
             var secondChoice = choices.Items.OfType<MaintenanceScheme>().Single(row => row.Id == second.Id);
             choices.SelectedIndex = choices.Items.IndexOf(secondChoice);
             typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .Invoke(choices, [EventArgs.Empty]);
             PumpUntil(() => Find<TextBox>(form, "maintenanceCleanupNpc").Text.Contains(secondNpc.Name) &&
-                Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value == 900);
+                Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value == 900 && auctionField.Text.Contains(secondAuctioneer.Name));
             Require(ContainsOnly("maintenanceBagKeep", "炉石") && ContainsOnly("maintenanceBagDiscard", "破布") &&
                 ContainsOnly("maintenanceBagSell", "猫眼") &&
                 Find<CheckBox>(form, "maintenanceSellWhiteEquipment").Checked);
@@ -146,10 +175,15 @@ internal static partial class Program
             bool ContainsOnly(string name, string keyword) => Find<DataGridView>(form, name).Rows.Cast<DataGridViewRow>()
                 .Select(row => row.Cells["item"].Value).SequenceEqual([keyword]);
             Find<NumericUpDown>(form, "maintenanceArrowThreshold").Value = 800;
+            bindAuction.PerformClick();
             var update = Find<Button>(form, "updateMaintenanceScheme");
             Require(update.Enabled);
             update.PerformClick();
-            try { PumpUntil(() => tabs.Enabled && choices.SelectedItem is MaintenanceScheme { Npcs.ArrowRestockThreshold: 800 }); }
+            try
+            {
+                PumpUntil(() => tabs.Enabled && choices.SelectedItem is MaintenanceScheme { Npcs.ArrowRestockThreshold: 800 } scheme &&
+                    scheme.Npcs.AuctionNpc == firstAuctioneer);
+            }
             catch (InvalidOperationException error)
             {
                 var selected = choices.SelectedItem as MaintenanceScheme;
@@ -180,18 +214,19 @@ internal static partial class Program
 
         var saved = accounts.Load().Single().Automation.Maintenance;
         Require(saved.SchemeId == second.Id && saved.ArrowRestockThreshold == 800 && saved.BagFilter.Keep.SequenceEqual(["炉石"]) &&
-            saved.BagFilter.SellGreenEquipment);
+            saved.BagFilter.SellGreenEquipment && saved.AuctionNpc == firstAuctioneer);
         var main = schemes.Load().Single();
         Require(main.Settings.Maintenance.SchemeId == second.Id);
         var edited = store.Load().Single(row => row.Id == second.Id);
-        store.Save(edited.Name, edited.Npcs with { ArrowRestockThreshold = 600 }, edited);
+        store.Save(edited.Name, edited.Npcs with { ArrowRestockThreshold = 600, AuctionNpc = secondAuctioneer }, edited);
         using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes, maintenanceSchemes: store);
         DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             tabs.SelectTab("maintenanceSettingsPage");
             var threshold = Find<NumericUpDown>(dialog, "maintenanceArrowThreshold");
-            PumpUntil(() => threshold.Value == 600);
+            var auctionField = Find<TextBox>(dialog, "maintenanceAuctionNpc");
+            PumpUntil(() => threshold.Value == 600 && auctionField.Text.Contains(secondAuctioneer.Name));
             var latest = store.Load().Single(row => row.Id == second.Id);
             store.Save(latest.Name, latest.Npcs with { ArrowRestockThreshold = 550 }, latest);
             tabs.SelectTab("huntSettingsPage");
@@ -201,11 +236,13 @@ internal static partial class Program
             Find<Button>(dialog, "loadAccountScheme").PerformClick();
             PumpUntil(() => threshold.Value == 550 && tabs.Enabled);
             tabs.SelectTab("maintenanceSettingsPage");
+            Find<Button>(dialog, "maintenanceAuctionNpcClear").PerformClick();
             threshold.Value = 700;
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
             PumpUntil(() => reopened.HasSaved && tabs.Enabled);
         });
         Require(store.Load().Single(row => row.Id == second.Id).Npcs.ArrowRestockThreshold == 550 &&
-            accounts.Load().Single().Automation.Maintenance is { SchemeId: null, ArrowRestockThreshold: 700 });
+            store.Load().Single(row => row.Id == second.Id).Npcs.AuctionNpc == secondAuctioneer &&
+            accounts.Load().Single().Automation.Maintenance is { SchemeId: null, ArrowRestockThreshold: 700, AuctionNpc: null });
     }
 }

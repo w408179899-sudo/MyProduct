@@ -13,6 +13,8 @@ internal sealed record MaintenanceSettings
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CleanupNpcBinding? AuctionNpc { get; init; }
     public int ArrowRestockThreshold { get; init; } = QuiverArrowStock.StackSize;
     public int TaxiDistanceThreshold { get; init; } = DefaultTaxiDistanceThreshold;
     public BagFilterSettings BagFilter { get; init; } = new();
@@ -59,14 +61,17 @@ internal sealed record BagFilterSettings
 
     private IReadOnlyDictionary<string, AuctionPriceMode>? NormalizeAuctionPriceModes(string[] auction)
     {
-        if (auction.Length == 0 || AuctionPriceModes is not { Count: > 0 }) return null;
+        if (auction.Length == 0) return null;
         var modes = new Dictionary<string, AuctionPriceMode>(Names);
-        foreach (var (keyword, mode) in AuctionPriceModes)
+        if (AuctionPriceModes is { } configured)
         {
-            if (Enum.IsDefined(mode)) modes.TryAdd(keyword.Trim(), mode);
+            foreach (var (keyword, mode) in configured)
+            {
+                if (Enum.IsDefined(mode)) modes.TryAdd(keyword.Trim(), mode);
+            }
         }
-        var active = auction.Where(modes.ContainsKey).ToDictionary(keyword => keyword, keyword => modes[keyword], Names);
-        return active.Count > 0 ? active : null;
+        return auction.ToDictionary(keyword => keyword,
+            keyword => modes.GetValueOrDefault(keyword, AuctionPriceMode.LowestAuction), Names);
     }
 
     internal bool CanSell(BagItem item) => item.HasNoVendorValue != true && MatchesSaleRule(item);

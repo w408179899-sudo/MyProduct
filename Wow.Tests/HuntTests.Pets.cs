@@ -6,6 +6,7 @@ using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 using static System.Buffers.Binary.BinaryPrimitives;
@@ -917,6 +918,17 @@ internal static partial class HuntTests
             "共享冷却结束时，奥术射击应恢复到可用列表。");
     }
 
+    internal static void SelectedAuctioneerSupportsMaintenanceBinding()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        Check(memory.ReadSelectedServiceNpc(0x200000) is
+            { EntryId: 42, Position: not null, CanAuction: true, SellsGoods: false, CanRepair: false },
+            "拍卖师标志应单独支持选中 NPC 的绑定快照。");
+        Check(memory.ReadSelectedServiceNpc(0x80) is { CanAuction: false, SellsGoods: true },
+            "普通商人的绑定快照保持有效，拍卖能力独立确认。");
+        Check(memory.ReadSelectedServiceNpc(0x20000) is null, "普通银行 NPC 不属于整备绑定目标。");
+    }
+
     private sealed class PetMemory
     {
         private const ulong Module = 0x10000;
@@ -1098,6 +1110,12 @@ internal static partial class HuntTests
         internal void SetPetHealth(long health) => WriteInt64LittleEndian(At(PetObject + 0x1E28, 8), health);
         internal void SetMonsterHealth(long health) => WriteInt64LittleEndian(At(MonsterObject + 0x1E28, 8), health);
         internal void SetMonsterFlags(uint flags) => WriteUInt32LittleEndian(At(MonsterObject + 0x1E58, 4), flags);
+        internal CleanupNpcBinding? ReadSelectedServiceNpc(ulong flags)
+        {
+            SetMonsterTemplate(42, "测试 NPC");
+            WriteUInt64LittleEndian(At(MonsterObject + _layout.World.NpcFlagsOffset, 8), flags);
+            return _units.ReadCleanupNpc(Scope, default).Npc;
+        }
         internal void SetPetCount(ulong count) => WriteUInt64LittleEndian(At(Module + ActivePets + 8, 8), count);
         internal void SetActivePetId(Guid id) => id.TryWriteBytes(At(0x23000, 16));
         internal void SetPlayerSpell(uint cast, uint channel)

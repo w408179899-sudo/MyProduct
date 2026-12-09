@@ -12,6 +12,7 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _maintenanceCleanupNpc = MaintenanceNpcField("maintenanceCleanupNpc");
     private readonly TextBox _maintenanceRepairNpc = MaintenanceNpcField("maintenanceRepairNpc");
     private readonly TextBox _maintenanceArrowNpc = MaintenanceNpcField("maintenanceArrowNpc");
+    private readonly TextBox _maintenanceAuctionNpc = MaintenanceNpcField("maintenanceAuctionNpc");
     private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
         MaintenanceSettings.MaximumArrowRestockThreshold);
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
@@ -34,9 +35,13 @@ internal sealed partial class AccountSettingsForm
         var cleanup = MaintenanceNpcRow("清包", _maintenanceCleanupNpc, readNpc,
             () => _maintenance.CleanupNpc, npc => _maintenance = _maintenance with { CleanupNpc = npc });
         var repair = MaintenanceNpcRow("修理", _maintenanceRepairNpc, readNpc,
-            () => _maintenance.RepairNpc, npc => _maintenance = _maintenance with { RepairNpc = npc }, repair: true);
+            () => _maintenance.RepairNpc, npc => _maintenance = _maintenance with { RepairNpc = npc },
+            npc => npc.CanRepair, "请在游戏中选中支持修理的 NPC，再点绑定。");
         var arrows = MaintenanceNpcRow("弓箭补给（猎人）", _maintenanceArrowNpc, readNpc,
             () => _maintenance.ArrowNpc, npc => _maintenance = _maintenance with { ArrowNpc = npc });
+        var auctioneer = MaintenanceNpcRow("拍卖行", _maintenanceAuctionNpc, readNpc,
+            () => _maintenance.AuctionNpc, npc => _maintenance = _maintenance with { AuctionNpc = npc },
+            npc => npc.CanAuction, "请在游戏中选中一位拍卖师，再点绑定。");
         var (inventory, displayInventory) = CreateInventorySection(readInventory);
         var sellNow = CreateManualMaintenanceButton(readInventory, sellInventory, displayInventory);
         var thresholdCaption = Caption(UiText.Get("弓箭补给阈值"));
@@ -44,7 +49,7 @@ internal sealed partial class AccountSettingsForm
         UpdateHunterSettings();
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
         var guide = Caption(string.Join(Environment.NewLine,
-            UiText.Get("在游戏里选中能提供相应服务的商人，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一商人可绑定多项服务。"),
+            UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
             UiText.Get("猎人挂机时，箭袋有空格且剩余箭量不超过阈值，就会安排补箭。"),
             UiText.Get("点击「出售并整备」会自动走到同地图已绑定的清包商人，按背包规则出售，视商人提供的服务修理和补箭。完成后停在商人处。")));
         if (_maintenanceSchemes is not null)
@@ -52,7 +57,7 @@ internal sealed partial class AccountSettingsForm
         guide.Name = "maintenanceUsage";
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
-        var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), guide, cleanup, repair, arrows, threshold);
+        var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), guide, auctioneer, cleanup, repair, arrows, threshold);
         var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment), Row(_sellGreenEquipment));
         var bagRules = CreateBagRulesSection();
         if (_cloudDraft is not null)
@@ -147,14 +152,18 @@ internal sealed partial class AccountSettingsForm
             if (value.Length == 0) return;
             var list = lists.First(rule => rule.Mode.Checked).List;
             if (!ReadBagEntries(list).Any(item => string.Equals(item.Trim(), value, StringComparison.OrdinalIgnoreCase)))
-                list.Rows.Add(value);
+            {
+                if (list == _bagAuction) _bagAuction.Rows.Add(value, AuctionPriceMode.LowestAuction);
+                else list.Rows.Add(value);
+            }
             keyword.Clear();
             keyword.Focus();
         }
     }
 
     private Control MaintenanceNpcRow(string title, TextBox display, Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
-        Func<CleanupNpcBinding?> current, Action<CleanupNpcBinding?> apply, bool repair = false)
+        Func<CleanupNpcBinding?> current, Action<CleanupNpcBinding?> apply, Func<CleanupNpcBinding, bool>? supportsService = null,
+        string invalidTarget = "请在游戏中选中一位商人，再点绑定。")
     {
         var caption = Caption(UiText.Get(title));
         var bind = Button(UiText.Get("绑定当前 NPC"), display.Name + "Bind");
@@ -185,9 +194,9 @@ internal sealed partial class AccountSettingsForm
                 return;
             }
             if (IsDisposed || Disposing) return;
-            if (npc is not { IsValid: true } || !(repair ? npc.CanRepair : npc.SellsGoods))
+            if (npc is not { IsValid: true } || !(supportsService?.Invoke(npc) ?? npc.SellsGoods))
             {
-                _status.Text = UiText.Get(repair ? "请在游戏中选中支持修理的 NPC，再点绑定。" : "请在游戏中选中一位商人，再点绑定。");
+                _status.Text = UiText.Get(invalidTarget);
                 return;
             }
             if (npc.Position is null)
@@ -257,7 +266,7 @@ internal sealed partial class AccountSettingsForm
         var vendorPrice = AddColumn("vendorPrice", "商店售价", 100);
         vendorPrice.ValueType = typeof(uint);
         AddColumn("quality", "品质", 83);
-        AddColumn("quantity", "数量", 60);
+        AddColumn("quantity", "数量", 60).ValueType = typeof(long);
         grid.CellFormatting += (_, e) =>
         {
             if (e.ColumnIndex != vendorPrice.Index) return;
@@ -307,19 +316,32 @@ internal sealed partial class AccountSettingsForm
             grid.Rows.Clear();
             // Mining Pick, Skinning Knife, and Hearthstone are hidden from this list.
             var visibleItems = inventory.Items.Where(item => item.EntryId is not (2901 or 7005 or 6948));
-            foreach (var item in visibleItems.OrderBy(item => item.Bag).ThenBy(item => item.Slot))
+            var groupedItems = visibleItems.OrderBy(item => item.Bag).ThenBy(item => item.Slot)
+                .GroupBy(item => (item.EntryId, Name: item.Name?.Trim() ?? "", item.Quality, item.VendorSellPriceCopper));
+            foreach (var stacks in groupedItems)
             {
-                var bag = item.Bag == 0 ? UiText.Get("行囊") : item.BagName ?? UiText.Format("背包 {0}", item.Bag);
-                var name = item.Name?.Trim() is { Length: > 0 } itemName ? itemName : null;
-                var index = grid.Rows.Add(false, bag, item.Slot, name ?? $"#{item.EntryId}", item.VendorSellPriceCopper,
-                    FormatQuality(item.Quality), item.Quantity);
+                var item = stacks.First();
+                var stackCount = stacks.Count();
+                var bag = stacks.All(stack => stack.Bag == item.Bag) ? DisplayBag(item) : UiText.Get("多个背包");
+                object slot = stackCount == 1 ? item.Slot : UiText.Format("{0} 格", stackCount);
+                var name = stacks.Key.Name is { Length: > 0 } itemName ? itemName : null;
+                var index = grid.Rows.Add(false, bag, slot, name ?? $"#{item.EntryId}", item.VendorSellPriceCopper,
+                    FormatQuality(item.Quality), stacks.Sum(stack => (long)stack.Quantity));
                 var row = grid.Rows[index];
                 row.Tag = name;
                 if (name is null) row.Cells[selection.Index].ReadOnly = true;
+                if (stackCount > 1)
+                {
+                    var slotLabel = UiText.Get("格位");
+                    var locations = string.Join(Environment.NewLine, stacks.Select(stack => $"{DisplayBag(stack)} · {slotLabel} {stack.Slot}"));
+                    row.Cells["bag"].ToolTipText = row.Cells["slot"].ToolTipText = locations;
+                }
             }
             grid.ClearSelection();
             UpdateActions();
         }
+
+        static string DisplayBag(BagItem item) => item.Bag == 0 ? UiText.Get("行囊") : item.BagName ?? UiText.Format("背包 {0}", item.Bag);
 
         DataGridViewTextBoxColumn AddColumn(string name, string caption, int? width)
         {
@@ -354,7 +376,7 @@ internal sealed partial class AccountSettingsForm
                 var existing = ReadBagEntries(_bagAuction).Select(name => name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (var name in names)
                 {
-                    if (existing.Add(name)) _bagAuction.Rows.Add(name);
+                    if (existing.Add(name)) _bagAuction.Rows.Add(name, AuctionPriceMode.LowestAuction);
                 }
             }
             else
@@ -465,14 +487,12 @@ internal sealed partial class AccountSettingsForm
         SetBagEntries(_bagKeep, settings.BagFilter.Keep);
         SetBagEntries(_bagSell, settings.BagFilter.Sell);
         SetBagEntries(_bagDiscard, settings.BagFilter.Discard);
-        SetBagEntries(_bagAuction, settings.BagFilter.Auction ?? []);
-        if (settings.BagFilter.AuctionPriceModes is { } priceModes)
+        _bagAuction.Rows.Clear();
+        foreach (var keyword in settings.BagFilter.Auction ?? [])
         {
-            foreach (DataGridViewRow row in _bagAuction.Rows)
-            {
-                if (row.Cells["item"].Value is string keyword && priceModes.TryGetValue(keyword, out var mode))
-                    row.Cells["auctionPriceMode"].Value = mode;
-            }
+            var mode = settings.BagFilter.AuctionPriceModes?.TryGetValue(keyword, out var savedMode) == true
+                ? savedMode : AuctionPriceMode.LowestAuction;
+            _bagAuction.Rows.Add(keyword, mode);
         }
     }
 
@@ -482,6 +502,7 @@ internal sealed partial class AccountSettingsForm
         _maintenanceCleanupNpc.Text = FormatMaintenanceNpc(settings.CleanupNpc);
         _maintenanceRepairNpc.Text = FormatMaintenanceNpc(settings.RepairNpc);
         _maintenanceArrowNpc.Text = FormatMaintenanceNpc(settings.ArrowNpc);
+        _maintenanceAuctionNpc.Text = FormatMaintenanceNpc(settings.AuctionNpc);
         _maintenanceArrowThreshold.Value = settings.ArrowRestockThreshold;
         _maintenanceSchemeBaseline = MaintenanceNpcSettings.From(settings);
         if (refreshChoices) DisplayMaintenanceSchemeSelection();
@@ -551,13 +572,7 @@ internal sealed partial class AccountSettingsForm
             (AuctionPriceMode.Manual, "手动输入价格"),
             (AuctionPriceMode.SearchThenEnter, "搜索后输入价格")
         ]);
-        pricing.DefaultCellStyle.NullValue = UiText.Get("选择定价方式");
         list.Columns.Insert(list.Columns["remove"].Index, pricing);
-        list.EditingControlShowing += (_, e) =>
-        {
-            if (list.CurrentCell is DataGridViewComboBoxCell { Value: null } && e.Control is ComboBox editor)
-                editor.SelectedIndex = -1;
-        };
         list.CurrentCellDirtyStateChanged += (_, _) =>
         {
             if (list.IsCurrentCellDirty && list.CurrentCell is DataGridViewComboBoxCell)
