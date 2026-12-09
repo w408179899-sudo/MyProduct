@@ -12,6 +12,7 @@ internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind K
 internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots)
 {
     public SkillGameSession? Session { get; init; }
+    internal bool BindingReadIncomplete { get; init; }
 }
 
 internal readonly record struct SkillGameSession(uint ProcessId, ulong Module, ulong World, Guid Player, uint Map = 0);

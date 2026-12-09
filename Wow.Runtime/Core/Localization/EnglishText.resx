@@ -2908,8 +2908,9 @@
   <data name="血蓝、状态与消耗品" xml:space="preserve"><value>Health, mana, effects and consumables</value></data>
   <data name="从上到下执行。战斗后可在脱战时使用，食品只在脱战时使用。" xml:space="preserve"><value>Rules run from top to bottom. After-combat rules and food apply when out of combat.</value></data>
   <data name="刷新技能" xml:space="preserve"><value>Refresh skills</value></data>
-  <data name="暂未读到名称和键位都已确认的快捷栏技能。" xml:space="preserve"><value>No action bar skills with verified names and keys were found.</value></data>
-  <data name="已识别 {0} 个带键位的快捷栏技能。" xml:space="preserve"><value>Found {0} action bar skills with verified keys.</value></data>
+  <data name="暂未读到带名称的快捷栏技能。" xml:space="preserve"><value>No named action bar skills were found.</value></data>
+  <data name="已读 {0} 个快捷栏技能，{1} 个技能的键位已确认。" xml:space="preserve"><value>Found {0} action bar skills. Keys verified for {1}.</value></data>
+  <data name="  [键位待确认]" xml:space="preserve"><value>  [Key pending]</value></data>
   <data name="技能 / 物品" xml:space="preserve"><value>Skill / Item</value></data>
   <data name="手动按键" xml:space="preserve"><value>Manual key</value></data>
   <data name="动作 #{0}" xml:space="preserve"><value>Action #{0}</value></data>

@@ -202,6 +202,7 @@ internal static partial class Program
             ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
+            ("维护技能键位待确认时仍可执行其他已核实的规则", () => HuntTests.CareWithPendingSkillKeyAsync().GetAwaiter().GetResult()),
             ("技能名称索引短读保留已核实的技能名称", SkillTests.SpellNamesSurviveShortIndex),
             ("维护消耗品通过背包右键使用", () => MerchantSaleTests.CareBagItemAsync(false).GetAwaiter().GetResult()),
             ("维护消耗品悬停名称不符时禁止右键", () => MerchantSaleTests.CareBagItemAsync(true).GetAwaiter().GetResult()),
@@ -320,6 +321,7 @@ internal static partial class Program
             ("启动技能绑定用于瞄准射击、重试、换目标和实时出手复核", () => SkillTests.CombatUsesConfirmedStartupBindingsAsync().GetAwaiter().GetResult()),
             ("后台首次出手前识别奥术射击的共享冷却", () => HuntTests.FreshCombatReaderRespectsSharedCooldownAsync().GetAwaiter().GetResult()),
             ("启动技能绑定短读支持停止，恢复后只保留已核实键位", () => SkillTests.StartupBindingsRecoverFromPartialReadsAsync().GetAwaiter().GetResult()),
+            ("启动技能绑定先发布已确认的键位并继续核对其他技能", () => SkillTests.StartupPublishesConfirmedKeysBeforeFullCatalogAsync().GetAwaiter().GetResult()),
             ("启动技能保留配置里的新旧技能条目", () => SkillTests.WorkerStartupPreservesConfiguredEntriesAsync().GetAwaiter().GetResult()),
             ("启动技能读取未完成时沿用配置并支持停止", () => SkillTests.WorkerStartupContinuesWithoutConfirmedCatalogAsync().GetAwaiter().GetResult()),
             ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
@@ -332,6 +334,7 @@ internal static partial class Program
             ("状态技能接入无目标挂机及独立技能轮转", () => HuntTests.StatusSkillEntryPointsAsync().GetAwaiter().GetResult()),
             ("技能栏换页、实际组合键、类型和射程", SkillTests.BindingsAndRange),
             ("技能键位分段读取保留可用桶并确认实际绑定", SkillTests.BindingBucketsSurviveShortReads),
+            ("技能键位表短读时核对快捷栏按钮和热键", InventoryTests.ReadsActionBarHotkeyDuringBindingShortRead),
             ("技能类别冷却、剩余时间、冻结与物品隔离", SkillTests.CooldownRules),
             ("技能顺序、同 ID 施放确认、公共冷却和换目标", () => SkillTests.RotationAsync().GetAwaiter().GetResult()),
             ("技能起手依次释放、冷却跳过和仅首个", () => SkillTests.OpeningAsync().GetAwaiter().GetResult()),
@@ -2571,8 +2574,8 @@ internal static partial class Program
         accounts.Add(Profile(1), "", fixture.Online);
         var skills = new SkillCatalog(1,
             [new(136, "治疗宠物", false), new(13165, "雄鹰守护", false), new(5116, "技能 #5116", false), new(2649, "低吼", true)],
-            [new(4, false, SkillBarActionKind.Spell, 136, ["D4"]), new(5, false, SkillBarActionKind.Spell, 13165, []),
-                new(6, false, SkillBarActionKind.Spell, 5116, ["D6"]), new(1, true, SkillBarActionKind.PetSpell, 2649, ["Ctrl+D1"])]);
+            [new(4, false, SkillBarActionKind.Spell, 136, []), new(5, false, SkillBarActionKind.Spell, 13165, []),
+                new(6, false, SkillBarActionKind.Spell, 5116, []), new(1, true, SkillBarActionKind.PetSpell, 2649, ["Ctrl+D1"])]);
         var potion = new BagItem(Guid.NewGuid(), 118, "初级治疗药水", 0, null, 1, 5);
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
         using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
@@ -2586,13 +2589,17 @@ internal static partial class Program
             var grid = Find<DataGridView>(dialog, "careRules");
             add.PerformClick();
             var skill = grid.Rows[0];
-            Require(((DataGridViewComboBoxCell)skill.Cells["actionChoice"]).Items.Count == 2);
+            Require(((DataGridViewComboBoxCell)skill.Cells["actionChoice"]).Items.Count == 3);
             skill.Cells["actionId"].Value = "136";
             skill.Cells["key"].Value = "D7";
             Require(Equals(skill.Cells["actionChoice"].Value, 0u));
             skill.Cells["actionChoice"].Value = 136u;
             Require(Convert.ToString(skill.Cells["actionChoice"].FormattedValue) is { } label &&
-                label.Contains("治疗宠物") && label.Contains("[4]") && Equals(skill.Cells["key"].Value, ""));
+                label.Contains("治疗宠物") && label.Contains("键位待确认") && Equals(skill.Cells["key"].Value, ""));
+            skills = skills with { Slots = skills.Slots.SetItem(0, skills.Slots[0] with { Keys = ["D4"] }) };
+            Find<Button>(dialog, "careRefreshSkills").PerformClick();
+            Require(Equals(skill.Cells["actionChoice"].Value, 136u) &&
+                Convert.ToString(skill.Cells["actionChoice"].FormattedValue) == "治疗宠物  [4]");
             add.PerformClick();
             var item = grid.Rows[1];
             item.Cells["method"].Value = CareMethod.Potion;

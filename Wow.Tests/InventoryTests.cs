@@ -17,8 +17,10 @@ internal static class InventoryTests
 
     internal static void ReadsTaxiGossipDiagnostics() => VerifyUi(shortNodeTail: false, taxiGossip: true);
     internal static void ReadsTaxiButtonSlotDiagnostics() => VerifyUi(shortNodeTail: false, taxiMap: true);
+    internal static void ReadsActionBarHotkeyDuringBindingShortRead() => VerifyUi(shortNodeTail: false, actionBar: true);
 
-    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false, bool taxiMap = false)
+    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false, bool taxiMap = false,
+        bool actionBar = false)
     {
         const ulong module = 0x10000, heap = 0x40000000;
         const int nodeSize = 0x38;
@@ -97,7 +99,13 @@ internal static class InventoryTests
             Set(globals, "MerchantRepairAllButton", 5, Table(repair));
         }
 
-        var memory = new WowSkillMemory(module, null!, (address, size) =>
+        var layout = actionBar ? new WowSkillLayout(null!, Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: 0,
+            BonusPage: 0, PageFlags: 0, KeyByCommand: 0x4100, CommandByKey: 0x4200, SpellNames: 0, SelectedTarget: 0,
+            History: 0, GameClock: 0, CastSpellOffset: 0, ChannelSpellOffset: 0, ActionRequirements: 0, ActionResources: 0,
+            SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
+            KeyCommandCount: 0x4300, KeyCommandRows: 0, OverrideKeyCount: 0x4310, OverrideKeyRows: 0, AlternateKeys: 0,
+            AlternateKeyFlag1: 0x4320, AlternateKeyFlag2: 0x4330, AlternateKeyFlag3: 0x4340) : null!;
+        var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
             if (instructions.TryGetValue(address, out var instruction)) return instruction;
             if (shortNodeTail && address == shortNodes && address + (uint)size > pageEnd)
@@ -111,6 +119,61 @@ internal static class InventoryTests
         });
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
+        if (actionBar)
+        {
+            var actionFrame = Frame();
+            var action = Table(actionFrame);
+            var fontFrame = Frame(0x1F0);
+            var label = Allocate(96);
+            var overrides = new byte[4];
+            WriteUInt32LittleEndian(overrides, uint.MaxValue);
+            instructions[module + layout.KeyCommandCount] = new byte[4];
+            instructions[module + layout.OverrideKeyCount] = overrides;
+            instructions[module + layout.AlternateKeyFlag1] = [0];
+            instructions[module + layout.AlternateKeyFlag2] = [0];
+            instructions[module + layout.AlternateKeyFlag3] = [0];
+            Set(globals, "ActionButton6", 5, action);
+            Set(action, "action", 3, BitConverter.DoubleToUInt64Bits(6));
+            Set(action, "bindingAction", 4, LuaString("ACTIONBUTTON6"));
+            Set(action, "HotKey", 5, Table(fontFrame));
+            WriteUInt64LittleEndian(At(fontFrame + 0x1E8, 8), label);
+            "7"u8.CopyTo(At(label, 96));
+            var bindings = new WowActionBindings(memory);
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.SequenceEqual(["D7"]),
+                "键位表短读时，应取动作格当前显示的键位，不能按槽号推定按键。");
+            Set(action, "action", 3, BitConverter.DoubleToUInt64Bits(5));
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "动作格不符时忽略热键文字。");
+            Set(action, "action", 3, BitConverter.DoubleToUInt64Bits(6));
+            WriteUInt32LittleEndian(overrides, 1);
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "临时覆盖表启用时不能依赖热键文字。");
+            WriteUInt32LittleEndian(overrides, uint.MaxValue);
+            instructions[module + layout.AlternateKeyFlag1] = [1];
+            instructions[module + layout.AlternateKeyFlag2] = [1];
+            instructions[module + layout.AlternateKeyFlag3] = [1];
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "替代键位生效时不能依赖普通按钮的标签。");
+            instructions[module + layout.AlternateKeyFlag1] = [0];
+            At(fontFrame + 0x10, 1)[0] = 0;
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "隐藏热键不能授权发键。");
+            At(fontFrame + 0x10, 1)[0] = 0x20;
+            var reverse = new byte[0x50];
+            var bucket = Allocate(0x18);
+            var record = (Allocate(0x48 + 7) + 7) & ~7UL;
+            var jump = Allocate(192);
+            "JUMP"u8.CopyTo(At(jump, 192));
+            WriteUInt64LittleEndian(reverse.AsSpan(0x30), bucket);
+            WriteUInt32LittleEndian(reverse.AsSpan(0x48), 1);
+            WriteUInt64LittleEndian(At(bucket + 0x10, 8), record);
+            WriteUInt32LittleEndian(At(record + 0x28, 4), WowActionBindings.Jenkins("7"u8));
+            WriteUInt64LittleEndian(At(record + 0x30, 8), label);
+            WriteUInt64LittleEndian(At(record + 0x40, 8), jump);
+            instructions[module + layout.CommandByKey] = reverse;
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "有效反向绑定与标签冲突时不使用标签。");
+            instructions.Remove(module + layout.CommandByKey);
+            At(label, 96).Clear();
+            "•"u8.CopyTo(At(label, 96));
+            Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "距离占位符不属于键位。");
+            return;
+        }
         if (taxiMap)
         {
             var map = Frame();
@@ -233,12 +296,16 @@ internal static class InventoryTests
         {
             var nodeMask = (1u << At(table + 0x13, 1)[0]) - 1;
             var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (Hash(key) & nodeMask) * nodeSize;
-            var text = Allocate((uint)(0x20 + key.Length));
-            At(text + 0x10, 1)[0] = 4;
-            WriteUInt64LittleEndian(At(text + 0x18, 8), (uint)key.Length);
-            System.Text.Encoding.ASCII.GetBytes(key, At(text + 0x20, key.Length));
-            Value(node + 0x18, 4, text);
+            Value(node + 0x18, 4, LuaString(key));
             Value(node, kind, value);
+        }
+        ulong LuaString(string value)
+        {
+            var text = Allocate((uint)(0x20 + value.Length));
+            At(text + 0x10, 1)[0] = 4;
+            WriteUInt64LittleEndian(At(text + 0x18, 8), (uint)value.Length);
+            System.Text.Encoding.ASCII.GetBytes(value, At(text + 0x20, value.Length));
+            return text;
         }
         static uint Hash(string key)
         {

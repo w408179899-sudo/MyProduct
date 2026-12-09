@@ -25,6 +25,7 @@ internal static class StartupSkillConfiguration
             return automation;
         }
         token.ThrowIfCancellationRequested();
+        if (catalog.BindingReadIncomplete) return automation;
 
         var bound = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell && !slot.Keys.IsDefaultOrEmpty)
             .Select(slot => slot.Id).ToHashSet();

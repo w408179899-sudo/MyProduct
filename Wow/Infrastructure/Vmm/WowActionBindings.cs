@@ -19,6 +19,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
     internal IReadOnlySet<string> ConfirmedNonButtonKeys { get; private set; } = new HashSet<string>();
     private long? _lastScan;
     private bool _reverseComplete;
+    private WowRecoveryUi? _actionBar;
 
     internal CommandKeyObservation ObserveCommandKey(string command, string defaultKey, CancellationToken token)
     {
@@ -71,6 +72,16 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
             }
             complete &= forwardComplete;
         }
+        if (keys.Count == 0 && !complete && !pet && mainPage > 0)
+        {
+            foreach (var (command, frame) in Buttons(slot, mainPage, pet))
+            {
+                token.ThrowIfCancellationRequested();
+                if (ReadDisplayedKey(slot, command, frame, confirmedCommands) is not { } key) continue;
+                keys.Add(key);
+                break;
+            }
+        }
         return (keys.ToImmutable(), complete);
 
         bool ConfirmKeys(string command, IEnumerable<string> candidates)
@@ -93,6 +104,40 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
             return readable;
         }
     }
+
+    private string? ReadDisplayedKey(int slot, string command, string frame, Dictionary<string, string?>? confirmedCommands)
+    {
+        try
+        {
+            if (!UsesNormalKeys()) return null;
+            var label = (_actionBar ??= new(memory)).ReadActionButtonHotkey(frame, command, slot);
+            if (label is null || !IsPlainHotkey(label) || !TryNormalize(label, out var key)) return null;
+
+            // A visible button proves a binding when the table could not be read. An observed
+            // conflicting mapping takes precedence over the label.
+            var click = $"CLICK {frame}:LeftButton";
+            if (confirmedCommands?.GetValueOrDefault(label) is { } known && known != command && known != click)
+                return null;
+            try
+            {
+                var current = ReadKeyCommand(label);
+                if (current is null ? _reverseComplete : current != command && current != click) return null;
+            }
+            catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
+
+            if (!UsesNormalKeys()) return null;
+            if (confirmedCommands is not null) confirmedCommands[label] = command;
+            return key;
+        }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { return null; }
+    }
+
+    private bool UsesNormalKeys() => ReadUInt32LittleEndian(memory.Relative(memory.Layout.OverrideKeyCount, 4))
+        is (0 or uint.MaxValue) && !HasAlternateKeys();
+
+    private static bool IsPlainHotkey(string text) =>
+        text is [>= '0' and <= '9' or >= 'A' and <= 'Z' or '-' or '=' or '[' or ']' or ',' or '.' or '/'] ||
+        text is ['F', >= '1' and <= '9'] or ['F', '1', >= '0' and <= '2'];
 
     private string[] ReadCommandKeys(string command)
     {
@@ -303,28 +348,30 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
 
     internal static IEnumerable<string> ButtonCommands(int slot, int activePage, bool pet)
     {
+        foreach (var (command, frame) in Buttons(slot, activePage, pet))
+        {
+            yield return command;
+            yield return $"CLICK {frame}:LeftButton";
+        }
+    }
+
+    private static IEnumerable<(string Command, string Frame)> Buttons(int slot, int activePage, bool pet)
+    {
         if (pet)
         {
             if (slot is >= 1 and <= 10)
-            {
-                yield return $"BONUSACTIONBUTTON{slot}";
-                yield return $"CLICK PetActionButton{slot}:LeftButton";
-            }
+                yield return ($"BONUSACTIONBUTTON{slot}", $"PetActionButton{slot}");
             yield break;
         }
         var button = (slot - 1) % 12 + 1;
         var page = (slot - 1) / 12 + 1;
         if (page == activePage)
-        {
-            yield return $"ACTIONBUTTON{button}";
-            yield return $"CLICK ActionButton{button}:LeftButton";
-        }
+            yield return ($"ACTIONBUTTON{button}", $"ActionButton{button}");
         for (var index = 0; index < SideBars.Length; index++)
         {
             var bar = SideBars[index];
             if (bar.Page != page) continue;
-            yield return $"MULTIACTIONBAR{index + 1}BUTTON{button}";
-            yield return $"CLICK MultiBar{bar.Frame}Button{button}:LeftButton";
+            yield return ($"MULTIACTIONBAR{index + 1}BUTTON{button}", $"MultiBar{bar.Frame}Button{button}");
         }
     }
 

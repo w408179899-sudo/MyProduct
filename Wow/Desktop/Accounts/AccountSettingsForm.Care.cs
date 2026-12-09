@@ -173,16 +173,16 @@ internal sealed partial class AccountSettingsForm
     private void UpdateCareSkills(SkillCatalog catalog)
     {
         if (_careRules is null) return;
-        var slots = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell &&
-            !slot.Keys.IsDefaultOrEmpty).ToLookup(slot => slot.Id);
+        var slots = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell).ToLookup(slot => slot.Id);
         var learned = catalog.Learned.Where(skill => !skill.Pet && slots.Contains(skill.SpellId) && HasCareSkillName(skill))
             .DistinctBy(skill => skill.SpellId).ToArray();
         var names = learned.ToLookup(skill => skill.Name, StringComparer.CurrentCulture);
         _careSkills = learned.Select(skill =>
         {
             var label = names[skill.Name].Count() > 1 ? $"{skill.Name} (#{skill.SpellId})" : skill.Name;
-            return new CareChoice(skill.SpellId, label + KeyText(slots[skill.SpellId]));
-        }).OrderBy(skill => skill.Label, StringComparer.CurrentCulture).ToArray();
+            var key = KeyText(slots[skill.SpellId].Where(slot => !slot.Keys.IsDefaultOrEmpty));
+            return new CareChoice(skill.SpellId, label + (key.Length == 0 ? UiText.Get("  [键位待确认]") : key), key.Length != 0);
+        }).OrderByDescending(skill => skill.HasKey).ThenBy(skill => skill.Label, StringComparer.CurrentCulture).ToArray();
         RefreshCareChoices();
     }
 
@@ -338,6 +338,6 @@ internal sealed partial class AccountSettingsForm
             throw new InvalidOperationException(UiText.Get("维护规则的百分比、ID 和间隔请填写非负整数。"))
         : 0;
 
-    private sealed record CareChoice(uint Id, string Label);
+    private sealed record CareChoice(uint Id, string Label, bool HasKey = false);
     private sealed record EnumChoice<T>(T Value, string Label);
 }

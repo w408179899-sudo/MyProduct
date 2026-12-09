@@ -300,6 +300,40 @@ internal static partial class HuntTests
         Check(memory.ReadCareVitals(rest, rule).Pet is null, "其他主人或已消失宝宝的血蓝不进入本账号维护。");
     }
 
+    internal static async Task CareWithPendingSkillKeyAsync()
+    {
+        var pending = new CareAction(CareMethod.Skill, 136);
+        var pendingRule = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, pending);
+        var readyRule = pendingRule with { Action = CareSkill };
+        var vitals = CareFrame(inCombat: false);
+        var bindings = ImmutableDictionary<CareAction, ImmutableArray<CareBindingReadings>>.Empty
+            .Add(CareSkill, [new(1, 0, "D4", true)])
+            .Add(pending, [new(1, 0, null, false)]);
+        var reader = new FakeReader
+        {
+            CareRead = () => new(vitals, true)
+            {
+                RequiredCareActionCount = 2,
+                CareActions = new(10, [], false, [pending, CareSkill], bindings)
+            }
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+
+        var snapshot = await provider.ReadCareAsync(deadline.Token);
+        Check(!snapshot.CanActivate(pendingRule) && !await provider.TryCareActionAsync(snapshot, pendingRule, deadline.Token),
+            "未核实的技能键位不能发键。");
+        Check(await provider.TryCareActionAsync(snapshot, readyRule, deadline.Token) &&
+            await provider.TryCarePostureAsync(snapshot, new() { Enabled = true }, sit: true, deadline.Token) &&
+            input.Keys.SequenceEqual(["D4", "X"]), "其他技能与坐下都能使用当前已核实的数据。");
+
+        bindings = bindings.SetItem(pending, [new(1, 0, "D8", true)]);
+        snapshot = await provider.ReadCareAsync(deadline.Token);
+        Check(await provider.TryCareActionAsync(snapshot, pendingRule, deadline.Token) &&
+            input.Keys.SequenceEqual(["D4", "X", "D8"]), "自动使用随后核实的实际键位。");
+    }
+
     internal static async Task CareSnapshotFaultsAndDispatchAsync()
     {
         var rule = new CareRule(CareSubject.PetMana, CareTiming.InCombat, CareSkill);

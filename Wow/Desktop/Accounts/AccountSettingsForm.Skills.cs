@@ -209,8 +209,8 @@ internal sealed partial class AccountSettingsForm
                 ? UiText.Format("当前动作页 {0} · 已读 {1} 条技能 · ", result.MainPage, result.Learned.Length) +
                     (updateConfigured ? UiText.Get("配置已更新，点击保存账号设置。") : UiText.Get("启动后台时重新匹配键位。"))
                 : _careSkills.Length == 0
-                    ? UiText.Get("暂未读到名称和键位都已确认的快捷栏技能。")
-                    : UiText.Format("已识别 {0} 个带键位的快捷栏技能。", _careSkills.Length);
+                    ? UiText.Get("暂未读到带名称的快捷栏技能。")
+                    : UiText.Format("已读 {0} 个快捷栏技能，{1} 个技能的键位已确认。", _careSkills.Length, _careSkills.Count(skill => skill.HasKey));
 
             void RefreshList(ListBox list)
             {

@@ -104,7 +104,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
     private static readonly Channel<SkillCatalog> StartupCatalog = new("catalog.startup",
-        (source, session, _, token) => source.ObserveStartupCatalog(session, token));
+        (source, session, _, token) => source.ObserveStartupCatalog(session, token), MergeCatalog);
     private static readonly Channel<StartupBindingSnapshot> StartupBindings = new("combat.startup_bindings", null);
     private static readonly Channel<CharacterIdentity> Character = new("character",
         (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token),
@@ -437,7 +437,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     Publish(Catalog, Guid.Empty, recoveredCatalog);
             }
             if (session is not { } scope) return null;
-            if (ReferenceEquals(channel, StartupCatalog) && GetPublication(channel) is { } startup) return startup;
+            if (ReferenceEquals(channel, StartupCatalog) && !reader.NeedsCombatBindings &&
+                GetPublication(channel) is { } startup) return startup;
             SkillObservation<T> observed;
             try
             {
@@ -495,6 +496,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var bindings = StartupBindingSnapshot.Confirm(bindingCatalog.Value, bindingCatalog.UnobservedSkillKeys);
                 var publishedBindings = Publish(StartupBindings, Guid.Empty, bindings);
                 reader.AcceptStartupBindings(publishedBindings);
+                if (!bindingCatalog.Complete && (!bindingCatalog.PlayerBookComplete || bindingCatalog.UnobservedSkillKeys.IsEmpty ||
+                    !bindings.Confirmed.Values.Any(slots => slots.Any(slot => !slot.Keys.IsDefaultOrEmpty))))
+                    return null;
             }
             var key = (channel, partition);
             var previous = GetPublication(channel, partition)?.Value;
@@ -523,8 +527,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             }
             if (value is HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null } or
                 MaintenanceSupplyFields { Snapshot: null } ||
-                value is HuntCareSnapshot { Life: HuntLife.Alive } care &&
-                (!HasCareVitals(care) || care.ObservedActionCount != observed.RequiredCareActionCount))
+                value is HuntCareSnapshot { Life: HuntLife.Alive } care && !HasCareVitals(care))
             {
                 _pending[key] = value;
                 return null;
@@ -549,7 +552,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                         ["playerLevel"] = world.PlayerLevel
                     });
             }
-            if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
+            if (value is SkillCatalog catalog) value = (T)(object)(catalog with
+            {
+                Session = scope,
+                BindingReadIncomplete = !observed.Complete
+            });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
             if (publication is PublishedWowSnapshot<TaxiWindow> taxi)

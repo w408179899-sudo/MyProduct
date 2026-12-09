@@ -227,6 +227,34 @@ internal static class SkillTests
         Check(source.CatalogReads == scans, "已核对键位不受其余技能簿短读影响。");
     }
 
+    internal static async Task StartupPublishesConfirmedKeysBeforeFullCatalogAsync()
+    {
+        const uint aimed = 20900;
+        var arcane = ArcaneShot.SpellId;
+        var source = new StartupBindingReader(aimed, arcane);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var catalog = new SkillCatalog(1, [new(aimed, "瞄准射击", false), new(arcane, ArcaneShot.Name, false)],
+            [new(6, false, SkillBarActionKind.Spell, aimed, []), new(2, false, SkillBarActionKind.Spell, arcane, ["D2"])]);
+        source.CatalogRead = () => new(catalog, false) { UnobservedSkillKeys = [(6, false)] };
+
+        var published = await provider.ReadStartupCatalogAsync(deadline.Token);
+        Check(published.Session == source.Scope && published.BindingReadIncomplete && published.Slots[0].Keys.IsEmpty &&
+            published.Slots[1].Keys.SequenceEqual(["D2"]), "一个格的键位短读时，启动仍能读取已确认键位的技能目录。");
+        var saved = new AccountAutomationSettings
+        {
+            Skills = new() { Enabled = true, Priority = [ArcaneShot with { SpellId = 14281 }] }
+        };
+        var resolved = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync,
+            NoOpAppLogger.Instance, deadline.Token);
+        Check(ReferenceEquals(saved, resolved), "目录有未核实键位时，启动保留账号配置的技能等级。");
+
+        source.CatalogRead = () => new(catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["D6"] }) }, true);
+        var recovered = await provider.ReadAsync(deadline.Token);
+        Check(recovered.ReadyKey(aimed) == "D6" && recovered.ReadyKey(arcane) == "D2",
+            "先发布的技能目录不能阻止继续确认其他已配置技能的键位。");
+    }
+
     internal static async Task WorkerStartupPreservesConfiguredEntriesAsync()
     {
         var newer = Sting with { SpellId = 13551 };
@@ -367,6 +395,7 @@ internal static class SkillTests
             if (forwardReadFails && address == module + layout.KeyByCommand || shortRead &&
                 (address <= failedTail && address + (uint)size > failedTail || address == failedBucket && size > stride))
                 return [];
+            if (address + (uint)size > (ulong)data.Length) return [];
             return data.AsSpan((int)address, size).ToArray();
         });
         var bindings = new WowActionBindings(memory);
