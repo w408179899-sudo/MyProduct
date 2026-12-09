@@ -45,8 +45,11 @@ internal sealed partial class WowSkillReader : IWowTaxiObservationSource
         return new(_units.ReadTaxiInteraction(session, hunt, layout, _loot.SoftInteract, _bindings, token), true);
     }
 
-    public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token) =>
-        new((_recoveryUi ??= new(_memory)).ReadTaxiWindow(session, token), true);
+    public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token)
+    {
+        var window = (_recoveryUi ??= new(_memory)).ReadTaxiWindow(session, token, out var scan);
+        return new(window, true) { TaxiButtons = scan };
+    }
 }
 
 internal sealed partial class WowSkillUnits

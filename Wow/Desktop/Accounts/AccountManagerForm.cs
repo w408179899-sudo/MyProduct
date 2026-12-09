@@ -399,7 +399,7 @@ internal sealed partial class AccountManagerForm : Form
         if (ids.Count == 0 || ThemedMessage.Show(this, UiText.Format("删除已勾选的 {0} 条账号配置？", ids.Count), Text,
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return null;
-        _status.Text = UiText.Get("正在删除所选账号…");
+        SetStatus(UiText.Get("正在删除所选账号…"));
         var profiles = ProfilesOnScreen().Where(profile => ids.Contains(profile.Id)).ToArray();
         var count = await Task.Run(async () =>
         {

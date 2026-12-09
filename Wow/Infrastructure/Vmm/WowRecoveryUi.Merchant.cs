@@ -127,8 +127,13 @@ internal sealed partial class WowRecoveryUi
     private Rectangle VisibleFrame(UiViewport viewport, (byte Kind, ulong Address) value) => value.Kind == TableType
         ? VisibleFrame(viewport, Native(Table(value))) : Rectangle.Empty;
 
-    private Rectangle VisibleFrame(UiViewport viewport, ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0
-        ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
+    private Rectangle VisibleFrame(UiViewport viewport, ulong frame) => VisibleFrame(viewport, frame, out _);
+
+    private Rectangle VisibleFrame(UiViewport viewport, ulong frame, out bool shown)
+    {
+        shown = (memory.Read(frame + 0x11C, 1)[0] & 2) != 0;
+        return shown ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
+    }
 
     private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token)
     {

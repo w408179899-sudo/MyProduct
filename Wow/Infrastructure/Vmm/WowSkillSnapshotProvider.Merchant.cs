@@ -145,29 +145,59 @@ internal sealed partial class WowSkillSnapshotProvider
     internal async Task<WowSnapshotStamp?> TrySellBagItemAsync(MerchantSellUi expected, BagItem item, MerchantBagSlot slot,
         BagFilterSettings filter, Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
+        string? blocked = null;
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            string? inventoryIssue = null;
             var items = Capture(Inventory, token, observed =>
             {
                 var current = observed.Value.Items.SingleOrDefault(value => value.Id == item.Id);
                 // Classification is checked against the current item when the selected rule requires it.
-                return current is not null && (current with { IsEquipment = item.IsEquipment }) == item &&
-                    !observed.UnobservedBagDetails.Contains(item.Id) && filter.CanSell(current);
+                inventoryIssue = current switch
+                {
+                    null => "item_missing",
+                    _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
+                    _ when observed.UnobservedBagDetails.Contains(item.Id) => "item_details_unverified",
+                    _ when !filter.CanSell(current) => "sale_rule_rejected",
+                    _ => null
+                };
+                return inventoryIssue is null;
             });
-            if (items is null || _session != expected.Session) return null;
+            blocked = _session != expected.Session ? "session_changed" :
+                items is null ? inventoryIssue ?? "inventory_unavailable" : null;
+            if (blocked is not null) return null;
             var generation = _publicationGeneration;
             var ui = Capture(Merchant, token);
-            if (generation != _publicationGeneration || !SameMerchant(expected, ui) || ui!.BlockingPopup ||
-                ui.Held != MerchantCursorItem.Empty || !ui.Slots.Contains(slot) ||
-                (slot.Bag, slot.Slot, slot.Quantity) != (item.Bag, item.Slot, item.Quantity) ||
-                !slot.Bounds.Contains(ui.Cursor.Position)) return null;
+            blocked = ui switch
+            {
+                _ when generation != _publicationGeneration => "session_changed",
+                null => "merchant_unavailable",
+                _ when !SameMerchant(expected, ui) => "merchant_changed",
+                { BlockingPopup: true } => "popup_blocked",
+                _ when ui.Held != MerchantCursorItem.Empty => "cursor_holding_item",
+                _ when !ui.Slots.Contains(slot) => "slot_changed",
+                _ when (slot.Bag, slot.Slot, slot.Quantity) != (item.Bag, item.Slot, item.Quantity) => "slot_item_mismatch",
+                _ when !slot.Bounds.Contains(ui.Cursor.Position) => "cursor_outside_slot",
+                _ => null
+            };
+            if (blocked is not null) return null;
             token.ThrowIfCancellationRequested();
             var submitted = PublicationBoundary(Inventory);
             await dispatch(token).ConfigureAwait(false);
             return submitted;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            _gate.Release();
+            if (blocked is not null)
+                logger.Info("maintenance.sale.input_blocked", new Dictionary<string, object?>
+                {
+                    ["entryId"] = expected.EntryId, ["processId"] = expected.Session.ProcessId,
+                    ["itemEntryId"] = item.EntryId, ["item"] = item.Name, ["bag"] = item.Bag,
+                    ["slot"] = item.Slot, ["quantity"] = item.Quantity, ["reason"] = blocked
+                });
+        }
     }
 
     internal async Task<bool> ConfirmSaleAsync(MerchantSellUi expected, Guid item, WowSnapshotStamp submitted, CancellationToken token) =>

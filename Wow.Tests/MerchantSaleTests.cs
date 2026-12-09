@@ -236,6 +236,44 @@ internal static class MerchantSaleTests
             "空关键字不匹配，零售价物品不出售。");
     }
 
+    internal static async Task LogsReasonsForZeroSalesAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var noValue = Item("无售价", ItemQuality.Poor, 1) with { HasNoVendorValue = true };
+        var unmatched = Item("界面数量不符", ItemQuality.Poor, 2);
+        var changed = Item("点击前变化", ItemQuality.Poor, 3);
+        var kept = Item("普通物品", ItemQuality.Common, 4);
+        var source = new Source(npc, [noValue, unmatched, changed, kept])
+        {
+            SlotQuantity = item => item == unmatched ? item.Quantity + 1 : item.Quantity
+        };
+        var logger = new InMemoryAppLogger();
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, logger, stop.Token,
+            services: MerchantServices.Sale, keepTrading: _ =>
+            {
+                source.Bags = [noValue, unmatched, changed with { Quantity = 2 }, kept];
+                return Task.FromResult(true);
+            });
+
+        Check(result.Sold.Length == 0 && result.Unconfirmed is null && input.Clicks == 0,
+            "无售价、界面格位不匹配和点击前物品变化均不能发送出售点击。");
+        var summary = logger.Entries.SingleOrDefault(entry => entry.EventName == "maintenance.sale.summary");
+        Check(summary is not null && Equals(summary.Fields["inventoryItems"], 4) &&
+            Equals(summary.Fields["candidates"], 3) && Equals(summary.Fields["noVendorValue"], 1) &&
+            Equals(summary.Fields["unmatchedSlots"], 1) && Equals(summary.Fields["inputRejected"], 1) &&
+            Equals(summary.Fields["firstUnmatchedExpectedQuantity"], unmatched.Quantity) &&
+            Equals(summary.Fields["firstUnmatchedObservedQuantity"], unmatched.Quantity + 1) &&
+            Equals(summary.Fields["submitted"], 0) && Equals(summary.Fields["sold"], 0),
+            "零出售时应追踪候选、无售价、格位不匹配和点击前拒绝数量。");
+        var rejected = logger.Entries.SingleOrDefault(entry => entry.EventName == "maintenance.sale.input_blocked");
+        Check(rejected is not null && Equals(rejected.Fields["reason"], "item_changed") &&
+            Equals(rejected.Fields["itemEntryId"], changed.EntryId), "Provider 应记录点击前拒绝的具体原因。");
+    }
+
     internal static async Task SellAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -831,6 +869,7 @@ internal static class MerchantSaleTests
         internal ulong WalletCopper = 10_000;
         internal bool BuyIntoBags;
         internal bool BagsOpen = true;
+        internal Func<BagItem, uint>? SlotQuantity;
         internal (int Page, MerchantArrowOffer Offer)[] ArrowOffers = [];
         internal Point Cursor = new(20, 20);
         internal BagItem[] Bags = bags;
@@ -860,7 +899,8 @@ internal static class MerchantSaleTests
         {
             if (FailMerchantRead?.Invoke() == true) throw new IOException("商人面板短读。");
             var slots = readSlots && BagsOpen
-                ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray()
+                ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, SlotQuantity?.Invoke(item) ?? item.Quantity,
+                    Hit(item.Slot))).ToArray()
                 : [];
             return new(new(session, new(Cursor, new(0, 0, 800, 600)), Merchant, Popup, slots), true);
         }

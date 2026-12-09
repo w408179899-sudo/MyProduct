@@ -27,6 +27,46 @@ internal sealed class WindowsHardwareDevices(string? executable = null, DevicePr
 
     public string NormalizeDmaReadEndpoint(string endpoint) => DmaReadEndpoint.Parse(endpoint).ToString();
 
+    internal async Task ValidateWorkerDmaAsync(HardwareProfile binding, CancellationToken token)
+    {
+        var discovery = await DiscoverAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        ValidateWorkerDma(binding, discovery, Ft601TransportProbe.ListDriverIndices);
+    }
+
+    internal static void ValidateWorkerDma(HardwareProfile binding, DmaDeviceList discovery,
+        Func<IReadOnlyList<Ft601DriverIndex>> listDriverIndices)
+    {
+        var endpoint = DmaReadEndpoint.Parse(binding.DmaReadEndpoint);
+        var devicesAtBinding = discovery.Devices.Where(device => device.Matches(binding.DmaBindingKey)).ToArray();
+        if (devicesAtBinding.Length == 0)
+            throw new InvalidOperationException(UiText.Format(
+                "未检测到账号绑定的 DMA 设备（读取编号 {0}）。请接回原设备，在「设备/角色」测试连接。", endpoint.Index));
+        if (devicesAtBinding.Length != 1 || !devicesAtBinding[0].CanBind ||
+            !devicesAtBinding[0].InstanceId.Equals(binding.DmaInstanceId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(UiText.Format(
+                "账号绑定的 DMA 设备已变化（读取编号 {0}）。请在「设备/角色」重新选择设备并测试连接。", endpoint.Index));
+        var occupied = UiText.Format("DMA 读取编号 {0} 正在使用。请停止占用该设备的任务后重试。", endpoint.Index);
+        if (discovery.IsBindingOccupied(binding.DmaBindingKey, binding.DmaInstanceId) ||
+            discovery.IsReadEndpointOccupied(binding.DmaReadEndpoint))
+            throw new InvalidOperationException(occupied);
+
+        Ft601DriverIndex? channel;
+        try { channel = listDriverIndices().SingleOrDefault(item => item.Index == endpoint.Index); }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw new InvalidOperationException(UiText.Get("FTD3XX 驱动库缺失或不兼容。"), error);
+        }
+        catch (IOException error)
+        {
+            throw new InvalidOperationException(UiText.Get("无法读取 DMA 设备编号。请检查 FTD3XX 驱动，在「设备/角色」测试连接。"), error);
+        }
+        if (channel is null)
+            throw new InvalidOperationException(UiText.Format(
+                "已检测到绑定的 DMA 设备，但读取编号 {0} 不可用。请在「设备/角色」刷新并核对编号。", endpoint.Index));
+        if (channel.Opened) throw new InvalidOperationException(occupied);
+    }
+
     public KmBoxAddress NormalizeKmBoxAddress(KmBoxAddress address)
     {
         var value = CreateOptions(address).CloneAndValidate();

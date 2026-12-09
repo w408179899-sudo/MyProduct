@@ -2,13 +2,16 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Hardware.Dma;
 using Wow.Application.Licensing;
 using Wow.Application.Accounts;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Configuration;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hardware;
 using Wow.Core.Licensing;
+using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Accounts;
@@ -297,6 +300,58 @@ internal static class RuntimeTests
             Require(result.ExitCode == 0, result.StandardError);
             var status = JsonSerializer.Deserialize<AccountWorkerView>(result.StandardOutput);
             Require(status is not null && status.Active == (verb == "--worker-start"), "Worker responds to the lifecycle command.");
+        }
+    }
+
+    public static async Task WorkerStartReportsDmaCauseAsync()
+    {
+        var binding = new HardwareProfile(Guid.NewGuid(), "账号 1", "port:original", "usb:original", "FT601",
+            "fpga://devindex=4", new("127.0.0.1", 50272, "00000000"));
+        var connected = new DmaDeviceChoice("port:original", "usb:original", "FT601", "original", true, []);
+        var unrelated = connected with { BindingKey = "port:other", InstanceId = "usb:other" };
+        var online = new DmaDeviceList([connected], []);
+        var missing = new DmaDeviceList([unrelated], []);
+        var boundIndex = new Ft601DriverIndex(4, false, 0);
+        const string offline = "未检测到账号绑定的 DMA 设备（读取编号 4）。请接回原设备，在「设备/角色」测试连接。";
+        Check(missing, () => throw new Exception("原设备离线时无需枚举读取编号。"), offline);
+        Check(new DmaDeviceList([connected with { InstanceId = "usb:replacement" }], []), () => [boundIndex], "设备已变化");
+        Check(online, () => [new(0, false, 0)], "读取编号 4 不可用");
+        Check(online, () => [boundIndex with { Opened = true }], "正在使用");
+        WindowsHardwareDevices.ValidateWorkerDma(binding, online, () => [boundIndex]);
+
+        var language = UiText.Language;
+        try
+        {
+            UiText.Language = UiText.English;
+            Check(missing, () => [], "was not detected (read index 4)");
+        }
+        finally { UiText.Language = language; }
+
+        var root = Directory.CreateTempSubdirectory("wow-dma-start-admission-");
+        try
+        {
+            var workerRoot = Path.Combine(root.FullName, "workers");
+            var manager = new WorkerProcessManager(workerRoot, Path.Combine(root.FullName, "missing-fixture.exe"), "fixture",
+                NoOpAppLogger.Instance, (_, _) =>
+                {
+                    WindowsHardwareDevices.ValidateWorkerDma(binding, missing, () => []);
+                    return Task.CompletedTask;
+                });
+            try { await manager.StartAsync(Guid.NewGuid(), CancellationToken.None).ConfigureAwait(false); }
+            catch (InvalidOperationException error) when (error.Message == offline)
+            {
+                Require(!Directory.Exists(workerRoot), "Device validation rejects startup before creating a worker.");
+                return;
+            }
+            throw new InvalidOperationException("启动流程应直接报告绑定设备离线。");
+        }
+        finally { root.Delete(recursive: true); }
+
+        void Check(DmaDeviceList devices, Func<IReadOnlyList<Ft601DriverIndex>> indices, string reason)
+        {
+            try { WindowsHardwareDevices.ValidateWorkerDma(binding, devices, indices); }
+            catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException($"未报告预期的 DMA 启动原因：{reason}");
         }
     }
 

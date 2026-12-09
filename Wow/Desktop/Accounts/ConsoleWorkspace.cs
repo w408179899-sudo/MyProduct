@@ -49,11 +49,20 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         RadarViews = new(paths.RadarViewportCache);
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);
-        Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger);
+        var accounts = new JsonAccountProfileStore(paths.Accounts);
+        var hardware = new JsonHardwareProfileStore(paths.Hardware);
+        var devices = new WindowsHardwareDevices(probeGuard: Program.CreateDeviceGuard(paths, product));
+        Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger,
+            async (id, token) =>
+            {
+                var bindingId = accounts.Load().SingleOrDefault(account => account.Id == id)?.HardwareProfileId;
+                if (bindingId is { } selected && hardware.Load().SingleOrDefault(profile => profile.Id == selected) is { } binding)
+                    await devices.ValidateWorkerDmaAsync(binding, token).ConfigureAwait(false);
+            });
         Runtime = runtime ?? new AccountWorkerRuntime(Workers, License,
             product.RequireAuthorization, Logger);
-        var scheduledGame = new DmaScheduledGame(new JsonAccountProfileStore(paths.Accounts),
-            new JsonHardwareProfileStore(paths.Hardware), () => Program.CreateDeviceGuard(paths, product), InstallRoot, Logger,
+        var scheduledGame = new DmaScheduledGame(accounts,
+            hardware, () => Program.CreateDeviceGuard(paths, product), InstallRoot, Logger,
             async token => !product.RequireAuthorization || License.IsAuthorized ||
                 (await License.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized,
             () => !product.RequireAuthorization || License.IsAuthorized);

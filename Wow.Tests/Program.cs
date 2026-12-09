@@ -149,6 +149,7 @@ internal static partial class Program
             ("整备飞行只接受可购票航点的提示", HuntTests.TaxiOfferRequiresAnActualFare),
             ("整备飞行登机等待航线图显示", () => HuntTests.TaxiWaitsForPanelAsync(false).GetAwaiter().GetResult()),
             ("整备飞行登机等待可见面板的航点加载", () => HuntTests.TaxiWaitsForPanelAsync(true).GetAwaiter().GetResult()),
+            ("整备飞行追踪空航点和快照沿用", () => HuntTests.TaxiLogsEmptyMapAndRetainedSnapshotAsync().GetAwaiter().GetResult()),
             ("整备飞行登机等待目的地提示刷新", () => HuntTests.TaxiWaitsForDestinationTooltipAsync().GetAwaiter().GetResult()),
             ("整备飞行登机阻挡窗口禁止购票并记录原因", () => HuntTests.TaxiStopsAtBlockedPanelAsync().GetAwaiter().GetResult()),
             ("整备飞行距离门槛、跨楼层路线和节时比较", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
@@ -186,6 +187,8 @@ internal static partial class Program
             ("背包箭袋独立遍历与整备低耐久 15% 边界", InventoryTests.ReadsSeparateBagKinds),
             ("炉石背包 交易和邮件原生页不可读时按活动面板判断", InventoryTests.ReadsBagsWithUnmappedTradeAndMailFrames),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
+            ("整备诊断 商人零出售记录候选与拦截原因", () => MerchantSaleTests.LogsReasonsForZeroSalesAsync().GetAwaiter().GetResult()),
+            ("整备诊断 会话失效记录原进程和失效环节", () => HuntTests.SessionLossLogsPreviousProcessAsync().GetAwaiter().GetResult()),
             ("商人出售白色装备勾选、名单优先级及分类复核", () => MerchantSaleTests.WhiteEquipmentSaleAsync().GetAwaiter().GetResult()),
             ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
             ("补箭余额 新角色 0 铜时不发送购买", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(0, 10, 0).GetAwaiter().GetResult()),
@@ -557,6 +560,8 @@ internal static partial class Program
             ("自由打怪实际地面寻路、不可达隔离和探索投影", NavigationBundleTests.FreeHuntLocalNavigation),
             ("自由打怪 A* 走到尸体后拾取、剥皮和继续选怪", () => HuntTests.FreeHuntLootAndSkinAsync().GetAwaiter().GetResult()),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
+            ("账号启动失败 底部显示红色原因并恢复正常颜色", AccountStartErrorIsRed),
+            ("账号启动失败 区分 DMA 离线、身份、编号和占用", () => RuntimeTests.WorkerStartReportsDmaCauseAsync().GetAwaiter().GetResult()),
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
             ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
@@ -2571,6 +2576,34 @@ internal static partial class Program
         }
     }
 
+    private static void AccountStartErrorIsRed()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(4), "", fixture.Online);
+        const string reason = "未检测到账号绑定的 DMA 设备（读取编号 4）。请接回原设备，在「设备/角色」测试连接。";
+        var runtime = new FakeAccountRuntime { StartFailure = reason };
+        var workspace = new ConsoleWorkspace(fixture.Root, new WowDataPaths(fixture.Root), new ProductConfiguration(), runtime);
+        using var cleanup = new TestWorkspaceCleanup(workspace);
+        using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var grid = Find<DataGridView>(form, "accountList");
+        var status = Find<Label>(form, "accountStatus");
+        PumpUntil(() => grid.Rows.Count == 1 && status.Text == "账号配置已载入。");
+        Require(status.ForeColor == SettingsPalette.Muted);
+
+        var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Start() => click.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["workerToggle"].Index, 0)]);
+        Start();
+        PumpUntil(() => status.Text.Contains(reason, StringComparison.Ordinal));
+        Require(status.Text.StartsWith("启动失败。", StringComparison.Ordinal) && status.ForeColor == SettingsPalette.Danger);
+
+        runtime.StartFailure = null;
+        Start();
+        PumpUntil(() => status.Text == "后台任务已启动。");
+        Require(status.ForeColor == SettingsPalette.Muted);
+    }
+
     private static void AccountKillStatistics()
     {
         using var fixture = new Fixture();
@@ -3171,12 +3204,14 @@ internal static partial class Program
     private sealed class FakeAccountRuntime : IAccountRuntime
     {
         private readonly Dictionary<Guid, AccountWorkerView> _active = [];
+        public string? StartFailure { get; set; }
         public bool FailNextStopAll { get; set; }
         public int StopAllCalls { get; private set; }
         public AccountWorkerView Get(Guid id) => _active.TryGetValue(id, out var view) ? view : new("未运行");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
         public Task StartAsync(Guid id, CancellationToken token)
         {
+            if (StartFailure is { } error) throw new InvalidOperationException(error);
             _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0, DeathCount: 0));
             return Task.CompletedTask;
         }

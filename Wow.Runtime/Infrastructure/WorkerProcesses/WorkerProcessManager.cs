@@ -13,16 +13,22 @@ public sealed class WorkerProcessManager
     private readonly string _executable;
     private readonly string _product;
     private readonly IAppLogger _logger;
+    private readonly Func<Guid, CancellationToken, Task>? _validateStart;
     private readonly SemaphoreSlim _lifecycle = new(1);
     private readonly TimeSpan _startupTimeout = TimeSpan.FromSeconds(10);
     private readonly TimeSpan _stopTimeout = TimeSpan.FromSeconds(5);
 
     public WorkerProcessManager(string root, string executable, string product, IAppLogger logger)
+        : this(root, executable, product, logger, null) { }
+
+    internal WorkerProcessManager(string root, string executable, string product, IAppLogger logger,
+        Func<Guid, CancellationToken, Task>? validateStart)
     {
         _root = Path.GetFullPath(root);
         _executable = Path.GetFullPath(executable);
         _product = product;
         _logger = logger;
+        _validateStart = validateStart;
     }
 
     public async Task<WorkerProcessStatus> StartAsync(Guid id, CancellationToken token)
@@ -33,6 +39,7 @@ public sealed class WorkerProcessManager
             if (await FindAsync(id, token).ConfigureAwait(false) is { } existing)
                 return await ReadStatusAsync(existing, token).ConfigureAwait(false);
 
+            if (_validateStart is not null) await _validateStart(id, token).ConfigureAwait(false);
             var path = LaunchFile(id);
             var launch = new WorkerLaunch(id, StateFile(id), "wow-worker-" + Guid.NewGuid().ToString("N"),
                 Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow);

@@ -186,7 +186,7 @@ internal sealed partial class HuntController
                         result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed;
                     logger.Info("hunt.maintenance.serviced", new Dictionary<string, object?>
                     {
-                        ["entryId"] = trip.CurrentStop.Npc.EntryId, ["sold"] = result.Sold.Length,
+                        ["entryId"] = merchantStop.Npc.EntryId, ["services"] = merchantStop.Services.ToString(), ["sold"] = result.Sold.Length,
                         ["repair"] = result.Repair.ToString(), ["arrows"] = result.Arrows.ToString(),
                         ["purchases"] = result.ArrowPurchases, ["confirmed"] = !trip.StoppedEarly
                     });

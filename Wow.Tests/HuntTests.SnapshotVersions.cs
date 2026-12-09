@@ -1,6 +1,7 @@
 using Wow.Application.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -95,6 +96,51 @@ internal static partial class HuntTests
         Check(ReferenceEquals(combat, await game.ReadAsync(stop.Token)), "战斗读取应保留正式快照。");
         Check(!await provider.TryStatusSkillAsync(status!, Hawk, HawkAction, stop.Token) && input.Keys.Count == 0,
             "保留的状态技能快照不能绕过 Provider 的发键复核。");
+    }
+
+    internal static async Task SessionLossLogsPreviousProcessAsync()
+    {
+        var reader = new FakeReader();
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, logger);
+        var input = new RecordingInput();
+        var game = new DmaHuntSession(provider, input, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await game.ReadWorldAsync(stop.Token);
+        reader.SessionMissing = true;
+        reader.SessionReadIssue = new("world_pointer_zero", reader.Scope.ProcessId, reader.Scope.Module);
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(260)))
+            await Cancelled(() => game.ReadWorldAsync(deadline.Token));
+
+        var loss = logger.Entries.SingleOrDefault(entry => entry.EventName == "skill.snapshot.read" &&
+            Equals(entry.Fields["readStage"], "session"));
+        Check(loss is not null && Equals(loss.Fields["previousProcessId"], reader.Scope.ProcessId) &&
+            Equals(loss.Fields["processId"], reader.Scope.ProcessId) && Equals(loss.Fields["sessionIssue"], "world_pointer_zero"),
+            "角色会话丢失应限频记录失效环节及原进程 ID。");
+
+        reader.SessionReadIssue = new("player_guid_empty", reader.Scope.ProcessId, reader.Scope.Module);
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(260)))
+            await Cancelled(() => game.ReadWorldAsync(deadline.Token));
+        Check(logger.Entries.Count(entry => entry.EventName == "skill.snapshot.read") == 2 &&
+            Equals(logger.Entries[^1].Fields["sessionIssue"], "player_guid_empty"),
+            "限频期间出现新的会话失效环节时应立即记录。");
+
+        reader.SessionMissing = false;
+        reader.Scope = reader.Scope with { ProcessId = reader.Scope.ProcessId + 1 };
+        reader.World = reader.World with { Session = reader.Scope };
+        var world = await game.ReadWorldAsync(stop.Token);
+        Check(world.Session == reader.Scope, "会话恢复时应继续发布当前角色快照。");
+    }
+
+    private sealed partial class FakeReader
+    {
+        internal SkillSessionReadIssue? SessionReadIssue;
+
+        public SkillGameSession? GetSession(out SkillSessionReadIssue? issue)
+        {
+            issue = SessionMissing ? SessionReadIssue : null;
+            return GetSession();
+        }
     }
 
     internal static async Task StatusReadsWaitForFirstPublicationAfterSessionChangeAsync()

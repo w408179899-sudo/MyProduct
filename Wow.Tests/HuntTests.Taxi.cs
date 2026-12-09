@@ -111,6 +111,47 @@ internal static partial class HuntTests
             "航点提示切换期间应继续等待同一个航点的报价，确认后只购票一次。" + fixture.Failures);
     }
 
+    internal static async Task TaxiLogsEmptyMapAndRetainedSnapshotAsync()
+    {
+        var map = new Rectangle(15, 45, 553, 570);
+        var outside = new TaxiButton(6, new(570, 350, 15, 15));
+        var fixture = new TaxiBoardingFixture
+        {
+            ButtonScan = new(map, new(0, 0, 1280, 720), 6, 1, 2, 2, 1, outside)
+        };
+        var mapReads = 0;
+        fixture.ObserveWindow = window =>
+        {
+            if (!window.MapOpen) return window;
+            if (++mapReads == 1) return window with { Buttons = [] };
+            throw new IOException("航线图持续短读。");
+        };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == 1 && fixture.MapMoves == 0 && fixture.TicketClicks == 0 && fixture.Submissions == 0,
+            "可见面板没有可用航点时，应在移动光标之前退出。");
+        var entries = fixture.Logs;
+        var published = entries.FirstOrDefault(entry => entry.EventName == "skill.snapshot.taxi_map" &&
+            Equals(entry.Fields["outcome"], "published"));
+        Check(published is not null && Equals(published.Fields["mapOpen"], true) &&
+            Equals(published.Fields["taxiButtonCount"], 0) && Equals(published.Fields["declaredButtonCount"], 6) &&
+            Equals(published.Fields["missingButtonFrames"], 1) && Equals(published.Fields["hiddenButtonFrames"], 2) &&
+            Equals(published.Fields["emptyButtonBounds"], 2) && Equals(published.Fields["outsideMapButtons"], 1) &&
+            Equals(published.Fields["firstOutsideSlot"], outside.Slot) &&
+            Equals(published.Fields["firstOutsideBounds"], outside.Bounds.ToString()),
+            "应记录空航点列表是如何筛选出来的。");
+        var retained = entries.Where(entry => entry.EventName == "skill.snapshot.taxi_map" &&
+            Equals(entry.Fields["outcome"], "retained")).ToArray();
+        Check(retained.Length >= 1 && retained.Length < mapReads - 1 &&
+            retained.All(entry => Equals(entry.Fields["snapshotVersion"], published!.Fields["snapshotVersion"])),
+            "持续短读时应限频记录沿用同一份空航点快照。");
+        var timeout = entries.Single(entry => entry.EventName == "hunt.maintenance.taxi_unavailable");
+        Check(Equals(timeout.Fields["reason"], "window_timeout") && Equals(timeout.Fields["phase"], "flight_map") &&
+            timeout.Fields["waitElapsedMs"] is long elapsed && elapsed >= 4900,
+            "航线图等待超时应记录实际等待时间。");
+    }
+
     internal static async Task TaxiStopsAtBlockedPanelAsync()
     {
         var fixture = new TaxiBoardingFixture();
@@ -233,18 +274,25 @@ internal static partial class HuntTests
         internal TaxiButton Destination { get; } = new(3, new(314, 349, 15, 15));
         internal Stopwatch ServiceClick { get; } = new();
         internal Func<TaxiWindow, TaxiWindow> ObserveWindow { get; set; } = window => window;
+        internal TaxiButtonScan? ButtonScan { get; init; }
         internal Func<SkillGameSession, MerchantWallet> ReadWallet { get; set; } = session => new(session, 500);
         internal int TicketClicks { get; private set; }
         internal int ServiceClicks { get; private set; }
+        internal int MapMoves { get; private set; }
         internal int Submissions { get; private set; }
         internal int PurchaseChecks { get; private set; }
+        internal IReadOnlyList<AppLogEntry> Logs => _log.Entries;
         internal string Failures => string.Join(", ", _log.Entries
             .Where(entry => entry.EventName == "hunt.maintenance.taxi_unavailable")
             .Select(entry => entry.Fields["reason"]));
 
         internal TaxiBoardingFixture()
         {
-            _input.OnMouseMove = (x, y) => _cursor.Offset(x, y);
+            _input.OnMouseMove = (x, y) =>
+            {
+                if (ServiceClick.IsRunning) MapMoves++;
+                _cursor.Offset(x, y);
+            };
             _input.OnLeftDown = () =>
             {
                 if (!ServiceClick.IsRunning && _service.Bounds.Contains(_cursor))
@@ -268,6 +316,7 @@ internal static partial class HuntTests
                     return new(Scope, true, false, _from.Master, _npc, _npc, _from.EntryId, _from.Master, "F");
                 },
                 TaxiWindowRead = ReadWindow,
+                TaxiButtonScan = ButtonScan,
                 TaxiWalletRead = ReadWallet
             };
             using var provider = new WowSkillSnapshotProvider(reader, _log);
@@ -294,13 +343,14 @@ internal static partial class HuntTests
     {
         internal Func<TaxiInteraction>? TaxiInteractionRead;
         internal Func<TaxiWindow>? TaxiWindowRead;
+        internal TaxiButtonScan? TaxiButtonScan;
         internal Func<SkillGameSession, MerchantWallet>? TaxiWalletRead;
 
         public SkillObservation<TaxiInteraction> ObserveTaxiInteraction(SkillGameSession session, CancellationToken token) =>
             new(TaxiInteractionRead!(), true);
 
         public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token) =>
-            new(TaxiWindowRead!(), true);
+            new(TaxiWindowRead!(), true) { TaxiButtons = TaxiButtonScan };
 
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
             new(TaxiWalletRead?.Invoke(session) ?? new(session, 500), true);

@@ -9,12 +9,66 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiInteraction(scope, token));
     private static readonly Channel<TaxiWindow> TaxiMap = new("maintenance.taxi_map",
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token));
+    private (Guid Generation, bool HasButtons, long At)? _lastTaxiMapPublicationLog;
+    private (Guid Generation, long At)? _lastTaxiMapRetentionLog;
 
     internal async Task<TaxiInteraction?> ReadCurrentTaxiTargetAsync(CancellationToken token) =>
         await ReadForHuntAsync(TaxiTarget, token).ConfigureAwait(false);
 
     internal Task<TaxiWindow> ReadTaxiWindowAsync(CancellationToken token) =>
         ReadAsync(TaxiMap, token);
+
+    private void LogPublishedTaxiMap(PublishedWowSnapshot<TaxiWindow> publication, TaxiButtonScan? scan)
+    {
+        var window = publication.Value;
+        if (!window.MapOpen || window.Blocked)
+        {
+            _lastTaxiMapPublicationLog = null;
+            return;
+        }
+
+        var hasButtons = window.Buttons.Length > 0;
+        var now = Environment.TickCount64;
+        var generation = publication.Stamp.Generation;
+        if (_lastTaxiMapPublicationLog is { } last && last.Generation == generation && last.HasButtons == hasButtons &&
+            (hasButtons || now - last.At < 1000)) return;
+        _lastTaxiMapPublicationLog = (generation, hasButtons, now);
+        LogTaxiMapSnapshot(publication, "published", scan);
+    }
+
+    private void LogRetainedTaxiMap(PublishedWowSnapshot<TaxiWindow> publication)
+    {
+        var now = Environment.TickCount64;
+        var generation = publication.Stamp.Generation;
+        if (_lastTaxiMapRetentionLog is { } last && last.Generation == generation && now - last.At < 1000) return;
+        _lastTaxiMapRetentionLog = (generation, now);
+        LogTaxiMapSnapshot(publication, "retained", null);
+    }
+
+    private void LogTaxiMapSnapshot(PublishedWowSnapshot<TaxiWindow> publication, string outcome, TaxiButtonScan? scan)
+    {
+        var window = publication.Value;
+        var fields = new Dictionary<string, object?>
+        {
+            ["channel"] = TaxiMap.Name, ["outcome"] = outcome, ["processId"] = window.Session.ProcessId,
+            ["sessionGeneration"] = publication.Stamp.Generation, ["snapshotVersion"] = publication.Stamp.Version,
+            ["mapOpen"] = window.MapOpen, ["gossipOpen"] = window.GossipOpen, ["blocked"] = window.Blocked,
+            ["taxiButtonCount"] = window.Buttons.Length
+        };
+        if (scan is { } buttons)
+        {
+            fields["declaredButtonCount"] = buttons.DeclaredCount;
+            fields["missingButtonFrames"] = buttons.MissingFrames;
+            fields["hiddenButtonFrames"] = buttons.HiddenFrames;
+            fields["emptyButtonBounds"] = buttons.EmptyBounds;
+            fields["outsideMapButtons"] = buttons.OutsideMap;
+            fields["mapBounds"] = buttons.MapBounds.ToString();
+            fields["viewportBounds"] = buttons.ViewportBounds.ToString();
+            fields["firstOutsideSlot"] = buttons.FirstOutsideMap?.Slot;
+            fields["firstOutsideBounds"] = buttons.FirstOutsideMap?.Bounds.ToString();
+        }
+        logger.Info("skill.snapshot.taxi_map", fields);
+    }
 
     internal async Task<bool> TryTaxiInputAsync(HuntWorld expected, Func<TaxiInteraction, TaxiWindow, bool> verify,
         Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null)

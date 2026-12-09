@@ -44,29 +44,34 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         _configured = ids.Distinct().ToArray();
     }
 
-    public SkillGameSession? GetSession()
+    public SkillGameSession? GetSession() => GetSession(out _);
+
+    public SkillGameSession? GetSession(out SkillSessionReadIssue? issue)
     {
+        issue = null;
         vmm.RefreshReadCache();
         var process = vmm.Process("Wow.exe");
-        if (process is null || !process.IsValid)
-        {
-            _session = null;
-            return null;
-        }
+        if (process is null) return Reset(out issue, "process_missing");
+        if (!process.IsValid) return Reset(out issue, "process_invalid", process.PID);
         var module = process.GetModuleBase("Wow.exe");
-        if (module == 0) return Reset();
-        if (_session is { } previous && (previous.ProcessId != process.PID || previous.Module != module))
-            return Reset();
+        if (module == 0) return Reset(out issue, "module_missing", process.PID);
+        if (_session is { } previous)
+        {
+            if (previous.ProcessId != process.PID) return Reset(out issue, "process_changed", process.PID, module);
+            if (previous.Module != module) return Reset(out issue, "module_changed", process.PID, module);
+        }
         _process = process;
-        var world = ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8));
-        if (world == 0) return Reset();
+        var world = ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.world_pointer"));
+        if (world == 0) return Reset(out issue, "world_pointer_zero", process.PID, module);
         Require(IsPointer(world), "当前技能会话世界指针无效。");
-        var actor = ReadUncached(world + 0x10, 20);
+        var actor = ReadUncached(world + 0x10, 20, "session.player_identity");
         var guid = new Guid(actor.AsSpan(0, 16));
-        if (guid == Guid.Empty) return Reset();
-        Require(ReadUInt64LittleEndian(actor.AsSpan(8)) >> 58 == 2 &&
-            ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8)) == world &&
-            ReadUncached(world + 0x10, 20).AsSpan().SequenceEqual(actor), "游戏角色会话发生变化。");
+        if (guid == Guid.Empty) return Reset(out issue, "player_guid_empty", process.PID, module);
+        Require(ReadUInt64LittleEndian(actor.AsSpan(8)) >> 58 == 2, "游戏角色会话的对象类型校验失败。");
+        Require(ReadUInt64LittleEndian(ReadUncached(module + WorldPointer, 8, "session.verify_world_pointer")) == world,
+            "采集期间游戏世界指针已变化。");
+        Require(ReadUncached(world + 0x10, 20, "session.verify_player_identity").AsSpan().SequenceEqual(actor),
+            "采集期间游戏角色身份或地图已变化。");
         return new SkillGameSession(process.PID, module, world, guid, ReadUInt32LittleEndian(actor.AsSpan(16)));
     }
 
@@ -316,8 +321,9 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private static (SkillBarActionKind Kind, uint Id) DecodePetAction(uint value) =>
         (((value >> 24) & 0x3F) == 1 ? SkillBarActionKind.PetSpell : SkillBarActionKind.PetCommand, value & 0xFFFFFF);
 
-    private SkillGameSession? Reset()
+    private SkillGameSession? Reset(out SkillSessionReadIssue? issue, string reason, uint? processId = null, ulong? module = null)
     {
+        issue = new(reason, processId, module);
         _session = null;
         return null;
     }
@@ -331,11 +337,13 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             "DMA 未返回完整的数据。", address, size, fresh?.Length ?? 0, cached?.Length ?? 0, processId: _process.PID);
     }
 
-    private byte[] ReadUncached(ulong address, int size)
+    private byte[] ReadUncached(ulong address, int size) => ReadUncached(address, size, null);
+
+    private byte[] ReadUncached(ulong address, int size, string? operation)
     {
         var data = _process!.MemRead(address, (uint)size, NativeVmm.FLAG_NOCACHE);
         return data is { Length: var count } && count == size
             ? data : throw new WowDmaShortReadException("DMA 未返回完整的游戏会话数据。", address, size,
-                data?.Length ?? 0, null, processId: _process.PID);
+                data?.Length ?? 0, null, operation: operation, processId: _process.PID);
     }
 }

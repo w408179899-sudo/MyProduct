@@ -31,13 +31,21 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal bool InteractKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
     internal MonsterSlotReadIssue? SlotReadIssue { get; init; }
+    internal TaxiButtonScan? TaxiButtons { get; init; }
     internal int RequiredCareActionCount { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
 
+internal readonly record struct SkillSessionReadIssue(string Reason, uint? ProcessId = null, ulong? Module = null);
+
 internal interface IWowSkillObservationSource
 {
     SkillGameSession? GetSession();
+    SkillGameSession? GetSession(out SkillSessionReadIssue? issue)
+    {
+        issue = null;
+        return GetSession();
+    }
     void PrepareSession(SkillGameSession session) { }
     SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token);
     SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token);
@@ -247,7 +255,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _lastHuntRead[channel.Name] = DateTimeOffset.UtcNow;
                     return current;
                 }
-                if (after is null && GetPublication(channel, partition) is { } cached) return cached;
+                if (after is null && GetPublication(channel, partition) is { } cached)
+                {
+                    if (cached is PublishedWowSnapshot<TaxiWindow> taxi) LogRetainedTaxiMap(taxi);
+                    return cached;
+                }
             }
             finally { _gate.Release(); }
             await Task.Delay(channel.RetryDelayMs, token).ConfigureAwait(false);
@@ -369,19 +381,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         var stage = "session";
         try
         {
-            var session = reader.GetSession();
-            ChangeSession(session);
+            var session = ObserveSession(channel.Name, stage);
             if (ReferenceEquals(channel, Catalog) && _initialCatalog is { } recoveredCatalog)
             {
                 _initialCatalog = null;
                 if (session is not null && recoveredCatalog.Session == session && GetPublication(Catalog) is null)
                     Publish(Catalog, Guid.Empty, recoveredCatalog);
             }
-            if (session is not { } scope)
-            {
-                LogReadIssue(channel.Name, stage, "当前没有可用的游戏角色会话。");
-                return null;
-            }
+            if (session is not { } scope) return null;
             SkillObservation<T> observed;
             try
             {
@@ -394,13 +401,18 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             {
                 LogReadIssue(channel.Name, stage, error.Message, error);
                 stage = "verify_session";
-                ChangeSession(reader.GetSession());
+                ObserveSession(channel.Name, stage);
                 return null;
             }
             stage = "verify_session";
-            var current = reader.GetSession();
-            ChangeSession(current);
-            if (current != scope) return null;
+            var current = ObserveSession(channel.Name, stage);
+            if (current != scope)
+            {
+                if (current is { } next)
+                    LogReadIssue(channel.Name, stage, "采集期间角色会话已切换。",
+                        sessionIssue: new("session_changed", next.ProcessId, next.Module), previousSession: scope);
+                return null;
+            }
             token.ThrowIfCancellationRequested();
             var value = observed.Value;
             if (!MatchesScope(value, scope, partition)) return null;
@@ -456,6 +468,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (publication is PublishedWowSnapshot<TaxiWindow> taxi) LogPublishedTaxiMap(taxi, observed.TaxiButtons);
             var radarPosition = value switch
             {
                 HuntWorld frame => frame.Position,
@@ -472,7 +485,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
         catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
         {
-            LogReadIssue(channel.Name, stage, error.Message, error);
+            LogReadIssue(channel.Name, stage, error.Message, error,
+                previousSession: stage is "session" or "verify_session" ? _session : null);
             return null;
         }
     }
@@ -554,21 +568,33 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return (T)merged;
     }
 
-    private void LogReadIssue(string channel, string stage, string reason, Exception? error = null, MonsterSlotReadIssue? slots = null)
+    private void LogReadIssue(string channel, string stage, string reason, Exception? error = null, MonsterSlotReadIssue? slots = null,
+        SkillSessionReadIssue? sessionIssue = null, SkillGameSession? previousSession = null)
     {
         slots ??= (error as MonsterSlotReadException)?.Issue;
         var shortRead = error as WowDmaShortReadException;
         var operation = shortRead is null ? slots?.Pass : shortRead.Operation ?? ReadOperation(shortRead);
+        var diagnostic = sessionIssue?.Reason ?? operation;
         var key = (channel, stage);
         var now = Environment.TickCount64;
         if (_readWarnings.TryGetValue(key, out var last) && now - last.At < 5000 &&
-            last.Reason == reason && last.Operation == operation) return;
-        _readWarnings[key] = (now, reason, operation);
+            last.Reason == reason && last.Operation == diagnostic) return;
+        _readWarnings[key] = (now, reason, diagnostic);
         var fields = new Dictionary<string, object?>
         {
-            ["channel"] = channel, ["processId"] = shortRead?.ProcessId ?? _session?.ProcessId,
+            ["channel"] = channel, ["processId"] = shortRead?.ProcessId ?? sessionIssue?.ProcessId ?? _session?.ProcessId,
             ["reason"] = reason, ["readStage"] = stage
         };
+        if (sessionIssue is { } issue)
+        {
+            fields["sessionIssue"] = issue.Reason;
+            if (issue.Module is { } module) fields["moduleBase"] = $"0x{module:X}";
+        }
+        if (previousSession is { } previous)
+        {
+            fields["previousProcessId"] = previous.ProcessId;
+            fields["previousModuleBase"] = $"0x{previous.Module:X}";
+        }
         if (operation is not null) fields["readOperation"] = operation;
         if (shortRead is not null)
         {
@@ -599,6 +625,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             return $"{owner.Name}.{method.Name}";
         }
         return null;
+    }
+
+    private SkillGameSession? ObserveSession(string channel, string stage)
+    {
+        var previous = _session;
+        var session = reader.GetSession(out var issue);
+        ChangeSession(session);
+        if (session is null)
+            LogReadIssue(channel, stage, "当前没有可用的游戏角色会话。",
+                sessionIssue: issue ?? new("unavailable"), previousSession: previous);
+        return session;
     }
 
     private void ChangeSession(SkillGameSession? current)

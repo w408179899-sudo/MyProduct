@@ -62,45 +62,100 @@ internal sealed partial class DmaMerchantSale
         var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
             .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
-        if (candidates.Length == noValue.Length) return new(candidates.Length, [], noValue, null);
-
-        var ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
-        if (CurrentMerchant(merchant, ui) && ui.Slots.Length == 0)
-        {
-            var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), open).ConfigureAwait(false);
-            if (!opened.Success) throw new InvalidOperationException(opened.Error ?? "打开背包按键发送失败。");
-            do
-            {
-                await Task.Delay(80, open).ConfigureAwait(false);
-                ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
-            }
-            while (CurrentMerchant(merchant, ui) && ui.Slots.Length == 0);
-        }
-
         List<BagItem> sold = [];
-        foreach (var item in candidates)
+        var unmatchedSlots = 0;
+        var inputRejected = 0;
+        var submissions = 0;
+        int? visibleSlots = null;
+        BagItem? firstUnmatched = null;
+        uint? firstObservedQuantity = null;
+        var outcome = "interrupted";
+        try
         {
-            if (item.HasNoVendorValue == true) continue;
-            ui = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
-            if (!CurrentMerchant(merchant, ui)) break;
-            var slot = ui.Slots.SingleOrDefault(slot => (slot.Bag, slot.Slot, slot.Quantity) == (item.Bag, item.Slot, item.Quantity));
-            if (slot is null) continue;
-            await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
-            await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
-            var submitted = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
-                cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
-            if (submitted is not { } stamp) continue;
-            using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            confirmation.CancelAfter(TimeSpan.FromSeconds(3));
-            var confirmed = false;
-            try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, stamp, confirmation.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
-            logger.Info(confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
-                new Dictionary<string, object?> { ["entryId"] = item.EntryId, ["item"] = item.Name, ["quantity"] = item.Quantity });
-            if (!confirmed) return new(candidates.Length, sold.ToArray(), noValue, item);
-            sold.Add(item);
+            if (candidates.Length == noValue.Length)
+            {
+                outcome = candidates.Length == 0 ? "no_candidates" : "no_vendor_value";
+                return new(candidates.Length, [], noValue, null);
+            }
+
+            var ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+            visibleSlots = ui.Slots.Length;
+            if (CurrentMerchant(merchant, ui) && visibleSlots == 0)
+            {
+                outcome = "waiting_for_bag_slots";
+                var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), open).ConfigureAwait(false);
+                if (!opened.Success) throw new InvalidOperationException(opened.Error ?? "打开背包按键发送失败。");
+                do
+                {
+                    await Task.Delay(80, open).ConfigureAwait(false);
+                    ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+                    visibleSlots = ui.Slots.Length;
+                }
+                while (CurrentMerchant(merchant, ui) && visibleSlots == 0);
+                outcome = "interrupted";
+            }
+
+            foreach (var item in candidates)
+            {
+                if (item.HasNoVendorValue == true) continue;
+                ui = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
+                visibleSlots = ui.Slots.Length;
+                if (!CurrentMerchant(merchant, ui))
+                {
+                    outcome = "merchant_window_changed";
+                    return new(candidates.Length, sold.ToArray(), noValue, null);
+                }
+                var slot = ui.Slots.SingleOrDefault(slot => (slot.Bag, slot.Slot, slot.Quantity) == (item.Bag, item.Slot, item.Quantity));
+                if (slot is null)
+                {
+                    unmatchedSlots++;
+                    if (firstUnmatched is null)
+                    {
+                        firstUnmatched = item;
+                        firstObservedQuantity = ui.Slots.FirstOrDefault(slot => (slot.Bag, slot.Slot) == (item.Bag, item.Slot))?.Quantity;
+                    }
+                    continue;
+                }
+                await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
+                await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
+                var submitted = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
+                    cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
+                if (submitted is not { } stamp)
+                {
+                    inputRejected++;
+                    continue;
+                }
+                submissions++;
+                using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                confirmation.CancelAfter(TimeSpan.FromSeconds(3));
+                var confirmed = false;
+                try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, stamp, confirmation.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
+                logger.Info(confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
+                    new Dictionary<string, object?> { ["entryId"] = item.EntryId, ["item"] = item.Name, ["quantity"] = item.Quantity });
+                if (!confirmed)
+                {
+                    outcome = "unconfirmed";
+                    return new(candidates.Length, sold.ToArray(), noValue, item);
+                }
+                sold.Add(item);
+            }
+            outcome = "completed";
+            return new(candidates.Length, sold.ToArray(), noValue, null);
         }
-        return new(candidates.Length, sold.ToArray(), noValue, null);
+        finally
+        {
+            logger.Info("maintenance.sale.summary", new Dictionary<string, object?>
+            {
+                ["entryId"] = merchant.EntryId, ["processId"] = merchant.Session.ProcessId, ["outcome"] = outcome,
+                ["inventoryItems"] = inventory.Items.Length, ["candidates"] = candidates.Length, ["noVendorValue"] = noValue.Length,
+                ["visibleSlots"] = visibleSlots, ["unmatchedSlots"] = unmatchedSlots, ["inputRejected"] = inputRejected,
+                ["submitted"] = submissions, ["sold"] = sold.Count,
+                ["firstUnmatchedItemEntryId"] = firstUnmatched?.EntryId, ["firstUnmatchedBag"] = firstUnmatched?.Bag,
+                ["firstUnmatchedSlot"] = firstUnmatched?.Slot, ["firstUnmatchedExpectedQuantity"] = firstUnmatched?.Quantity,
+                ["firstUnmatchedObservedQuantity"] = firstObservedQuantity
+            });
+        }
     }
 
     private static bool CurrentMerchant(MerchantSellUi expected, MerchantSellUi ui) =>

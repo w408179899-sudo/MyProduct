@@ -40,7 +40,7 @@ internal sealed partial class AccountManagerForm
             await RunUiAsync(async token =>
             {
                 var result = await Task.Run(() => UpdateClient.TakeResult(_workspace.InstallRoot), token);
-                if (result is not null) _status.Text = TranslateUpdateMessage(result);
+                if (result is not null) SetStatus(TranslateUpdateMessage(result));
                 var state = await Task.Run(() => _workspace.License.InitializeAsync(token), token);
                 if (_workspace.Product.RequireAuthorization && state.RequiresStop)
                     await _workspace.Runtime.StopAllAsync(token);
@@ -78,7 +78,7 @@ internal sealed partial class AccountManagerForm
             string[] errors;
             try
             {
-                _status.Text = start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…");
+                SetStatus(start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…"));
                 errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
             }
             finally
@@ -86,8 +86,11 @@ internal sealed partial class AccountManagerForm
                 if (toggleAccountId is Guid completed) _workerToggles.Remove(completed);
             }
             RefreshWorkerRows();
-            _status.Text = errors.Length > 0 ? UiText.Get("部分任务未完成。 ") + string.Join(UiText.Get("；"), errors)
-                : start ? UiText.Get("后台任务已启动。") : UiText.Get("后台任务已停止。");
+            if (errors.Length > 0)
+                SetStatus(UiText.Get(start ? "启动失败。 " : "部分任务未完成。 ") + string.Join(UiText.Get("；"), errors),
+                    isError: true);
+            else
+                SetStatus(start ? UiText.Get("后台任务已启动。") : UiText.Get("后台任务已停止。"));
         });
     }
 
@@ -181,8 +184,14 @@ internal sealed partial class AccountManagerForm
         catch (Exception error)
         {
             _workspace.Logger.Error("manager.operation_failed", error);
-            if (!IsDisposed) _status.Text = UiText.Get(error.Message);
+            if (!IsDisposed) SetStatus(UiText.Get(error.Message), isError: true);
         }
+    }
+
+    private void SetStatus(string text, bool isError = false)
+    {
+        _status.ForeColor = isError ? SettingsPalette.Danger : SettingsPalette.Muted;
+        _status.Text = text;
     }
 
     internal Task RunConfigurationAsync(Func<CancellationToken, Task> action) => ConfigureAndReportAsync(async token =>
@@ -198,7 +207,7 @@ internal sealed partial class AccountManagerForm
         string? result;
         try { result = await action(token); }
         finally { _configurationGate.Release(); }
-        if (result is not null && !IsDisposed) _status.Text = result;
+        if (result is not null && !IsDisposed) SetStatus(result);
     });
 
     private void LicenseChanged(object? sender, LicenseStateChangedEventArgs e)
@@ -210,7 +219,7 @@ internal sealed partial class AccountManagerForm
             {
                 await _workspace.Runtime.StopAllAsync(token);
                 RefreshWorkerRows();
-                _status.Text = LicenseUiText.FormatStatus(e.State) + UiText.Get("，后台任务已停止。");
+                SetStatus(LicenseUiText.FormatStatus(e.State) + UiText.Get("，后台任务已停止。"), isError: true);
             })));
         }
         catch (InvalidOperationException) when (IsDisposed || !IsHandleCreated) { }
@@ -251,7 +260,7 @@ internal sealed partial class AccountManagerForm
         {
             UiText.Language = _workspace.CurrentSettings.UiLanguage;
             ApplyLanguage();
-            _status.Text = UiText.Get("语言设置已保存。");
+            SetStatus(UiText.Get("语言设置已保存。"));
         }
         if (hardwareOpened) await ReloadAsync(token);
     }
@@ -260,23 +269,23 @@ internal sealed partial class AccountManagerForm
     {
         if (_checkingUpdate || _closing) return;
         _checkingUpdate = true;
-        _status.Text = UiText.Get("正在检查更新…");
+        SetStatus(UiText.Get("正在检查更新…"));
         try
         {
             await RunUiAsync(async token =>
             {
                 var progress = new Progress<string>(message =>
                 {
-                    if (!IsDisposed) _status.Text = TranslateUpdateMessage(message);
+                    if (!IsDisposed) SetStatus(TranslateUpdateMessage(message));
                 });
                 _prepared = await Task.Run(() => UpdateClient.PrepareAsync(_workspace.InstallRoot, _workspace.AssemblyVersion,
                     ((IProgress<string>)progress).Report, token), token);
-                if (_prepared is not { } update) { _status.Text = UiText.Get("当前已经是最新版本。"); return; }
+                if (_prepared is not { } update) { SetStatus(UiText.Get("当前已经是最新版本。")); return; }
                 if (ThemedMessage.Show(this, UiText.Format("安装版本 {0}？安装前会关闭后台任务，安装后会重新打开主界面。", update.Version),
                         _workspace.Product.ProductName, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
                     return;
                 DiscardUpdate();
-                _status.Text = UiText.Get("已取消安装。");
+                SetStatus(UiText.Get("已取消安装。"));
             });
             if (_prepared is not null && !_closing) ExitApplication();
         }
@@ -312,7 +321,7 @@ internal sealed partial class AccountManagerForm
         e.Cancel = true;
         if (_closing) return;
         _closing = true;
-        _status.Text = UiText.Get("正在退出程序…");
+        SetStatus(UiText.Get("正在退出程序…"));
         Enabled = false;
         _poll.Stop();
         _schedulePoll.Stop();
@@ -335,7 +344,7 @@ internal sealed partial class AccountManagerForm
         {
             DiscardUpdate();
             _workspace.Logger.Error("manager.shutdown_failed", error);
-            _status.Text = UiText.Get(error.Message);
+            SetStatus(UiText.Get(error.Message), isError: true);
             Enabled = true;
             _explicitExit = _closing = false;
             if (_operations.DrainAsync().IsCompleted)

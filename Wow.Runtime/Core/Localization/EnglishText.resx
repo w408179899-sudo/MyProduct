@@ -2950,4 +2950,10 @@
   <data name=" 修理未执行。" xml:space="preserve"><value> Repair was not performed.</value></data>
   <data name=" 补箭未执行。" xml:space="preserve"><value> Arrow resupply was not performed.</value></data>
   <data name=" 已补给 {0} 组，剩余补箭未执行。" xml:space="preserve"><value> Purchased {0} bundles. Further arrow purchases were skipped.</value></data>
+  <data name="启动失败。 " xml:space="preserve"><value>Failed to start. </value></data>
+  <data name="未检测到账号绑定的 DMA 设备（读取编号 {0}）。请接回原设备，在「设备/角色」测试连接。" xml:space="preserve"><value>The DMA device assigned to this account was not detected (read index {0}). Reconnect it and test the connection in Device/Character.</value></data>
+  <data name="账号绑定的 DMA 设备已变化（读取编号 {0}）。请在「设备/角色」重新选择设备并测试连接。" xml:space="preserve"><value>The DMA device assigned to this account has changed (read index {0}). Select it again and test the connection in Device/Character.</value></data>
+  <data name="DMA 读取编号 {0} 正在使用。请停止占用该设备的任务后重试。" xml:space="preserve"><value>DMA read index {0} is in use. Stop the task using the device and try again.</value></data>
+  <data name="无法读取 DMA 设备编号。请检查 FTD3XX 驱动，在「设备/角色」测试连接。" xml:space="preserve"><value>The DMA read indices could not be retrieved. Check the FTD3XX driver and test the connection in Device/Character.</value></data>
+  <data name="已检测到绑定的 DMA 设备，但读取编号 {0} 不可用。请在「设备/角色」刷新并核对编号。" xml:space="preserve"><value>The assigned DMA device was detected, but read index {0} is unavailable. Refresh the list and check the index in Device/Character.</value></data>
 </root>

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using Wow.Application.Input;
 using Wow.Core.Hunting;
@@ -51,10 +52,15 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
 
             if (!opened.MapOpen || opened.Buttons.Length == 0)
             {
+                var waitStarted = Stopwatch.GetTimestamp();
                 var map = await WaitForWindowAsync(ui => ui.MapOpen && ui.Buttons.Length > 0, TaxiMapTimeout)
                     .ConfigureAwait(false);
                 if (map.Window is not { } ready || map.Failure is { })
-                { Unavailable(map.Failure ?? "window_timeout", "flight_map", map.Window); return; }
+                {
+                    Unavailable(map.Failure ?? "window_timeout", "flight_map", map.Window,
+                        (long)Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds);
+                    return;
+                }
                 opened = ready;
             }
 
@@ -85,11 +91,12 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     { await input.PressKeyAsync("Escape", Tap, cancel).ConfigureAwait(false); }, token).ConfigureAwait(false);
         }
 
-        void Unavailable(string reason, string? phase = null, TaxiWindow? window = null) =>
+        void Unavailable(string reason, string? phase = null, TaxiWindow? window = null, long? waitElapsedMs = null) =>
             logger?.Info("hunt.maintenance.taxi_unavailable", new Dictionary<string, object?>
         {
             ["from"] = from.EntryId, ["to"] = to.EntryId, ["reason"] = reason, ["phase"] = phase,
-            ["mapOpen"] = window?.MapOpen, ["gossipOpen"] = window?.GossipOpen, ["taxiButtonCount"] = window?.Buttons.Length
+            ["mapOpen"] = window?.MapOpen, ["gossipOpen"] = window?.GossipOpen, ["taxiButtonCount"] = window?.Buttons.Length,
+            ["waitElapsedMs"] = waitElapsedMs
         });
 
         async Task<bool> IsSafeAsync()
