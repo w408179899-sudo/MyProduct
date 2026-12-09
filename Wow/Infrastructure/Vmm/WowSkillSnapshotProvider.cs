@@ -25,6 +25,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal ImmutableHashSet<Guid> UnobservedMonsterFactions { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedBagDetails { get; init; } = [];
+    internal ImmutableHashSet<Guid> UnobservedBagPrices { get; init; } = [];
     internal ImmutableHashSet<(int Slot, bool PetBar)> UnobservedSkillKeys { get; init; } = [];
     internal ImmutableHashSet<string> ConfirmedSkillKeys { get; init; } = [];
     internal bool SpecialActionBar { get; init; }
@@ -802,12 +803,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         {
             if (!known.TryGetValue((item.Id, item.EntryId), out var old)) return item;
             var detailsUnobserved = observation.UnobservedBagDetails.Contains(item.Id);
+            var priceUnobserved = observation.UnobservedBagPrices.Contains(item.Id);
             return item with
             {
                 Name = item.Name ?? old.Name,
                 Quality = detailsUnobserved ? item.Quality ?? old.Quality : item.Quality,
                 IsEquipment = item.IsEquipment ?? old.IsEquipment,
-                HasNoVendorValue = detailsUnobserved ? item.HasNoVendorValue ?? old.HasNoVendorValue : item.HasNoVendorValue
+                HasNoVendorValue = priceUnobserved ? old.HasNoVendorValue : item.HasNoVendorValue,
+                VendorSellPriceCopper = priceUnobserved ? old.VendorSellPriceCopper : item.VendorSellPriceCopper
             };
         }).ToArray());
     }

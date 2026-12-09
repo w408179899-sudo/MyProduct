@@ -2052,11 +2052,17 @@ internal static partial class Program
         var repair = new CleanupNpcBinding(3489, "修理工", 1) { Position = new(120, 215, 12), SellsGoods = false, CanRepair = true };
         var arrows = new CleanupNpcBinding(3490, "弓箭商", 1) { Position = new(130, 220, 13) };
         var bagItems = new BagInventory([
-            new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 12) { Quality = ItemQuality.Common },
-            new BagItem(Guid.NewGuid(), 2589, "亚麻布", 2, "棕色小包", 3, 4) { Quality = ItemQuality.Poor },
+            new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 4, 12)
+                { Quality = ItemQuality.Common, VendorSellPriceCopper = 10234 },
+            new BagItem(Guid.NewGuid(), 2589, "亚麻布", 2, "棕色小包", 3, 4)
+                { Quality = ItemQuality.Poor, VendorSellPriceCopper = 17 },
             new(Guid.NewGuid(), 4523, null, 2, "棕色小包", 4, 1),
-            new(Guid.NewGuid(), 2318, "轻皮", 3, "白色皮包", 1, 2),
-            new(Guid.NewGuid(), 6948, "炉石", 3, "白色皮包", 2, 1)
+            new(Guid.NewGuid(), 2318, "轻皮", 3, "白色皮包", 1, 2) { VendorSellPriceCopper = 10234 },
+            new(Guid.NewGuid(), 5165, "赤鳞迅猛龙的羽毛", 3, "白色皮包", 2, 1) { HasNoVendorValue = true, VendorSellPriceCopper = 0 },
+            new(Guid.NewGuid(), 2901, "矿工锄", 0, null, 1, 1) { VendorSellPriceCopper = 2 },
+            new(Guid.NewGuid(), 7005, null, 0, null, 2, 1) { VendorSellPriceCopper = 2 },
+            new(Guid.NewGuid(), 6948, "炉石", 0, null, 3, 1) { HasNoVendorValue = true, VendorSellPriceCopper = 0 },
+            new(Guid.NewGuid(), 2901, "Mining Pick", 3, "白色皮包", 3, 1) { VendorSellPriceCopper = 2 }
         ]);
         var selections = new Queue<CleanupNpcBinding?>([merchant with { Position = null }, merchant, merchant, repair, arrows, arrows]);
         MaintenanceSettings? saleSettings = null;
@@ -2083,10 +2089,17 @@ internal static partial class Program
                 var keepMode = Find<RadioButton>(dialog, "maintenanceBagKeepMode");
                 var sellMode = Find<RadioButton>(dialog, "maintenanceBagSellMode");
                 var discardMode = Find<RadioButton>(dialog, "maintenanceBagDiscardMode");
+                var auctionMode = dialog.Controls.Find("maintenanceBagAuctionMode", true).OfType<RadioButton>().SingleOrDefault()
+                    ?? throw new InvalidOperationException("背包处理名单缺少拍卖行单选按钮。");
                 var bagKeep = Find<DataGridView>(dialog, "maintenanceBagKeep");
                 var bagDiscard = Find<DataGridView>(dialog, "maintenanceBagDiscard");
+                var bagAuction = Find<DataGridView>(dialog, "maintenanceBagAuction");
                 var saleList = Find<DataGridView>(dialog, "maintenanceBagSell");
                 var grid = Find<DataGridView>(dialog, "maintenanceInventory");
+                var vendorPrice = grid.Columns["vendorPrice"]
+                    ?? throw new InvalidOperationException("背包物品缺少商店售价列。");
+                Require(vendorPrice.HeaderText == "商店售价" && vendorPrice.ReadOnly &&
+                    vendorPrice.DisplayIndex == grid.Columns["item"].DisplayIndex + 1);
                 var keyword = dialog.Controls.Find("maintenanceBagKeyword", true).OfType<TextBox>().SingleOrDefault()
                     ?? throw new InvalidOperationException("整备页缺少关键字输入框。");
                 var addKeyword = Find<Button>(dialog, "maintenanceAddBagKeyword");
@@ -2096,10 +2109,12 @@ internal static partial class Program
                     right.Contains(keepMode) && right.Contains(saleList) && right.Contains(grid) &&
                     grid.PointToScreen(Point.Empty).Y > saleList.PointToScreen(Point.Empty).Y);
                 Require(keepMode.Parent == sellMode.Parent && sellMode.Parent == discardMode.Parent &&
+                    discardMode.Parent == auctionMode.Parent && auctionMode.Text == "拍卖行" &&
+                    auctionMode.Top == discardMode.Top && auctionMode.Left >= discardMode.Right &&
                     sellMode.Checked && saleList.Visible && addKeyword.Visible && keyword.Visible &&
                     right.RectangleToScreen(right.ClientRectangle).Contains(keyword.RectangleToScreen(keyword.ClientRectangle)) &&
                     keyword.PointToScreen(Point.Empty).X >= addKeyword.PointToScreen(new Point(addKeyword.Width, 0)).X &&
-                    !addKeyword.Enabled && !bagKeep.Visible && !bagDiscard.Visible);
+                    !addKeyword.Enabled && !bagKeep.Visible && !bagDiscard.Visible && !bagAuction.Visible);
                 keepMode.PerformClick();
                 Require(keepMode.Checked && !sellMode.Checked && bagKeep.Visible && !saleList.Visible && addKeyword.Visible && keyword.Visible);
                 discardMode.PerformClick();
@@ -2164,10 +2179,15 @@ internal static partial class Program
                 bagDiscard.Rows.Add("破布");
                 var refresh = Find<Button>(dialog, "maintenanceRefreshInventory");
                 refresh.PerformClick();
+                Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).SequenceEqual<object?>
+                    (["轻皮", "亚麻布", "#4523", "轻皮", "赤鳞迅猛龙的羽毛"]));
                 Require(grid.Rows.Count == 5 && Equals(grid.Rows[0].Cells["bag"].Value, "行囊") &&
+                    Equals(grid.Rows[0].Cells["slot"].Value, 4) &&
                     Equals(grid.Rows[1].Cells["bag"].Value, "棕色小包") && Equals(grid.Rows[1].Cells["quantity"].Value, 4u));
                 Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["quality"].Value).SequenceEqual<object?>
                     (["普通（白）", "粗糙（灰）", "未知", "未知", "未知"]));
+                Require(grid.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["vendorPrice"].FormattedValue).SequenceEqual<object?>
+                    (["1金 2银 34铜", "17铜", "未知", "1金 2银 34铜", "不可出售"]));
                 var sell = Find<Button>(dialog, "maintenanceAddSell");
                 var discard = Find<Button>(dialog, "maintenanceAddDiscard");
                 var keep = Find<Button>(dialog, "maintenanceAddKeep");
@@ -2204,11 +2224,35 @@ internal static partial class Program
                 Require(discardMode.Checked && BagEntries(bagDiscard).SequenceEqual(["破布", "轻皮", "亚麻布"]) &&
                     BagEntries(saleList).SequenceEqual(["零件", "弓箭"]));
 
+                auctionMode.PerformClick();
+                Require(auctionMode.Checked && !discardMode.Checked && bagAuction.Visible && !bagDiscard.Visible);
+                var pricing = bagAuction.Columns["auctionPriceMode"] as DataGridViewComboBoxColumn
+                    ?? throw new InvalidOperationException("拍卖行名单缺少逐行定价方式下拉。");
+                Require(pricing.DisplayIndex == bagAuction.Columns["item"].DisplayIndex + 1 &&
+                    pricing.DisplayIndex < bagAuction.Columns["remove"].DisplayIndex &&
+                    !saleList.Columns.Contains(pricing.Name));
+                AddKeyword("轻皮");
+                AddKeyword("  Auction Roll  ");
+                AddKeyword("auction roll");
+                AddKeyword("待改名");
+                AddKeyword("待删除");
+                AddKeyword("未设置");
+                Require(BagEntries(bagAuction).SequenceEqual(["轻皮", "Auction Roll", "待改名", "待删除", "未设置"]) &&
+                    bagAuction.Rows.Cast<DataGridViewRow>().All(row => row.Cells[pricing.Index].Value is null &&
+                        Equals(row.Cells[pricing.Index].FormattedValue, "选择定价方式")));
+                SelectPricing(0, 0);
+                SelectPricing(1, 1);
+                SelectPricing(2, 2);
+                SelectPricing(3, 0);
+                bagAuction.Rows[2].Cells["item"].Value = "厚皮";
+                RemoveKeyword(bagAuction, 3);
                 Toggle(0);
                 Toggle(1);
                 keep.PerformClick();
                 Require(keepMode.Checked && BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布"]) &&
-                    BagEntries(bagDiscard).SequenceEqual(["破布"]));
+                    BagEntries(bagDiscard).SequenceEqual(["破布"]) && BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置"]) &&
+                    Equals(bagAuction.Rows[0].Cells[pricing.Index].FormattedValue, "手动输入价格") &&
+                    Equals(bagAuction.Rows[1].Cells[pricing.Index].FormattedValue, "搜索后输入价格"));
 
                 Toggle(4);
                 refresh.PerformClick();
@@ -2254,6 +2298,17 @@ internal static partial class Program
                     addKeyword.PerformClick();
                     Require(keyword.Text.Length == 0 && !addKeyword.Enabled);
                 }
+
+                void SelectPricing(int row, int choice)
+                {
+                    bagAuction.CurrentCell = bagAuction.Rows[row].Cells[pricing.Index];
+                    Require(bagAuction.BeginEdit(true));
+                    var editor = (DataGridViewComboBoxEditingControl)bagAuction.EditingControl!;
+                    Require(editor.SelectedIndex == -1 && editor.Items.Cast<object>().Select(editor.GetItemText)
+                        .SequenceEqual(["拍卖行最低价", "手动输入价格", "搜索后输入价格"]));
+                    editor.SelectedIndex = choice;
+                    Require(bagAuction.EndEdit() && bagAuction.Rows[row].Cells[pricing.Index].Value is not null);
+                }
             });
         }
 
@@ -2270,6 +2325,12 @@ internal static partial class Program
             var keep = Find<DataGridView>(dialog, "maintenanceBagKeep");
             Require(BagEntries(keep).SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]) &&
                 BagEntries(Find<DataGridView>(dialog, "maintenanceBagDiscard")).SequenceEqual(["破布", "破损"]));
+            var auction = Find<DataGridView>(dialog, "maintenanceBagAuction");
+            Find<RadioButton>(dialog, "maintenanceBagAuctionMode").PerformClick();
+            Require(auction.Visible && BagEntries(auction).SequenceEqual(["Auction Roll", "厚皮", "未设置"]) &&
+                Equals(auction.Rows[0].Cells["auctionPriceMode"].FormattedValue, "手动输入价格") &&
+                Equals(auction.Rows[1].Cells["auctionPriceMode"].FormattedValue, "搜索后输入价格") &&
+                auction.Rows[2].Cells["auctionPriceMode"].Value is null);
             Find<RadioButton>(dialog, "maintenanceBagKeepMode").PerformClick();
             var status = Find<Label>(dialog, "accountSettingsStatus");
             Require(status.Text.Contains("无未保存修改"));
@@ -2296,6 +2357,10 @@ internal static partial class Program
                 saved.ArrowRestockThreshold == 360 && saved.BagFilter.SellWhiteEquipment &&
                 saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]) &&
                 saved.BagFilter.Sell.SequenceEqual(["零件", "Cloth"]) && saved.BagFilter.Discard.SequenceEqual(["破布", "破损"]));
+            var filter = JsonSerializer.SerializeToElement(saved.BagFilter);
+            var modes = filter.GetProperty("AuctionPriceModes");
+            Require(modes.EnumerateObject().Count() == 2 && modes.GetProperty("Auction Roll").GetString() == "Manual" &&
+                modes.GetProperty("厚皮").GetString() == "SearchThenEnter");
             VerifyKeywordMatches(saved.BagFilter);
         }
 
@@ -2304,6 +2369,8 @@ internal static partial class Program
             var sample = bagItems.Items[0] with { Name = "Soft CLOTH Roll" };
             Require(rules.CanSell(sample) && !rules.CanSell(sample with { Name = "Soft Rope" }) &&
                 !rules.CanSell(sample with { Name = "精制 Cloth", Quality = ItemQuality.Poor }) &&
+                !rules.CanSell(sample with { Name = "AUCTION ROLL Cloth", Quality = ItemQuality.Poor }) &&
+                !rules.CanSell(sample with { Name = "Auction Roll Vest", IsEquipment = true }) &&
                 !rules.CanSell(sample with { Name = "破损 Cloth", Quality = ItemQuality.Poor }));
         }
     }
@@ -2324,6 +2391,13 @@ internal static partial class Program
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+                    var auction = Find<RadioButton>(dialog, "maintenanceBagAuctionMode");
+                    Require(auction.Visible && auction.Text == (language == UiText.Chinese ? "拍卖行" : "Auction House") &&
+                        auction.Parent!.ClientRectangle.Contains(auction.Bounds));
+                    var inventory = Find<DataGridView>(dialog, "maintenanceInventory");
+                    var price = inventory.Columns["vendorPrice"];
+                    Require(price.HeaderText == (language == UiText.Chinese ? "商店售价" : "Vendor Price") &&
+                        inventory.ClientRectangle.Contains(inventory.GetColumnDisplayRectangle(price.Index, false)));
                     var guide = dialog.Controls.Find("maintenanceUsage", true).OfType<Label>().SingleOrDefault()
                         ?? throw new InvalidOperationException("整备页缺少使用说明。");
                     var bindingRow = Find<Button>(dialog, "maintenanceCleanupNpcBind").Parent!;

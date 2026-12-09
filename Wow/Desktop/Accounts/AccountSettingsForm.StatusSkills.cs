@@ -22,7 +22,7 @@ internal sealed partial class AccountSettingsForm
             Name = "skill", HeaderText = UiText.Get("技能"), ReadOnly = true,
             FillWeight = 190, SortMode = DataGridViewColumnSortMode.NotSortable
         });
-        _statusSkills.Columns.Add(CareChoices("timing", "释放时机", 90, new (CareTiming, string)[]
+        _statusSkills.Columns.Add(EnumChoiceColumn("timing", "释放时机", 90, new (CareTiming, string)[]
         {
             (CareTiming.InCombat, "战斗中"), (CareTiming.AfterCombat, "战斗后"), (CareTiming.Always, "全时")
         }));

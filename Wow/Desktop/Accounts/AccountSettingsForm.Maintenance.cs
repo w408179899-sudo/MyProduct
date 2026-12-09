@@ -19,9 +19,11 @@ internal sealed partial class AccountSettingsForm
     private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
     private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
     private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
+    private readonly DataGridView _bagAuction = AuctionBagFilterList();
     private readonly RadioButton _bagKeepMode = BagRuleMode("保留", "maintenanceBagKeepMode");
     private readonly RadioButton _bagSellMode = BagRuleMode("出售", "maintenanceBagSellMode");
     private readonly RadioButton _bagDiscardMode = BagRuleMode("丢弃", "maintenanceBagDiscardMode");
+    private readonly RadioButton _bagAuctionMode = BagRuleMode("拍卖行", "maintenanceBagAuctionMode");
     private MaintenanceSettings _maintenance = new();
     private CancellationTokenSource? _manualMaintenanceRequest;
 
@@ -84,7 +86,8 @@ internal sealed partial class AccountSettingsForm
 
     private Control CreateBagRulesSection()
     {
-        (RadioButton Mode, DataGridView List)[] lists = [(_bagKeepMode, _bagKeep), (_bagSellMode, _bagSell), (_bagDiscardMode, _bagDiscard)];
+        (RadioButton Mode, DataGridView List)[] lists =
+            [(_bagKeepMode, _bagKeep), (_bagSellMode, _bagSell), (_bagDiscardMode, _bagDiscard), (_bagAuctionMode, _bagAuction)];
         var keyword = TextField("maintenanceBagKeyword");
         keyword.Width = 130;
         keyword.Margin = new(8, 0, 0, 0);
@@ -131,10 +134,10 @@ internal sealed partial class AccountSettingsForm
             list.RowsRemoved += (_, _) => MarkDirty();
             list.CellValueChanged += (_, _) => MarkDirty();
         }
-        var selector = Row(_bagKeepMode, _bagSellMode, _bagDiscardMode, entry);
+        var selector = Row(_bagKeepMode, _bagSellMode, _bagDiscardMode, _bagAuctionMode, entry);
         _bagSellMode.Checked = true;
         var section = SettingsLayout.Section(UiText.Get("背包处理名单"),
-            Caption(UiText.Get("每行一个关键字，按物品名称包含匹配。保留和丢弃优先于出售。")), selector, editor);
+            Caption(UiText.Get("每行一个关键字，按物品名称包含匹配。保留、丢弃和拍卖行优先于出售。")), selector, editor);
         selector.WrapContents = true;
         return section;
 
@@ -247,11 +250,19 @@ internal sealed partial class AccountSettingsForm
             AutoSizeMode = DataGridViewAutoSizeColumnMode.ColumnHeader
         };
         grid.Columns.Add(selection);
-        AddColumn("bag", "背包", 110);
-        AddColumn("slot", "格位", 48);
+        AddColumn("bag", "背包", 83);
+        AddColumn("slot", "格位", 45);
         AddColumn("item", "物品", null);
-        AddColumn("quality", "品质", 100);
-        AddColumn("quantity", "数量", 74);
+        var vendorPrice = AddColumn("vendorPrice", "商店售价", 100);
+        vendorPrice.ValueType = typeof(uint);
+        AddColumn("quality", "品质", 83);
+        AddColumn("quantity", "数量", 60);
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.ColumnIndex != vendorPrice.Index) return;
+            e.Value = FormatVendorPrice(e.Value is uint copper ? copper : null);
+            e.FormattingApplied = true;
+        };
         grid.CurrentCellDirtyStateChanged += (_, _) =>
         {
             if (grid.IsCurrentCellDirty && grid.CurrentCell?.OwningColumn == selection)
@@ -292,11 +303,14 @@ internal sealed partial class AccountSettingsForm
         {
             if (IsDisposed || Disposing) return;
             grid.Rows.Clear();
-            foreach (var item in inventory.Items.OrderBy(item => item.Bag).ThenBy(item => item.Slot))
+            // Mining Pick, Skinning Knife, and Hearthstone are hidden from this list.
+            var visibleItems = inventory.Items.Where(item => item.EntryId is not (2901 or 7005 or 6948));
+            foreach (var item in visibleItems.OrderBy(item => item.Bag).ThenBy(item => item.Slot))
             {
                 var bag = item.Bag == 0 ? UiText.Get("行囊") : item.BagName ?? UiText.Format("背包 {0}", item.Bag);
                 var name = item.Name?.Trim() is { Length: > 0 } itemName ? itemName : null;
-                var index = grid.Rows.Add(false, bag, item.Slot, name ?? $"#{item.EntryId}", FormatQuality(item.Quality), item.Quantity);
+                var index = grid.Rows.Add(false, bag, item.Slot, name ?? $"#{item.EntryId}", item.VendorSellPriceCopper,
+                    FormatQuality(item.Quality), item.Quantity);
                 var row = grid.Rows[index];
                 row.Tag = name;
                 if (name is null) row.Cells[selection.Index].ReadOnly = true;
@@ -305,7 +319,7 @@ internal sealed partial class AccountSettingsForm
             UpdateActions();
         }
 
-        void AddColumn(string name, string caption, int? width)
+        DataGridViewTextBoxColumn AddColumn(string name, string caption, int? width)
         {
             var column = new DataGridViewTextBoxColumn { Name = name, HeaderText = UiText.Get(caption), ReadOnly = true };
             if (width is { } fixedWidth)
@@ -314,6 +328,7 @@ internal sealed partial class AccountSettingsForm
                 column.Width = fixedWidth;
             }
             grid.Columns.Add(column);
+            return column;
         }
 
         IEnumerable<DataGridViewRow> CheckedRows() => grid.Rows.Cast<DataGridViewRow>()
@@ -332,6 +347,10 @@ internal sealed partial class AccountSettingsForm
                 var remaining = ReadBagEntries(list).Where(name => !names.Contains(name.Trim()));
                 SetBagEntries(list, list == destination ? remaining.Concat(names) : remaining);
             }
+            _bagAuction.EndEdit();
+            var reassigned = _bagAuction.Rows.Cast<DataGridViewRow>()
+                .Where(row => row.Cells["item"].Value is string name && names.Contains(name.Trim())).ToArray();
+            foreach (var row in reassigned) _bagAuction.Rows.Remove(row);
             mode.Checked = true;
             foreach (var row in rows) row.Cells[selection.Index].Value = false;
         }
@@ -414,6 +433,17 @@ internal sealed partial class AccountSettingsForm
         ItemQuality.Artifact => "神器", ItemQuality.Heirloom => "传家宝", ItemQuality.Token => "时光徽章", _ => "未知"
     });
 
+    private static string FormatVendorPrice(uint? copper)
+    {
+        if (copper is not { } amount) return UiText.Get("未知");
+        if (amount == 0) return UiText.Get("不可出售");
+        var coins = new List<string>(3);
+        if (amount >= 10_000) coins.Add(UiText.Format("{0}金", amount / 10_000));
+        if (amount / 100 % 100 is > 0 and var silver) coins.Add(UiText.Format("{0}银", silver));
+        if (amount % 100 is > 0 and var remainder) coins.Add(UiText.Format("{0}铜", remainder));
+        return string.Join(" ", coins);
+    }
+
     private void ApplyMaintenanceSettings(MaintenanceSettings settings)
     {
         ApplyMaintenanceNpcSettings(FindMaintenanceScheme(settings.SchemeId)?.Npcs.ApplyTo(settings) ?? settings);
@@ -422,6 +452,15 @@ internal sealed partial class AccountSettingsForm
         SetBagEntries(_bagKeep, settings.BagFilter.Keep);
         SetBagEntries(_bagSell, settings.BagFilter.Sell);
         SetBagEntries(_bagDiscard, settings.BagFilter.Discard);
+        SetBagEntries(_bagAuction, settings.BagFilter.Auction ?? []);
+        if (settings.BagFilter.AuctionPriceModes is { } priceModes)
+        {
+            foreach (DataGridViewRow row in _bagAuction.Rows)
+            {
+                if (row.Cells["item"].Value is string keyword && priceModes.TryGetValue(keyword, out var mode))
+                    row.Cells["auctionPriceMode"].Value = mode;
+            }
+        }
     }
 
     private void ApplyMaintenanceNpcSettings(MaintenanceSettings settings, bool refreshChoices = true)
@@ -438,6 +477,13 @@ internal sealed partial class AccountSettingsForm
     private MaintenanceSettings ReadMaintenanceSettings()
     {
         var draft = ReadMaintenanceNpcDraft();
+        var auction = ReadBagEntries(_bagAuction);
+        var priceModes = new Dictionary<string, AuctionPriceMode>(StringComparer.OrdinalIgnoreCase);
+        foreach (DataGridViewRow row in _bagAuction.Rows)
+        {
+            if (row.Cells["item"].Value is string keyword && row.Cells["auctionPriceMode"].Value is AuctionPriceMode mode)
+                priceModes.TryAdd(keyword.Trim(), mode);
+        }
         return draft with
         {
             SchemeId = MaintenanceNpcSettings.From(draft) == _maintenanceSchemeBaseline ? draft.SchemeId : null,
@@ -447,7 +493,9 @@ internal sealed partial class AccountSettingsForm
                 SellGreenEquipment = _sellGreenEquipment.Checked,
                 Keep = ReadBagEntries(_bagKeep),
                 Sell = ReadBagEntries(_bagSell),
-                Discard = ReadBagEntries(_bagDiscard)
+                Discard = ReadBagEntries(_bagDiscard),
+                Auction = auction,
+                AuctionPriceModes = priceModes.Count > 0 ? priceModes : null
             }
         };
     }
@@ -480,6 +528,30 @@ internal sealed partial class AccountSettingsForm
     {
         Name = name, Text = UiText.Get(title), AutoSize = true, Margin = new Padding(3, 6, 10, 3)
     };
+
+    private static DataGridView AuctionBagFilterList()
+    {
+        var list = BagFilterList("maintenanceBagAuction");
+        var pricing = EnumChoiceColumn<AuctionPriceMode>("auctionPriceMode", "定价方式", 150,
+        [
+            (AuctionPriceMode.LowestAuction, "拍卖行最低价"),
+            (AuctionPriceMode.Manual, "手动输入价格"),
+            (AuctionPriceMode.SearchThenEnter, "搜索后输入价格")
+        ]);
+        pricing.DefaultCellStyle.NullValue = UiText.Get("选择定价方式");
+        list.Columns.Insert(list.Columns["remove"].Index, pricing);
+        list.EditingControlShowing += (_, e) =>
+        {
+            if (list.CurrentCell is DataGridViewComboBoxCell { Value: null } && e.Control is ComboBox editor)
+                editor.SelectedIndex = -1;
+        };
+        list.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (list.IsCurrentCellDirty && list.CurrentCell is DataGridViewComboBoxCell)
+                list.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+        return list;
+    }
 
     private static DataGridView BagFilterList(string name)
     {

@@ -25,6 +25,9 @@ internal sealed record MaintenanceSettings
     });
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<AuctionPriceMode>))]
+internal enum AuctionPriceMode { LowestAuction = 1, Manual, SearchThenEnter }
+
 internal sealed record BagFilterSettings
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
@@ -33,19 +36,43 @@ internal sealed record BagFilterSettings
     public IReadOnlyList<string> Keep { get; init; } = [];
     public IReadOnlyList<string> Sell { get; init; } = [];
     public IReadOnlyList<string> Discard { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Auction { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, AuctionPriceMode>? AuctionPriceModes { get; init; }
 
     internal BagFilterSettings Normalize()
     {
         var sell = NonemptyNames(Sell).Distinct(Names).ToArray();
         var discard = NonemptyNames(Discard).Distinct(Names).ToArray();
         var keep = NonemptyNames(Keep).Concat(sell.Intersect(discard, Names)).Distinct(Names).ToArray();
-        return this with { Keep = keep, Sell = sell.Except(keep, Names).ToArray(), Discard = discard.Except(keep, Names).ToArray() };
+        var auction = NonemptyNames(Auction).Except(keep, Names).Except(discard, Names).ToArray();
+        return this with
+        {
+            Keep = keep,
+            Sell = sell.Except(keep, Names).Except(auction, Names).ToArray(),
+            Discard = discard.Except(keep, Names).ToArray(),
+            Auction = auction.Length > 0 ? auction : null,
+            AuctionPriceModes = NormalizeAuctionPriceModes(auction)
+        };
+    }
+
+    private IReadOnlyDictionary<string, AuctionPriceMode>? NormalizeAuctionPriceModes(string[] auction)
+    {
+        if (auction.Length == 0 || AuctionPriceModes is not { Count: > 0 }) return null;
+        var modes = new Dictionary<string, AuctionPriceMode>(Names);
+        foreach (var (keyword, mode) in AuctionPriceModes)
+        {
+            if (Enum.IsDefined(mode)) modes.TryAdd(keyword.Trim(), mode);
+        }
+        var active = auction.Where(modes.ContainsKey).ToDictionary(keyword => keyword, keyword => modes[keyword], Names);
+        return active.Count > 0 ? active : null;
     }
 
     internal bool CanSell(BagItem item) => item.HasNoVendorValue != true && MatchesSaleRule(item);
 
     internal bool MatchesSaleRule(BagItem item) => item.Name is { } name &&
-        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) &&
+        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) && !MatchesKeyword(name, Auction) &&
         (item.Quality == ItemQuality.Poor || SellWhiteEquipment && item is { Quality: ItemQuality.Common, IsEquipment: true } ||
             SellGreenEquipment && item is { Quality: ItemQuality.Uncommon, IsEquipment: true } ||
             MatchesKeyword(name, Sell));

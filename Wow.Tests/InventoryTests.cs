@@ -281,6 +281,10 @@ internal static class InventoryTests
         const ulong module = 0x10000, manager = 0x20000, player = 0x30000, normalBag = 0x44000, quiver = 0x45000;
         var bytes = new byte[0x60000];
         var ignoredReads = new HashSet<ulong>();
+        ulong shortReadAddress = 0;
+        ulong shortIndexAddress = 0;
+        var changeSparseIndexRow = false;
+        var firstSparseRowReads = 0;
         var scope = new SkillGameSession(123, module, 0x18000, Guid.NewGuid(), 1);
         var layout = new WowInventoryLayout(0x2000, 0x3000, 0x4000);
         var skill = new WowSkillLayout(new(8, 0x20, 0, 0, 0, 0, 0),
@@ -288,7 +292,11 @@ internal static class InventoryTests
         var units = new WowSkillUnits(new WowSkillMemory(module, skill, (address, count) =>
         {
             Check(!ignoredReads.Contains(address), "另一类背包的槽位不应被访问。");
-            return At(address, count).ToArray();
+            var shortRead = address == shortReadAddress || address == shortIndexAddress && count > 16;
+            var data = At(address, shortRead ? count - 1 : count).ToArray();
+            if (changeSparseIndexRow && address == 0x19200 && count == 16 && ++firstSparseRowReads == 2)
+                WriteUInt64LittleEndian(data.AsSpan(8), 0x19500);
+            return data;
         }));
         U64(module + 8, manager);
         U32(module + 0x24, 0x02);
@@ -330,10 +338,15 @@ internal static class InventoryTests
         for (var i = 0; i < kinds.Length; i++)
         {
             var address = 0x17300UL + (uint)i * 16;
-            U32(0x17200UL + (uint)i * 16, kinds[i].Id);
-            U64(0x17208UL + (uint)i * 16, address);
             U32(address, kinds[i].Class);
             At(address + 4, 1)[0] = kinds[i].Subclass;
+        }
+        var kindIndex = kinds.Select((kind, index) => (kind.Id, Address: 0x17300UL + (uint)index * 16))
+            .OrderBy(kind => kind.Id).ToArray();
+        for (var i = 0; i < kindIndex.Length; i++)
+        {
+            U32(0x17200UL + (uint)i * 16, kindIndex[i].Id);
+            U64(0x17208UL + (uint)i * 16, kindIndex[i].Address);
         }
 
         Table(layout.ItemSparseTable, "ItemSparse", 0x18000, 0x19000);
@@ -362,6 +375,38 @@ internal static class InventoryTests
         Check(ordinary[0].IsEquipment == false, "同为白色的材料由 Item 表确认属于非装备。");
         Check(ordinary[0].HasNoVendorValue == false && ordinary[1].HasNoVendorValue == true,
             "固定商人价为零时标记不可售；正价保持可售。");
+        Check(ordinary[0].VendorSellPriceCopper == 15 && ordinary[1].VendorSellPriceCopper == 0,
+            "背包记录发布单件固定售价，堆叠数量不影响单价。");
+        shortIndexAddress = 0x19200;
+        var readableRows = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items;
+        Check(readableRows.SequenceEqual(ordinary), "物品索引整段短读时，仍按可读条目发布物品名、品质和售价。");
+        shortIndexAddress = 0x17200;
+        readableRows = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items;
+        Check(readableRows.SequenceEqual(ordinary), "物品分类索引整段短读时，仍能识别普通背包和箭袋。");
+        shortIndexAddress = 0;
+        shortReadAddress = 0x19348;
+        var noName = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[0];
+        shortReadAddress = 0;
+        Check(noName is { Name: null, Quality: ItemQuality.Common, VendorSellPriceCopper: 15 },
+            "名称短读不影响同一物品记录中已核实的品质和售价。");
+        changeSparseIndexRow = true;
+        var rejectedChangedRow = false;
+        try { units.ReadInventory(scope, layout, arrowsOnly: false, default); }
+        catch (InvalidDataException error) when (error.Message.Contains("记录索引")) { rejectedChangedRow = true; }
+        changeSparseIndexRow = false;
+        Check(rejectedChangedRow, "读到的索引条目在采集期间换了记录指针时，应拒绝这次采集。");
+        U32(0x19300 + 0x11C, 0);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[0].VendorSellPriceCopper is null,
+            "可变定价不能使用固定价字段。");
+        U32(0x19300 + 0x11C, 0x5000);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[0].VendorSellPriceCopper == 0,
+            "禁止出售标志优先于固定正价。");
+        U32(0x19300 + 0x11C, 0x4000);
+        shortReadAddress = 0x19300 + 0x104;
+        var priceShort = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[0];
+        shortReadAddress = 0;
+        Check(priceShort is { VendorSellPriceCopper: null, Quality: ItemQuality.Common },
+            "售价短读时仍发布已核实的品质。");
         U64(0x46000 + 0x1D0, 0);
         Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[1].Quality == ItemQuality.Poor,
             "品质零是有效灰色。");
@@ -464,10 +509,12 @@ internal static class InventoryTests
         U64(matching + 0x10, 1);
         U64(matching + 0x40, 0x54A00);
         At(0x54A00 + 0x17C, 1)[0] = (byte)ItemQuality.Uncommon;
+        U32(0x54A00 + 0x104, 250);
         U32(0x54A00 + 0x11C, 0x4000);
         Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single(item => item.Id == ids[6])
-            is { Quality: ItemQuality.Uncommon, IsEquipment: true, HasNoVendorValue: true },
-            "按实例词缀找到品质和零售价，同编号的其他实例和基础白装记录不能代替该实例。");
+            is { Quality: ItemQuality.Uncommon, IsEquipment: true, VendorSellPriceCopper: 250 },
+            "按实例词缀找到品质和单价，同编号的其他实例和基础白装记录不能代替该实例。");
+        U32(0x54A00 + 0x104, 0);
         U64(0x491C8, 0x54510);
         U64(0x491D0, 1);
         At(0x54510, 1)[0] = 4;
@@ -533,7 +580,7 @@ internal static class InventoryTests
     internal static async Task SnapshotPublicationAsync()
     {
         var item = new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)
-            { Quality = ItemQuality.Common, IsEquipment = false, HasNoVendorValue = false };
+            { Quality = ItemQuality.Common, IsEquipment = false, HasNoVendorValue = false, VendorSellPriceCopper = 15 };
         var source = new Source(new([item]));
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -542,19 +589,23 @@ internal static class InventoryTests
         var initial = await provider.ReadBagInventoryAsync(token);
         Check(initial.Items.SequenceEqual([item]), "冷启动短读后等待有效快照。");
 
-        var changed = item with { Name = null, Slot = 4, Quantity = 9, Quality = null, IsEquipment = null, HasNoVendorValue = null };
+        var changed = item with
+            { Name = null, Slot = 4, Quantity = 9, Quality = null, IsEquipment = null, HasNoVendorValue = null, VendorSellPriceCopper = null };
         var replacement = changed with { Id = Guid.NewGuid(), Slot = 7 };
         source.Bags = new([changed, replacement]);
         source.NamesComplete = false;
         source.UnobservedDetails = true;
         var partial = await provider.ReadBagInventoryAsync(token);
         Check(partial.Items.SequenceEqual([changed with
-            { Name = item.Name, Quality = item.Quality, IsEquipment = false, HasNoVendorValue = false }, replacement]),
+            { Name = item.Name, Quality = item.Quality, IsEquipment = false, HasNoVendorValue = false, VendorSellPriceCopper = 15 }, replacement]),
             "新槽位和数量照常发布，帮助识别的字段仅按同一物品实例补齐。");
         source.FailNext = true;
         Check(ReferenceEquals(partial, await provider.ReadBagInventoryAsync(token)), "失败保留原背包快照。");
         source.UnobservedDetails = false;
-        Check((await provider.ReadBagInventoryAsync(token)).Items[0].Quality is null, "确认无法解析的新描述符发布为未知。");
+        Check((await provider.ReadBagInventoryAsync(token)).Items[0] is { Quality: null, VendorSellPriceCopper: null },
+            "确认无法解析的新描述符发布为未知。");
+        source.Bags = new([changed with { VendorSellPriceCopper = 0, HasNoVendorValue = true }]);
+        Check((await provider.ReadBagInventoryAsync(token)).Items[0].VendorSellPriceCopper == 0, "已确认不可出售时发布零价。");
 
         Check((await provider.ReadQuiverArrowStockAsync(token)).Quantity == 200, "箭量独立发布。");
         source.Arrows = new(0);
@@ -668,7 +719,8 @@ internal static class InventoryTests
             }
             return new(Bags, NamesComplete && !UnobservedDetails)
             {
-                UnobservedBagDetails = UnobservedDetails ? [.. Bags.Items.Select(item => item.Id)] : []
+                UnobservedBagDetails = UnobservedDetails ? [.. Bags.Items.Select(item => item.Id)] : [],
+                UnobservedBagPrices = UnobservedDetails ? [.. Bags.Items.Select(item => item.Id)] : []
             };
         }
 

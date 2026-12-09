@@ -13,6 +13,7 @@ internal sealed record BagItem(Guid Id, uint EntryId, string? Name, int Bag, str
     public ItemQuality? Quality { get; init; }
     public bool? IsEquipment { get; init; }
     public bool? HasNoVendorValue { get; init; }
+    public uint? VendorSellPriceCopper { get; init; }
 }
 
 internal sealed record BagInventory(BagItem[] Items);

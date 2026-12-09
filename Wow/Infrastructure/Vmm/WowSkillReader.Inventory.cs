@@ -33,11 +33,11 @@ internal sealed partial class WowSkillReader
 
     public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token)
     {
-        var (value, _, unobserved) = _units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
+        var (value, _, unobservedDetails, unobservedPrices) = _units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
             arrowsOnly: false, token);
-        return new(value, unobserved.Count == 0 && value.Items.All(item => item.Name is not null &&
+        return new(value, unobservedDetails.Count == 0 && unobservedPrices.Count == 0 && value.Items.All(item => item.Name is not null &&
             (item.Quality is not (ItemQuality.Common or ItemQuality.Uncommon) || item.IsEquipment.HasValue)))
-            { UnobservedBagDetails = unobserved };
+            { UnobservedBagDetails = unobservedDetails, UnobservedBagPrices = unobservedPrices };
     }
 
     public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>

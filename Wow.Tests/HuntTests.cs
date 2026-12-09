@@ -809,7 +809,7 @@ internal static partial class HuntTests
                 providerDirectory && (name.StartsWith("DmaHuntSession", StringComparison.Ordinal) ||
                     name != "DmaMerchantSale.cs" && name.StartsWith("DmaMerchantSale.", StringComparison.Ordinal)))
                 Check(!new[] { "Vmmsharp", "WowSkillReader", "ObservationSource", "RequireFresh", "requireCurrent", "SkillObservation<",
-                        "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails",
+                        "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
                         "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(" }
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");
         }

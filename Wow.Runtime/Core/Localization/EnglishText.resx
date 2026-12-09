@@ -644,7 +644,7 @@
     <value>Refresh Bags</value>
   </data>
   <data name="出售并整备" xml:space="preserve"><value>Sell and Resupply</value></data>
-  <data name="每行一个关键字，按物品名称包含匹配。保留和丢弃优先于出售。" xml:space="preserve"><value>Matches part of the item name. Keep and Discard override Sell.</value></data>
+  <data name="每行一个关键字，按物品名称包含匹配。保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>Matches part of the item name. Keep, Discard, and Auction House override Sell.</value></data>
   <data name="输入关键字" xml:space="preserve"><value>Enter a keyword</value></data>
   <data name="正在前往清包商人并整备…" xml:space="preserve"><value>Traveling to the vendor for maintenance…</value></data>
   <data name="请先绑定清包商人。" xml:space="preserve"><value>Bind the cleanup vendor first.</value></data>
@@ -729,6 +729,19 @@
   <data name="丢弃" xml:space="preserve">
     <value>Discard</value>
   </data>
+  <data name="拍卖行" xml:space="preserve">
+    <value>Auction House</value>
+  </data>
+  <data name="定价方式" xml:space="preserve"><value>Pricing Method</value></data>
+  <data name="选择定价方式" xml:space="preserve"><value>Select a pricing method</value></data>
+  <data name="拍卖行最低价" xml:space="preserve"><value>Lowest Auction Price</value></data>
+  <data name="手动输入价格" xml:space="preserve"><value>Enter Price Manually</value></data>
+  <data name="搜索后输入价格" xml:space="preserve"><value>Search, Then Enter Price</value></data>
+  <data name="商店售价" xml:space="preserve"><value>Vendor Price</value></data>
+  <data name="不可出售" xml:space="preserve"><value>Cannot Sell</value></data>
+  <data name="{0}金" xml:space="preserve"><value>{0}g</value></data>
+  <data name="{0}银" xml:space="preserve"><value>{0}s</value></data>
+  <data name="{0}铜" xml:space="preserve"><value>{0}c</value></data>
   <data name="每行填写一个完整物品名称。未列出或规则冲突的物品默认保留。" xml:space="preserve">
     <value>Enter one exact item name per line. Unlisted items and conflicts are kept.</value>
   </data>

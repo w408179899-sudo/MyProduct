@@ -237,6 +237,26 @@ internal static class AccountConfigurationTests
         Require(saved.BagFilter.SellWhiteEquipment && saved.BagFilter.Keep.SequenceEqual(["布料", "冲突"]) &&
             saved.BagFilter.Sell.SequenceEqual(["零件"]) &&
             saved.BagFilter.Discard.SequenceEqual(["垃圾"]), "同名冲突归为保留，三类规则互斥。");
+        var auctionPlan = JsonSerializer.Deserialize<CloudPlanSettings>("""
+            {"automation":{"maintenance":{"bagFilter":{"keep":["保留"],"discard":["丢弃"],
+            "sell":["零件","Cloth"],"auction":[" Cloth ","cloth","保留","丢弃","","重皮","轻皮"],
+            "auctionPriceModes":{" cloth ":"Manual","保留":"LowestAuction","旧项":"SearchThenEnter","重皮":"LowestAuction"}}}}}
+            """, Json)!;
+        var auctionFilter = auctionPlan.ToJson().GetProperty("automation").GetProperty("maintenance").GetProperty("bagFilter");
+        Require(auctionFilter.TryGetProperty("auction", out var auction) &&
+            auction.EnumerateArray().Select(item => item.GetString()).SequenceEqual(["Cloth", "重皮", "轻皮"]) &&
+            auctionFilter.GetProperty("sell").EnumerateArray().Select(item => item.GetString()).SequenceEqual(["零件"]),
+            "云端方案保存去重后的拍卖行名单，保留和丢弃名单中的同名项继续归原类。");
+        Require(auctionFilter.TryGetProperty("auctionPriceModes", out var modes) && modes.EnumerateObject().Count() == 2 &&
+            modes.GetProperty("Cloth").GetString() == "Manual" && modes.GetProperty("重皮").GetString() == "LowestAuction",
+            "云端方案只保存仍在拍卖行名单里且已选择定价方式的关键字。");
+        var legacyAuctionPlan = JsonSerializer.Deserialize<CloudPlanSettings>(
+            """{"automation":{"maintenance":{"bagFilter":{"auction":["重皮"]}}}}""", Json)!;
+        var legacyAuctionFilter = legacyAuctionPlan.ToJson().GetProperty("automation").GetProperty("maintenance").GetProperty("bagFilter");
+        Require(legacyAuctionFilter.GetProperty("auction")[0].GetString() == "重皮" &&
+            !legacyAuctionFilter.TryGetProperty("auctionPriceModes", out _), "旧名单继续加载，定价方式保持未选。");
+        Require(!plan.ToJson().GetProperty("automation").GetProperty("maintenance").GetProperty("bagFilter")
+            .TryGetProperty("auction", out _), "未配置拍卖行名单时沿用现有云端配置格式。");
         Require((saved with { CleanupNpc = repairOnly, RepairNpc = merchant, ArrowNpc = merchant with { Position = null } })
             .Normalize() is { CleanupNpc: null, RepairNpc: null, ArrowNpc: null }, "无坐标或能力不匹配的 NPC 无法成为整备目的地。");
         Require((saved with { ArrowRestockThreshold = -1 }).Normalize().ArrowRestockThreshold == 0, "零箭量阈值合法。");

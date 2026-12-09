@@ -9,11 +9,12 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
 {
     private ItemIndex? _items;
     private Table? _sparse;
-    private byte[]? _sparseIndex;
     private byte[]? _instanceIndex;
     private readonly Dictionary<uint, (uint Class, uint Subclass)> _classes = [];
     private readonly Dictionary<uint, string?> _names = [];
     private readonly Dictionary<uint, ulong> _sparseRows = [];
+    private readonly Dictionary<ulong, IndexEntry> _indexEntries = [];
+    private readonly HashSet<IndexEntry> _matchedEntries = [];
 
     internal (uint Class, uint Subclass) Kind(uint id)
     {
@@ -41,7 +42,8 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         }
         else
         {
-            Require(items.Expanded.TryGetValue(id, out var address), "客户端物品表缺少背包或弹药类型。");
+            var address = FindSortedRecord(items.Table, 0xD0, id);
+            Require(address != 0, "客户端物品表缺少背包或弹药类型。");
             var row = memory.Read(address, 5);
             kind = (ReadUInt32LittleEndian(row), row[4]);
         }
@@ -73,12 +75,14 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         catch (Exception error) when (IsReadIssue(error)) { return null; }
     }
 
-    internal (ItemQuality? Quality, bool? HasNoVendorValue) Details(uint id, ulong item, Func<ulong, int, byte[]> capture,
+    internal (ItemQuality? Quality, uint? VendorSellPriceCopper, bool PriceUnobserved) Details(
+        uint id, ulong item, Func<ulong, int, byte[]> capture,
         out bool readFailed)
     {
         readFailed = false;
         ItemQuality? adjusted = null;
-        bool? hasNoVendorValue = null;
+        uint? price = null;
+        var priceObserved = false;
         var qualityOverride = false;
         try
         {
@@ -96,26 +100,33 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
                 }
             }
             var descriptor = capture(item + 0x108, 0x39);
-            if (ReadUInt32LittleEndian(descriptor) != id) return (adjusted, null);
+            if (ReadUInt32LittleEndian(descriptor) != id) return (adjusted, null, false);
             var needsInstanceRecord = ReadUInt64LittleEndian(descriptor.AsSpan(0x10)) != 0 ||
                 ReadUInt64LittleEndian(descriptor.AsSpan(0x28)) != 0 || descriptor[0x38] != 0;
             var row = needsInstanceRecord ? FindInstanceRecord(descriptor, capture) : SparseRow(id);
-            if (row == 0 || !needsInstanceRecord && Name(id) is null) return (adjusted, null);
+            if (row == 0) return (adjusted, null, false);
             var flags = capture(row + 0x11C, 12);
             var flags1 = ReadUInt32LittleEndian(flags);
             var noValue = (flags1 & 0x1000) != 0 || (ReadUInt32LittleEndian(flags.AsSpan(8)) & 0x80000) != 0;
-            hasNoVendorValue = noValue ? true : (flags1 & 0x4000) != 0
-                ? ReadUInt32LittleEndian(capture(row + 0x104, 4)) == 0 : null;
-            if (qualityOverride) return (adjusted, hasNoVendorValue);
-            if (id is 122270 or 122284) return (ItemQuality.Token, hasNoVendorValue);
-            if ((ReadUInt32LittleEndian(flags.AsSpan(4)) & 0x200) != 0) return (ItemQuality.Heirloom, hasNoVendorValue);
-            return (Known(capture(row + 0x17C, 1)[0]), hasNoVendorValue);
+            try
+            {
+                price = noValue ? 0u : (flags1 & 0x4000) != 0
+                    ? ReadUInt32LittleEndian(capture(row + 0x104, 4)) : null;
+                priceObserved = true;
+            }
+            catch (Exception error) when (IsReadIssue(error)) { readFailed = true; }
+            if (!qualityOverride)
+            {
+                if (id is 122270 or 122284) adjusted = ItemQuality.Token;
+                else if ((ReadUInt32LittleEndian(flags.AsSpan(4)) & 0x200) != 0) adjusted = ItemQuality.Heirloom;
+                else adjusted = Known(capture(row + 0x17C, 1)[0]);
+            }
         }
         catch (Exception error) when (IsReadIssue(error))
         {
             readFailed = true;
-            return (adjusted, hasNoVendorValue);
         }
+        return (adjusted, price, !priceObserved);
 
         static ItemQuality? Known(byte value) => value <= (byte)ItemQuality.Token ? (ItemQuality)value : null;
     }
@@ -187,30 +198,50 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
 
     private ulong SparseRow(uint id)
     {
-        if (_sparseRows.TryGetValue(id, out var address)) return address;
+        if (_sparseRows.TryGetValue(id, out var record)) return record;
         var table = _sparse ??= ReadTable(layout.ItemSparseTable, "ItemSparse", 0x90);
-        var rows = _sparseIndex ??= ReadIndex(table.Storage, 0x80, 16);
+        record = FindSortedRecord(table, 0x80, id);
+        _sparseRows.Add(id, record);
+        return record;
+    }
+
+    private ulong FindSortedRecord(Table table, int offset, uint id)
+    {
         var lo = 0;
-        var hi = rows.Length / 16;
+        var hi = BoundedCount(ReadUInt64LittleEndian(table.Storage.AsSpan(offset + 8)), 500000);
+        var index = hi == 0 ? 0 : Pointer(table.Storage.AsSpan(offset));
+        // Read only the entries visited by the binary search. Other index pages may be unreadable.
         while (lo < hi)
         {
             var mid = lo + (hi - lo) / 2;
-            var row = rows.AsSpan(mid * 16, 16);
-            var entry = ReadUInt32LittleEndian(row);
-            if (entry < id) lo = mid + 1;
-            else if (entry > id) hi = mid;
+            var address = index + (ulong)mid * 16;
+            if (!_indexEntries.TryGetValue(address, out var entry))
+            {
+                entry = ReadIndexEntry(address);
+                _indexEntries.Add(address, entry);
+            }
+            if (entry.Id < id) lo = mid + 1;
+            else if (entry.Id > id) hi = mid;
             else
             {
-                address = Pointer(row[8..]);
-                break;
+                Require(IsPointer(entry.Record), "背包物品记录指针无效。");
+                _matchedEntries.Add(entry);
+                return entry.Record;
             }
         }
-        _sparseRows.Add(id, address);
-        return address;
+        return 0;
+    }
+
+    private IndexEntry ReadIndexEntry(ulong address)
+    {
+        var row = memory.Read(address, 16);
+        return new(address, ReadUInt32LittleEndian(row), ReadUInt64LittleEndian(row.AsSpan(8)));
     }
 
     internal void Validate()
     {
+        foreach (var entry in _matchedEntries)
+            Require(ReadIndexEntry(entry.Address) == entry, "背包物品记录索引在读取期间变化。");
         if (_items is { } items) Validate(items.Table, 0xB0, 0x30);
         if (_sparse is { } sparse) Validate(sparse, 0x80, 0x10);
     }
@@ -232,15 +263,7 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
             var row = ReadUInt16LittleEndian(rows.AsSpan(offset + 4));
             if (id <= max && row < count) packed[(uint)id] = row;
         }
-        var expanded = new Dictionary<uint, ulong>();
-        rows = ReadIndex(storage, 0xD0, 16);
-        for (var offset = 0; offset < rows.Length; offset += 16)
-        {
-            var id = ReadUInt32LittleEndian(rows.AsSpan(offset));
-            var address = ReadUInt64LittleEndian(rows.AsSpan(offset + 8));
-            if (id != 0 && IsPointer(address)) expanded[id] = address;
-        }
-        return new(table, packed, expanded, memory.Read(Pointer(table.Header.AsSpan(0x10)), 48),
+        return new(table, packed, memory.Read(Pointer(table.Header.AsSpan(0x10)), 48),
             memory.Read(Pointer(table.Header.AsSpan(0x28)), 48));
     }
 
@@ -266,5 +289,6 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     }
 
     private sealed record Table(uint Rva, byte[] Header, ulong Address, byte[] Storage);
-    private sealed record ItemIndex(Table Table, Dictionary<uint, ushort> Packed, Dictionary<uint, ulong> Expanded, byte[] Columns, byte[] Palettes);
+    private readonly record struct IndexEntry(ulong Address, uint Id, ulong Record);
+    private sealed record ItemIndex(Table Table, Dictionary<uint, ushort> Packed, byte[] Columns, byte[] Palettes);
 }

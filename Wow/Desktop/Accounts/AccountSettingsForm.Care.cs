@@ -165,17 +165,17 @@ internal sealed partial class AccountSettingsForm
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill
         };
         grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "enabled", HeaderText = UiText.Get("启用"), FillWeight = 55 });
-        grid.Columns.Add(CareChoices("subject", "维护对象", 140, new (CareSubject, string)[]
+        grid.Columns.Add(EnumChoiceColumn("subject", "维护对象", 140, new (CareSubject, string)[]
         {
             (CareSubject.PlayerHealth, "角色血量"), (CareSubject.PlayerMana, "角色蓝量"),
             (CareSubject.PetHealth, "宝宝血量"), (CareSubject.PetMana, "宝宝蓝量"),
             (CareSubject.PlayerAura, "角色状态"), (CareSubject.PetAura, "宝宝状态")
         }));
-        grid.Columns.Add(CareChoices("timing", "时机", 100, new (CareTiming, string)[]
+        grid.Columns.Add(EnumChoiceColumn("timing", "时机", 100, new (CareTiming, string)[]
         {
             (CareTiming.InCombat, "战斗中"), (CareTiming.AfterCombat, "战斗后"), (CareTiming.Always, "全时")
         }));
-        grid.Columns.Add(CareChoices("method", "使用方式", 105, new (CareMethod, string)[]
+        grid.Columns.Add(EnumChoiceColumn("method", "使用方式", 105, new (CareMethod, string)[]
         {
             (CareMethod.Skill, "技能"), (CareMethod.Potion, "药水"), (CareMethod.Food, "食品")
         }));
@@ -195,12 +195,12 @@ internal sealed partial class AccountSettingsForm
             { Name = name, HeaderText = UiText.Get(header), FillWeight = weight, SortMode = DataGridViewColumnSortMode.NotSortable });
     }
 
-    private static DataGridViewComboBoxColumn CareChoices<T>(string name, string header, float weight, (T Value, string Label)[] options)
+    private static DataGridViewComboBoxColumn EnumChoiceColumn<T>(string name, string header, float weight, (T Value, string Label)[] options)
         where T : struct, Enum => new()
     {
         Name = name, HeaderText = UiText.Get(header), FillWeight = weight,
-        DataSource = options.Select(option => new CareChoice<T>(option.Value, UiText.Get(option.Label))).ToArray(),
-        ValueMember = nameof(CareChoice<T>.Value), DisplayMember = nameof(CareChoice<T>.Label),
+        DataSource = options.Select(option => new EnumChoice<T>(option.Value, UiText.Get(option.Label))).ToArray(),
+        ValueMember = nameof(EnumChoice<T>.Value), DisplayMember = nameof(EnumChoice<T>.Label),
         FlatStyle = FlatStyle.Flat
     };
 
@@ -213,5 +213,5 @@ internal sealed partial class AccountSettingsForm
             throw new InvalidOperationException(UiText.Get("维护规则的百分比、ID 和间隔请填写非负整数。"))
         : 0;
 
-    private sealed record CareChoice<T>(T Value, string Label);
+    private sealed record EnumChoice<T>(T Value, string Label);
 }

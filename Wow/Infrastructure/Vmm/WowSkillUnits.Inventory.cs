@@ -32,11 +32,12 @@ internal sealed partial class WowSkillUnits
         return new(session, copper);
     }
 
-    internal (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails) ReadInventory(
+    internal (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
+        ImmutableHashSet<Guid> UnobservedPrices) ReadInventory(
         SkillGameSession session, WowInventoryLayout layout, bool arrowsOnly, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, arrowsOnly ? InventoryRead.Quiver : InventoryRead.Bags, token);
-        return (result.Inventory, result.Arrows, result.UnobservedDetails);
+        return (result.Inventory, result.Arrows, result.UnobservedDetails, result.UnobservedPrices);
     }
 
     internal RepairInventory ReadRepairInventory(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
@@ -104,7 +105,8 @@ internal sealed partial class WowSkillUnits
 
     private enum InventoryRead { Bags, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion }
 
-    private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails, RepairInventory Durability,
+    private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
+        ImmutableHashSet<Guid> UnobservedPrices, RepairInventory Durability,
         int BagSlots, int FreeBagSlots, long BackpackArrows, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
         ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token)
     {
@@ -144,6 +146,7 @@ internal sealed partial class WowSkillUnits
             .Select(index => new Guid(equipped.AsSpan(index * guidSize, guidSize))).ToArray() : [];
         var arrowStacks = ImmutableArray.CreateBuilder<QuiverArrowStack>();
         var unobservedDetails = ImmutableHashSet.CreateBuilder<Guid>();
+        var unobservedPrices = ImmutableHashSet.CreateBuilder<Guid>();
         long arrows = 0;
         long backpackArrows = 0;
         var quiverSlots = 0;
@@ -200,7 +203,7 @@ internal sealed partial class WowSkillUnits
             "背包对象在读取期间变化。");
         catalog.Validate();
         return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { Stacks = arrowStacks.ToImmutable() },
-            unobservedDetails.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
+            unobservedDetails.ToImmutable(), unobservedPrices.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
             candidates.ToArray(), worn.ToArray(), bagCandidates is null ? null :
                 new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray()));
 
@@ -278,7 +281,7 @@ internal sealed partial class WowSkillUnits
                 {
                     var (itemClass, subclass) = catalog.Kind(entry);
                     if (AutoEquipRules.GetKind(itemClass, subclass) is not { } gearKind) continue;
-                    var (quality, _) = catalog.Details(entry, item.Object, Capture, out var failed);
+                    var (quality, _, _) = catalog.Details(entry, item.Object, Capture, out var failed);
                     Require(!failed, "背包装备品质读取不完整。");
                     if (quality is { } confirmed && catalog.Name(entry) is { } equipmentName)
                         candidates.Add(new(id, equipmentName, bag, i + 1, confirmed, gearKind));
@@ -296,13 +299,15 @@ internal sealed partial class WowSkillUnits
                 else if (allArrows) backpackArrows += quantity;
                 else
                 {
-                    var (quality, noValue) = catalog.Details(entry, item.Object, Capture, out var readFailed);
+                    var (quality, price, priceUnobserved) = catalog.Details(entry, item.Object, Capture, out var readFailed);
                     if (readFailed) unobservedDetails.Add(id);
+                    if (priceUnobserved) unobservedPrices.Add(id);
                     items.Add(new(id, entry, catalog.Name(entry), bag, bagName, i + 1, quantity)
                     {
                         Quality = quality,
                         IsEquipment = quality is ItemQuality.Common or ItemQuality.Uncommon ? catalog.ObserveIsEquipment(entry) : null,
-                        HasNoVendorValue = noValue
+                        HasNoVendorValue = price.HasValue ? price.Value == 0 : null,
+                        VendorSellPriceCopper = price
                     });
                 }
             }
