@@ -12,14 +12,14 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
 
     internal static WowMerchantLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint vector = 0x2D66290;
+        const uint vector = 0x2CB8D50;
         var code = Match(vector, "48 39 1D ?? ?? ?? ?? 76 ?? 48 8B C3 0F 1F 40 00 48 69 C8 98 00 00 00 48 03 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 75 ?? FF 05 ?? ?? ?? ??");
         var goods = Rip(0x1A);
         Require(Rip(3) == goods + 8 && Rip(0x29) == goods + 0x18, "商人货物表指针和计数不匹配。");
-        Match(0x2D677D3, "48 85 C0 74 DE 83 78 0C 01 75 D8 8B 50 28 85 D2 74 D1");
-        Match(0x2D654CD, "45 8B 66 10 4C 8B E8 48 89 7C 24 78");
-        Match(0x2D656CC, "49 8B 0E 0F 57 C0 48 85 C9");
-        Match(0x2D65702, "41 8B 46 14 89 86 B4 00 00 00 41 8B 56 18 E8 ?? ?? ?? ??");
+        Match(0x2CBA283, "48 85 C0 74 DE 83 78 0C 01 75 D8 8B 50 28 85 D2 74 D1");
+        Match(0x2CB7F8D, "45 8B 66 10 4C 8B E8 48 89 7C 24 78");
+        Match(0x2CB818C, "49 8B 0E 0F 57 C0 48 85 C9");
+        Match(0x2CB81C2, "41 8B 46 14 89 86 B4 00 00 00 41 8B 56 18 E8 ?? ?? ?? ??");
         var (enabledOffset, enabledMask) = ResolveButtonEnabled(read);
         return new(goods, enabledOffset, enabledMask);
 
@@ -30,7 +30,8 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
             var parts = pattern.Split(' ');
             var bytes = read(rva, parts.Length);
             for (var i = 0; i < parts.Length; i++)
-                Require(parts[i] == "??" || bytes[i] == Convert.ToByte(parts[i], 16), $"商人特征码未匹配 71309 ({rva:X})。");
+                Require(parts[i] == "??" || bytes[i] == Convert.ToByte(parts[i], 16),
+                    $"商人特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision} ({rva:X})。");
             return bytes;
         }
     }
@@ -38,8 +39,8 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
     internal static (uint Offset, byte Mask) ResolveButtonEnabled(Func<uint, int, byte[]> read)
     {
         var signature = Convert.FromHexString("488B5D40F683580200000F0F954530");
-        var code = read(0xB2934C, signature.Length);
-        Require(code.AsSpan().SequenceEqual(signature), "按钮启用状态特征码未匹配 71309。");
+        var code = read(0xB1984C, signature.Length);
+        Require(code.AsSpan().SequenceEqual(signature), $"按钮启用状态特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
         return (ReadUInt32LittleEndian(code.AsSpan(6)), code[10]);
     }
 

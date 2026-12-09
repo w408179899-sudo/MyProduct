@@ -2,6 +2,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 using Wow.Application.Hardware;
 using Wow.Application.Scheduling;
+using Wow.Core.Input;
 
 namespace Wow.Application.Accounts;
 
@@ -52,14 +53,18 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging));
 
     public void SaveCloudPlan(Guid id, CloudPlanBinding binding, CloudPlanSettings? applyPreferences,
-        string? characterName = null, DailyScheduleSettings? schedule = null)
+        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null)
     {
-        Edit(id, (account, _) => ApplySchedule(ApplyCharacterName(account, characterName) with { CloudPlan = binding },
+        Edit(id, (account, _) => ApplySchedule(ApplyCharacterName(account, characterName) with
+        {
+            CloudPlan = binding,
+            PointMouseMovement = pointMouseMovement ?? account.PointMouseMovement
+        },
             schedule ?? (applyPreferences is null ? null : applyPreferences.Schedule ?? new DailyScheduleSettings())));
     }
 
     public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes,
-        string? characterName = null, DailyScheduleSettings? schedule = null)
+        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null)
     {
         var normalizedName = AccountScheme.NormalizeName(schemeName);
         var automation = settings.Normalize();
@@ -76,7 +81,8 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             {
                 SchemeName = normalizedName,
                 Automation = automation,
-                CloudPlan = null
+                CloudPlan = null,
+                PointMouseMovement = pointMouseMovement ?? account.PointMouseMovement
             };
             if (candidate is not null)
             {

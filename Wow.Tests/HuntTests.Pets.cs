@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Text.Json;
 using Wow.Application.Hunting;
+using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -699,14 +701,14 @@ internal static partial class HuntTests
     {
         var bytes = new Dictionary<uint, string>
         {
-            [0x2AD21D4] = "48391D35B778057611488B0524B778050F10000F11442420",
-            [0x2AD224A] = "488D8F881D000041B9E55A00004C8D0552F1AB02BA40000000E8",
-            [0x2F31697] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
-            [0x1D9DBA0] = "F780581E0000000008007406400FB6C7"
+            [0x2A274F4] = "48391D95456E057611488B0584456E050F10000F11442420",
+            [0x2A2756A] = "488D8F881D000041B9E55A00004C8D05E2A5AB02BA40000000E8",
+            [0x2E82617] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
+            [0x1D07CC0] = "F780581E0000000008007406400FB6C7"
         };
         var layout = WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva]));
-        Check(layout is { ActivePetsRva: 0x825D908, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
-            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71309 特征解析宠物列表、归属和目标字段。");
+        Check(layout is { ActivePetsRva: 0x810BA88, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
+            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71346 特征解析宠物列表、归属和目标字段。");
 
         var memory = new PetMemory(layout);
         Check(memory.World().HasActivePet && memory.World().LocalPets.Single().Target == memory.Monster && memory.AllowsAttacking(),
@@ -762,7 +764,7 @@ internal static partial class HuntTests
         Check(memory.World().Target is { Health: 0, Lootable: false } && !memory.AllowsAttacking(),
             "协战资格不能放行他人归属尸体的拾取。");
 
-        bytes[0x1D9DBA0] = bytes[0x1D9DBA0].Replace("00000800", "00000400", StringComparison.Ordinal);
+        bytes[0x1D07CC0] = bytes[0x1D07CC0].Replace("00000800", "00000400", StringComparison.Ordinal);
         try { WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("不匹配的宠物战斗特征必须拒绝。");
@@ -784,7 +786,7 @@ internal static partial class HuntTests
 
         memory.InvalidManaSignature = false;
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: { Current: 399, Maximum: 500 } },
-            "从 71309 的两处取值和共用索引签名解析职业蓝量槽，读取当前和最大蓝量。");
+            "从 71346 的两处取值和共用索引签名解析职业蓝量槽，读取当前和最大蓝量。");
         memory.SetMana(2, 400, 500);
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: { Current: 400, Maximum: 500 } },
             "同一蓝量槽的新值立即可用。");
@@ -884,6 +886,37 @@ internal static partial class HuntTests
             "损坏的按键链无法确认键位，但已核实的角色状态仍可发布。");
     }
 
+    internal static async Task FreshCombatReaderRespectsSharedCooldownAsync()
+    {
+        const uint arcane = 14283;
+        const uint aimed = 20900;
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [new(arcane, "奥术射击"), new(aimed, "瞄准射击")] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var reader = memory.CombatReader(settings);
+        var source = new FakeReader { CombatRead = () => reader.ObserveCombat(Scope, default) };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+
+        memory.SetCombatTick(999);
+        var beforeCooldown = await provider.ReadAsync(default);
+        Check(beforeCooldown.ReadyKey(arcane) == "D2", "奥术在类别冷却开始前可以出手。");
+        memory.SetCombatTick(2000);
+        Check(await provider.TryCastAsync(beforeCooldown, arcane, default) is null && input.Keys.Count == 0,
+            "选技后类别冷却开始时，临发复核应拦截奥术发键。");
+        var blocked = await provider.ReadAsync(default);
+        Check(blocked.CanFight && !blocked.Busy && blocked.ReadyKey(aimed) == "D6", "瞄准射击在此距离可以出手。");
+        Check(blocked.ReadyKey(arcane) is null && blocked.RangedStatus(arcane) is
+            { Reason: SkillReadiness.Cooldown, BlockingCooldown: { SpellId: 1293241, Category: 1173 } },
+            "后台刚启动时，召唤雄鹰的共享冷却也应挡住奥术射击。");
+        await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(blocked, default);
+        Check(input.Keys.SequenceEqual(["D6"]), "奥术冷却时立即出手下一项瞄准射击。");
+
+        memory.SetCombatTick(7000);
+        var ready = await provider.ReadAsync(default);
+        Check(ready.ReadyKey(arcane) == "D2" && ready.ReadyKey(aimed) == "D6",
+            "共享冷却结束时，奥术射击应恢复到可用列表。");
+    }
+
     private sealed class PetMemory
     {
         private const ulong Module = 0x10000;
@@ -896,11 +929,12 @@ internal static partial class HuntTests
         private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
         private static readonly Dictionary<uint, byte[]> ManaCode = new()
         {
-            [0x2F5C109] = Convert.FromHexString("E842A67CFF83F8FF740A4898448B8C86C01B0000"),
-            [0x2F5C20D] = Convert.FromHexString("E83EA57CFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
-            [0x2726766] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B05DAFBAD054C03C1428B0480C3")
+            [0x2EACF69] = Convert.FromHexString("E8E23E7DFF83F8FF740A4898448B8C86C01B0000"),
+            [0x2EAD06D] = Convert.FromHexString("E8DE3D7DFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
+            [0x2680E66] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B05DA35A8054C03C1428B0480C3")
         };
         private readonly byte[] _bytes = new byte[0x50000];
+        private readonly WowSkillLayout _layout;
         private readonly WowSkillUnits _units;
         private readonly WowActionBindings _bindings;
         private readonly WowPetCombatLayout _petLayout;
@@ -923,6 +957,7 @@ internal static partial class HuntTests
                 KeyCommandRows: 0, OverrideKeyCount: 0, OverrideKeyRows: 0, AlternateKeys: 0, AlternateKeyFlag1: 0,
                 AlternateKeyFlag2: 0, AlternateKeyFlag3: 0);
             var memory = new WowSkillMemory(Module, skill, Capture);
+            _layout = skill;
             _units = new(memory);
             _bindings = new(memory);
             WriteUInt64LittleEndian(At(Module + 8, 8), Manager);
@@ -951,6 +986,59 @@ internal static partial class HuntTests
             WriteInt32LittleEndian(At(PlayerObject + 0x1BC0, 4), 500);
             WriteInt32LittleEndian(At(PlayerObject + 0x20F0, 4), 500);
         }
+
+        internal WowSkillReader CombatReader(AccountSkillSettings settings)
+        {
+            var arcane = settings.Priority[0].SpellId;
+            var aimed = settings.Priority[1].SpellId;
+            var layout = _layout with
+            {
+                History = 0x1000, GameClock = 0x1050, MainPage = 0x1060, BonusPage = 0x1070,
+                PageFlags = 0x1080, ActionRequirements = 0x1100, ActionResources = 0x1300,
+                SpellMisc = 0x1500, MiscCache = 0x1700, WorldDifficulty = 0x1720, CacheDifficulty = 0x1730
+            };
+            const ulong cooldown = Module + 0x1800;
+            WriteUInt64LittleEndian(At(Module + layout.History + 0x10, 8), cooldown);
+            WriteUInt32LittleEndian(At(cooldown + 0x10, 4), 1293241);
+            WriteUInt32LittleEndian(At(cooldown + 0x24, 4), 1173);
+            WriteUInt32LittleEndian(At(cooldown + 0x28, 4), 1000);
+            WriteUInt32LittleEndian(At(cooldown + 0x2C, 4), 6000);
+            WriteSingleLittleEndian(At(0x22800 + 0x100 + 0x7C, 4), 15);
+            At(Module + layout.ActionRequirements + 1, 1)[0] = 1;
+            At(Module + layout.ActionRequirements + 5, 1)[0] = 1;
+
+            const ulong miscCache = Module + 0x1900;
+            const ulong miscBucket = Module + 0x1980;
+            const ulong first = Module + 0x19A0;
+            const ulong second = Module + 0x19C0;
+            const ulong expandedMiscRow = Module + 0x1A00;
+            WriteUInt64LittleEndian(At(Module + layout.MiscCache, 8), miscCache);
+            WriteUInt64LittleEndian(At(miscCache + 0x40, 8), 1);
+            WriteUInt64LittleEndian(At(miscCache + 0x48, 8), miscBucket);
+            WriteUInt64LittleEndian(At(miscBucket, 8), first);
+            WriteUInt64LittleEndian(At(first, 8), second);
+            WriteUInt32LittleEndian(At(first + 8, 4), arcane);
+            WriteUInt32LittleEndian(At(second + 8, 4), aimed);
+            WriteUInt64LittleEndian(At(first + 16, 8), expandedMiscRow);
+            WriteUInt64LittleEndian(At(second + 16, 8), expandedMiscRow);
+            WriteUInt64LittleEndian(At(Module + layout.SpellMisc + 0x160, 8), Module + 0x1B00);
+
+            var reader = new WowSkillReader(null!);
+            var memory = new WowSkillMemory(Module, layout, Capture);
+            SetField("_memory", memory);
+            SetField("_units", new WowSkillUnits(memory));
+            SetField("_ranges", new WowSkillRanges(memory));
+            reader.ConfigureCombatSkills(new() { Skills = settings });
+            var bindings = StartupBindingSnapshot.Confirm(new(1, [],
+                [new(2, false, SkillBarActionKind.Spell, arcane, ["D2"]), new(6, false, SkillBarActionKind.Spell, aimed, ["D6"])]), []);
+            reader.AcceptStartupBindings(new(new("combat.startup_bindings", Guid.Empty, Guid.NewGuid(), 1), bindings));
+            return reader;
+
+            void SetField(string name, object value) => typeof(WowSkillReader)
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(reader, value);
+        }
+
+        internal void SetCombatTick(uint tick) => WriteUInt32LittleEndian(At(Module + 0x1050, 4), tick);
 
         internal HuntWorld World(bool contest = false, bool checkPetSummon = false) =>
             ObserveWorld(contest, checkPetSummon).Value;
@@ -1031,7 +1119,7 @@ internal static partial class HuntTests
             var rva = checked((uint)(address - Module));
             if (ManaCode.TryGetValue(rva, out var code))
                 return InvalidManaSignature ? new byte[count] : code;
-            if (rva == 0x8206358)
+            if (rva == 0x8104458)
             {
                 var pointer = new byte[sizeof(ulong)];
                 WriteUInt64LittleEndian(pointer, ManaIndexTable);

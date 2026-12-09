@@ -152,6 +152,13 @@ internal static class FileLogCompactionTests
             var uncompressedBytes = repeats * System.Text.Encoding.UTF8.GetByteCount(uncompressedLine + Environment.NewLine);
             var actualBytes = new FileInfo(Path.Combine(root, "latest.log")).Length;
             Require(actualBytes < uncompressedBytes / 10, "repeated read-quality warnings must use at least 90% fewer bytes");
+
+            foreach (var spell in new[] { 14283, 20900, 20900 })
+                logger.Warn(eventName, new Dictionary<string, object?>(fields) { ["spellId"] = spell });
+            var skillWarnings = Read(root).Select(row => row.GetProperty("Fields"))
+                .Where(row => row.TryGetProperty("spellId", out _)).ToArray();
+            Require(skillWarnings.Select(row => row.GetProperty("spellId").GetInt32()).SequenceEqual([14283, 20900]),
+                "the first warning for each spell must be written immediately");
         }
         finally { Directory.Delete(root, true); }
         return Task.CompletedTask;

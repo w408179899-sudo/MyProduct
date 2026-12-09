@@ -236,6 +236,26 @@ internal static class MerchantSaleTests
             "空关键字不匹配，零售价物品不出售。");
     }
 
+    internal static async Task SellWithSelectedMouseModeAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var item = Item("灰色杂物", ItemQuality.Poor, 1);
+        var settings = new MaintenanceSettings { CleanupNpc = npc };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var mode in new[] { PointMouseMovementMode.Standard, PointMouseMovementMode.Segmented })
+        {
+            var source = new Source(npc, [item]) { Cursor = new Point(200, 20) };
+            var input = new Input(source);
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance,
+                deadline.Token, MerchantServices.Sale, pointMouseMovement: mode);
+            var followsSelectedMode = mode == PointMouseMovementMode.Standard ? input.Moves.FirstOrDefault() == new Point(-70, 0)
+                : input.Moves.Any(move => move.Y != 0);
+            Check(followsSelectedMode && input.Clicks == 1 && result.Sold.SequenceEqual([item]),
+                "商人出售使用选定的移动方式，到位后只发送一次点击并确认出售结果。");
+        }
+    }
+
     internal static async Task LogsReasonsForZeroSalesAsync()
     {
         var npc = new CleanupNpcBinding(3488, "商人", 1);
@@ -785,16 +805,16 @@ internal static class MerchantSaleTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2D66290] = Convert.FromHexString("48391DC93851057631488BC30F1F40004869C89800000048030DAA385105E81DFCFFFF84C07506FF05B3385105"),
-            [0x2D677D3] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
-            [0x2D654CD] = Convert.FromHexString("458B66104C8BE848897C2478"),
-            [0x2D656CC] = Convert.FromHexString("498B0E0F57C04885C9"),
-            [0x2D65702] = Convert.FromHexString("418B46148986B4000000418B5618E8EB91BEFF"),
-            [0xB2934C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
+            [0x2CB8D50] = Convert.FromHexString("48391D89EF46057631488BC30F1F40004869C89800000048030D6AEF4605E81DFCFFFF84C07506FF0573EF4605"),
+            [0x2CBA283] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
+            [0x2CB7F8D] = Convert.FromHexString("458B66104C8BE848897C2478"),
+            [0x2CB818C] = Convert.FromHexString("498B0E0F57C04885C9"),
+            [0x2CB81C2] = Convert.FromHexString("418B46148986B4000000418B5618E85BEBBEFF"),
+            [0xB1984C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
         };
         WowMerchantLayout Resolve() => WowMerchantLayout.Resolve((rva, length) => signatures[rva].AsSpan(0, length).ToArray());
-        Check(Resolve() == new WowMerchantLayout(0x8279B58, 0x258, 15), "按 71309 指令解析货物表和商人按钮状态。");
-        signatures[0xB2934C][10] = 7;
+        Check(Resolve() == new WowMerchantLayout(0x8127CD8, 0x258, 15), "按 71346 指令解析货物表和商人按钮状态。");
+        signatures[0xB1984C][10] = 7;
         var rejected = false;
         try { Resolve(); }
         catch (InvalidDataException) { rejected = true; }
@@ -963,6 +983,7 @@ internal static class MerchantSaleTests
     {
         internal List<string> Keys { get; } = [];
         internal List<string> Actions { get; } = [];
+        internal List<Point> Moves { get; } = [];
         internal int Clicks;
         internal int Releases;
         internal bool FailMouseUp;
@@ -1020,6 +1041,7 @@ internal static class MerchantSaleTests
             Task.FromResult(FailMouseUp ? OperationResult.Fail("模拟松键失败") : OperationResult.Ok());
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken)
         {
+            Moves.Add(new Point(deltaX, deltaY));
             source.Cursor.Offset(deltaX, deltaY);
             return Task.FromResult(OperationResult.Ok());
         }

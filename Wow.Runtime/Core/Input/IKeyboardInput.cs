@@ -1,3 +1,4 @@
+using System.Drawing;
 using Wow.Core.Common;
 
 namespace Wow.Core.Input;
@@ -38,6 +39,12 @@ public interface IKeyboardInput
 public interface IInputStateReset
 {
     Task<OperationResult> ReleaseAllAsync(
+        CancellationToken cancellationToken = default);
+}
+
+public interface ITimedMouseCurveInput
+{
+    Task<OperationResult> MoveMouseCurveAsync(Point offset, Point firstControl, Point secondControl, int durationMs,
         CancellationToken cancellationToken = default);
 }
 

@@ -15,7 +15,8 @@ const uint Connect = 0xAF3C2828;
     ("Malformed reply is rejected", () => RoundTrip(false, _ => [0, 1, 2])),
     ("No reply is a timeout", () => RoundTrip(false, _ => null)),
     ("Cancellation closes the probe", VerifyCancel),
-    ("IPv4, port, and MAC validation", VerifyOptions)
+    ("IPv4, port, and MAC validation", VerifyOptions),
+    ("Timed curve sends one move with both relative control points", VerifyCurvePacket)
 ];
 foreach (var (name, test) in tests)
 {
@@ -60,6 +61,36 @@ static async Task VerifyCancel()
     try { _ = await probe.WaitAsync(deadline.Token); }
     catch (OperationCanceledException) when (cancel.IsCancellationRequested && !deadline.IsCancellationRequested) { return; }
     throw new InvalidOperationException("Probe did not cancel.");
+}
+
+static async Task VerifyCurvePacket()
+{
+    using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    using var device = new KmBoxNetDevice(Options(server));
+    var connect = device.ConnectAsync(deadline.Token);
+    var handshake = await server.ReceiveAsync(deadline.Token);
+    await server.SendAsync(handshake.Buffer.AsMemory(), handshake.RemoteEndPoint, deadline.Token);
+    Require(await connect);
+
+    var move = device.MoveMouseCurveAsync(220, -85, 280, 25, 14, 197, -65, deadline.Token);
+    var request = await server.ReceiveAsync(deadline.Token);
+    const uint mouseCurve = 0xa238455a;
+    Require(request.Buffer.Length == 72 && BinaryPrimitives.ReadUInt32LittleEndian(request.Buffer.AsSpan(12)) == mouseCurve);
+    Require(Read(4) == 280 && Read(16) == 0 && Read(20) == 220 && Read(24) == -85 && Read(28) == 0 &&
+        Read(32) == 25 && Read(36) == 14 && Read(40) == 197 && Read(44) == -65);
+    await server.SendAsync(request.Buffer.AsMemory(), request.RemoteEndPoint, deadline.Token);
+    await move;
+
+    var disconnect = device.DisconnectAsync();
+    for (var i = 0; i < 2; i++)
+    {
+        var release = await server.ReceiveAsync(deadline.Token);
+        await server.SendAsync(release.Buffer.AsMemory(), release.RemoteEndPoint, deadline.Token);
+    }
+    await disconnect;
+
+    int Read(int offset) => BinaryPrimitives.ReadInt32LittleEndian(request.Buffer.AsSpan(offset));
 }
 
 static Task VerifyOptions()

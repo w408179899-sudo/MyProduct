@@ -7,7 +7,8 @@ internal sealed record BattleNetLaunchButton(uint Window, Rectangle PlayButton);
 
 internal static class BattleNetLoginLayout
 {
-    private const uint ImageTimestamp = 0x6B108942;
+    private const uint ImageTimestamp18074 = 0x6B108942;
+    private const uint ImageTimestamp18107 = 0x6B18C005;
     private const uint ImageSize = 0xF8000;
     private static readonly Size MaximizedClient = new(1282, 680);
 
@@ -22,7 +23,7 @@ internal static class BattleNetLoginLayout
         if (header is not { Length: 0x400 } || !header.AsSpan(0, 2).SequenceEqual("MZ"u8)) return false;
         int pe = ReadInt32LittleEndian(header.AsSpan(0x3C));
         return pe is >= 0x40 and <= 0x3A8 && header.AsSpan(pe, 4).SequenceEqual("PE\0\0"u8) &&
-            ReadUInt32LittleEndian(header.AsSpan(pe + 8)) == ImageTimestamp &&
+            ReadUInt32LittleEndian(header.AsSpan(pe + 8)) is (ImageTimestamp18074 or ImageTimestamp18107) &&
             ReadUInt32LittleEndian(header.AsSpan(pe + 80)) == ImageSize;
     }
 

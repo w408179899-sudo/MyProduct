@@ -279,7 +279,7 @@ internal static class Program
                         readCache.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
-                        account.CharacterName);
+                        account.CharacterName, account.PointMouseMovement);
                     if (!automation.HasSkillWork) await Task.Delay(Timeout.InfiniteTimeSpan, token);
                     return;
 

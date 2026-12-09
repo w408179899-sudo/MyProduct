@@ -117,6 +117,116 @@ internal static class SkillTests
         Check(confirmed.Session == Game && reads == 2, "启动只能用当前会话的完整技能栏确定是否换等级");
     }
 
+    internal static async Task WorkerStartupKeepsOneConfirmedCatalogPerSessionAsync()
+    {
+        var catalog = new SkillCatalog(1, [new(20900, "瞄准射击", false)], [new(6, false, SkillBarActionKind.Spell, 20900, ["D6"])]);
+        var alternate = catalog with { Slots = [catalog.Slots[0] with { Keys = ["Shift+F7"] }] };
+        var reads = 0;
+        var reader = new FakeReader { CatalogRead = () => new(++reads == 1 ? catalog : alternate, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var first = await provider.ReadStartupCatalogAsync(default);
+        var sameSession = await provider.ReadStartupCatalogAsync(default);
+        Check(first == sameSession && reads == 1 && sameSession.Slots[0].Keys.SequenceEqual(["D6"]),
+            "同会话只采集一次已确认的启动绑定。");
+
+        reader.Scope = Game with { Player = Guid.NewGuid() };
+        var newSession = await provider.ReadStartupCatalogAsync(default);
+        Check(newSession.Session == reader.Scope && reads == 2 && newSession.Slots[0].Keys.SequenceEqual(["Shift+F7"]),
+            "换角色后使用新会话的实际键位。");
+    }
+
+    internal static async Task CombatUsesConfirmedStartupBindingsAsync()
+    {
+        const uint aimed = 20900;
+        var unbound = ArcaneShot.SpellId;
+        var source = new StartupBindingReader(aimed, unbound);
+        var input = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var catalog = new SkillCatalog(1, [], [new(6, false, SkillBarActionKind.Spell, aimed, ["D6"]),
+            new(2, false, SkillBarActionKind.Spell, unbound, [])]);
+        source.CatalogRead = () => new(catalog, true);
+
+        await provider.ReadStartupCatalogAsync(default);
+        var ready = await provider.ReadAsync(default);
+        Check(ready.ReadyKey(aimed) == "D6" && ready.RangedUnavailableReason(unbound) == SkillReadiness.NoBinding);
+        Check(await provider.TryCastAsync(ready, unbound, default) is null && input.Keys.Count == 0);
+
+        var clock = new TestClock();
+        var rotation = new SkillRotation(new AccountSkillSettings { Enabled = true, Priority = [ArcaneShot, new(aimed, "瞄准射击")] },
+            provider, NoOpAppLogger.Instance, clock);
+        await rotation.TickAsync(default);
+        clock.Advance(500);
+        await rotation.TickAsync(default);
+        Check(input.Keys.SequenceEqual(["D6", "D6"]), "第一次出手和未确认后的重试都使用启动键位。");
+
+        source.Target = Guid.NewGuid();
+        Check(await provider.TryCastAsync(ready, aimed, default) is null);
+        ready = await provider.ReadAsync(default);
+        source.Resources[5] = 1;
+        await CheckBlocked(SkillReadiness.InsufficientResources);
+        source.Resources[5] = 0;
+        source.Requirements[5] = 0;
+        await CheckBlocked(SkillReadiness.ActionRequirements);
+        source.Requirements[5] = 1;
+        source.Distance = 40;
+        await CheckBlocked(SkillReadiness.OutsideSkillRange);
+        source.Distance = 30;
+        source.Cooldown = new SkillCooldown(aimed, 100, 6000, 0, 0, 0, 0, 0, 0);
+        await CheckBlocked(SkillReadiness.Cooldown);
+        source.Cooldown = null;
+        source.Special = true;
+        await CheckBlocked(SkillReadiness.SpecialActionBar);
+        source.Special = false;
+        source.Page = 2;
+        await CheckBlocked(SkillReadiness.ActionBarPageChanged);
+        source.Page = 1;
+        Check(await provider.TryCastAsync(ready, aimed, default) is not null && input.Keys.SequenceEqual(["D6", "D6", "D6"]));
+        Check(source.CatalogReads == 1, "换目标、轮询、预检、重试和动作页恢复均不重读已确认的目录。");
+
+        source.Scope = Game with { Player = Guid.NewGuid() };
+        source.CatalogRead = () => new(catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["Shift+F7"] }) }, true);
+        Check(await provider.TryCastAsync(ready, aimed, default) is null && input.Keys.Count == 3 && source.CatalogReads == 1);
+        var next = await provider.ReadAsync(default);
+        Check(next.Session == source.Scope && await provider.TryCastAsync(next, aimed, default) is not null &&
+            input.Keys.Last() == "Shift+F7" && source.CatalogReads == 2);
+
+        async Task CheckBlocked(SkillReadiness reason)
+        {
+            Check(await provider.TryCastAsync(ready, aimed, default) is null && input.Keys.Count == 2);
+            var current = await provider.ReadAsync(default);
+            Check(current.RangedUnavailableReason(aimed) == reason, $"当前条件应限制出手 · {reason}");
+        }
+    }
+
+    internal static async Task StartupBindingsRecoverFromPartialReadsAsync()
+    {
+        const uint aimed = 20900;
+        var arcane = ArcaneShot.SpellId;
+        var source = new StartupBindingReader(aimed, arcane);
+        var input = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var catalog = new SkillCatalog(1, [], [new(6, false, SkillBarActionKind.Spell, aimed, []),
+            new(2, false, SkillBarActionKind.Spell, arcane, ["D2"])]);
+        source.CatalogRead = () => new(catalog, false) { UnobservedSkillKeys = [(6, false)], PlayerBookComplete = false };
+        var incomplete = await provider.ReadAsync(default);
+        Check(incomplete.RangedUnavailableReason(aimed) == SkillReadiness.ReadIncomplete && incomplete.ReadyKey(arcane) == "D2");
+        Check(await provider.TryCastAsync(incomplete, aimed, default) is null && input.Keys.Count == 0 && source.CatalogReads == 1);
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+        await Cancelled(() => provider.ReadStartupCatalogAsync(stop.Token));
+
+        source.CatalogRead = () => new(catalog with
+        {
+            Slots = [catalog.Slots[0] with { Keys = ["D6"] }, catalog.Slots[1] with { Keys = [] }]
+        }, false) { UnobservedSkillKeys = [(2, false)], PlayerBookComplete = false };
+        await Task.Delay(1000);
+        var recovered = await provider.ReadAsync(default);
+        Check(recovered.ReadyKey(aimed) == "D6" && recovered.ReadyKey(arcane) == "D2");
+        Check(await provider.TryCastAsync(recovered, aimed, default) is not null && input.Keys.SequenceEqual(["D6"]));
+        var scans = source.CatalogReads;
+        await provider.ReadAsync(default);
+        Check(source.CatalogReads == scans, "已核对键位不受其余技能簿短读影响。");
+    }
+
     internal static async Task WorkerStartupPreservesConfiguredEntriesAsync()
     {
         var newer = Sting with { SpellId = 13551 };
@@ -188,7 +298,7 @@ internal static class SkillTests
         WriteUInt64LittleEndian(data.AsSpan(0x10330), buckets);
         WriteUInt32LittleEndian(data.AsSpan(0x10348), count);
         var keys = new[] { ("1", "ACTIONBUTTON1"), ("2", "ACTIONBUTTON2"), ("5", "ACTIONBUTTON5"),
-            ("SHIFT-F7", "ACTIONBUTTON2") };
+            ("SHIFT-F7", "ACTIONBUTTON2"), ("6", "ACTIONBUTTON6") };
         for (var i = 0; i < keys.Length; i++)
         {
             var (key, command) = keys[i];
@@ -209,9 +319,12 @@ internal static class SkillTests
         var failedBucket = buckets + (WowActionBindings.Jenkins("2"u8) % count & ~63u) * stride;
         var failedTail = buckets + (count - 1) * stride;
         var shortRead = true;
+        var forwardReadFails = true;
+        var memoryReads = 0;
         var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
-            if (address == module + layout.KeyByCommand || shortRead &&
+            memoryReads++;
+            if (forwardReadFails && address == module + layout.KeyByCommand || shortRead &&
                 (address <= failedTail && address + (uint)size > failedTail || address == failedBucket && size > stride))
                 return [];
             return data.AsSpan((int)address, size).ToArray();
@@ -237,6 +350,34 @@ internal static class SkillTests
         shortRead = false;
         bindings.RefreshReverseHints(default, force: true);
         Check(bindings.ObserveKeys(5, 1, false, default) is { Complete: true, Keys.IsEmpty: true });
+        forwardReadFails = false;
+        Check(bindings.ObserveKeys(6, 1, false, default).Keys.SequenceEqual(["D6"]),
+            "正向表读取成功但返回空时，用已核对的反向绑定找到 6。");
+        CastWithReverseOnlyKeyAsync().GetAwaiter().GetResult();
+
+        async Task CastWithReverseOnlyKeyAsync()
+        {
+            const uint aimed = 20900;
+            var source = new StartupBindingReader(aimed)
+            {
+                CatalogRead = () =>
+                {
+                    var observed = bindings.ObserveKeys(6, 1, false, default);
+                    return new(new(1, [], [new(6, false, SkillBarActionKind.Spell, aimed, observed.Keys)]), observed.Complete);
+                }
+            };
+            var input = new RecordingKeyboard();
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+            await provider.ReadStartupCatalogAsync(default);
+            var readsAfterStartup = memoryReads;
+            for (var i = 0; i < 2; i++)
+            {
+                source.Target = Guid.NewGuid();
+                var ready = await provider.ReadAsync(default);
+                Check(await provider.TryCastAsync(ready, aimed, default) is not null);
+            }
+            Check(input.Keys.SequenceEqual(["D6", "D6"]) && memoryReads == readsAfterStartup);
+        }
     }
 
     internal static void CooldownRules()
@@ -360,6 +501,7 @@ internal static class SkillTests
         Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u, 3044u, 1978u]));
         var confirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.confirmed");
         Check(Equals(confirmed.Fields["pressCount"], 4) && Equals(confirmed.Fields["targetId"], Monster));
+        Check(Equals(confirmed.Fields["confirmation"], "spell_or_category_cooldown"));
     }
 
     internal static async Task RangedPriorityRetryLimitsAsync()
@@ -412,6 +554,181 @@ internal static class SkillTests
         Check(input.Keys.SequenceEqual(["D2", "D3"]), "公共冷却结束后，已确认不可用的奥术应立即让位。");
         var unconfirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.unconfirmed");
         Check(Equals(unconfirmed.Fields["spellId"], 3044u) && Equals(unconfirmed.Fields["pressCount"], 1));
+    }
+
+    internal static async Task RangedPriorityDiagnosticsAsync()
+    {
+        var clock = new TestClock();
+        var state = new FakeSession(Frame(100));
+        var log = new InMemoryAppLogger();
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, log, clock);
+        var missing = state.Frame with { Keys = state.Frame.Keys.SetItem(ArcaneShot.SpellId, null) };
+        await rotation.TickAsync(missing, default, beforeInput: _ => Task.FromResult(false));
+        await rotation.TickAsync(missing, default, beforeInput: _ => Task.FromResult(false));
+        Check(state.Sent.Count == 0);
+        var skipped = log.Entries.SingleOrDefault(entry => entry.EventName == "skill.ranged.decision" &&
+            Equals(entry.Fields["spellId"], ArcaneShot.SpellId));
+        Check(skipped is not null && Equals(skipped.Fields["targetId"], Monster) &&
+            Equals(skipped.Fields["spellId"], ArcaneShot.SpellId) && Equals(skipped.Fields["reason"], "NotReady"));
+
+        await rotation.TickAsync(state.Frame, default, beforeInput: _ => Task.FromResult(false));
+        Check(state.Sent.Count == 0 && log.Entries.Any(entry => entry.EventName == "skill.ranged.decision" &&
+            Equals(entry.Fields["reason"], "TargetOrFacingRecheck")));
+
+        await rotation.TickAsync(default);
+        Check(state.Sent.SequenceEqual([ArcaneShot.SpellId]) && rotation.HasPendingAction);
+        var started = log.Entries.Single(entry => entry.EventName == "skill.ranged.attempt_started");
+        Check(Equals(started.Fields["targetId"], Monster) && Equals(started.Fields["spellId"], ArcaneShot.SpellId) &&
+            Equals(started.Fields["key"], "D2"));
+
+        state.Frame = Frame(140) with { Cooldowns = [new(ArcaneShot.SpellId, 0, 0, 0, 0, 0, 133, 120, 1500)] };
+        await rotation.TickAsync(default);
+        var confirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.confirmed");
+        Check(Equals(confirmed.Fields["confirmation"], "global_cooldown"));
+
+        rotation.Reset();
+        state.Frame = Frame(200);
+        await rotation.TickAsync(default);
+        state.Frame = Frame(240) with { Target = Guid.NewGuid() };
+        await rotation.TickAsync(default);
+        var cancelled = log.Entries.Single(entry => entry.EventName == "skill.ranged.attempt_cancelled");
+        Check(Equals(cancelled.Fields["targetId"], Monster) && Equals(cancelled.Fields["reason"], "target_changed"));
+    }
+
+    internal static async Task RangedSecondaryDiagnosticsAsync()
+    {
+        var aimed = new ConfiguredSkill(20900, "瞄准射击");
+        var cooldown = new SkillCooldown(1293241, 0, 0, 1173, 120, 6000, 0, 0, 0);
+        var ready = Frame(100) with { Keys = Frame(100).Keys.Add(aimed.SpellId, "D6") };
+        var action = new SkillActionState(6, 0, 0);
+        var unavailable = ready with
+        {
+            GameTick = 140,
+            Keys = ready.Keys.SetItem(ArcaneShot.SpellId, null).SetItem(aimed.SpellId, null),
+            RangedReadiness = ImmutableDictionary<uint, RangedSkillStatus>.Empty
+                .Add(ArcaneShot.SpellId, new(SkillReadiness.Cooldown, 30.74f, cooldown))
+                .Add(aimed.SpellId, new(SkillReadiness.ActionRequirements, 30.74f, Action: action)),
+            Cooldowns = [cooldown]
+        };
+        var log = new InMemoryAppLogger();
+        var input = new RecordingKeyboard();
+        var reader = new FakeReader { Combat = new(ready, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [ArcaneShot, aimed, ConcussiveShot] };
+        var clock = new TestClock();
+        var rotation = new SkillRotation(settings, provider, log, clock);
+
+        var expected = await provider.ReadAsync(default);
+        reader.Combat = new(unavailable, true);
+        Check(await provider.TryCastAsync(expected, aimed.SpellId, default) is null && input.Keys.Count == 0);
+        var blocked = log.Entries.Single(entry => entry.EventName == "skill.ranged.input_blocked");
+        Check(Equals(blocked.Fields["spellId"], aimed.SpellId) && Equals(blocked.Fields["expectedKey"], "D6") &&
+            Equals(blocked.Fields["reason"], "ActionRequirements") && Equals(blocked.Fields["actionSlot"], 6));
+
+        reader.Combat = new(unavailable with
+        {
+            Keys = unavailable.Keys.Remove(aimed.SpellId),
+            RangedReadiness = unavailable.RangedReadiness.Remove(aimed.SpellId)
+        }, false)
+        {
+            RangedSkillReadFailures = [(aimed.SpellId, new IOException("瞄准射击键位未读完整"))]
+        };
+
+        var frame = await provider.ReadAsync(default);
+        var readIssue = log.Entries.Single(entry => entry.EventName == "skill.snapshot.read");
+        Check(Equals(readIssue.Fields["spellId"], aimed.SpellId) && Equals(readIssue.Fields["targetId"], Monster) &&
+            Equals(readIssue.Fields["gameTick"], 140u) && Equals(readIssue.Fields["reason"], "瞄准射击键位未读完整"));
+        rotation.LogRangedUnavailable(frame);
+        rotation.LogRangedUnavailable(frame);
+        var decision = AimedDecisions().SingleOrDefault();
+        Check(decision is not null && Equals(decision.Fields["reason"], "ActionRequirements") &&
+            Equals(decision.Fields["distance"], 30.74f) && Equals(decision.Fields["targetId"], Monster) &&
+            Equals(decision.Fields["actionSlot"], 6) && Equals(decision.Fields["actionRequirements"], (byte)0) &&
+            Equals(decision.Fields["actionResources"], (byte)0) && !decision.Fields.ContainsKey("blockingCooldown"),
+            "第二远程技能必须独立记录选技原因，同一原因限频");
+
+        var changed = frame with { RangedReadiness = frame.RangedReadiness.SetItem(aimed.SpellId,
+            new(SkillReadiness.InsufficientResources, 30.74f, Action: action with { Requirements = 1, Resources = 1 })) };
+        rotation.LogRangedUnavailable(changed);
+        rotation.LogRangedUnavailable(frame);
+        Check(AimedDecisions().Count() == 2 && Equals(AimedDecisions().Last().Fields["reason"], "InsufficientResources"));
+        clock.Advance(5000);
+        rotation.LogRangedUnavailable(frame);
+        Check(AimedDecisions().Count() == 3);
+
+        await rotation.TickAsync(default);
+        Check(input.Keys.SequenceEqual(["D1"]), "第三项仍可出手");
+        Check(log.Entries.Any(entry => entry.EventName == "skill.ranged.attempt_started" &&
+            Equals(entry.Fields["spellId"], ConcussiveShot.SpellId)), "第三项记录首次发键");
+        rotation.Reset();
+        Check(log.Entries.Any(entry => entry.EventName == "skill.ranged.attempt_cancelled" &&
+            Equals(entry.Fields["spellId"], ConcussiveShot.SpellId)), "第三项记录取消原因");
+
+        IEnumerable<AppLogEntry> AimedDecisions() => log.Entries.Where(entry => entry.EventName == "skill.ranged.decision" &&
+            Equals(entry.Fields["spellId"], aimed.SpellId));
+    }
+
+    internal static async Task RangedPriorityInputBlockDiagnosticsAsync()
+    {
+        var reader = new FakeReader { Combat = new(Frame(100), true) };
+        var input = new RecordingKeyboard();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var ready = await provider.ReadAsync(default);
+
+        reader.Combat = new(ready with { GameTick = 120, GlobalCooldown = true }, true);
+        Check(await provider.TryCastAsync(ready, ArcaneShot.SpellId, default) is null);
+        Check(await provider.TryCastAsync(ready, ArcaneShot.SpellId, default) is null);
+        reader.Combat = new(ready with { GameTick = 160, Keys = ready.Keys.SetItem(ArcaneShot.SpellId, "D4") }, true);
+        Check(await provider.TryCastAsync(ready, ArcaneShot.SpellId, default) is null && input.Keys.Count == 0);
+
+        var blocked = log.Entries.Where(entry => entry.EventName == "skill.ranged.input_blocked").ToArray();
+        Check(blocked.Length == 2 && blocked.All(entry => Equals(entry.Fields["targetId"], Monster) &&
+            Equals(entry.Fields["spellId"], ArcaneShot.SpellId) && Equals(entry.Fields["expectedKey"], "D2")));
+        Check(Equals(blocked[0].Fields["reason"], "GlobalCooldown") && Equals(blocked[0].Fields["gameTick"], 120u));
+        Check(Equals(blocked[1].Fields["reason"], "BindingChanged") && Equals(blocked[1].Fields["observedKey"], "D4"));
+
+        reader.Combat = new(ready, true);
+        Check(await provider.TryCastAsync(ready, ArcaneShot.SpellId, default) is not null && input.Keys.SequenceEqual(["D2"]));
+    }
+
+    internal static async Task RangedPriorityDiagnosticsFollowPublishedKeysAsync()
+    {
+        var ready = Frame(100);
+        var cooldown = new SkillCooldown(14283, 0, 0, 1173, 120, 6000, 0, 0, 0);
+        var unavailable = ready with
+        {
+            GameTick = 140,
+            Keys = ready.Keys.SetItem(ArcaneShot.SpellId, null),
+            RangedReadiness = ImmutableDictionary<uint, RangedSkillStatus>.Empty
+                .Add(ArcaneShot.SpellId, new(SkillReadiness.Cooldown, 27f, cooldown))
+        };
+        var reader = new FakeReader { Combat = new(ready, true) };
+        var input = new RecordingKeyboard();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var expected = await provider.ReadAsync(default);
+        reader.Combat = new(unavailable, true);
+        Check(await provider.TryCastAsync(expected, ArcaneShot.SpellId, default) is null);
+        var blocked = log.Entries.Single(entry => entry.EventName == "skill.ranged.input_blocked");
+        Check(Equals(blocked.Fields["reason"], "Cooldown") && Equals(blocked.Fields["blockingCooldown"], cooldown));
+
+        var partial = ready with { GameTick = 150, Keys = ready.Keys.Remove(ArcaneShot.SpellId) };
+        reader.Combat = new(partial, false);
+        Check(await provider.TryCastAsync(expected, ArcaneShot.SpellId, default) is null && input.Keys.Count == 0);
+        Check(log.Entries.Any(entry => entry.EventName == "skill.ranged.input_blocked" &&
+            Equals(entry.Fields["reason"], "ReadIncomplete")));
+        var published = await provider.ReadAsync(default);
+        Check(published.ReadyKey(ArcaneShot.SpellId) is null &&
+            published.RangedStatus(ArcaneShot.SpellId) == unavailable.RangedStatus(ArcaneShot.SpellId));
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, provider, log, new TestClock());
+        await rotation.TickAsync(default);
+        var skipped = log.Entries.Single(entry => entry.EventName == "skill.ranged.decision");
+        Check(input.Keys.SequenceEqual(["D3"]) && Equals(skipped.Fields["reason"], "Cooldown") &&
+            Equals(skipped.Fields["distance"], 27f) && Equals(skipped.Fields["blockingCooldown"], cooldown));
+
+        reader.Combat = new(partial with { Target = Guid.NewGuid() }, false);
+        Check((await provider.ReadAsync(default)).RangedReadiness.IsEmpty);
     }
 
     internal static async Task OpeningAndMeleeRetryLimitsAsync()
@@ -618,6 +935,60 @@ internal static class SkillTests
             CatalogRead?.Invoke() ?? Catalog;
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession scope, CancellationToken token) =>
             Error ? throw new IOException("short capture") : Combat;
+    }
+
+    private sealed class StartupBindingReader(params uint[] spells) : IWowSkillObservationSource
+    {
+        private SkillGameSession? _prepared;
+        private WowCombatBindings _bindings = new();
+        public SkillGameSession Scope = Game;
+        public Guid Target = Monster;
+        public int Page = 1;
+        public bool Special;
+        public float Distance = 30;
+        private static readonly WowSpellRange Range = new(8, 35, 0);
+        public SkillCooldown? Cooldown;
+        public byte[] Requirements { get; } = Enumerable.Repeat((byte)1, 408).ToArray();
+        public byte[] Resources { get; } = new byte[408];
+        public int CatalogReads { get; private set; }
+        public Func<SkillObservation<SkillCatalog>> CatalogRead = null!;
+        public bool NeedsCombatBindings => _bindings.NeedsCatalog;
+        public SkillGameSession? GetSession() => Scope;
+
+        public void PrepareSession(SkillGameSession session)
+        {
+            if (_prepared == session) return;
+            _prepared = session;
+            _bindings = new();
+            _bindings.Configure(spells);
+        }
+
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token)
+        {
+            CatalogReads++;
+            return CatalogRead();
+        }
+
+        public void AcceptStartupBindings(PublishedWowSnapshot<StartupBindingSnapshot> publication) =>
+            _bindings.Accept(publication);
+
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token)
+        {
+            var frame = Frame(100) with { Target = Target, Session = session };
+            var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
+            var readiness = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
+            foreach (var spell in spells)
+            {
+                var (key, reason, action) = _bindings.Resolve(spell, Requirements, Resources);
+                reason = _bindings.PageBlock(Page, Special) ?? reason;
+                if (reason == SkillReadiness.Ready && Cooldown is { } cooldown && cooldown.Blocks(frame.GameTick, spell, 0))
+                    reason = SkillReadiness.Cooldown;
+                if (reason == SkillReadiness.Ready && !Range.Contains(Distance, 0)) reason = SkillReadiness.OutsideSkillRange;
+                keys[spell] = reason == SkillReadiness.Ready ? key : null;
+                readiness[spell] = new(reason, Distance, Action: action);
+            }
+            return new(frame with { Keys = keys.ToImmutable(), RangedReadiness = readiness.ToImmutable() }, true);
+        }
     }
 
     private sealed class RecordingKeyboard : IKeyboardInput

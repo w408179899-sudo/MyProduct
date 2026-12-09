@@ -8,7 +8,7 @@ internal sealed class FactionTemplateUnavailableException(string message) : IOEx
 // This instance is owned by one MonsterSession. Only static DB2 data is retained across captures.
 internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, byte[]> read)
 {
-    private const uint TemplatesRva = 0x7FA49C0; // UnitReaction faction template storage.
+    private const uint TemplatesRva = 0x7E52B40; // UnitReaction faction template storage.
     private const int PageSize = 0x1000;
     private const int IndexStride = 2 * sizeof(ushort);
     private const int RowStride = 7;

@@ -13,7 +13,8 @@ internal sealed partial class DmaMerchantSale
     internal static async Task<MerchantSaleResult> SellAsync(MaintenanceSettings settings, WowSkillSnapshotProvider snapshots,
         IKeyboardInput input, IAppLogger logger, CancellationToken token,
         MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows | MerchantServices.Repair,
-        MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null, bool limitStarterStock = false)
+        MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null, bool limitStarterStock = false,
+        PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard)
     {
         var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
         using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -47,15 +48,15 @@ internal sealed partial class DmaMerchantSale
         if (ui.BlockingPopup || ui.EntryId != vendor.EntryId || ui.Session.Map != vendor.MapId)
             throw new InvalidOperationException("当前窗口与已绑定的清包商人不一致。");
         var result = services.HasFlag(MerchantServices.Sale)
-            ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, open.Token, token).ConfigureAwait(false)
+            ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, open.Token, token).ConfigureAwait(false)
             : new MerchantSaleResult(0, [], [], null);
         return result.Unconfirmed is not null ? result :
-            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, token).ConfigureAwait(false);
+            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, pointMouseMovement, token).ConfigureAwait(false);
     }
 
     private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger,
-        Func<CancellationToken, Task<bool>>? keepTrading,
+        Func<CancellationToken, Task<bool>>? keepTrading, PointMouseMovementMode pointMouseMovement,
         CancellationToken open, CancellationToken token)
     {
         var inventory = await snapshots.ReadBagInventoryAsync(open).ConfigureAwait(false);
@@ -116,7 +117,7 @@ internal sealed partial class DmaMerchantSale
                     }
                     continue;
                 }
-                await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, token).ConfigureAwait(false);
+                await MoveToMerchantControlAsync(merchant, slot.Bounds, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
                 await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
                 var submitted = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
                     cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
@@ -168,7 +169,7 @@ internal sealed partial class DmaMerchantSale
     }
 
     private static Task MoveToMerchantControlAsync(MerchantSellUi merchant, Rectangle bounds, WowSkillSnapshotProvider snapshots,
-        IKeyboardInput input, CancellationToken token)
+        IKeyboardInput input, PointMouseMovementMode pointMouseMovement, CancellationToken token)
     {
         var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
         return new FeedbackMouseMover(input, async cancellation =>
@@ -176,7 +177,7 @@ internal sealed partial class DmaMerchantSale
             var current = await snapshots.ReadMerchantAsync(cancellation, readSlots: false).ConfigureAwait(false);
             if (!CurrentMerchant(merchant, current)) throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
             return current.Cursor;
-        }).MoveAsync(center, token, arrivalTolerance: 3);
+        }, movementMode: pointMouseMovement).MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);
     }
 
     private static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token)

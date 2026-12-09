@@ -7,6 +7,7 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountSettingsForm
 {
     private readonly IFreeHuntPointStore? _freeHuntPoints;
+    private string? _freeStartPresetName;
     private Action? _updateFreeHuntPointActions;
 
     private void AttachFreeHuntPointCard(Control section, FlowLayoutPanel modeRow, Control hunterRow,
@@ -51,7 +52,7 @@ internal sealed partial class AccountSettingsForm
             Margin = new Padding(0, 3, 0, 5)
         };
         var name = TextField("freeHuntPresetName");
-        name.AccessibleName = name.PlaceholderText = UiText.Get("挂机点名称");
+        name.AccessibleName = UiText.Get("挂机点名称");
         name.TextAlign = HorizontalAlignment.Center;
         name.MaxLength = AccountScheme.MaximumNameLength;
         name.Width = 116;
@@ -61,13 +62,17 @@ internal sealed partial class AccountSettingsForm
         save.AutoSize = false;
         save.Size = save.MinimumSize = new Size(54, SettingsLayout.FieldHeight);
         save.Margin = new Padding(6, 0, 0, 0);
-        var card = SettingsLayout.Section(UiText.Get("挂机点"), SettingsLayout.Field(choices), Row(name, save));
+        var nameField = SettingsLayout.Field(name, name.AccessibleName);
+        var card = SettingsLayout.Section(UiText.Get("挂机点"), SettingsLayout.Field(choices), Row(nameField, save));
         card.Name = "freeHuntPresetCard";
         choices.SelectionChangeCommitted += (_, _) =>
         {
-            if (choices.SelectedItem is not SavedFreeHuntPoint point) return;
-            ApplyFreeHuntStart(point.ToStart());
-            MarkDirty();
+            if (choices.SelectedItem is SavedFreeHuntPoint point)
+            {
+                ApplyFreeHuntStart(point.ToStart(), point.Name);
+                MarkDirty();
+            }
+            else UpdatePointSelection();
         };
         name.TextChanged += (_, _) => UpdateSaveButton();
         _updateFreeHuntPointActions = UpdatePointSelection;
@@ -79,7 +84,8 @@ internal sealed partial class AccountSettingsForm
             var (saved, points) = await Task.Run(() => (store.Save(entered, start), store.Load()));
             UpdateSettingsUi(() =>
             {
-                SetChoices(points, saved);
+                _freeStartPresetName = saved.Name;
+                SetChoices(points);
                 name.Clear();
                 _status.Text = UiText.Format("挂机点「{0}」已保存。", saved.Name);
             });
@@ -87,26 +93,31 @@ internal sealed partial class AccountSettingsForm
         _ = LoadChoicesAsync();
         return card;
 
-        void UpdateSaveButton() => save.Enabled = choices.Enabled && _freeStart is not null && !string.IsNullOrWhiteSpace(name.Text);
+        void UpdateSaveButton() => save.Enabled = choices.Items.Count != 0 && _freeStart is not null && !string.IsNullOrWhiteSpace(name.Text);
 
         void UpdatePointSelection()
         {
-            if (choices.SelectedItem is SavedFreeHuntPoint selected &&
-                (_freeStart is not { } start || selected.MapId != start.MapId ||
-                    selected.ToStart().Point != (start.Point with { RecordedAt = null })))
-                choices.SelectedIndex = 0;
+            if (choices.Items.Count == 0) return;
+            var selectedIndex = 0;
+            if (_freeStart is { } start)
+            {
+                var location = start with { Point = start.Point with { RecordedAt = null } };
+                var matches = choices.Items.OfType<SavedFreeHuntPoint>().Where(point => point.ToStart() == location &&
+                    (_freeStartPresetName is null || AccountScheme.NameComparer.Equals(point.Name, _freeStartPresetName)))
+                    .Take(2).ToArray();
+                if (matches.Length == 1) selectedIndex = choices.Items.IndexOf(matches[0]);
+            }
+            choices.SelectedIndex = selectedIndex;
             UpdateSaveButton();
         }
 
-        void SetChoices(IReadOnlyList<SavedFreeHuntPoint> points, SavedFreeHuntPoint? selected = null)
+        void SetChoices(IReadOnlyList<SavedFreeHuntPoint> points)
         {
             choices.Items.Clear();
             choices.Items.Add(UiText.Get("选择挂机点"));
             choices.Items.AddRange(points.Cast<object>().ToArray());
-            if (selected is not null) choices.SelectedItem = selected;
-            else choices.SelectedIndex = 0;
+            UpdatePointSelection();
             choices.Enabled = true;
-            UpdateSaveButton();
         }
 
         async Task LoadChoicesAsync()

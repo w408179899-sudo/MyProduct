@@ -5,8 +5,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]> read)
 {
-    private const uint LookupRva = 0x2AF3CE8;
-    private const uint StandingRva = 0x825D940;
+    private const uint LookupRva = 0x2A4939D;
+    private const uint StandingRva = 0x810BAC0;
     private const int StandingStride = 16;
     private const int StandingSlots = 1000;
     private const int FactionRowStride = 20;

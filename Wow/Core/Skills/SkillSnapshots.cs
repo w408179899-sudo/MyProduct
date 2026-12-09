@@ -21,7 +21,8 @@ internal enum SkillReadiness
     Ready, NotReady, OutsideMeleeReach, Cooldown, SpecialActionBar, ActionMissing, ActionRequirements,
     InsufficientResources, NoBinding, RangeUnavailable, OutsideSkillRange, ReadIncomplete,
     Casting, Channeling, GlobalCooldown, WaitingForConfirmation, AlreadyReleased, RetryDelay,
-    TargetOrFacingRecheck, SnapshotUnavailable, SessionChanged, TargetChanged, BindingChanged
+    TargetOrFacingRecheck, SnapshotUnavailable, SessionChanged, TargetChanged, BindingChanged, OutsideAllowedSkills,
+    ActionBarPageChanged
 }
 
 internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Duration, uint Category, uint CategoryStart,
@@ -34,6 +35,10 @@ internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Dur
         (ItemId == 0 && SpellId == spellId && (Held || IsActive(now, Start, Duration))) ||
         ((SpellId == spellId || category != 0 && Category == category) && IsActive(now, CategoryStart, CategoryDuration));
 }
+
+internal readonly record struct SkillActionState(int Slot, byte Requirements, byte Resources);
+internal readonly record struct RangedSkillStatus(SkillReadiness Reason, float Distance,
+    SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null);
 
 internal sealed record SkillCombatFrame(
     SkillGameSession Session,
@@ -54,6 +59,8 @@ internal sealed record SkillCombatFrame(
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
         ImmutableDictionary<uint, SkillReadiness>.Empty;
     internal float? MeleeDistance { get; init; }
+    internal ImmutableDictionary<uint, RangedSkillStatus> RangedReadiness { get; init; } =
+        ImmutableDictionary<uint, RangedSkillStatus>.Empty;
     internal HuntLife? PlayerLife { get; init; }
     public bool Busy => BusyReason.HasValue;
     internal SkillReadiness? BusyReason => CastingSpell != 0 ? SkillReadiness.Casting :
@@ -67,6 +74,14 @@ internal sealed record SkillCombatFrame(
         SkillReadiness.Ready => SkillReadiness.NotReady,
         var reason => reason
     };
+
+    internal RangedSkillStatus? RangedStatus(uint spellId) =>
+        RangedReadiness.TryGetValue(spellId, out var status) ? status : null;
+
+    internal SkillReadiness RangedUnavailableReason(uint spellId) =>
+        RangedStatus(spellId) is { Reason: not SkillReadiness.Ready } status
+            ? status.Reason
+            : SkillReadiness.NotReady;
 }
 
 internal interface ISkillCombatSession

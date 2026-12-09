@@ -10,6 +10,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed partial class AccountManagerForm
 {
+    private const string ConfigurationBusy = "正在修改配置，请完成当前操作后再试。";
     private readonly ConsoleWorkspace _workspace;
     private readonly MainWindowOperations _operations = new();
     private readonly SemaphoreSlim _configurationGate = new(1);
@@ -56,6 +57,7 @@ internal sealed partial class AccountManagerForm
     {
         if (_released) return;
         _released = true;
+        foreach (var form in _settingsWindows.Values.ToArray()) form.Dispose();
         _workspace.License.StateChanged -= LicenseChanged;
         _poll.Dispose();
         _schedulePoll.Dispose();
@@ -202,13 +204,18 @@ internal sealed partial class AccountManagerForm
 
     private Task ConfigureAndReportAsync(Func<CancellationToken, Task<string?>> action) => RunUiAsync(async token =>
     {
-        if (!await _configurationGate.WaitAsync(0, token))
-            throw new InvalidOperationException(UiText.Get("正在修改配置，请完成当前操作后再试。"));
-        string? result;
-        try { result = await action(token); }
-        finally { _configurationGate.Release(); }
+        string? result = null;
+        await WithConfigurationGateAsync(async () => result = await action(token), token);
         if (result is not null && !IsDisposed) SetStatus(result);
     });
+
+    private async Task WithConfigurationGateAsync(Func<Task> action, CancellationToken token)
+    {
+        if (!await _configurationGate.WaitAsync(0, token))
+            throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
+        try { await action(); }
+        finally { _configurationGate.Release(); }
+    }
 
     private void LicenseChanged(object? sender, LicenseStateChangedEventArgs e)
     {
@@ -329,6 +336,11 @@ internal sealed partial class AccountManagerForm
         try
         {
             OwnedDialogs.CloseDescendants(this);
+            foreach (var form in _settingsWindows.Values.ToArray())
+            {
+                OwnedDialogs.CloseDescendants(form);
+                if (!form.IsDisposed) form.Close();
+            }
             await _operations.DrainAsync().WaitAsync(TimeSpan.FromSeconds(15));
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await Task.Run(() => _workspace.Runtime.StopAllAsync(deadline.Token), deadline.Token);

@@ -115,12 +115,16 @@ internal sealed record FreeHuntSettings
     [JsonPropertyName("clientDirectory"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LegacyClientDirectory { get; init; }
     public FreeHuntStart? Start { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartPresetName { get; init; }
 
     internal FreeHuntSettings Normalize() => this with
     {
         LevelsBelow = Math.Clamp(LevelsBelow, 0, MaximumLevelDifference),
         LevelsAbove = Math.Clamp(LevelsAbove, 0, MaximumLevelDifference),
-        LegacyClientDirectory = null
+        LegacyClientDirectory = null,
+        StartPresetName = Start is not null && StartPresetName?.Trim() is { Length: > 0 and <= AccountScheme.MaximumNameLength } name &&
+            !name.Any(char.IsControl) ? name : null
     };
 
     internal bool Allows(int? playerLevel, int? monsterLevel) =>

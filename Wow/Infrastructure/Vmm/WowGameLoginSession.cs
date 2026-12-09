@@ -6,7 +6,7 @@ using Wow.Core.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
-    IKeyboardInput input, Func<bool> authorized) : IGameLoginSession
+    IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement) : IGameLoginSession
 {
     public Task<GameLoginSnapshot> ReadAsync(string characterName, CancellationToken token) =>
         snapshots.ReadAsync(token);
@@ -18,8 +18,8 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
             !await snapshots.VerifyAsync(expected, token).ConfigureAwait(false)) return false;
         var bounds = expected.Bounds;
         var point = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        var mover = new FeedbackMouseMover(input, snapshots.ReadCursorAsync);
-        try { await mover.MoveAsync(point, token, arrivalTolerance: 3).ConfigureAwait(false); }
+        var mover = new FeedbackMouseMover(input, snapshots.ReadCursorAsync, movementMode: pointMouseMovement);
+        try { await mover.MoveAsync(point, token, arrivalTolerance: 3, targetSize: bounds.Size).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or MouseMovementTimeoutException) { return false; }
         if (!await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false))
             return false;

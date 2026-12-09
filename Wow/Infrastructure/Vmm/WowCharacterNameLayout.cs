@@ -10,10 +10,10 @@ internal sealed record WowCharacterNameLayout(uint Table, uint Active, uint Name
 
     internal static WowCharacterNameLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint playerName = 0x2700216;
+        const uint playerName = 0x265AC15;
         var unit = Match(playerName,
-            "48 8D 53 10 48 89 6C 24 20 4C 8D 0D ?? ?? ?? ?? 41 B8 0D 00 00 00 E8 ?? ?? ?? ??");
-        var name = Match(0x2700290, "48 8D 43 ?? E9 ?? ?? ?? ??");
+            "48 8D 53 10 48 89 7C 24 20 4C 8D 0D ?? ?? ?? ?? 41 B8 0D 00 00 00 E8 ?? ?? ?? ??");
+        var name = Match(0x265AC8F, "48 8D 43 ?? E9 ?? ?? ?? ??");
         var rootCode = RelativeTarget(playerName, unit, 23) + 0x36;
         var root = Match(rootCode, "41 B0 01 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ??");
         var entryCode = RelativeTarget(rootCode, root, 11) + 0x13;

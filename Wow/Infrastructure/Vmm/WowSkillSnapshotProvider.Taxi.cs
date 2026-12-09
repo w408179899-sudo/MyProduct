@@ -9,7 +9,7 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiInteraction(scope, token));
     private static readonly Channel<TaxiWindow> TaxiMap = new("maintenance.taxi_map",
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token));
-    private (Guid Generation, bool HasButtons, long At)? _lastTaxiMapPublicationLog;
+    private (Guid Generation, TaxiButton[] Buttons, TaxiButtonRejection[] RejectedSlots, long At)? _lastTaxiMapPublicationLog;
     private (Guid Generation, bool GossipOpen, long At)? _lastTaxiMapRetentionLog;
     private (Guid Generation, string? Result, RecoveryButton? Service, long At)? _lastTaxiGossipPublicationLog;
     private (WowSnapshotStamp Stamp, GossipButtonScan? Scan)? _lastPublishedTaxiGossip;
@@ -51,9 +51,12 @@ internal sealed partial class WowSkillSnapshotProvider
         var hasButtons = window.Buttons.Length > 0;
         var now = Environment.TickCount64;
         var generation = publication.Stamp.Generation;
-        if (_lastTaxiMapPublicationLog is { } last && last.Generation == generation && last.HasButtons == hasButtons &&
+        var rejectedSlots = scan?.RejectedSlots ?? [];
+        if (_lastTaxiMapPublicationLog is { } last && last.Generation == generation &&
+            last.Buttons.AsSpan().SequenceEqual(window.Buttons) &&
+            last.RejectedSlots.AsSpan().SequenceEqual(rejectedSlots) &&
             (hasButtons || now - last.At < 1000)) return;
-        _lastTaxiMapPublicationLog = (generation, hasButtons, now);
+        _lastTaxiMapPublicationLog = (generation, window.Buttons, rejectedSlots, now);
         LogTaxiMapSnapshot(publication, "published", scan);
     }
 
@@ -103,7 +106,8 @@ internal sealed partial class WowSkillSnapshotProvider
             ["channel"] = TaxiMap.Name, ["outcome"] = outcome, ["processId"] = window.Session.ProcessId,
             ["sessionGeneration"] = publication.Stamp.Generation, ["snapshotVersion"] = publication.Stamp.Version,
             ["mapOpen"] = window.MapOpen, ["gossipOpen"] = window.GossipOpen, ["blocked"] = window.Blocked,
-            ["taxiButtonCount"] = window.Buttons.Length
+            ["taxiButtonCount"] = window.Buttons.Length,
+            ["taxiButtonSlots"] = string.Join(",", window.Buttons.Select(button => button.Slot))
         };
         if (scan is { } buttons)
         {
@@ -112,6 +116,7 @@ internal sealed partial class WowSkillSnapshotProvider
             fields["hiddenButtonFrames"] = buttons.HiddenFrames;
             fields["emptyButtonBounds"] = buttons.EmptyBounds;
             fields["outsideMapButtons"] = buttons.OutsideMap;
+            fields["rejectedSlots"] = string.Join(",", buttons.RejectedSlots.Select(slot => $"{slot.Slot}:{slot.Reason}"));
             fields["mapBounds"] = buttons.MapBounds.ToString();
             fields["viewportBounds"] = buttons.ViewportBounds.ToString();
             fields["firstOutsideSlot"] = buttons.FirstOutsideMap?.Slot;
@@ -121,23 +126,30 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryTaxiInputAsync(HuntWorld expected, Func<TaxiInteraction, TaxiWindow, bool> verify,
-        Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null)
+        Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null,
+        Func<CancellationToken, Task<bool>>? stillSafe = null)
     {
-        if (fare is null) return await TryOnceAsync(token).ConfigureAwait(false) == true;
+        if (fare is null) return await WaitForInputAsync(token).ConfigureAwait(false);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TaxiPurchaseReadTimeout);
         try
         {
-            while (true)
-            {
-                if (await TryOnceAsync(deadline.Token).ConfigureAwait(false) is { } result) return result;
-                await Task.Delay(TaxiMap.RetryDelayMs, deadline.Token).ConfigureAwait(false);
-            }
+            return await WaitForInputAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
         {
             return false;
+        }
+
+        async Task<bool> WaitForInputAsync(CancellationToken waitToken)
+        {
+            while (true)
+            {
+                if (stillSafe is not null && !await stillSafe(waitToken).ConfigureAwait(false)) return false;
+                if (await TryOnceAsync(waitToken).ConfigureAwait(false) is { } result) return result;
+                await Task.Delay(TaxiMap.RetryDelayMs, waitToken).ConfigureAwait(false);
+            }
         }
 
         async Task<bool?> TryOnceAsync(CancellationToken readToken)
@@ -145,21 +157,28 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(readToken).ConfigureAwait(false);
             try
             {
-                var target = CaptureComplete(TaxiTarget, readToken);
-                if (target is null) return null;
-                if (target is not { Alive: true, OnTaxi: false } || target.Session != expected.Session) return false;
-                var wallet = fare.HasValue ? CaptureComplete(Wallet, readToken) : null;
-                if (fare is { } cost && wallet is not null && (wallet.Session != expected.Session || wallet.Copper < cost))
+                var target = CapturePublication(TaxiTarget, readToken);
+                if (SessionChanged()) return false;
+                if (target?.Value is not { } actor) return null;
+                if (actor is not { Alive: true, OnTaxi: false } || actor.Session != expected.Session) return false;
+
+                var wallet = fare.HasValue ? CapturePublication(Wallet, readToken)?.Value : null;
+                if (SessionChanged() || fare is { } cost && wallet is not null &&
+                    (wallet.Session != expected.Session || wallet.Copper < cost))
                     return false;
-                var window = CaptureComplete(TaxiMap, readToken);
-                if (window is null) return null;
-                if (window.Blocked || window.Session != expected.Session || !verify(target, window)) return false;
+                var window = CapturePublication(TaxiMap, readToken);
+                if (SessionChanged()) return false;
+                if (window is null || window.Stamp.Generation != target.Stamp.Generation) return null;
+                var ui = window.Value;
+                if (ui.Blocked || ui.Session != expected.Session || !verify(actor, ui)) return false;
                 if (fare.HasValue && wallet is null) return null;
                 readToken.ThrowIfCancellationRequested();
-                await dispatch(target, token).ConfigureAwait(false);
+                await dispatch(actor, token).ConfigureAwait(false);
                 return true;
             }
             finally { _gate.Release(); }
         }
+
+        bool SessionChanged() => _sessionObserved && _session != expected.Session;
     }
 }

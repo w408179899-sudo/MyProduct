@@ -1,11 +1,7 @@
 namespace Wow.Infrastructure.Vmm;
 
-internal static class Wow71309WorldOffsets
+internal static class WowWorldOffsets
 {
-    private const ulong WorldPointerRva = 0x8244088;
-    private const ulong ObjectManagerPointerRva = 0x8244108;
-    private const ulong CameraRootPointerRva = 0x60616B0;
-
     // Local observations matched the world GUID, the player table slot and the object backlink.
     private const ulong LocalPlayerGuidOffset = 0x10;
     private const ulong MapIdOffset = 0x20;
@@ -54,12 +50,13 @@ internal static class Wow71309WorldOffsets
     private const ulong HealthRawOffset = 0x1E28;
     private const ulong HealthMaxRawOffset = 0x1E30;
 
-    internal static WowOffsetSection[] CreateSections() =>
+    internal static WowOffsetSection[] CreateSections(
+        ulong worldPointerRva, ulong objectManagerPointerRva, ulong cameraRootPointerRva) =>
     [
         new("world",
         [
-            ModulePointer(nameof(WorldPointerRva), WorldPointerRva),
-            ModulePointer(nameof(ObjectManagerPointerRva), ObjectManagerPointerRva),
+            ModulePointer("WorldPointerRva", worldPointerRva),
+            ModulePointer("ObjectManagerPointerRva", objectManagerPointerRva),
             Offset(nameof(LocalPlayerGuidOffset), "World", LocalPlayerGuidOffset, WowOffsetType.Guid128),
             Offset(nameof(MapIdOffset), "World", MapIdOffset, WowOffsetType.UInt32),
             new(nameof(GuidTypeShift), "GuidHigh64", WowOffsetKind.Value, GuidTypeShift, WowOffsetType.UInt32, WowOffsetEvidence.Observed),
@@ -87,7 +84,7 @@ internal static class Wow71309WorldOffsets
         ]),
         new("camera",
         [
-            ModulePointer(nameof(CameraRootPointerRva), CameraRootPointerRva),
+            ModulePointer("CameraRootPointerRva", cameraRootPointerRva),
             Offset(nameof(CameraPointerOffset), "CameraRoot", CameraPointerOffset, WowOffsetType.Pointer64),
             Offset(nameof(ForwardXOffset), "Camera", ForwardXOffset, WowOffsetType.Float32),
             Offset(nameof(ForwardYOffset), "Camera", ForwardYOffset, WowOffsetType.Float32),

@@ -9,8 +9,8 @@ internal sealed record WowMonsterRankLayout(uint TemplateOffset, uint OverrideOf
     internal static WowMonsterRankLayout Resolve(Func<uint, int, byte[]> read)
     {
         // UnitClassification calls this reader for ordinary Units, then indexes the name table by its result.
-        var entry = Match(0x26F82AF, "488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000");
-        var fallback = Match(0x26F83CB, "488B83200100000FB68080000000");
+        var entry = Match(0x2652CCF, "488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000");
+        var fallback = Match(0x2652DEB, "488B83200100000FB68080000000");
         var template = ReadUInt32LittleEndian(entry.AsSpan(3));
         Require(template == ReadUInt32LittleEndian(fallback.AsSpan(3)), "怪物分类的模板指针不一致。");
         return new(template, ReadUInt32LittleEndian(entry.AsSpan(21)), ReadUInt32LittleEndian(fallback.AsSpan(10)));

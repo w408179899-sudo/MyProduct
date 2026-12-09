@@ -25,6 +25,8 @@ internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot C
 internal sealed partial class WowRecoveryUi
 {
     private uint? _merchantGuid;
+    private const uint CursorModeCode = 0x129F0C7;
+    private const uint FrameVisibilityCode = 0x99DA4C;
     private uint? _merchantCursorMode;
     private WowMerchantLayout? _merchantLayout;
     private (uint Offset, byte Mask)? _merchantButtonEnabled;
@@ -33,7 +35,7 @@ internal sealed partial class WowRecoveryUi
         WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
     {
         _merchantGuid ??= ResolveMerchantGuid();
-        _merchantCursorMode ??= Resolve(memory, 0x12E37B7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
+        _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var (state, globals, viewport) = ReadViewport();
         var vendor = Get(globals, "MerchantFrame");
         var vendorHit = FrameHit(vendor);
@@ -193,12 +195,12 @@ internal sealed partial class WowRecoveryUi
 
     private uint ResolveMerchantGuid()
     {
-        var context = Resolve(memory, 0x2D64A20, "4883EC28E8", "C744243005000000C644243401");
+        var context = Resolve(memory, 0x2CB7480, "4883EC28E8", "C744243005000000C644243401");
         var address = Resolve(memory, context + 0x20, "488D05", "4883C428C3");
         var getId = Convert.FromHexString("488B5D408B8348010000894538");
-        Require(memory.Relative(0x98FEEC, getId.Length).AsSpan().SequenceEqual(getId), "当前客户端未通过背包格位特征码校验。");
+        Require(memory.Relative(0x98BE6C, getId.Length).AsSpan().SequenceEqual(getId), "当前客户端未通过背包格位特征码校验。");
         var visible = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
-        Require(memory.Relative(0x9A232C, visible.Length).AsSpan().SequenceEqual(visible), "当前客户端未通过背包可见性特征码校验。");
+        Require(memory.Relative(FrameVisibilityCode, visible.Length).AsSpan().SequenceEqual(visible), "当前客户端未通过背包可见性特征码校验。");
         return checked(address + 0x10);
     }
 

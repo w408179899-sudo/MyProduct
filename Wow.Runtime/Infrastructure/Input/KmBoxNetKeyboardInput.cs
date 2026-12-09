@@ -1,3 +1,4 @@
+using System.Drawing;
 using Hardware.KmBox;
 using System.Windows.Forms;
 using Wow.Core.Common;
@@ -6,7 +7,7 @@ using KmBoxMouseButton = Hardware.KmBox.MouseButton;
 
 namespace Wow.Infrastructure.Input;
 
-public sealed class KmBoxNetKeyboardInput : IKeyboardInput, IInputStateReset, IDisposable
+public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInput, IInputStateReset, IDisposable
 {
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly SemaphoreSlim _inputLock = new(1, 1);
@@ -147,6 +148,12 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, IInputStateReset, ID
             "KMBox Net mouse move failed.",
             cancellationToken).ConfigureAwait(false);
     }
+
+    public Task<OperationResult> MoveMouseCurveAsync(Point offset, Point firstControl, Point secondControl, int durationMs,
+        CancellationToken cancellationToken = default) => ExecuteAsync(
+        device => device.MoveMouseCurveAsync(offset.X, offset.Y, durationMs,
+            firstControl.X, firstControl.Y, secondControl.X, secondControl.Y, cancellationToken),
+        "KMBox Net curve mouse move failed.", cancellationToken);
 
     public async Task<OperationResult> ScrollMouseAsync(
         int wheelDelta,

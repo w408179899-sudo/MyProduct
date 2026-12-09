@@ -5,6 +5,8 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
+    private static readonly TimeSpan DefenseSelectionLogInterval = TimeSpan.FromSeconds(5);
+    private readonly Dictionary<(Guid Target, string Stage, string Reason), long> _defenseSelectionLogTimes = [];
     private Guid _travelPetEnemy;
     private PetDefenseSelection? _petDefenseSelection;
     private Guid _stalledAttacker;
@@ -52,7 +54,13 @@ internal sealed partial class HuntController
             if (IsFreeHunt) FinishFreeSelectionAttempt(frame, pressed);
         }
 
-        var available = threats.Where(unit => IsSelectable(frame, unit)).ToArray();
+        var available = new List<NearbyMonster>(threats.Length);
+        foreach (var unit in threats)
+        {
+            if (IsSelectable(frame, unit)) available.Add(unit);
+            else if (IsFreeHunt) LogFreeDefenseSelectionBlocked(frame, unit.Id, unit.Position, "candidate",
+                unit.Position is null ? "position_unavailable" : "not_selectable");
+        }
         if (IsFreeHunt)
             await TickFreeTargetAsync(frame, available, defense: true, token).ConfigureAwait(false);
         else if (available.OrderByDescending(frame.CombatPriority).ThenBy(unit => Distance(frame, unit.Position!.Value))
@@ -110,6 +118,29 @@ internal sealed partial class HuntController
         _travelPetEnemy = Guid.Empty;
         _petDefenseSelection = null;
         _stalledAttacker = Guid.Empty;
+        _defenseSelectionLogTimes.Clear();
+    }
+
+    private void LogFreeDefenseSelectionBlocked(HuntWorld frame, Guid target, HuntRoutePoint? position,
+        string stage, string reason, HuntMove? result = null)
+    {
+        var key = (target, stage, reason);
+        var now = _clock.GetTimestamp();
+        if (_defenseSelectionLogTimes.TryGetValue(key, out var last) &&
+            _clock.GetElapsedTime(last, now) < DefenseSelectionLogInterval) return;
+
+        foreach (var expired in _defenseSelectionLogTimes.Where(entry =>
+            _clock.GetElapsedTime(entry.Value, now) >= DefenseSelectionLogInterval).Select(entry => entry.Key).ToArray())
+            _defenseSelectionLogTimes.Remove(expired);
+        _defenseSelectionLogTimes[key] = now;
+        logger.Info("hunt.free.defense_selection_blocked", new Dictionary<string, object?>
+        {
+            ["targetId"] = target, ["selectedId"] = frame.Target.Id,
+            ["stage"] = stage, ["reason"] = reason, ["result"] = result?.ToString(),
+            ["distance"] = position is { } point ? Distance(frame, point) : null,
+            ["targetAcquireDistance"] = settings.TargetAcquireDistance,
+            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = frame.SelectKey
+        });
     }
 
     private sealed record PetDefenseSelection(Guid Enemy, DateTimeOffset? SentAt);

@@ -82,26 +82,19 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var selectObserved = false;
-            var interactObserved = false;
-            var target = Capture(MerchantInteractionTarget, token, attempt =>
-            {
-                selectObserved = attempt.SelectKeyObserved;
-                interactObserved = attempt.InteractKeyObserved;
-                return true;
-            });
+            var target = CaptureInputPublication(MerchantInteractionTarget, token, default, out var fields)?.Value;
             var ui = CaptureComplete(MerchantCursor, token);
             if (target is not { Alive: true } || target.Session != expected.Session ||
                 ui is null || ui.Session != expected.Session || ui.Merchant != Guid.Empty ||
                 ui.BlockingPopup || ui.Held != MerchantCursorItem.Empty) return null;
             if (target.CanInteractWith(binding))
             {
-                if (!interactObserved) return null;
+                if (!fields.InteractKey) return null;
                 // Once a press is sent, confirm the opened window even if the input acknowledgement is lost.
                 await press(target.InteractKey!, token).ConfigureAwait(false);
                 return target.Target;
             }
-            if (selectObserved && target.SelectFriendlyKey is { } select &&
+            if (fields.SelectKey && target.SelectFriendlyKey is { } select &&
                 binding.Position is { } point && expected.Session.Map == binding.MapId &&
                 PathRecordingBuffer.Distance(target.Position, point) <= MerchantInteraction.Reach)
                 await press(select, token).ConfigureAwait(false);
@@ -149,23 +142,20 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            string? inventoryIssue = null;
-            var items = Capture(Inventory, token, observed =>
+            var items = CaptureInputPublication(Inventory, token, new(ItemId: item.Id), out var fields)?.Value;
+            var current = items?.Items.SingleOrDefault(value => value.Id == item.Id);
+            blocked = current switch
             {
-                var current = observed.Value.Items.SingleOrDefault(value => value.Id == item.Id);
-                // Classification is checked against the current item when the selected rule requires it.
-                inventoryIssue = current switch
-                {
-                    null => "item_missing",
-                    _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
-                    _ when observed.UnobservedBagDetails.Contains(item.Id) => "item_details_unverified",
-                    _ when !filter.CanSell(current) => "sale_rule_rejected",
-                    _ => null
-                };
-                return inventoryIssue is null;
-            });
-            blocked = _session != expected.Session ? "session_changed" :
-                items is null ? inventoryIssue ?? "inventory_unavailable" : null;
+                _ when _session != expected.Session => "session_changed",
+                _ when items is null => "inventory_unavailable",
+                null => "item_missing",
+                _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
+                _ when !fields.ItemDetails => "item_details_unverified",
+                // Keep named sale rules usable when the current classification cannot be confirmed.
+                _ when !filter.CanSell(current with { IsEquipment = fields.ItemEquipment ? current.IsEquipment : null }) =>
+                    "sale_rule_rejected",
+                _ => null
+            };
             if (blocked is not null) return null;
             var generation = _publicationGeneration;
             var ui = Capture(Merchant, token);
@@ -219,7 +209,7 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var baseline = CapturePublication(RepairItems, token, static observed => observed.Complete);
+            var baseline = CapturePublication(RepairItems, token, requireComplete: true);
             if (baseline is null || !baseline.Value.Damaged.Any() || _session != expected.Session ||
                 !CanClick(MerchantRepair, expected, target, controls => controls.RepairAll, token) ||
                 baseline.Stamp.Generation != _publicationGeneration) return null;
@@ -302,7 +292,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     private T? CaptureComplete<T>(Channel<T> channel, CancellationToken token) where T : class =>
-        Capture(channel, token, observed => observed.Complete);
+        Capture(channel, token, requireComplete: true);
 
     private async Task<T?> ConfirmMerchantChangeAsync<T>(MerchantSellUi expected, Channel<T> channel, WowSnapshotStamp submitted,
         Func<T, bool> confirmed, CancellationToken token, bool requireComplete = true) where T : class

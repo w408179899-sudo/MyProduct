@@ -9,6 +9,7 @@ using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
+using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -93,6 +94,112 @@ internal static partial class HuntTests
             "点击空运服务后，应等航线图和航点都就绪再选点，并只提交一次购票。" + fixture.Failures);
     }
 
+    internal static async Task TaxiOpeningWaitsForWindowPublicationAsync(bool blocked)
+    {
+        var fixture = new TaxiBoardingFixture();
+        var wait = new Stopwatch();
+        var beforeInteraction = 0;
+        fixture.ObserveWindow = window =>
+        {
+            if (fixture.InteractKeys > 0) return window;
+            beforeInteraction++;
+            if (!wait.IsRunning) wait.Start();
+            if (wait.Elapsed < TimeSpan.FromMilliseconds(750)) throw new IOException("交互前窗口持续短读。");
+            return window with { Blocked = blocked };
+        };
+
+        await fixture.BoardAsync();
+
+        Check(beforeInteraction > 1, "打开 NPC 对话前应在原步骤等待有效窗口快照。");
+        if (blocked)
+            Check(fixture.InteractKeys == 0 && fixture.ServiceClicks == 0 && fixture.Submissions == 0,
+                "恢复发布后确认存在阻挡窗口，不应发送交互键。");
+        else
+            Check(fixture.InteractKeys == 1 && fixture.ServiceClicks == 1 && fixture.Submissions == 1,
+                "窗口快照恢复后应发一次交互键，继续完成选点。" + fixture.Failures);
+    }
+
+    internal static async Task TaxiOpeningSnapshotWaitCanBeCancelledAsync()
+    {
+        using var stop = new CancellationTokenSource();
+        var fixture = new TaxiBoardingFixture();
+        var reads = 0;
+        fixture.ObserveWindow = _ =>
+        {
+            if (++reads == 3) stop.Cancel();
+            throw new IOException("交互前窗口始终无法读取。");
+        };
+        var cancelled = false;
+        try { await fixture.BoardAsync(stop.Token); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { cancelled = true; }
+
+        Check(cancelled && reads == 3 && fixture.InteractKeys == 0 && fixture.ServiceClicks == 0 &&
+            fixture.Failures.Length == 0, "等待首份可用快照时，停止必须中断等待，且不能发键或误记为开窗失败。");
+    }
+
+    internal static async Task TaxiWindowWaitEndsWhenSessionChangesAsync()
+    {
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
+        var reader = new FakeReader();
+        var npc = Guid.NewGuid();
+        var windowReads = 0;
+        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master, npc, npc,
+            from.EntryId, from.Master, "F");
+        reader.TaxiWindowRead = () =>
+        {
+            if (++windowReads == 2) reader.Scope = reader.Scope with { Player = Guid.NewGuid() };
+            throw new IOException("窗口短读。");
+        };
+        using var snapshots = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var dispatched = false;
+
+        var result = await snapshots.TryTaxiInputAsync(FrameWorld(), (_, _) => true, (_, _) =>
+        {
+            dispatched = true;
+            return Task.CompletedTask;
+        }, limit.Token);
+
+        Check(windowReads == 2 && !result && !dispatched, "窗口恢复前发生角色切换时，应取消旧会话的交互。");
+    }
+
+    internal static async Task TaxiOpeningRequiresNewCompleteWindowAsync()
+    {
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
+        var reader = new FakeReader();
+        var npc = Guid.NewGuid();
+        var closed = new TaxiWindow(reader.Scope, new CursorSnapshot(Point.Empty, new(0, 0, 1280, 720)),
+            false, false, null, false, [], "", "");
+        var windowReads = 0;
+        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master, npc, npc,
+            from.EntryId, from.Master, "F");
+        reader.TaxiWindowObservation = () => ++windowReads switch
+        {
+            1 => new(closed, true),
+            2 => throw new IOException("交互前窗口短读。"),
+            3 => new(closed, false),
+            _ => new(closed with { Blocked = true }, true)
+        };
+        using var snapshots = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await snapshots.ReadTaxiWindowAsync(limit.Token);
+        var checkedWindows = 0;
+        var dispatched = false;
+
+        var result = await snapshots.TryTaxiInputAsync(FrameWorld(), (_, _) =>
+        {
+            checkedWindows++;
+            return true;
+        }, (_, _) =>
+        {
+            dispatched = true;
+            return Task.CompletedTask;
+        }, limit.Token);
+
+        Check(windowReads == 4 && checkedWindows == 0 && !result && !dispatched,
+            "前一份关闭快照和未发布的部分采集均不能授权交互，应等新的完整快照确认阻挡。");
+    }
+
     internal static async Task TaxiWaitsForDestinationTooltipAsync()
     {
         var fixture = new TaxiBoardingFixture();
@@ -111,13 +218,75 @@ internal static partial class HuntTests
             "航点提示切换期间应继续等待同一个航点的报价，确认后只购票一次。" + fixture.Failures);
     }
 
+    internal static async Task TaxiLogsButtonSearchAsync(string scenario)
+    {
+        var fixture = new TaxiBoardingFixture
+        {
+            ButtonScan = scenario == "missing_origin"
+                ? new(new(15, 45, 553, 570), new(0, 0, 1280, 720), 14, 0, 1, 0, 0, null, [new(14, "hidden")])
+                : null
+        };
+        fixture.ObserveWindow = window => !window.MapOpen ? window : scenario switch
+        {
+            "missing_origin" => window with { Buttons = [fixture.Destination] },
+            "wrong_origin_detail" when window.Label == "碎木岗哨，灰谷" => window with { Detail = "你就在这里" },
+            "invalid_destination_fare" when window.Label == "十字路口，贫瘠之地" => window with { Detail = "无法直达" },
+            _ => window
+        };
+        var directory = Directory.CreateTempSubdirectory("wow-taxi-button-log-");
+        try
+        {
+            using var file = new FileAppLogger(directory.FullName);
+            await fixture.BoardAsync(additionalLogger: file);
+            Check(fixture.TicketClicks == 0 && fixture.Submissions == 0,
+                "航点未通过校验时不能提交购票。");
+
+            var entries = File.ReadLines(Path.Combine(directory.FullName, "latest.log")).Select(FileLogCodec.Parse).ToArray();
+            var phase = scenario == "invalid_destination_fare" ? "destination" : "origin";
+            var expectedSlot = phase == "origin" ? 14 : 3;
+            var hitSlot = scenario == "missing_origin" ? 3 : expectedSlot;
+            var search = entries.SingleOrDefault(entry => entry.EventName == "hunt.maintenance.taxi_button_search" &&
+                Text(entry, "phase") == phase);
+            Check(search is not null && Number(search, "expectedSlot") == expectedSlot &&
+                Text(search, "taxiButtonSlots") == (scenario == "missing_origin" ? "3" : "14,3") &&
+                Boolean(search, "expectedSlotVisible") == (scenario != "missing_origin"),
+                "实际 R1 日志应记录正在找哪个航点、候选槽位和预期槽位是否可见。");
+            var hover = entries.SingleOrDefault(entry => entry.EventName == "hunt.maintenance.taxi_button_hover" &&
+                Text(entry, "phase") == phase && Number(entry, "slot") == hitSlot);
+            var (reason, label, detail) = scenario switch
+            {
+                "missing_origin" => ("station_name_mismatch", "十字路口，贫瘠之地",
+                    "4|A:coin-silver:14:14:2:0|a 77|A:coin-copper:14:14:2:0|a"),
+                "wrong_origin_detail" => ("current_station_text_mismatch", "碎木岗哨，灰谷", "你就在这里"),
+                _ => ("fare_invalid", "十字路口，贫瘠之地", "无法直达")
+            };
+            Check(hover is not null && Text(hover, "outcome") == "window_timeout" && Text(hover, "reason") == reason &&
+                Text(hover, "label") == label && Text(hover, "detail") == detail && Boolean(hover, "cursorInside") &&
+                Number(hover, "cursorX") > 0 && Number(hover, "cursorY") > 0 && Number(hover, "elapsedMs") >= 600,
+                "实际 R1 日志应保留候选航点坐标、完整悬停文案、等待耗时和具体失败条件。");
+            Check(entries.Any(entry => entry.EventName == "skill.snapshot.taxi_map" && Text(entry, "outcome") == "published" &&
+                Text(entry, "taxiButtonSlots") == Text(search!, "taxiButtonSlots") &&
+                (scenario != "missing_origin" || Text(entry, "rejectedSlots") == "14:hidden")),
+                "Provider 应在带版本号的日志中记录实际发布的可见槽位和出发槽位的过滤原因。");
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static JsonElement Field(FileLogEntry entry, string name) => (JsonElement)entry.Fields[name]!;
+        static string? Text(FileLogEntry entry, string name) =>
+            entry.Fields.TryGetValue(name, out var value) && value is JsonElement element ? element.GetString() : null;
+        static int Number(FileLogEntry entry, string name) => Field(entry, name).GetInt32();
+        static bool Boolean(FileLogEntry entry, string name) => Field(entry, name).GetBoolean();
+    }
+
     internal static async Task TaxiLogsEmptyMapAndRetainedSnapshotAsync()
     {
         var map = new Rectangle(15, 45, 553, 570);
         var outside = new TaxiButton(6, new(570, 350, 15, 15));
         var fixture = new TaxiBoardingFixture
         {
-            ButtonScan = new(map, new(0, 0, 1280, 720), 6, 1, 2, 2, 1, outside)
+            ButtonScan = new(map, new(0, 0, 1280, 720), 6, 1, 2, 2, 1, outside,
+                [new(1, "hidden"), new(2, "hidden"), new(3, "missing_frame"),
+                    new(4, "empty_bounds"), new(5, "empty_bounds"), new(6, "outside_map")])
         };
         var mapReads = 0;
         fixture.ObserveWindow = window =>
@@ -201,6 +370,32 @@ internal static partial class HuntTests
         Check(fixture.ServiceClicks == 1 && fixture.TicketClicks == 0 && fixture.Submissions == 0 &&
             fixture.Failures.Contains("window_blocked", StringComparison.Ordinal),
             "航线图上的阻挡窗口必须阻止购票，并记录具体原因。" + fixture.Failures);
+    }
+
+    internal static async Task TaxiAcceptsCursorInsideVerifiedButtonAsync(bool startsInside)
+    {
+        var observedHit = new Point(323, 295);
+        var fixture = new TaxiBoardingFixture
+        {
+            CursorWhenMapOpens = startsInside ? observedHit : new Point(320, 270),
+            MoveOnMap = (_, target) => target == new Point(320, 294) ? observedHit : target
+        };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.TicketClicks == 1 && fixture.Submissions == 1 && fixture.MapMoves == (startsInside ? 1 : 2),
+            "光标命中已核对的航点后应停止定位，避免继续向按钮中心微调，并只购票一次。" + fixture.Failures);
+    }
+
+    internal static async Task TaxiStopsWaitingForUnresponsiveCursorAsync()
+    {
+        var fixture = new TaxiBoardingFixture { MoveOnMap = (position, _) => position };
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == 1 && fixture.MapMoves == 1 && fixture.TicketClicks == 0 && fixture.Submissions == 0 &&
+            fixture.ServiceClick.Elapsed >= TimeSpan.FromMilliseconds(5900) && fixture.ServiceClick.Elapsed < TimeSpan.FromSeconds(7),
+            "鼠标持续不响应时，应在约 6 秒后退出，避免连续发送位移或购票。" + fixture.Failures);
     }
 
     internal static async Task TaxiPurchaseChecksCurrentOfferAsync(string scenario)
@@ -316,9 +511,12 @@ internal static partial class HuntTests
         internal TaxiButtonScan? ButtonScan { get; init; }
         internal GossipButtonScan? GossipScan { get; init; }
         internal Func<SkillGameSession, MerchantWallet> ReadWallet { get; set; } = session => new(session, 500);
-        internal int TicketClicks { get; private set; }
-        internal int ServiceClicks { get; private set; }
+        internal Point? CursorWhenMapOpens { get; init; }
+        internal Func<Point, Point, Point> MoveOnMap { get; init; } = (_, target) => target;
         internal int MapMoves { get; private set; }
+        internal int ServiceClicks { get; private set; }
+        internal int InteractKeys => _input.Keys.Count(key => key == "F");
+        internal int TicketClicks { get; private set; }
         internal int Submissions { get; private set; }
         internal int PurchaseChecks { get; private set; }
         internal IReadOnlyList<AppLogEntry> Logs => _log.Entries;
@@ -330,8 +528,13 @@ internal static partial class HuntTests
         {
             _input.OnMouseMove = (x, y) =>
             {
-                if (ServiceClick.IsRunning) MapMoves++;
-                _cursor.Offset(x, y);
+                var target = new Point(_cursor.X + x, _cursor.Y + y);
+                if (ServiceClick.IsRunning)
+                {
+                    MapMoves++;
+                    _cursor = MoveOnMap(_cursor, target);
+                }
+                else _cursor = target;
             };
             _input.OnLeftDown = () =>
             {
@@ -339,13 +542,14 @@ internal static partial class HuntTests
                 {
                     ServiceClicks++;
                     ServiceClick.Start();
+                    if (CursorWhenMapOpens is { } position) _cursor = position;
                 }
                 else if (ServiceClick.IsRunning && Destination.Bounds.Contains(_cursor)) TicketClicks++;
                 else throw new InvalidOperationException("飞行流程点击了意料之外的位置。");
             };
         }
 
-        internal async Task BoardAsync()
+        internal async Task BoardAsync(CancellationToken token = default, IAppLogger? additionalLogger = null)
         {
             var reader = new FakeReader
             {
@@ -360,9 +564,11 @@ internal static partial class HuntTests
                 TaxiGossipScan = GossipScan,
                 TaxiWalletRead = ReadWallet
             };
-            using var provider = new WowSkillSnapshotProvider(reader, _log);
-            var game = new DmaHuntSession(provider, _input, _input, logger: _log);
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            IAppLogger logger = additionalLogger is null ? _log : new CompositeAppLogger(_log, additionalLogger);
+            using var provider = new WowSkillSnapshotProvider(reader, logger);
+            var game = new DmaHuntSession(provider, _input, _input, logger: logger);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(10));
             await game.TryBoardTaxiAsync(reader.World, _from, _to, (_, _) => Task.FromResult(true),
                 () => Submissions++, limit.Token);
         }
@@ -384,6 +590,7 @@ internal static partial class HuntTests
     {
         internal Func<TaxiInteraction>? TaxiInteractionRead;
         internal Func<TaxiWindow>? TaxiWindowRead;
+        internal Func<SkillObservation<TaxiWindow>>? TaxiWindowObservation;
         internal TaxiButtonScan? TaxiButtonScan;
         internal GossipButtonScan? TaxiGossipScan;
         internal Func<SkillGameSession, MerchantWallet>? TaxiWalletRead;
@@ -392,6 +599,7 @@ internal static partial class HuntTests
             new(TaxiInteractionRead!(), true);
 
         public SkillObservation<TaxiWindow> ObserveTaxiWindow(SkillGameSession session, CancellationToken token) =>
+            TaxiWindowObservation?.Invoke() ??
             new(TaxiWindowRead!(), true) { TaxiButtons = TaxiButtonScan, TaxiGossip = TaxiGossipScan };
 
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
@@ -617,13 +825,13 @@ internal static partial class HuntTests
     {
         var flags = new Dictionary<uint, byte[]>
         {
-            [0x1DE03CB] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
-            [0x26FC776] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8E3")
+            [0x1D48C3B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
+            [0x2657196] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8E3")
         };
         byte[] Read(uint rva, int count) => flags[rva][..count];
         var layout = WowTaxiLayout.Resolve(Read);
         Check(layout == new WowTaxiLayout(0x1E58, 0x00100000, 0x1D04, 0x2000), "飞行和管理员的标志须从验证通过的指令解析。");
-        flags[0x1DE03CB][0] ^= 1;
+        flags[0x1D48C3B][0] ^= 1;
         try { WowTaxiLayout.Resolve(Read); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("飞行指令不匹配时不得沿用旧字段。");

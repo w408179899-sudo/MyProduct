@@ -98,8 +98,8 @@ internal static class MonsterSnapshotTests
         "MZ"u8.CopyTo(header);
         WriteInt32LittleEndian(header.AsSpan(0x3C), 0x100);
         "PE\0\0"u8.CopyTo(header.AsSpan(0x100));
-        WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B130AA3);
-        WriteUInt32LittleEndian(header.AsSpan(0x150), 0x88EB000);
+        WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B176C11);
+        WriteUInt32LittleEndian(header.AsSpan(0x150), 0x8799000);
         var readMap = new Dictionary<ulong, byte[]> { [module] = header };
         foreach (var signature in WowClientOffsets.Current.CodeSignatures)
         {
@@ -108,13 +108,13 @@ internal static class MonsterSnapshotTests
             if (!readMap.TryGetValue(address, out var existing) || entry.Length > existing.Length)
                 readMap[address] = entry;
         }
-        readMap[module + 0x200EA5B] = Convert.FromHexString("4C8968D84C8BEA488B159F5623064C8970D0E800000000488D5590");
-        readMap[module + 0x2F5AA59] = Convert.FromHexString("8B4A08488D15ED8E24020FB64624850C820F8400000000");
-        readMap[module + 0x2F5C1E5] = Convert.FromHexString("488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E88CFDFFFF");
+        readMap[module + 0x1F70F8B] = Convert.FromHexString("4C8968D84C8BEA488B15EF1218064C8970D0E8EE810000488D5590");
+        readMap[module + 0x2EAB8B9] = Convert.FromHexString("8B4A08488D15CD8F24020FB64624850C820F8495000000");
+        readMap[module + 0x2EAD045] = Convert.FromHexString("488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E88CFDFFFF");
         var layout = WowMonsterLayout.Resolve(module, Read);
-        Check(layout is { ObjectManagerRva: 0x8244108, TypeTableRva: 0x51A3950, HealthOffset: 0x1E28,
+        Check(layout is { ObjectManagerRva: 0x80F2288, TypeTableRva: 0x50F4890, HealthOffset: 0x1E28,
             MaxHealthOffset: 0x1E30, DeathFlagsOffset: 0x1E60, DeadMask: 0x2000, NpcFlagsOffset: 0x1D04 });
-        readMap[module + 0x200EA5B][0] ^= 1;
+        readMap[module + 0x1F70F8B][0] ^= 1;
         Expect<InvalidDataException>();
         WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B063011);
         WriteUInt32LittleEndian(header.AsSpan(0x150), 0x889B000);
@@ -148,9 +148,9 @@ internal static class MonsterSnapshotTests
     private static void CheckFactionData(bool missingTailPage, bool changingStorage = false)
     {
         const ulong module = 0x140000000;
-        const ulong table = module + 0x7FA49C0;
-        const ulong faction = module + 0x7FA4790;
-        const ulong reputation = module + 0x825D940;
+        const ulong table = module + 0x7E52B40;
+        const ulong faction = module + 0x7E52910;
+        const ulong reputation = module + 0x810BAC0;
         const ulong metadata = 0x100100;
         const ulong name = 0x100200;
         const ulong fields = 0x100300;
@@ -246,8 +246,8 @@ internal static class MonsterSnapshotTests
             for (var b = 0; b < 7; b++) payload[row * 7 + b] = (byte)(packed >> (b * 8));
         }
 
-        Convert.FromHexString("488D0DA10A4B05E88CDDADFD4885C07443488D4808BA02000000")
-            .CopyTo(Add(module + 0x2AF3CE8, 26));
+        Convert.FromHexString("488D0D6C954005E8D7B8B8FD4885C0741F488D4808BA02000000")
+            .CopyTo(Add(module + 0x2A4939D, 26));
         var factionHeader = Add(faction, 0x168);
         WriteUInt64LittleEndian(factionHeader[8..], factionMetadata);
         WriteUInt64LittleEndian(factionHeader[0x10..], factionFields);

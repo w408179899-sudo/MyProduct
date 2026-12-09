@@ -656,17 +656,21 @@
   <data name="前往清包商人的路线已中断。" xml:space="preserve"><value>The walk to the vendor was interrupted.</value></data>
   <data name="未确认抵达清包商人，整备已停止。" xml:space="preserve"><value>Maintenance stopped because arrival at the vendor could not be confirmed.</value></data>
   <data name="未能打开已绑定的清包商人，请在游戏中核对目标和交互按键。" xml:space="preserve"><value>Could not open the configured vendor. Check the target and interaction key in game.</value></data>
+  <data name="未能读取游戏中的商人面板。" xml:space="preserve"><value>Could not read the vendor window in game.</value></data>
   <data name="已确认出售 {0} 格，无法确认「{1}」的出售结果，操作已停止。" xml:space="preserve"><value>Sold {0} slots. Stopped after the sale of {1} could not be confirmed.</value></data>
   <data name="已出售 {0} 格，跳过 {1} 格。" xml:space="preserve"><value>Sold {0} slots and skipped {1} slots.</value></data>
   <data name="已出售 {0} 格，跳过 {1} 格（{2} 格无商人售价）。" xml:space="preserve"><value>Sold {0} slots and skipped {1} slots ({2} with no vendor value).</value></data>
   <data name="整备已超时，请在游戏中核对实际结果。" xml:space="preserve"><value>Maintenance timed out. Check the result in game.</value></data>
   <data name=" 已修理装备。" xml:space="preserve"><value> Equipment repaired.</value></data>
   <data name=" 修理已中断。" xml:space="preserve"><value> Repair interrupted.</value></data>
+  <data name=" 修理未执行。" xml:space="preserve"><value> Repair was not performed.</value></data>
   <data name=" 修理结果未确认。" xml:space="preserve"><value> Repair could not be confirmed.</value></data>
   <data name=" 箭袋已满（{0}/{1}），补给 {2} 组。" xml:space="preserve"><value> Quiver full ({0}/{1}), {2} bundles purchased.</value></data>
   <data name=" 箭袋无空格（{0}/{1}），补给 {2} 组。" xml:space="preserve"><value> No empty quiver slots ({0}/{1}), {2} bundles purchased.</value></data>
   <data name=" 当前商人的商品无法继续补满箭袋（{0}/{1}）。" xml:space="preserve"><value> This merchant cannot fill the remaining quiver space ({0}/{1}).</value></data>
   <data name=" 补箭已中断。" xml:space="preserve"><value> Arrow resupply interrupted.</value></data>
+  <data name=" 补箭未执行。" xml:space="preserve"><value> Arrow resupply was not performed.</value></data>
+  <data name=" 已补给 {0} 组，剩余补箭未执行。" xml:space="preserve"><value> Purchased {0} bundles. Further arrow purchases were skipped.</value></data>
   <data name=" 补箭结果未确认。" xml:space="preserve"><value> Arrow purchase could not be confirmed.</value></data>
   <data name=" 铜币余额不足，已补给 {0} 组。" xml:space="preserve"><value> Insufficient copper. Bundles purchased: {0}.</value></data>
   <data name="品质" xml:space="preserve"><value>Quality</value></data>
@@ -1880,6 +1884,12 @@
   <data name="正在修改配置，请完成当前操作后再试。" xml:space="preserve">
     <value>A configuration change is in progress. Finish it and try again.</value>
   </data>
+  <data name="请先关闭该账号的设置窗口，再修改设备和角色。" xml:space="preserve">
+    <value>Close this account's settings window before editing its device and character.</value>
+  </data>
+  <data name="请先关闭所选账号的设置窗口，再删除账号。" xml:space="preserve">
+    <value>Close the selected accounts' settings windows before deleting them.</value>
+  </data>
   <data name="正在停止…" xml:space="preserve">
     <value>Stopping…</value>
   </data>
@@ -2946,10 +2956,9 @@
   <data name="低于此值坐下（%）" xml:space="preserve"><value>Sit below (%)</value></data>
   <data name="恢复到此值起身（%）" xml:space="preserve"><value>Stand at (%)</value></data>
   <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>
-  <data name="未能读取游戏中的商人面板。" xml:space="preserve"><value>Could not read the vendor window in game.</value></data>
-  <data name=" 修理未执行。" xml:space="preserve"><value> Repair was not performed.</value></data>
-  <data name=" 补箭未执行。" xml:space="preserve"><value> Arrow resupply was not performed.</value></data>
-  <data name=" 已补给 {0} 组，剩余补箭未执行。" xml:space="preserve"><value> Purchased {0} bundles. Further arrow purchases were skipped.</value></data>
+  <data name="鼠标移动" xml:space="preserve"><value>Pointer movement</value></data>
+  <data name="现有移动" xml:space="preserve"><value>Standard</value></data>
+  <data name="分段移动" xml:space="preserve"><value>Segmented</value></data>
   <data name="启动失败。 " xml:space="preserve"><value>Failed to start. </value></data>
   <data name="未检测到账号绑定的 DMA 设备（读取编号 {0}）。请接回原设备，在「设备/角色」测试连接。" xml:space="preserve"><value>The DMA device assigned to this account was not detected (read index {0}). Reconnect it and test the connection in Device/Character.</value></data>
   <data name="账号绑定的 DMA 设备已变化（读取编号 {0}）。请在「设备/角色」重新选择设备并测试连接。" xml:space="preserve"><value>The DMA device assigned to this account has changed (read index {0}). Select it again and test the connection in Device/Character.</value></data>

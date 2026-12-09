@@ -29,6 +29,8 @@ internal sealed partial class HuntController
             await _skills.TickAsync(combat, token, beforeInput: cancellation => yaw is { } angle && canTryWhileMoving
                 ? ConfirmMovingCastAsync(combat, angle, cancellation) : Task.FromResult(false),
                 allowedSpells: _movingCastSpells).ConfigureAwait(false);
+        else if (frame.TargetWithinSkillReach)
+            _skills.LogRangedUnavailable(combat, _movingCastSpells);
         return null;
     }
 

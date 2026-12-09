@@ -66,7 +66,7 @@ internal sealed partial class DmaHuntSession
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await DmaMerchantSale.SellAsync(settings with { CleanupNpc = npc }, snapshots, input,
             logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading,
-            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel))
+            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel), pointMouseMovement: pointMouseMovement)
             .ConfigureAwait(false);
     }
 

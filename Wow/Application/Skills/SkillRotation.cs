@@ -22,12 +22,17 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private (SkillGameSession Session, Guid Target)? _engagement;
     private (SkillReadiness Reason, uint? PendingSpellId)? _lastMeleeDecision;
     private long _lastMeleeDecisionAt;
+    private (SkillGameSession Session, Guid Target)? _rangedDecisionScope;
+    private readonly Dictionary<(uint SpellId, SkillReadiness Reason, uint? PendingSpellId), long> _lastRangedDecisions = [];
     private bool _openingComplete;
     private int _nextOpening;
     internal bool HasPendingAction => _attempts.Active is not null;
 
-    internal void Reset()
+    internal void Reset() => Reset("rotation_reset");
+
+    private void Reset(string reason)
     {
+        LogRangedCancellation(reason);
         _engagement = null;
         _attempts.Clear();
         _retryAfter.Clear();
@@ -68,7 +73,9 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         var engagement = (frame.Session, frame.Target);
         if (_engagement != engagement || !frame.CanFight)
         {
-            Reset();
+            var reason = !frame.CanFight ? "combat_ended" :
+                _engagement?.Session != frame.Session ? "session_changed" : "target_changed";
+            Reset(reason);
             _engagement = engagement;
             _openingComplete = !_attack.OpeningEnabled;
             _nextOpening = 0;
@@ -81,6 +88,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             if (frame.CastingSpell == attempt.SpellId || frame.ChannelSpell == attempt.SpellId)
             {
                 if (melee) LogMeleeDecision(frame, SkillReadiness.WaitingForConfirmation, pendingSpellId: attempt.SpellId);
+                else LogRangedWait(frame, frame.BusyReason ?? SkillReadiness.WaitingForConfirmation, attempt.SpellId);
                 return;
             }
             var completedCast = attempt.EndTick is not { } end || unchecked((int)(frame.GameTick - end)) >= 0;
@@ -94,10 +102,14 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             var yieldRanged = rangedPriority && outcome == SkillConfirmation.Pending && !retryLimitReached &&
                 !frame.Busy && key != originalKey;
             if (outcome == SkillConfirmation.Pending && attempt.Melee != melee && !frame.Busy)
+            {
+                LogRangedCancellation("combat_mode_changed");
                 _attempts.ClearActive();
+            }
             else if (outcome == SkillConfirmation.Pending && !retryLimitReached && !yieldRanged)
             {
                 if (melee) LogMeleeDecision(frame, SkillReadiness.WaitingForConfirmation, pendingSpellId: attempt.SpellId);
+                else LogRangedWait(frame, frame.BusyReason ?? SkillReadiness.WaitingForConfirmation, attempt.SpellId);
                 if (attempt.Melee == melee && attempt.EndTick is null && !attempt.GlobalCooldown &&
                     allowedSpells?.Contains(attempt.SpellId) != false &&
                     attempt.Presses < maximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
@@ -120,18 +132,25 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                     fields["targetId"] = frame.Target;
                     fields["pressCount"] = attempt.Presses;
                 }
+                if (rangedPriority) fields["gameTick"] = frame.GameTick;
                 if (confirmed)
                 {
                     if (attempt.Opening && !_attack.ReleaseAllOpening) _openingComplete = true;
                     if (!attempt.Opening) ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
+                    if (rangedPriority)
+                        fields["confirmation"] = attempt.SpellCooldown ? "spell_or_category_cooldown" : "global_cooldown";
                     logger.Info("skill.cast.confirmed", fields);
                 }
                 else
                 {
                     if (!yieldRanged) _retryAfter[attempt.SpellId] = _clock.GetTimestamp();
                     if (rangedPriority)
+                    {
                         fields["reason"] = yieldRanged ? (key is null ? "unavailable" : "binding_changed") :
                             retryLimitReached ? "attempt_limit" : "confirmation_timeout";
+                        if (yieldRanged && key is null)
+                            fields["readiness"] = frame.RangedUnavailableReason(attempt.SpellId).ToString();
+                    }
                     logger.Warn("skill.cast.unconfirmed", fields);
                 }
                 if (!yieldRanged) return;
@@ -140,6 +159,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         if (frame.BusyReason is { } busy)
         {
             if (melee) LogMeleeDecision(frame, busy);
+            else LogRangedWait(frame, busy);
             return;
         }
 
@@ -174,6 +194,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 LogMeleeDecision(frame, frame.MeleeUnavailableReason(first.SpellId));
             else if (!IsReady(frame, first)) LogMeleeDecision(frame, SkillReadiness.RetryDelay);
         }
+        else if (!melee) LogRangedUnavailable(frame, allowedSpells, released);
         await ChooseAsync(frame, priority, opening: false, melee, beforeInput, allowedSpells, token).ConfigureAwait(false);
     }
 
@@ -189,6 +210,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 {
                     if (melee && skill.SpellId == _attack.Melee[0].SpellId)
                         LogMeleeDecision(frame, SkillReadiness.TargetOrFacingRecheck);
+                    else if (!opening && !melee)
+                        LogRangedDecision(frame, skill.SpellId, SkillReadiness.TargetOrFacingRecheck);
                     return false;
                 }
                 var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation).ConfigureAwait(false);
@@ -197,6 +220,12 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 var timestamp = _clock.GetTimestamp();
                 _attempts.Start(new(new(skill.SpellId, opening, melee, dispatched, timestamp),
                     new SkillConfirmationWindow(now, ConfirmationTimeout, _clock, timestamp), now, timestamp), false);
+                if (!opening && !melee)
+                    logger.Info("skill.ranged.attempt_started", new Dictionary<string, object?>
+                    {
+                        ["targetId"] = dispatched.Target, ["spellId"] = skill.SpellId,
+                        ["key"] = dispatched.ReadyKey(skill.SpellId), ["gameTick"] = dispatched.GameTick
+                    });
                 return true;
             })).ToArray(), token);
 
@@ -211,6 +240,74 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         {
             ["targetId"] = frame.Target, ["spellId"] = _attack.Melee[0].SpellId, ["reason"] = reason.ToString(),
             ["pendingSpellId"] = pendingSpellId, ["distance"] = frame.MeleeDistance
+        });
+    }
+
+    internal void LogRangedUnavailable(SkillCombatFrame frame, IReadOnlySet<uint>? allowedSpells = null,
+        IReadOnlySet<uint>? released = null)
+    {
+        if (frame.BusyReason is { } busy)
+        {
+            LogRangedWait(frame, busy);
+            return;
+        }
+        foreach (var skill in _attack.Priority)
+        {
+            var id = skill.SpellId;
+            if (allowedSpells?.Contains(id) == false)
+                LogRangedDecision(frame, id, SkillReadiness.OutsideAllowedSkills);
+            else if (released?.Contains(id) == true) LogRangedDecision(frame, id, SkillReadiness.AlreadyReleased);
+            else if (frame.ReadyKey(id) is null) LogRangedDecision(frame, id, frame.RangedUnavailableReason(id));
+            else if (released is not null && !IsReady(frame, skill)) LogRangedDecision(frame, id, SkillReadiness.RetryDelay);
+        }
+    }
+
+    private void LogRangedWait(SkillCombatFrame frame, SkillReadiness reason, uint? pendingSpellId = null)
+    {
+        if (_attack.Priority.Count != 0)
+            LogRangedDecision(frame, pendingSpellId ?? _attack.Priority[0].SpellId, reason, pendingSpellId);
+    }
+
+    private void LogRangedDecision(SkillCombatFrame frame, uint spellId, SkillReadiness reason, uint? pendingSpellId = null)
+    {
+        var scope = (frame.Session, frame.Target);
+        if (_rangedDecisionScope != scope)
+        {
+            _lastRangedDecisions.Clear();
+            _rangedDecisionScope = scope;
+        }
+        var decision = (spellId, reason, pendingSpellId);
+        var now = _clock.GetTimestamp();
+        if (_lastRangedDecisions.TryGetValue(decision, out var last) &&
+            _clock.GetElapsedTime(last, now) < TimeSpan.FromSeconds(5)) return;
+        _lastRangedDecisions[decision] = now;
+        var status = frame.RangedStatus(spellId);
+        var fields = new Dictionary<string, object?>
+        {
+            ["targetId"] = frame.Target, ["spellId"] = spellId, ["reason"] = reason.ToString(),
+            ["pendingSpellId"] = pendingSpellId, ["key"] = frame.Keys.GetValueOrDefault(spellId),
+            ["gameTick"] = frame.GameTick, ["distance"] = status?.Distance,
+            ["globalCooldown"] = frame.GlobalCooldown, ["castingSpellId"] = frame.CastingSpell,
+            ["channelSpellId"] = frame.ChannelSpell
+        };
+        if (reason == SkillReadiness.Cooldown && status?.BlockingCooldown is { } cooldown)
+            fields["blockingCooldown"] = cooldown;
+        if (status?.Action is { } action)
+        {
+            fields["actionSlot"] = action.Slot;
+            fields["actionRequirements"] = action.Requirements;
+            fields["actionResources"] = action.Resources;
+        }
+        logger.Info("skill.ranged.decision", fields);
+    }
+
+    private void LogRangedCancellation(string reason)
+    {
+        if (_attempts.Active?.Evidence is not { Opening: false, Melee: false } attempt) return;
+        logger.Info("skill.ranged.attempt_cancelled", new Dictionary<string, object?>
+        {
+            ["targetId"] = attempt.Baseline.Target, ["spellId"] = attempt.SpellId,
+            ["pressCount"] = attempt.Presses, ["reason"] = reason
         });
     }
 

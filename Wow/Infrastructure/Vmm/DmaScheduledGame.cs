@@ -43,13 +43,13 @@ internal sealed class DmaScheduledGame(IAccountProfileStore accounts, IHardwareP
                     if (login)
                     {
                         using var loginSnapshots = new WowLoginSnapshotProvider(vmm, reader, snapshots, character, logger);
-                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized), logger)
+                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized, account.PointMouseMovement), logger)
                             .RunAsync(character, exclusive).ConfigureAwait(false);
                     }
                     else
                     {
                         using var exitSnapshots = new WowExitSnapshotProvider(vmm, reader, snapshots, character, logger);
-                        await new GameAutoExit(new WowGameExitSession(exitSnapshots, input, authorized), logger)
+                        await new GameAutoExit(new WowGameExitSession(exitSnapshots, input, authorized, account.PointMouseMovement), logger)
                             .RunAsync(exclusive).ConfigureAwait(false);
                     }
                     return true;

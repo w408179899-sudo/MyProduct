@@ -6,6 +6,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hardware;
 using Wow.Core.Hunting;
+using Wow.Core.Input;
 using Wow.Core.Radar;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
@@ -17,7 +18,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
-        WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed, HuntDeathCounter deaths, string loginCharacter) =>
+        WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed, HuntDeathCounter deaths, string loginCharacter,
+        PointMouseMovementMode pointMouseMovement) =>
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
@@ -46,11 +48,12 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
                         using (var login = new WowLoginSnapshotProvider(vmm, reader, session, loginCharacter, logger))
-                            await new GameAutoLogin(new WowGameLoginSession(login, keyboard, authorized), logger)
+                            await new GameAutoLogin(new WowGameLoginSession(login, keyboard, authorized, pointMouseMovement), logger)
                                 .RunAsync(loginCharacter, exclusive).ConfigureAwait(false);
                         if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
                             throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
                         if (!automation.HasSkillWork) return true;
+                        reader.ConfigureCombatSkills(automation);
                         var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
                             logger, exclusive).ConfigureAwait(false);
                         reader.ConfigureCombatSkills(runAutomation);
@@ -58,7 +61,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         {
                             using var huntNavigation = createHuntNavigation?.Invoke();
                             var game = new DmaHuntSession(session, keyboard, keyboard,
-                                radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration);
+                                radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration, pointMouseMovement: pointMouseMovement);
                             await new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                     navigation: huntNavigation, maintenance: game, bagExpansion: game,
                                     onKillConfirmed: onKillConfirmed, taxi: game)

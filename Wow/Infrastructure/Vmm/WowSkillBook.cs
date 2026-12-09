@@ -10,12 +10,13 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
 {
     private readonly Dictionary<uint, string> _verifiedNames = [];
 
-    internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete) Read(CancellationToken token)
+    internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete) Read(CancellationToken token, bool includePet = true)
     {
         var book = memory.Relative(memory.Layout.Book, 0xA8);
         var (learned, playerComplete) = ReadPlayerBook(book, token);
-        var pets = ReadPetBook(book);
-        Require(memory.Relative(memory.Layout.Book + 0x58, 0x50).AsSpan().SequenceEqual(book.AsSpan(0x58)),
+        var pets = includePet ? ReadPetBook(book) : [];
+        var length = includePet ? 0x50 : 0x18;
+        Require(memory.Relative(memory.Layout.Book + 0x58, length).AsSpan().SequenceEqual(book.AsSpan(0x58, length)),
             "技能簿在读取期间发生变化。");
         ReadNames(learned.Concat(pets).ToHashSet(), token);
         var entries = learned.Order().Select(id => new LearnedSkill(id, Name(id), false))

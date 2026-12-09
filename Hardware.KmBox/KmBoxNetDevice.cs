@@ -174,6 +174,29 @@ public sealed class KmBoxNetDevice : IKmBoxDevice, IDisposable
             ct);
     }
 
+    public Task MoveMouseCurveAsync(int x, int y, int durationMs, int x1, int y1, int x2, int y2, CancellationToken ct = default)
+    {
+        ValidateMouseDelta(x, nameof(x));
+        ValidateMouseDelta(y, nameof(y));
+        ValidateMouseDelta(x1, nameof(x1));
+        ValidateMouseDelta(y1, nameof(y1));
+        ValidateMouseDelta(x2, nameof(x2));
+        ValidateMouseDelta(y2, nameof(y2));
+        if (durationMs <= 0) throw new ArgumentOutOfRangeException(nameof(durationMs));
+
+        return ExecuteAsync(async token =>
+        {
+            await _ioLock.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                EnsureConnected();
+                var payload = KmBoxProtocol.BuildMouseCurvePayload(_pressedMouseButtons, x, y, x1, y1, x2, y2);
+                await SendMousePayloadUnlockedAsync(KmBoxCommand.MouseCurveMove, (uint)durationMs, payload, token).ConfigureAwait(false);
+            }
+            finally { _ioLock.Release(); }
+        }, "KMBox curve mouse move failed.", releaseAllOnFailure: false, ct);
+    }
+
     public Task MoveMouseToAsync(int x, int y, CancellationToken ct = default)
     {
         return MoveMouseToAsync(x, y, new KmBoxAbsoluteMoveOptions(), ct);
@@ -680,14 +703,16 @@ public sealed class KmBoxNetDevice : IKmBoxDevice, IDisposable
             ct).ConfigureAwait(false);
     }
 
-    private async Task SendMouseActionUnlockedAsync(
+    private Task SendMouseActionUnlockedAsync(
         KmBoxCommand command,
         int buttons,
         int x,
         int y,
         int wheel,
         uint rand,
-        CancellationToken ct)
+        CancellationToken ct) => SendMousePayloadUnlockedAsync(command, rand, KmBoxProtocol.BuildMousePayload(buttons, x, y, wheel), ct);
+
+    private async Task SendMousePayloadUnlockedAsync(KmBoxCommand command, uint rand, byte[] payload, CancellationToken ct)
     {
         var request = NextHeader(command);
         if (rand != 0)
@@ -695,7 +720,6 @@ public sealed class KmBoxNetDevice : IKmBoxDevice, IDisposable
             request = request.WithRand(rand);
         }
 
-        var payload = KmBoxProtocol.BuildMousePayload(buttons, x, y, wheel);
         var response = await SendCommandUnlockedAsync(request, payload, ct).ConfigureAwait(false);
         if (!KmBoxProtocol.IsMatchingResponse(request, response))
         {

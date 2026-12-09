@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
@@ -10,6 +11,34 @@ namespace Wow.Tests;
 
 internal static partial class Program
 {
+    private static void AccountPointMouseModeCanBeEdited()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "TestHunter", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+
+        VerifyAndSwitch(segmented: false);
+        VerifyAndSwitch(segmented: true);
+        VerifyAndSwitch(segmented: false);
+
+        void VerifyAndSwitch(bool segmented)
+        {
+            using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                var standard = Find<RadioButton>(dialog, "pointMouseStandard");
+                var planned = Find<RadioButton>(dialog, "pointMouseSegmented");
+                Require(standard.Visible && planned.Visible && standard.Enabled && planned.Enabled && standard.Parent == planned.Parent);
+                Require(standard.Checked == !segmented && planned.Checked == segmented);
+                (segmented ? standard : planned).PerformClick();
+                Require(standard.Checked == segmented && planned.Checked == !segmented);
+                Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                PumpUntil(() => form.HasSaved);
+            });
+        }
+    }
+
     private static void AccountDailyScheduleCanBeEdited()
     {
         Exception? failure = null;
@@ -113,10 +142,17 @@ internal static partial class Program
                         Automation = new() { HunterEnabled = true },
                         Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true }
                     },
-                    accounts, schemes, maintenanceSchemes: maintenanceSchemes);
+                    accounts, schemes, maintenanceSchemes: maintenanceSchemes,
+                    freeHuntPoints: new JsonFreeHuntPointStore(paths.FreeHuntPoints));
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+                    var standardMouse = Find<RadioButton>(dialog, "pointMouseStandard");
+                    var segmentedMouse = Find<RadioButton>(dialog, "pointMouseSegmented");
+                    Require(standardMouse.Text == (language == UiText.English ? "Standard" : "现有移动") &&
+                        segmentedMouse.Text == (language == UiText.English ? "Segmented" : "分段移动") &&
+                        standardMouse.Right <= segmentedMouse.Left &&
+                        VisualBounds(Find<TabPage>(dialog, "basicHuntSettingsPage")).Contains(VisualBounds(segmentedMouse)));
                     Aligned("savedAccountSchemes", "loadAccountScheme");
                     Aligned("hangupMode", "targetAcquireDistance");
                     Aligned("dailyWindowStart", "dailyWindowEnd");
@@ -134,6 +170,19 @@ internal static partial class Program
                     Aligned("maintenanceRefreshInventory", "maintenanceAddKeep");
                     tabs.SelectTab("pathSettingsPage");
                     Aligned("pathPointSpacing", "openObstacleSettings");
+                    tabs.SelectTab("huntSettingsPage");
+                    var mode = Find<ComboBox>(dialog, "hangupMode");
+                    mode.SelectedIndex = (int)HuntMode.Free;
+                    mode.Select();
+                    var name = Find<TextBox>(dialog, "freeHuntPresetName");
+                    VerifyTextRendering(name, "placeholder");
+                    name.Select();
+                    Require(name.Focused && !SettingsFieldFrame(name).Controls.OfType<Label>().Single().Visible);
+                    name.Text = UiText.Get("挂机点名称");
+                    mode.Select();
+                    VerifyTextRendering(name, "entered text");
+                    name.Clear();
+                    VerifyTextRendering(name, "restored placeholder");
 
                     void Aligned(string first, string second)
                     {
@@ -144,6 +193,35 @@ internal static partial class Program
                             Math.Abs(firstBounds.Height - secondBounds.Height) > tolerance ||
                             Math.Abs(firstBounds.Top + firstBounds.Height / 2 - (secondBounds.Top + secondBounds.Height / 2)) > tolerance)
                             throw new InvalidOperationException($"{language}: {first} {firstBounds} does not align with {second} {secondBounds}.");
+                    }
+
+                    void VerifyTextRendering(TextBox editor, string state)
+                    {
+                        System.Windows.Forms.Application.DoEvents();
+                        var frame = SettingsFieldFrame(editor);
+                        using var bitmap = new Bitmap(frame.Width, frame.Height);
+                        using (var graphics = Graphics.FromImage(bitmap))
+                        {
+                            var dc = graphics.GetHdc();
+                            const uint renderFullContent = 2;
+                            try { Require(PrintWindow(frame.Handle, dc, renderFullContent)); }
+                            finally { graphics.ReleaseHdc(dc); }
+                        }
+                        var inset = frame.LogicalToDeviceUnits(4);
+                        var ink = from y in Enumerable.Range(inset, frame.Height - 2 * inset)
+                                  from x in Enumerable.Range(inset, frame.Width - 2 * inset)
+                                  where bitmap.GetPixel(x, y).GetBrightness() < .68f
+                                  select new Point(x, y);
+                        var pixels = ink.ToArray();
+                        if (pixels.Length == 0)
+                            throw new InvalidOperationException($"{language}: the name field did not render its {state}. " +
+                                $"Editor focused: {editor.Focused}. " + string.Join(", ", frame.Controls.Cast<Control>()
+                                    .Select(child => $"{child.GetType().Name}: visible {child.Visible}, handle {child.IsHandleCreated}, bounds {child.Bounds}")));
+                        var first = pixels.Min(point => point.Y);
+                        var last = pixels.Max(point => point.Y);
+                        if (first <= inset || last >= frame.Height - inset - 1 ||
+                            Math.Abs(first + last + 1 - frame.Height) > frame.LogicalToDeviceUnits(3))
+                            throw new InvalidOperationException($"{language}: {state} covers rows {first}–{last} in a {frame.Height}-pixel field.");
                     }
                 });
             }
@@ -158,4 +236,8 @@ internal static partial class Program
     }
 
     private static Control SettingsFieldFrame(Control field) => field.Parent is SettingsLayout.InputFrame frame ? frame : field;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
 }

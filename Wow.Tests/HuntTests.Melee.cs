@@ -147,29 +147,29 @@ internal static partial class HuntTests
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
         var target = Guid.NewGuid();
-        await FightAtAsync(10);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "新目标恰好十米时使用远程。");
+        await FightAtAsync(11);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "新目标正好 11 时使用远程。");
 
-        await FightAtAsync(9.9m);
+        await FightAtAsync(10.9m);
         Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
-            "目标进入 9.9 米时切换近战并接近，暂停远程技能。");
-        await FightAtAsync(10);
+            "目标进入 10.9 时切换近战并接近，暂停远程技能。");
+        await FightAtAsync(11);
         Check(game.Moves.Count == 2 && game.Moves.All(walk => walk.PreciseNavigation) &&
-            game.Spells.SequenceEqual([Opening.SpellId]), "已进入近战的同一目标拉开至十米时继续接近。");
+            game.Spells.SequenceEqual([Opening.SpellId]), "已进入近战的同一目标拉开至 11 时继续接近。");
 
-        await FightAtAsync(10.1m);
+        await FightAtAsync(11.1m);
         Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]) && game.Moves.Count == 2,
-            "超过十米回远程，近战列表里的技能在旧优先列表里重复配置也不发。");
+            "超过 11 回远程，近战列表里的技能在旧优先列表里重复配置也不发。");
 
-        await FightAtAsync(9.9m);
+        await FightAtAsync(10.9m);
         target = Guid.NewGuid();
-        await FightAtAsync(10);
+        await FightAtAsync(11);
         Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
             "换锁定目标后重新判断，旧目标近战模式不带到新目标。");
         target = Guid.NewGuid();
-        await FightAtAsync(9.9m);
+        await FightAtAsync(10);
         Check(game.Moves.Count == 4 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
-            "首次锁定九点九米的新目标时直接接近，跳过远程起手。");
+            "首次锁定距离为 10 的新目标时直接接近，跳过远程起手。");
 
         async Task FightAtAsync(decimal distance)
         {
@@ -195,12 +195,12 @@ internal static partial class HuntTests
         game.FollowMovement = async (_, keepMoving, token) =>
         {
             movingBeforeCrossing = await keepMoving(game.World, token);
-            game.World = game.World with { Position = Position(new(22.1m, 0, 0)) };
+            game.World = game.World with { Position = Position(new(21.1m, 0, 0)) };
             movingInsideMeleeDistance = await keepMoving(game.World, token);
             return HuntMove.Interrupted;
         };
         await bot.TickAsync(default);
-        Check(movingBeforeCrossing && !movingInsideMeleeDistance, "远程接近到距离目标 9.9 米时停步，下一轮切近战。");
+        Check(movingBeforeCrossing && !movingInsideMeleeDistance, "远程接近到距离目标 10.9 时停步，下一轮切近战。");
         Check(game.Moves.Count == 1 && game.Spells.Count == 0 && nav.LocalCalls.Count == 1,
             "远程组需要接近时，其他技能的就绪状态不会挡住移动。");
     }

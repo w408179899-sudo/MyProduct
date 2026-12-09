@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Wow.Application.Scheduling;
+using Wow.Core.Input;
 
 namespace Wow.Core.Accounts;
 
@@ -9,6 +10,8 @@ internal sealed record AccountProfile(Guid Id, string Name, string CharacterName
     public string ProtectedGameLoginPassword { get; init; } = "";
     public bool EnableFileLogging { get; init; } = true;
     public DailyScheduleSettings? Schedule { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public PointMouseMovementMode PointMouseMovement { get; init; }
     public string SchemeName { get; init; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CloudPlanBinding? CloudPlan { get; init; }

@@ -8,15 +8,15 @@ internal sealed record WowPetCombatLayout(uint ActivePetsRva, uint OwnerOffset, 
 {
     internal static WowPetCombatLayout Resolve(Func<uint, int, byte[]> readRelative)
     {
-        const uint rosterCode = 0x2AD21D4;
+        const uint rosterCode = 0x2A274F4;
         var roster = Match(rosterCode,
             "48 39 1D ?? ?? ?? ?? 76 ?? 48 8B 05 ?? ?? ?? ?? 0F 10 00 0F 11 44 24 20");
         var count = (long)rosterCode + 7 + ReadInt32LittleEndian(roster.AsSpan(3));
         var rows = (long)rosterCode + 16 + ReadInt32LittleEndian(roster.AsSpan(12));
         Require(rows is > 0x1000 and < WowClientOffsets.ImageSize && count == rows + 8, "宠物 GUID 列表布局不一致。");
-        var owner = Match(0x2AD224A, "48 8D 8F ?? ?? ?? ?? 41 B9 E5 5A 00 00 4C 8D 05 ?? ?? ?? ?? BA 40 00 00 00 E8");
-        var target = Match(0x2F31697, "48 85 C0 74 52 0F 10 80 ?? ?? ?? ?? 0F 29 03 48 8B 43 08 48 C1 E8 3A");
-        var combat = Match(0x1D9DBA0, "F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
+        var owner = Match(0x2A2756A, "48 8D 8F ?? ?? ?? ?? 41 B9 E5 5A 00 00 4C 8D 05 ?? ?? ?? ?? BA 40 00 00 00 E8");
+        var target = Match(0x2E82617, "48 85 C0 74 52 0F 10 80 ?? ?? ?? ?? 0F 29 03 48 8B 43 08 48 C1 E8 3A");
+        var combat = Match(0x1D07CC0, "F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
         var ownerOffset = ReadUInt32LittleEndian(owner.AsSpan(3));
         var targetOffset = ReadUInt32LittleEndian(target.AsSpan(8));
         var combatOffset = ReadUInt32LittleEndian(combat.AsSpan(2));

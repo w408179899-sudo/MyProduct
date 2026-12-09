@@ -83,6 +83,127 @@ internal static class InputCapabilityTests
             "A stable partial move is corrected from actual position.");
     }
 
+    public static async Task PointMouseModePlansBoundedMovementAsync()
+    {
+        var standard = await MoveAsync(segmented: false, new Point(210, 105), new Size(24, 24));
+        Require(standard.Moves.SequenceEqual([new(70, 70), new(70, 35), new(70, 0)]),
+            "The standard mode retains the existing axis-by-axis commands.");
+
+        var close = await MoveAsync(segmented: true, new Point(24, -12), new Size(24, 24));
+        Require(close.Moves.SequenceEqual([new(24, -12)]), "Short moves need one command.");
+
+        var planned = await MoveAsync(segmented: true, new Point(210, -105), new Size(24, 24));
+        var peak = planned.Moves.Max(step => Math.Abs(step.X));
+        Require(planned.Moves.Count is >= 4 and <= 7 && planned.Moves[0].X < peak && planned.Moves[^1].X < peak &&
+            planned.Moves.All(step => Math.Abs(step.X) <= 70 && Math.Abs(step.Y) <= 70),
+            "A longer move accelerates and decelerates in a handful of bounded steps.");
+        var side = 0;
+        foreach (var step in planned.Moves)
+            side += step.X + 2 * step.Y;
+        Require(Math.Abs(side) <= 2 && PeakSideOffset(planned.Moves) >= 5,
+            "The trajectory must bend away from the direct line and return to the requested endpoint.");
+
+        var edge = await MoveAsync(segmented: true, new Point(210, 0), new Size(24, 24), bounds: new Rectangle(0, 0, 240, 30));
+        var edgeY = 0;
+        var highestY = 0;
+        foreach (var step in edge.Moves)
+        {
+            edgeY += step.Y;
+            Require(edgeY is >= 0 and < 30, "Edge movements must bend into the visible surface.");
+            highestY = Math.Max(highestY, edgeY);
+        }
+        Require(highestY >= 4 && edgeY <= 1, "The edge trajectory bends inward and returns to the target.");
+
+        var smallTarget = await MoveAsync(segmented: true, new Point(210, -105), new Size(5, 5));
+        Require(smallTarget.Elapsed > planned.Elapsed, "A smaller target receives a longer movement budget.");
+
+        var corrected = await MoveAsync(segmented: true, new Point(210, -105), new Size(24, 24), undershoot: true);
+        Require(corrected.Moves.Count > planned.Moves.Count, "A short device move is corrected from its observed landing point.");
+
+        static int PeakSideOffset(IEnumerable<Point> moves)
+        {
+            var side = 0;
+            var peak = 0;
+            foreach (var step in moves)
+            {
+                side += step.X + 2 * step.Y;
+                peak = Math.Max(peak, Math.Abs(side));
+            }
+            return peak;
+        }
+
+        static async Task<(List<Point> Moves, TimeSpan Elapsed)> MoveAsync(bool segmented, Point target, Size size,
+            bool undershoot = false, Rectangle? bounds = null)
+        {
+            var input = new RecordingInput();
+            var clock = new StepClock();
+            var position = Point.Empty;
+            input.Move = (dx, dy) =>
+            {
+                var divisor = undershoot ? 2 : 1;
+                position.Offset(dx / divisor, dy / divisor);
+                return OperationResult.Ok();
+            };
+            var surface = bounds ?? new Rectangle(-500, -500, 1000, 1000);
+            Func<CancellationToken, Task<CursorSnapshot>> read = _ => Task.FromResult(new CursorSnapshot(position, surface));
+            Func<TimeSpan, CancellationToken, Task> delay = (duration, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                clock.Advance(duration);
+                return Task.CompletedTask;
+            };
+            var start = clock.GetTimestamp();
+            var mode = segmented ? PointMouseMovementMode.Segmented : PointMouseMovementMode.Standard;
+            var mover = new FeedbackMouseMover(input, read, timeProvider: clock, delay: delay, movementMode: mode);
+            await mover.MoveAsync(target, targetSize: size);
+            Require(Math.Abs(position.X - target.X) <= 1 && Math.Abs(position.Y - target.Y) <= 1,
+                "Both modes must arrive within the existing tolerance.");
+            return (input.Moves, clock.GetElapsedTime(start));
+        }
+    }
+
+    public static async Task TimedPointMouseCurveWaitsAndCorrectsAsync()
+    {
+        var clock = new StepClock();
+        var target = new Point(850, 75);
+        var position = Point.Empty;
+        var movingUntil = TimeSpan.Zero;
+        var pending = Point.Empty;
+        var input = new TimedRecordingInput((offset, durationMs) =>
+        {
+            Require(clock.GetElapsedTime(0) >= movingUntil, "A correction cannot overlap the preceding curve.");
+            pending = new Point((int)Math.Round(offset.X * 0.66), (int)Math.Round(offset.Y * 0.66));
+            movingUntil = clock.GetElapsedTime(0) + TimeSpan.FromMilliseconds(durationMs);
+        });
+        input.Move = (dx, dy) =>
+        {
+            position.Offset(dx, dy);
+            return OperationResult.Ok();
+        };
+        var mover = new FeedbackMouseMover(input, _ =>
+        {
+            if (clock.GetElapsedTime(0) >= movingUntil)
+            {
+                position.Offset(pending);
+                pending = Point.Empty;
+            }
+            return Task.FromResult(new CursorSnapshot(position, new Rectangle(-100, -100, 1200, 500)));
+        }, timeProvider: clock, delay: (duration, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            clock.Advance(duration);
+            return Task.CompletedTask;
+        }, movementMode: PointMouseMovementMode.Segmented);
+
+        await mover.MoveAsync(target, targetSize: new Size(18, 18));
+        Require(input.Curves.Count == 2 && input.Curves[0].Offset == target &&
+            Math.Abs(target.X * input.Curves[0].First.Y - target.Y * input.Curves[0].First.X) >= 1000 &&
+            input.Curves[1].Offset.X >= 400 && input.Moves.Count <= 2,
+            "The device executes the main curve and corrects under-travel using its observed displacement.");
+        Require(Math.Abs(position.X - target.X) <= 1 && Math.Abs(position.Y - target.Y) <= 1 &&
+            clock.GetElapsedTime(0) < TimeSpan.FromSeconds(1), "The simulated cursor must reach the requested point within one second.");
+    }
+
     public static async Task NoReplayOnUnconfirmedMovementAsync()
     {
         var input = new RecordingInput();
@@ -105,6 +226,24 @@ internal static class InputCapabilityTests
             Task.FromResult(new CursorSnapshot(Point.Empty, new Rectangle(0, 0, 300, 300))));
         await ExpectAsync<OperationCanceledException>(() => cancelled.MoveAsync(new Point(180, 90), stop.Token));
         Require(next.Moves.Count == 1, "Caller cancellation stops after the outstanding report.");
+    }
+
+    public static async Task FeedbackMovementAcceptsLatePreciseReadAsync()
+    {
+        var input = new RecordingInput();
+        var target = new Point(43, 29);
+        var bounds = new Rectangle(0, 0, 300, 300);
+        var mover = new FeedbackMouseMover(input, async token =>
+        {
+            if (input.Moves.Count == 0) return new CursorSnapshot(Point.Empty, bounds);
+            await Task.Delay(TimeSpan.FromMilliseconds(2400), token);
+            return new CursorSnapshot(target, bounds);
+        });
+
+        var move = mover.MoveAsync(target);
+        Require(!move.IsCompleted, "Waiting for cursor feedback must yield to the caller.");
+        await move;
+        Require(input.Moves.SequenceEqual([target]), "A late exact observation confirms the original command without replay.");
     }
 
     public static async Task ForegroundFocusAsync()
@@ -313,7 +452,7 @@ internal static class InputCapabilityTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private sealed class RecordingInput : IKeyboardInput
+    private class RecordingInput : IKeyboardInput
     {
         public List<Point> Moves { get; } = [];
         public Func<int, int, OperationResult> Move { get; set; } = (_, _) => OperationResult.Ok();
@@ -330,6 +469,20 @@ internal static class InputCapabilityTests
         public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken) => Unexpected();
         public Task<OperationResult> ScrollMouseAsync(int wheelDelta, CancellationToken cancellationToken) => Unexpected();
         private static Task<OperationResult> Unexpected() => throw new InvalidOperationException("Unexpected input.");
+    }
+
+    private sealed class TimedRecordingInput(Action<Point, int> onCurve) : RecordingInput, ITimedMouseCurveInput
+    {
+        public List<(Point Offset, Point First)> Curves { get; } = [];
+
+        public Task<OperationResult> MoveMouseCurveAsync(Point offset, Point firstControl, Point secondControl, int durationMs,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Curves.Add((offset, firstControl));
+            onCurve(offset, durationMs);
+            return Task.FromResult(OperationResult.Ok());
+        }
     }
 
     private sealed class StepClock : TimeProvider

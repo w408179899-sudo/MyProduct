@@ -45,7 +45,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
                         navigationCache, logger);
                     var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
-                        logger: logger);
+                        logger: logger, pointMouseMovement: account.PointMouseMovement);
                     var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
                     if (start.Session != window.Session)
                         throw new InvalidOperationException("整备期间角色或地图已变化。");
@@ -56,7 +56,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
                 using var tradeDeadline = CancellationTokenSource.CreateLinkedTokenSource(exclusive);
                 tradeDeadline.CancelAfter(TimeSpan.FromMinutes(3));
-                return await SellAsync(settings, snapshots, input, logger, tradeDeadline.Token, expectedWindow: window)
+                return await SellAsync(settings, snapshots, input, logger, tradeDeadline.Token, expectedWindow: window,
+                        pointMouseMovement: account.PointMouseMovement)
                     .ConfigureAwait(false);
             }
             finally

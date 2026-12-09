@@ -1,0 +1,88 @@
+using System.Collections.Immutable;
+using Wow.Core.Skills;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record StartupBindingSnapshot(int MainPage,
+    ImmutableDictionary<uint, ImmutableArray<SkillBarEntry>> Confirmed,
+    ImmutableHashSet<uint> Unresolved)
+{
+    internal static StartupBindingSnapshot Confirm(SkillCatalog catalog, ImmutableHashSet<(int Slot, bool PetBar)> unverified)
+    {
+        var slots = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell)
+            .ToDictionary(slot => slot.Slot);
+        var ordered = WowActionBindings.PlayerButtonSlots(catalog.MainPage)
+            .Where(slots.ContainsKey).Select(slot => slots[slot]).ToLookup(slot => slot.Id);
+        var confirmed = ImmutableDictionary.CreateBuilder<uint, ImmutableArray<SkillBarEntry>>();
+        var unresolved = ImmutableHashSet.CreateBuilder<uint>();
+        foreach (var candidates in ordered)
+        {
+            var verified = candidates.Where(slot => !slot.Keys.IsDefaultOrEmpty || !unverified.Contains((slot.Slot, false)))
+                .ToImmutableArray();
+            if (verified.Length == candidates.Count() || verified.Any(slot => !slot.Keys.IsDefaultOrEmpty))
+                confirmed.Add(candidates.Key, verified);
+            else
+                unresolved.Add(candidates.Key);
+        }
+        return new(catalog.MainPage, confirmed.ToImmutable(), unresolved.ToImmutable());
+    }
+}
+
+internal sealed class WowCombatBindings
+{
+    private readonly Dictionary<uint, ImmutableArray<SkillBarEntry>> _confirmed = [];
+    private uint[] _spells = [];
+    private PublishedWowSnapshot<StartupBindingSnapshot>? _catalog;
+
+    internal int? Page => _catalog?.Value.MainPage;
+    internal bool NeedsCatalog => _spells.Any(id => !_confirmed.ContainsKey(id));
+
+    internal SkillReadiness? PageBlock(int page, bool special) => special ? SkillReadiness.SpecialActionBar :
+        Page is { } startupPage && page != startupPage ? SkillReadiness.ActionBarPageChanged : null;
+
+    internal void Configure(uint[] spells)
+    {
+        _spells = spells;
+        if (_catalog is { } catalog) Accept(catalog);
+    }
+
+    internal void Accept(PublishedWowSnapshot<StartupBindingSnapshot> publication)
+    {
+        var catalog = publication.Value;
+        if (Page is { } page && page != catalog.MainPage) return;
+        _catalog = publication;
+        foreach (var id in _spells)
+        {
+            if (!catalog.Unresolved.Contains(id))
+                _confirmed.TryAdd(id, catalog.Confirmed.GetValueOrDefault(id, []));
+        }
+    }
+
+    internal (string? Key, SkillReadiness Readiness, SkillActionState? Action) Resolve(uint id,
+        byte[] requirements, byte[] resources)
+    {
+        if (!_confirmed.TryGetValue(id, out var slots)) return (null, SkillReadiness.ReadIncomplete, null);
+
+        var readiness = SkillReadiness.ActionMissing;
+        SkillActionState? action = null;
+        foreach (var slot in slots)
+        {
+            var entry = slot.Slot - 1;
+            var observed = new SkillActionState(slot.Slot, requirements[entry], resources[entry]);
+            if (observed.Requirements == 0)
+            {
+                if (readiness == SkillReadiness.ActionMissing) (readiness, action) = (SkillReadiness.ActionRequirements, observed);
+                continue;
+            }
+            if (observed.Resources != 0)
+            {
+                if (readiness is not (SkillReadiness.NoBinding or SkillReadiness.InsufficientResources))
+                    (readiness, action) = (SkillReadiness.InsufficientResources, observed);
+                continue;
+            }
+            if (!slot.Keys.IsDefaultOrEmpty) return (slot.Keys[0], SkillReadiness.Ready, observed);
+            if (readiness != SkillReadiness.NoBinding) (readiness, action) = (SkillReadiness.NoBinding, observed);
+        }
+        return (null, readiness, action);
+    }
+}

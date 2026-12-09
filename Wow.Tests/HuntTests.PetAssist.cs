@@ -8,6 +8,71 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task FreeDefenseSelectionLogsBlockedStageAsync()
+    {
+        foreach (var (stage, reason) in new[]
+        {
+            ("plan", "route_unavailable"), ("candidate", "position_unavailable"),
+            ("face", "facing_not_arrived"), ("face", "target_unverified"),
+            ("recheck", "target_unverified"), ("recheck", "outside_acquire_range"),
+            ("recheck", "direct_path_unavailable")
+        })
+        {
+            const string eventName = "hunt.free.defense_selection_blocked";
+            var pet = Guid.NewGuid();
+            var target = FreeMonster("幽爪前锋", 15, 8) with { Target = pet };
+            if (stage == "candidate") target = target with { Position = null };
+            var game = FreeGame(target);
+            game.World = game.World with { LocalPets = [new(pet, target.Id)] };
+            var log = new InMemoryAppLogger();
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation();
+            if (stage == "plan")
+            {
+                nav.Direct = (_, _) => false;
+                nav.Local = (_, _, _) => null;
+            }
+            if (reason == "facing_not_arrived") game.FaceOutcome = HuntMove.Blocked;
+            if (reason == "target_unverified")
+                game.OnFace = () =>
+                {
+                    if (stage == "face") clock.Advance(750);
+                    game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(game.Monsters with
+                    {
+                        UnverifiedIds = game.Monsters.UnverifiedIds.Add(target.Id)
+                    });
+                };
+            if (reason == "outside_acquire_range")
+                game.OnFace = () => game.World = game.World with { Position = Position(new(-50, 0, 0)) };
+            if (reason == "direct_path_unavailable")
+                game.OnFace = () =>
+                {
+                    game.World = game.World with { Position = Position(new(1, 0, 0)) };
+                    nav.Direct = (_, _) => false;
+                };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45 };
+            var bot = new HuntController(settings, game, log, [], [], clock, nav);
+
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Acquire && game.Inputs.Count == 0 && game.Spells.Count == 0,
+                $"{stage}/{reason} 仍在防守选怪阶段。");
+            var blocked = log.Entries.SingleOrDefault(entry => entry.EventName == eventName);
+            Check(blocked is not null && Equals(blocked.Fields["targetId"], target.Id) &&
+                Equals(blocked.Fields["stage"], stage) && Equals(blocked.Fields["reason"], reason) &&
+                Equals(blocked.Fields["petAttacking"], true), $"缺少 {stage}/{reason} 的防守选怪日志。");
+            if (stage == "face")
+                Check(Equals(blocked!.Fields["result"], reason == "target_unverified" ? "Interrupted" : "Blocked"),
+                    "保留转向结果。");
+            if (stage != "plan") continue;
+
+            await bot.TickAsync(default);
+            Check(log.Entries.Count(entry => entry.EventName == eventName) == 1, "重复规划失败限频。");
+            clock.Advance(5000);
+            await bot.TickAsync(default);
+            Check(log.Entries.Count(entry => entry.EventName == eventName) == 2, "五秒后可再次记录持续卡住。");
+        }
+    }
+
     internal static async Task HelpsPetAsSoonAsMonsterTargetsItAsync()
     {
         foreach (var mode in Enum.GetValues<HuntMode>())

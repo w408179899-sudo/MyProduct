@@ -54,8 +54,8 @@ internal sealed record AccountSkillSettings
 
 internal static class HunterCombatDistance
 {
-    internal const int EnterMelee = 10;
-    internal const int ReturnToRanged = 10;
+    internal const int EnterMelee = 11;
+    internal const int ReturnToRanged = 11;
     internal const double MeleeReach = 2.5;
 
     internal static bool AllowsInput(bool melee, double distance) =>

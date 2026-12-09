@@ -15,7 +15,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots, IKeyboardInput input,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
-    CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null) :
+    CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null,
+    PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
@@ -94,14 +95,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }, token);
 
     public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token) =>
-        TryPetRecoveryInputAsync(expected, key, static world => world.CanSummonPet, token);
+        TryPetRecoveryInputAsync(expected, key, revive: false, token);
 
     public Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token) =>
-        TryPetRecoveryInputAsync(expected, key, static world => world.CanRevivePet, token);
+        TryPetRecoveryInputAsync(expected, key, revive: true, token);
 
-    private async Task<bool> TryPetRecoveryInputAsync(HuntWorld expected, string key, Func<HuntWorld, bool> canDispatch,
+    private async Task<bool> TryPetRecoveryInputAsync(HuntWorld expected, string key, bool revive,
         CancellationToken token)
     {
+        Func<HuntWorld, bool> canDispatch = revive ? static world => world.CanRevivePet : static world => world.CanSummonPet;
         if (!canDispatch(expected)) return false;
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await snapshots.TryHuntInputAsync(expected, async (_, cancellation) =>
@@ -109,7 +111,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             var result = await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
             if (!result.Success) logger?.Warn("hunt.pet.input_unacknowledged", new Dictionary<string, object?> { ["key"] = key });
             return true;
-        }, token, canDispatch).ConfigureAwait(false);
+        }, token, canDispatch, verifyPetLevel: true, verifyPetMana: revive).ConfigureAwait(false);
     }
 
     public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token) =>
@@ -258,10 +260,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (current?.Session != expected.Session || current.Button(action) != target)
                 throw new RecoveryButtonChanged();
             return current.Cursor;
-        });
+        }, movementMode: pointMouseMovement);
         try
         {
-            await mover.MoveAsync(center, token, arrivalTolerance: 3).ConfigureAwait(false);
+            await mover.MoveAsync(center, token, arrivalTolerance: 3, targetSize: target.Bounds.Size).ConfigureAwait(false);
         }
         catch (MouseMovementTimeoutException error)
         {

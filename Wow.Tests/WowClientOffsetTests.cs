@@ -6,19 +6,20 @@ internal static class WowClientOffsetTests
 {
     private static readonly Version WorldBuild = new(1, 60, 1, 70790);
     private static readonly Version BusinessBuild = new(1, 60, 1, 71037);
-    private static readonly Version NavigationBuild = new(1, 60, 1, 71309);
+    private static readonly Version NavigationBuild = new(1, 60, 1, 71346);
     private const string WorldSha256 = "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4";
     private const string BusinessSha256 = "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81";
-    private const string NavigationSha256 = "8730397fd00864d539a9a45e967be1bd68f077c4f225b4e25c1946c8105d5370";
+    private const string NavigationSha256 = "ecd25301a90dddd8cc9fcbab32b222a9eb8d8f4d466c94f6de3ac2abb61d2a9a";
 
     public static void CurrentOffsetsAreAvailableDirectly()
     {
         var world = Reference(WorldBuild);
         var business = Reference(BusinessBuild);
         var navigation = WowClientOffsets.Current;
-        Require(WowClientOffsets.ReferenceProfiles.Count == 2
+        Require(WowClientOffsets.ReferenceProfiles.Count == 3
             && world.SourceExecutableSha256 == WorldSha256
-            && business.SourceExecutableSha256 == BusinessSha256);
+            && business.SourceExecutableSha256 == BusinessSha256
+            && Reference(new Version(1, 60, 1, 71309)).CodeSignatures.Count == 48);
         Require(navigation.SourceBuild == NavigationBuild && navigation.SourceExecutableSha256 == NavigationSha256);
         Require(world.CodeSignatures.Count == 0 && business.CodeSignatures.Count == 0);
         Require(navigation.CodeSignatures.Count == 48
@@ -52,9 +53,9 @@ internal static class WowClientOffsetTests
         Field(business, "inventory", "MoneyOffset", "PlayerObject", 0x67E8, WowOffsetType.UInt64);
         Field(business, "pet-actions", "PetActionSlotsRva", "Module", 0x65AB140, WowOffsetType.UInt32);
 
-        Field(navigation, "world", "WorldPointerRva", "Module", 0x8244088, WowOffsetType.Pointer64);
-        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x8244108, WowOffsetType.Pointer64);
-        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x60616B0, WowOffsetType.Pointer64);
+        Field(navigation, "world", "WorldPointerRva", "Module", 0x80F2208, WowOffsetType.Pointer64);
+        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x80F2288, WowOffsetType.Pointer64);
+        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x5F0F750, WowOffsetType.Pointer64);
         Field(navigation, "world", "PlayerTableOffset", "ObjectManager", 0x60, WowOffsetType.ObjectTable);
         Field(navigation, "world", "ObjectGuidOffset", "Object", 0x10, WowOffsetType.Guid128);
         Field(navigation, "position", "WorldXOffset", "Position", 0x7C, WowOffsetType.Float32);

@@ -9,8 +9,10 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed record TaxiButton(int Slot, Rectangle Bounds);
+internal readonly record struct TaxiButtonRejection(int Slot, string Reason);
 internal readonly record struct TaxiButtonScan(Rectangle MapBounds, Rectangle ViewportBounds, int DeclaredCount,
-    int MissingFrames, int HiddenFrames, int EmptyBounds, int OutsideMap, TaxiButton? FirstOutsideMap);
+    int MissingFrames, int HiddenFrames, int EmptyBounds, int OutsideMap, TaxiButton? FirstOutsideMap,
+    TaxiButtonRejection[] RejectedSlots);
 
 internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Cursor, bool Blocked, bool GossipOpen,
     RecoveryButton? Service, bool MapOpen, TaxiButton[] Buttons, string Label, string Detail)
@@ -63,6 +65,7 @@ internal sealed partial class WowRecoveryUi
             var emptyBounds = 0;
             var outsideMap = 0;
             TaxiButton? firstOutside = null;
+            List<TaxiButtonRejection> rejectedSlots = [];
             for (var i = 1; i <= (int)count!.Value; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -70,19 +73,30 @@ internal sealed partial class WowRecoveryUi
                 if (frame.Kind != TableType)
                 {
                     missing++;
+                    rejectedSlots.Add(new(i, "missing_frame"));
                     continue;
                 }
                 var bounds = VisibleFrame(viewport, Native(Table(frame)), out var shown);
-                if (!shown) hidden++;
-                else if (bounds.IsEmpty) emptyBounds++;
+                if (!shown)
+                {
+                    hidden++;
+                    rejectedSlots.Add(new(i, "hidden"));
+                }
+                else if (bounds.IsEmpty)
+                {
+                    emptyBounds++;
+                    rejectedSlots.Add(new(i, "empty_bounds"));
+                }
                 else if (!map.Contains(bounds))
                 {
                     outsideMap++;
                     firstOutside ??= new(i, bounds);
+                    rejectedSlots.Add(new(i, "outside_map"));
                 }
                 else buttons.Add(new(i, bounds));
             }
-            scan = new(map, viewport.Bounds, (int)count.Value, missing, hidden, emptyBounds, outsideMap, firstOutside);
+            scan = new(map, viewport.Bounds, (int)count.Value, missing, hidden, emptyBounds, outsideMap, firstOutside,
+                rejectedSlots.ToArray());
             if (!Bounds("GameTooltip").IsEmpty)
             {
                 label = TooltipLine("GameTooltipTextLeft1");

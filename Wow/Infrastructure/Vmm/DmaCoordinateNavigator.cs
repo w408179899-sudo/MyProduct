@@ -89,7 +89,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var address = binding.KmBox;
             using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
             var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,
-                logger: log, movementProgress: movementProgress);
+                logger: log, movementProgress: movementProgress, pointMouseMovement: account.PointMouseMovement);
             using var navigation = new DmaHuntNavigation(() => request.ClientDirectory, radarMaps, account.Automation.Obstacle,
                 cache, log, request.RadarDoors);
             var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);

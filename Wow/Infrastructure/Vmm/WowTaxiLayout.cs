@@ -7,7 +7,7 @@ internal sealed record WowTaxiLayout(uint FlightOffset, uint FlightMask, uint Np
 {
     internal static WowTaxiLayout Resolve(Func<uint, int, byte[]> read)
     {
-        var signatures = Wow71309CodeSignatures.Create();
+        var signatures = WowClientOffsets.Current.CodeSignatures;
         var flight = Match("出租飞行状态");
         var npc = Match("飞行管理员");
         return new(ReadUInt32LittleEndian(flight.AsSpan(7)), ReadUInt32LittleEndian(flight.AsSpan(11)),

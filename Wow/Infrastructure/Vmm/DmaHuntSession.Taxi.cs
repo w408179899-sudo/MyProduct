@@ -10,7 +10,9 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
 {
     private static readonly TimeSpan TaxiMasterWindowTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan TaxiMapTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan TaxiPointerTimeout = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan TaxiTooltipTimeout = TimeSpan.FromMilliseconds(650);
+    private static readonly TimeSpan TaxiCloseTimeout = TimeSpan.FromMilliseconds(650);
 
     public async Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
         Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
@@ -27,10 +29,10 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             if (target?.Session != expected.Session || !target.CanBoard(from)) { Unavailable("master_interaction"); return; }
         }
         var npc = target.SoftTarget;
-        if (!await IsSafeAsync().ConfigureAwait(false) ||
-            !await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.SoftTarget == npc && actor.CanBoard(from) &&
+        if (!await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.SoftTarget == npc && actor.CanBoard(from) &&
                 !ui.GossipOpen && !ui.MapOpen, async (actor, cancel) =>
-                { await input.PressKeyAsync(actor.Key!, Tap, cancel).ConfigureAwait(false); }, token).ConfigureAwait(false))
+                { await input.PressKeyAsync(actor.Key!, Tap, cancel).ConfigureAwait(false); }, token,
+                stillSafe: IsSafeAsync).ConfigureAwait(false))
         { Unavailable("open_master"); return; }
 
         var committed = false;
@@ -51,7 +53,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 await MoveCursorAsync(service.Bounds).ConfigureAwait(false);
                 if (!await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.Selected == npc &&
                     ui.GossipOpen && ui.Service == service && service.Bounds.Contains(ui.Cursor.Position),
-                    (_, cancel) => ClickTaxiAsync(cancel), token).ConfigureAwait(false))
+                    (_, cancel) => ClickTaxiAsync(cancel), token, stillSafe: IsSafeAsync).ConfigureAwait(false))
                 { Unavailable("open_map"); return; }
             }
 
@@ -69,13 +71,13 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 opened = ready;
             }
 
-            var origin = await FindButtonAsync(opened, from, static ui => ui.CurrentStation).ConfigureAwait(false);
-            if (origin is not { Window: { } originWindow }) { Unavailable("origin_button"); return; }
-            var destination = await FindButtonAsync(originWindow, to, static ui => TaxiWindow.TryReadFare(ui.Detail, out _))
+            var origin = await FindButtonAsync(opened, from, origin: true).ConfigureAwait(false);
+            if (origin is not { Window: { } originWindow }) { Unavailable("origin_button", "origin"); return; }
+            var destination = await FindButtonAsync(originWindow, to, origin: false)
                 .ConfigureAwait(false);
             if (destination is not { Button: { } button, Window: { } hovered } ||
-                !TaxiWindow.TryReadFare(hovered.Detail, out var fare) || !await IsSafeAsync().ConfigureAwait(false))
-            { Unavailable("destination_offer"); return; }
+                !TaxiWindow.TryReadFare(hovered.Detail, out var fare) || !await IsSafeAsync(token).ConfigureAwait(false))
+            { Unavailable("destination_offer", "destination"); return; }
 
             if (!await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.Selected == npc && ui.MapOpen &&
                 ui.Buttons.Contains(button) && button.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) &&
@@ -91,9 +93,17 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         finally
         {
             if (!committed && !token.IsCancellationRequested)
-                await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.Selected == npc &&
-                    (ui.MapOpen || ui.GossipOpen && ui.Service is not null), async (_, cancel) =>
-                    { await input.PressKeyAsync("Escape", Tap, cancel).ConfigureAwait(false); }, token).ConfigureAwait(false);
+            {
+                using var close = CancellationTokenSource.CreateLinkedTokenSource(token);
+                close.CancelAfter(TaxiCloseTimeout);
+                try
+                {
+                    await snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.Selected == npc &&
+                        (ui.MapOpen || ui.GossipOpen && ui.Service is not null), async (_, cancel) =>
+                        { await input.PressKeyAsync("Escape", Tap, cancel).ConfigureAwait(false); }, close.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && close.IsCancellationRequested) { }
+            }
         }
 
         void Unavailable(string reason, string? phase = null, TaxiWindow? window = null, long? waitElapsedMs = null) =>
@@ -105,11 +115,11 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             ["processId"] = expected.Session.ProcessId
         });
 
-        async Task<bool> IsSafeAsync()
+        async Task<bool> IsSafeAsync(CancellationToken cancel)
         {
-            var current = await ReadWorldAsync(token).ConfigureAwait(false);
+            var current = await ReadWorldAsync(cancel).ConfigureAwait(false);
             return current.Session == expected.Session && current.Life == HuntLife.Alive && current.OnTaxi == false &&
-                await keepSafe(current, token).ConfigureAwait(false);
+                await keepSafe(current, cancel).ConfigureAwait(false);
         }
 
         async Task<(TaxiWindow? Window, string? Failure)> WaitForWindowAsync(Func<TaxiWindow, bool> verify,
@@ -134,31 +144,89 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             { return (last, "window_timeout"); }
         }
 
-        async Task<(TaxiButton Button, TaxiWindow Window)?> FindButtonAsync(TaxiWindow window, TaxiStation station,
-            Func<TaxiWindow, bool> accepts)
+        async Task<(TaxiButton Button, TaxiWindow Window)?> FindButtonAsync(TaxiWindow window, TaxiStation station, bool origin)
         {
+            var phase = origin ? "origin" : "destination";
+            logger?.Info("hunt.maintenance.taxi_button_search", new Dictionary<string, object?>
+            {
+                ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
+                ["phase"] = phase, ["station"] = station.ChineseName, ["expectedSlot"] = station.Slot,
+                ["mouseMovementMode"] = pointMouseMovement.ToString(),
+                ["expectedSlotVisible"] = window.Buttons.Any(button => button.Slot == station.Slot),
+                ["taxiButtonSlots"] = string.Join(",", window.Buttons.Select(button => button.Slot))
+            });
+
             foreach (var candidate in window.Buttons.OrderByDescending(item => item.Slot == station.Slot).Take(24))
             {
-                await MoveCursorAsync(candidate.Bounds).ConfigureAwait(false);
+                var started = Stopwatch.GetTimestamp();
+                TaxiWindow? moveWindow = null;
+                try
+                {
+                    await MoveCursorAsync(candidate.Bounds, ui => moveWindow = ui).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or MouseMovementTimeoutException)
+                {
+                    LogHover(candidate, moveWindow, "move_failed", started, null, error.Message);
+                    throw;
+                }
+                var waitStarted = Stopwatch.GetTimestamp();
                 var hover = await WaitForWindowAsync(ui => ui.Buttons.Contains(candidate) &&
-                    candidate.Bounds.Contains(ui.Cursor.Position) && station.MatchesName(ui.Label) && accepts(ui),
+                    candidate.Bounds.Contains(ui.Cursor.Position) && station.MatchesName(ui.Label) &&
+                    (origin ? ui.CurrentStation : TaxiWindow.TryReadFare(ui.Detail, out _)),
                     TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
+                LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
                 if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
                 if (hover is not { Window: not null, Failure: "window_timeout" }) return null;
             }
             return null;
+
+            void LogHover(TaxiButton candidate, TaxiWindow? ui, string outcome, long started, long? waitStarted, string? error = null)
+            {
+                if (logger is null) return;
+                var observedButton = ui?.Buttons.FirstOrDefault(button => button.Slot == candidate.Slot);
+                var inside = ui is null ? (bool?)null : candidate.Bounds.Contains(ui.Cursor.Position);
+                var nameMatches = ui is null ? (bool?)null : station.MatchesName(ui.Label);
+                var reason = outcome switch
+                {
+                    "matched" => null,
+                    "window_timeout" when ui is null => "no_window_observed",
+                    "window_timeout" when observedButton is null => "button_missing",
+                    "window_timeout" when observedButton != candidate => "button_bounds_changed",
+                    "window_timeout" when inside == false => "cursor_outside",
+                    "window_timeout" when string.IsNullOrEmpty(ui?.Label) => "tooltip_missing",
+                    "window_timeout" when nameMatches == false => "station_name_mismatch",
+                    "window_timeout" when string.IsNullOrEmpty(ui?.Detail) => "tooltip_detail_missing",
+                    "window_timeout" when origin => "current_station_text_mismatch",
+                    "window_timeout" => "fare_invalid",
+                    _ => outcome
+                };
+                logger.Info("hunt.maintenance.taxi_button_hover", new Dictionary<string, object?>
+                {
+                    ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
+                    ["phase"] = phase, ["station"] = station.ChineseName, ["expectedSlot"] = station.Slot,
+                    ["slot"] = candidate.Slot, ["buttonBounds"] = candidate.Bounds.ToString(),
+                    ["observedButtonBounds"] = observedButton?.Bounds.ToString(),
+                    ["cursorX"] = ui?.Cursor.Position.X, ["cursorY"] = ui?.Cursor.Position.Y, ["cursorInside"] = inside,
+                    ["mapOpen"] = ui?.MapOpen, ["blocked"] = ui?.Blocked,
+                    ["label"] = ui?.Label, ["detail"] = ui?.Detail, ["stationNameMatches"] = nameMatches,
+                    ["currentStation"] = ui?.CurrentStation,
+                    ["outcome"] = outcome, ["reason"] = reason, ["error"] = error,
+                    ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    ["waitElapsedMs"] = waitStarted is { } wait ? (long)Stopwatch.GetElapsedTime(wait).TotalMilliseconds : null
+                });
+            }
         }
 
-        Task MoveCursorAsync(Rectangle targetBounds)
+        Task MoveCursorAsync(Rectangle targetBounds, Action<TaxiWindow>? observe = null)
         {
             var mover = new FeedbackMouseMover(input, async cancel =>
             {
                 var ui = await snapshots.ReadTaxiWindowAsync(cancel).ConfigureAwait(false);
+                observe?.Invoke(ui);
                 return !ui.Blocked && ui.Session == expected.Session && (ui.GossipOpen || ui.MapOpen)
                     ? ui.Cursor : throw new IOException("航线窗口已改变。");
-            });
-            return mover.MoveAsync(new Point(targetBounds.Left + targetBounds.Width / 2,
-                targetBounds.Top + targetBounds.Height / 2), token, arrivalTolerance: 2);
+            }, confirmationTimeout: TaxiPointerTimeout, movementMode: pointMouseMovement);
+            return mover.MoveIntoAsync(targetBounds, TaxiPointerTimeout, token);
         }
     }
 

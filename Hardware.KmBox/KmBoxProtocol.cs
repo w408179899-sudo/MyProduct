@@ -7,6 +7,7 @@ internal enum KmBoxCommand : uint
     MouseButton = 0x9823ae8d,
     MouseWheel = 0xffeead38,
     MouseAutoMove = 0xaede7346,
+    MouseCurveMove = 0xa238455a,
     KeyboardAll = 0x123c2c2f
 }
 
@@ -98,6 +99,16 @@ internal static class KmBoxProtocol
         WriteInt32(payload, 4, x);
         WriteInt32(payload, 8, y);
         WriteInt32(payload, 12, wheel);
+        return payload;
+    }
+
+    public static byte[] BuildMouseCurvePayload(int buttons, int x, int y, int x1, int y1, int x2, int y2)
+    {
+        var payload = BuildMousePayload(buttons, x, y, wheel: 0);
+        WriteInt32(payload, 16, x1);
+        WriteInt32(payload, 20, y1);
+        WriteInt32(payload, 24, x2);
+        WriteInt32(payload, 28, y2);
         return payload;
     }
 

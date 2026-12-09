@@ -12,6 +12,8 @@ public interface IKmBoxDevice
 
     Task MoveMouseSmoothAsync(int x, int y, int durationMs, CancellationToken ct = default);
 
+    Task MoveMouseCurveAsync(int x, int y, int durationMs, int x1, int y1, int x2, int y2, CancellationToken ct = default);
+
     Task MoveMouseToAsync(int x, int y, CancellationToken ct = default);
 
     Task MoveMouseToAsync(int x, int y, KmBoxAbsoluteMoveOptions options, CancellationToken ct = default);

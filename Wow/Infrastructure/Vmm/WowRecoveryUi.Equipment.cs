@@ -50,7 +50,7 @@ internal sealed partial class WowRecoveryUi
 
     internal EquipmentUi ReadEquipmentUi(SkillGameSession session, CancellationToken token)
     {
-        _merchantCursorMode ??= Resolve(memory, 0x12E37B7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
+        _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var (state, globals, viewport) = ReadViewport();
         var shown = ShownDialogs(globals);
         var holdingItem = memory.Relative(_merchantCursorMode.Value, 1)[0] != 0;

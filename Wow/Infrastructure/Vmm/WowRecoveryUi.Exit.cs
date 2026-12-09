@@ -18,7 +18,7 @@ internal sealed partial class WowRecoveryUi
     {
         if (!_exitVisibilityVerified)
         {
-            Require(memory.Relative(0x9A2330, FrameVisibilitySignature.Length).AsSpan().SequenceEqual(FrameVisibilitySignature),
+            Require(memory.Relative(FrameVisibilityCode + 4, FrameVisibilitySignature.Length).AsSpan().SequenceEqual(FrameVisibilitySignature),
                 "当前客户端未匹配退出界面可见性特征。");
             _exitVisibilityVerified = true;
         }

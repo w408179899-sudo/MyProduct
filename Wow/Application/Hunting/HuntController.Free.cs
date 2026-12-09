@@ -171,7 +171,7 @@ internal sealed partial class HuntController
 
         var started = _clock.GetTimestamp();
         var obstacles = monsterObstacles ?? HuntMonsterObstacles.Empty;
-        var choice = allUnits is null ? FindFreeTarget(frame, units, token, obstacles) :
+        var choice = allUnits is null ? FindFreeTarget(frame, units, token, obstacles, defense: defense) :
             FindFreeTargetWithLowAggressor(frame, units, allUnits, token, obstacles);
         if (choice is { } target)
         {
@@ -218,7 +218,7 @@ internal sealed partial class HuntController
         return true;
     }
     private FreeCandidate? FindFreeTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> units, CancellationToken token,
-        HuntMonsterObstacles monsterObstacles, bool excludeUnreachable = true)
+        HuntMonsterObstacles monsterObstacles, bool excludeUnreachable = true, bool defense = false)
     {
         var groups = units.Where(unit => frame.IsDefenseTarget(unit) || !_skipped.ContainsKey(unit.Id))
             .OrderBy(unit => Distance(frame, unit.Position!.Value)).ThenBy(unit => unit.Id)
@@ -227,8 +227,8 @@ internal sealed partial class HuntController
         foreach (var group in groups)
         {
             var retained = group.FirstOrDefault(unit => unit.Id == _nominated);
-            var choice = (retained is null ? null : FindFreeCandidate(frame, [retained], token, monsterObstacles, excludeUnreachable)) ??
-                FindFreeCandidate(frame, group.Where(unit => unit.Id != _nominated).ToArray(), token, monsterObstacles, excludeUnreachable);
+            var choice = (retained is null ? null : FindFreeCandidate(frame, [retained], token, monsterObstacles, excludeUnreachable, defense)) ??
+                FindFreeCandidate(frame, group.Where(unit => unit.Id != _nominated).ToArray(), token, monsterObstacles, excludeUnreachable, defense);
             if (choice is not null) return choice;
         }
         return null;
@@ -252,6 +252,8 @@ internal sealed partial class HuntController
             var route = FreeNavigation.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
             if (route is null || monsterObstacles.Blocks(route))
             {
+                if (defense) LogFreeDefenseSelectionBlocked(frame, choice.Monster.Id, position, "plan",
+                    route is null ? "route_unavailable" : "route_blocked");
                 if (monsterObstacles.Circles.Count == 0) Exclude(choice.Monster.Id);
                 else ResetEngagement();
                 return;
@@ -287,7 +289,7 @@ internal sealed partial class HuntController
     }
 
     private FreeCandidate? FindFreeCandidate(HuntWorld frame, NearbyMonster[] units, CancellationToken token,
-        HuntMonsterObstacles monsterObstacles, bool excludeUnreachable)
+        HuntMonsterObstacles monsterObstacles, bool excludeUnreachable, bool defense)
     {
         if (units.Length == 0) return null;
         var nearest = units[0];
@@ -306,8 +308,11 @@ internal sealed partial class HuntController
             for (var index = 0; index < batch.Length; index++)
             {
                 var unit = batch[index];
-                if (routes[index] is not { } route || monsterObstacles.Blocks(route))
+                var route = routes[index];
+                if (route is null || monsterObstacles.Blocks(route))
                 {
+                    if (defense) LogFreeDefenseSelectionBlocked(frame, unit.Id, unit.Position, "plan",
+                        route is null ? "route_unavailable" : "route_blocked");
                     if (excludeUnreachable && monsterObstacles.Circles.Count == 0) Skip(unit.Id);
                 }
                 else if (best?.Route is not { } prior || route.Length < prior.Length ||
@@ -411,16 +416,31 @@ internal sealed partial class HuntController
         SetState(HuntState.Acquire);
         var faced = await game.FaceAsync(frame, position, (current, cancellation) =>
             _clock.GetUtcNow() < nextScan ? Task.FromResult(true) : RefreshTargetAsync(current, cancellation), token).ConfigureAwait(false);
-        if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
-        if (faced != HuntMove.Arrived) return;
+        if (faced != HuntMove.Arrived)
+        {
+            if (_nominatedDefense) LogFreeDefenseSelectionBlocked(frame, id, latest, "face",
+                stopReason ?? "facing_not_arrived", faced);
+            if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+            return;
+        }
 
         var nowFacing = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (nowFacing.Session != frame.Session || nowFacing.Life != HuntLife.Alive ||
-            !await RefreshTargetAsync(nowFacing, token).ConfigureAwait(false) ||
-            !(useTabBuffer ? InFreeTabRange(nowFacing, latest) : InAcquireRange(nowFacing, latest)) ||
-            monsterObstacles.Blocks(nowFacing.Position.Point, latest) ||
-            ((latest != position || nowFacing.Position.Point != frame.Position.Point) &&
-                FreeNavigation.FindDirect(nowFacing.Position, [latest], token) < 0)) return;
+        var rejected = nowFacing switch
+        {
+            _ when nowFacing.Session != frame.Session => "session_changed",
+            { Life: not HuntLife.Alive } => "player_not_alive",
+            _ when !await RefreshTargetAsync(nowFacing, token).ConfigureAwait(false) => stopReason ?? "target_unavailable",
+            _ when !(useTabBuffer ? InFreeTabRange(nowFacing, latest) : InAcquireRange(nowFacing, latest)) => "outside_acquire_range",
+            _ when monsterObstacles.Blocks(nowFacing.Position.Point, latest) => "route_blocked",
+            _ when (latest != position || nowFacing.Position.Point != frame.Position.Point) &&
+                FreeNavigation.FindDirect(nowFacing.Position, [latest], token) < 0 => "direct_path_unavailable",
+            _ => null
+        };
+        if (rejected is not null)
+        {
+            if (_nominatedDefense) LogFreeDefenseSelectionBlocked(nowFacing, id, latest, "recheck", rejected);
+            return;
+        }
         if (SkipExpiredFreeSelection(nowFacing)) return;
 
         if (!await TryRequestFreeSelectionAsync(nowFacing, id, started, bufferedStanding: !InAcquireRange(nowFacing, latest), token)

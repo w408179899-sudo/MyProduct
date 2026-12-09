@@ -69,6 +69,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Button _stopSelected = Button("stopSelected");
     private readonly Button _removeSelected = Button("removeSelected");
     private readonly Button _openAccountLogs = Button("openAccountLogs", primary: true);
+    private readonly Dictionary<Guid, AccountSettingsForm> _settingsWindows = [];
     private GridSelectionHeader _selectionHeader = null!;
     private bool _filling;
 
@@ -319,29 +320,7 @@ internal sealed partial class AccountManagerForm : Form
         if (row.Tag is not AccountProfile account) return Task.CompletedTask;
         return _grid.Columns[e.ColumnIndex].Name switch
         {
-            "settings" => ConfigureAndReportAsync(async token =>
-            {
-                using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
-                    _readRoutePosition is null ? null : token => _readRoutePosition(account, token),
-                    new JsonSharedRouteStore(_workspace.Paths.SharedRoutes), _workspace.Paths.Config,
-                    _runRoute is null ? null : (request, progress, token) => _runRoute(account, request, progress, token),
-                    new JsonSharedMonsterFilters(_workspace.Paths.SharedMonsterFilters),
-                    _readMonsters is null ? null : token => _readMonsters(account, token),
-                    _readSkills is null ? null : token => _readSkills(account, token),
-                    new JsonSharedRouteStore(_workspace.Paths.CleanupRoutes),
-                    _readCleanupNpc is null ? null : token => _readCleanupNpc(account, token),
-                    _navigate is null ? null : (request, progress, cancellation) => _navigate(account, request, progress, cancellation),
-                    _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
-                    _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
-                    readInventory: _readInventory is null ? null : token => _readInventory(account, token),
-                    sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token),
-                    watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token));
-                OwnedDialogs.Show(form, this);
-                if (!form.HasSaved)
-                    return null;
-                await ReloadAsync(token, account.Id);
-                return UiText.Get("账号设置已保存。");
-            }),
+            "settings" => RunUiAsync(token => OpenAccountSettingsAsync(account, token)),
             "deviceRole" => ConfigureAndReportAsync(token => EditDeviceRoleAsync(account, token)),
             WorkerToggleColumn when row.Cells[WorkerToggleColumn].Value is bool active =>
                 RunWorkersAsync([account.Id], start: !active, toggleAccountId: account.Id),
@@ -349,8 +328,59 @@ internal sealed partial class AccountManagerForm : Form
         };
     }
 
+    private async Task OpenAccountSettingsAsync(AccountProfile account, CancellationToken managerToken)
+    {
+        if (_settingsWindows.TryGetValue(account.Id, out var existing))
+        {
+            if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+            existing.Activate();
+            return;
+        }
+        if (_configurationGate.CurrentCount == 0)
+            throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
+
+        using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
+            _readRoutePosition is null ? null : token => _readRoutePosition(account, token),
+            new JsonSharedRouteStore(_workspace.Paths.SharedRoutes), _workspace.Paths.Config,
+            _runRoute is null ? null : (request, progress, token) => _runRoute(account, request, progress, token),
+            new JsonSharedMonsterFilters(_workspace.Paths.SharedMonsterFilters),
+            _readMonsters is null ? null : token => _readMonsters(account, token),
+            _readSkills is null ? null : token => _readSkills(account, token),
+            new JsonSharedRouteStore(_workspace.Paths.CleanupRoutes),
+            _readCleanupNpc is null ? null : token => _readCleanupNpc(account, token),
+            _navigate is null ? null : (request, progress, token) => _navigate(account, request, progress, token),
+            _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
+            _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
+            readInventory: _readInventory is null ? null : token => _readInventory(account, token),
+            sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token),
+            watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token))
+        {
+            StartPosition = FormStartPosition.CenterScreen,
+            ShowInTaskbar = true,
+            MinimizeBox = true,
+            SaveAndRefreshAsync = save => WithConfigurationGateAsync(async () =>
+            {
+                await save();
+                if (_closing || IsDisposed) return;
+                await ReloadAsync(CancellationToken.None, SelectedAccount?.Id);
+                if (!_closing) SetStatus(UiText.Get("账号设置已保存。"));
+            }, managerToken)
+        };
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.Disposed += (_, _) =>
+        {
+            _settingsWindows.Remove(account.Id);
+            closed.TrySetResult();
+        };
+        _settingsWindows.Add(account.Id, form);
+        form.Show();
+        await closed.Task;
+    }
+
     private async Task<string?> EditDeviceRoleAsync(AccountProfile account, CancellationToken token)
     {
+        if (_settingsWindows.ContainsKey(account.Id))
+            throw new InvalidOperationException(UiText.Get("请先关闭该账号的设置窗口，再修改设备和角色。"));
         _hardwareEditorAccountId = account.Id;
         try
         {
@@ -396,6 +426,8 @@ internal sealed partial class AccountManagerForm : Form
     private Task RemoveSelectedAsync() => ConfigureAndReportAsync(async token =>
     {
         var ids = CheckedIds();
+        if (ids.Any(_settingsWindows.ContainsKey))
+            throw new InvalidOperationException(UiText.Get("请先关闭所选账号的设置窗口，再删除账号。"));
         if (ids.Count == 0 || ThemedMessage.Show(this, UiText.Format("删除已勾选的 {0} 条账号配置？", ids.Count), Text,
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return null;

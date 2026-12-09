@@ -53,6 +53,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
         foreach (var command in ButtonCommands(slot, mainPage, pet))
         {
             token.ThrowIfCancellationRequested();
+            var countBefore = keys.Count;
             var forwardComplete = true;
             try
             {
@@ -62,11 +63,11 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
             {
                 forwardComplete = false;
             }
-            if (confirmedCommands is not null || !forwardComplete)
+            if (confirmedCommands is not null || !forwardComplete || keys.Count == countBefore)
             {
                 if (confirmedCommands is null) RefreshReverseHints(token);
                 var readable = ConfirmKeys(command, _reverseHints.GetValueOrDefault(command) ?? []);
-                forwardComplete = readable && (forwardComplete || _reverseComplete);
+                forwardComplete = readable && (_reverseComplete || forwardComplete && keys.Count != countBefore);
             }
             complete &= forwardComplete;
         }

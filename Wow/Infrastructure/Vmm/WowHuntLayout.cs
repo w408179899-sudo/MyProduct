@@ -1,4 +1,4 @@
-﻿using Wow.Core.Accounts;
+using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
@@ -11,12 +11,12 @@ internal sealed record WowHuntLayout(uint GhostOffset, byte GhostMask, uint Comb
     // UnitIsGhost, UnitIsTapDenied, corpse lootability and C_Map.GetCorpseMapPosition.
     internal static WowHuntLayout Resolve(Func<uint, int, byte[]> readRelative)
     {
-        var ghost = Match(0x1DCF134, "F6 84 8E ?? ?? ?? ?? 40 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
-        var unit = Match(0x1D9DB9B, "48 85 C0 74 ?? F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
-        var tap = Match(0x1DD9D1B, "48 85 C0 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
-        var loot = Match(0x26E922D, "F6 81 ?? ?? ?? ?? 04 74 ?? B8 01 00 00 00 C3");
-        const uint corpseCode = 0x10C4CF3;
-        const uint corpseCoordinatesCode = 0x2871876;
+        var ghost = Match(0x1D37F24, "F6 84 8E ?? ?? ?? ?? 40 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 0F B6 C3");
+        var unit = Match(0x1D07CBB, "48 85 C0 74 ?? F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
+        var tap = Match(0x1D4271B, "48 85 C0 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
+        var loot = Match(0x264398D, "F6 81 ?? ?? ?? ?? 04 74 ?? B8 01 00 00 00 C3");
+        const uint corpseCode = 0x108FFD3;
+        const uint corpseCoordinatesCode = 0x27CB1E6;
         var corpse = Match(corpseCode, "48 8D 0D ?? ?? ?? ?? F3 0F 7F 45 E7 E8 ?? ?? ?? ?? F3 0F 10 6D 97");
         var coordinates = Match(corpseCoordinatesCode, "F2 0F 10 43 ?? F2 0F 11 07 8B 43 ?? 89 47 08 E9");
         var record = (long)corpseCode + 7 + ReadInt32LittleEndian(corpse.AsSpan(3));

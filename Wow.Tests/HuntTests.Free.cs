@@ -1002,11 +1002,11 @@ internal static partial class HuntTests
         const ulong unit = 0x12340000;
         var bytes = new Dictionary<uint, byte[]>
         {
-            [0x2803980] = Convert.FromHexString("0FB6813C1E0000C3"),
-            [0x271B880] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
+            [0x275D960] = Convert.FromHexString("0FB6813C1E0000C3"),
+            [0x2676480] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
         };
         var layout = WowUnitLevelLayout.Resolve((rva, _) => bytes[rva]);
-        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71309 特征码提取字段");
+        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71346 特征码提取字段");
         var fields = new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(fields, 15);
         Check(layout.Read(unit, Read) == 15, "没有有效等级覆盖时取原始等级");
@@ -1016,7 +1016,7 @@ internal static partial class HuntTests
         Check(layout.Read(unit, Read) == 12, "有覆盖值时不依赖原始等级");
         BinaryPrimitives.WriteInt32LittleEndian(fields.AsSpan(4), -1);
         Check(Rejects(() => layout.Read(unit, Read)), "无效的等级字段不能进入业务");
-        bytes[0x271B880][5] ^= 0xFF;
+        bytes[0x2676480][5] ^= 0xFF;
         Check(Rejects(() => WowUnitLevelLayout.Resolve((rva, _) => bytes[rva])), "错误版本指令不允许继续解析");
 
         byte[] Read(ulong address, int length)

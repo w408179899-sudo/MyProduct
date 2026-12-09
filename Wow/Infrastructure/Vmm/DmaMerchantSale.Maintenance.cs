@@ -9,7 +9,7 @@ internal sealed partial class DmaMerchantSale
 {
     private static async Task<MerchantSaleResult> MaintainAsync(MerchantSellUi merchant, MerchantSaleResult result,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger, MerchantServices services,
-        Func<CancellationToken, Task<bool>>? keepTrading, bool limitStarterStock,
+        Func<CancellationToken, Task<bool>>? keepTrading, bool limitStarterStock, PointMouseMovementMode pointMouseMovement,
         CancellationToken token)
     {
         if (services.HasFlag(MerchantServices.Repair))
@@ -18,7 +18,7 @@ internal sealed partial class DmaMerchantSale
             var repair = RepairOutcome.Unavailable;
             if (repairUi is not null)
                 repair = CurrentMerchant(merchant, repairUi)
-                    ? await RepairAsync(repairUi, snapshots, input, keepTrading, token).ConfigureAwait(false)
+                    ? await RepairAsync(repairUi, snapshots, input, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
                     : RepairOutcome.Interrupted;
             result = result with { Repair = repair };
             if (repair != RepairOutcome.Skipped)
@@ -39,7 +39,7 @@ internal sealed partial class DmaMerchantSale
         if (!CurrentMerchant(merchant, ui)) return Finish(ArrowSupplyOutcome.Interrupted);
         if (ui.Controls is { Tab: 2 })
         {
-            var shop = await ChangePageAsync(ui, MerchantPageAction.Shop, snapshots, input, token).ConfigureAwait(false);
+            var shop = await ChangePageAsync(ui, MerchantPageAction.Shop, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
             if (shop is null) return Finish(ArrowSupplyOutcome.Interrupted);
             ui = shop;
         }
@@ -66,7 +66,7 @@ internal sealed partial class DmaMerchantSale
             if (offer is null) return Finish(controls.ArrowOffers.Any(unaffordableOffers.Contains)
                 ? ArrowSupplyOutcome.InsufficientFunds : ArrowSupplyOutcome.NoOffer);
 
-            var located = await FindArrowButtonAsync(ui, offer, snapshots, input, token).ConfigureAwait(false);
+            var located = await FindArrowButtonAsync(ui, offer, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
             if (located.Ui is null) return Finish(ArrowSupplyOutcome.Interrupted);
             ui = located.Ui;
             if (located.Button is not { } button)
@@ -74,7 +74,7 @@ internal sealed partial class DmaMerchantSale
                 hiddenOffers.Add(offer);
                 continue;
             }
-            await MoveToMerchantControlAsync(ui, button.Bounds, snapshots, input, token).ConfigureAwait(false);
+            await MoveToMerchantControlAsync(ui, button.Bounds, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
             await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
             var purchase = await snapshots.TryBuyArrowsAsync(ui, button,
                 cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token, limitStarterStock).ConfigureAwait(false);
@@ -128,7 +128,7 @@ internal sealed partial class DmaMerchantSale
     }
 
     private static async Task<RepairOutcome> RepairAsync(MerchantSellUi ui, WowSkillSnapshotProvider snapshots,
-        IKeyboardInput input, Func<CancellationToken, Task<bool>>? keepTrading,
+        IKeyboardInput input, Func<CancellationToken, Task<bool>>? keepTrading, PointMouseMovementMode pointMouseMovement,
         CancellationToken token)
     {
         if (ui.Controls is not { RepairAll.IsEmpty: false } controls) return RepairOutcome.Skipped;
@@ -136,7 +136,7 @@ internal sealed partial class DmaMerchantSale
         if (inventory is null) return RepairOutcome.Unavailable;
         if (!inventory.Damaged.Any()) return RepairOutcome.Skipped;
 
-        await MoveToMerchantControlAsync(ui, controls.RepairAll, snapshots, input, token).ConfigureAwait(false);
+        await MoveToMerchantControlAsync(ui, controls.RepairAll, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
         await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
         var baseline = await snapshots.TryRepairAllAsync(ui, controls.RepairAll,
             cancellation => ClickAsync(input, InputMouseButton.Left, cancellation), token).ConfigureAwait(false);
@@ -146,7 +146,7 @@ internal sealed partial class DmaMerchantSale
     }
 
     private static async Task<(MerchantSellUi? Ui, MerchantArrowButton? Button)> FindArrowButtonAsync(MerchantSellUi ui,
-        MerchantArrowOffer offer, WowSkillSnapshotProvider snapshots, IKeyboardInput input,
+        MerchantArrowOffer offer, WowSkillSnapshotProvider snapshots, IKeyboardInput input, PointMouseMovementMode pointMouseMovement,
         CancellationToken token)
     {
         var direction = MerchantPageAction.Previous;
@@ -156,7 +156,7 @@ internal sealed partial class DmaMerchantSale
             if (button is not null || !controls.ArrowOffers.Contains(offer)) return (ui, button);
             if (controls.Previous.IsEmpty) direction = MerchantPageAction.Next;
             if (WowSkillSnapshotProvider.PageButton(controls, direction).IsEmpty) return (ui, null);
-            var page = await ChangePageAsync(ui, direction, snapshots, input, token).ConfigureAwait(false);
+            var page = await ChangePageAsync(ui, direction, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
             if (page is null) break;
             ui = page;
         }
@@ -164,11 +164,11 @@ internal sealed partial class DmaMerchantSale
     }
 
     private static async Task<MerchantSellUi?> ChangePageAsync(MerchantSellUi ui, MerchantPageAction action,
-        WowSkillSnapshotProvider snapshots, IKeyboardInput input, CancellationToken token)
+        WowSkillSnapshotProvider snapshots, IKeyboardInput input, PointMouseMovementMode pointMouseMovement, CancellationToken token)
     {
         var target = WowSkillSnapshotProvider.PageButton(ui.Controls!, action);
         if (target.IsEmpty) return null;
-        await MoveToMerchantControlAsync(ui, target, snapshots, input, token).ConfigureAwait(false);
+        await MoveToMerchantControlAsync(ui, target, snapshots, input, pointMouseMovement, token).ConfigureAwait(false);
         var submitted = await snapshots.TryChangeMerchantPageAsync(ui, action, target,
             cancellation => ClickAsync(input, InputMouseButton.Left, cancellation), token).ConfigureAwait(false);
         if (submitted is not { } stamp) return null;

@@ -46,6 +46,7 @@ internal sealed partial class AccountSettingsForm : Form
     private readonly string _accountName;
 
     public bool HasSaved { get; private set; }
+    internal Func<Func<Task>, Task>? SaveAndRefreshAsync { private get; init; }
 
     public AccountSettingsForm(AccountProfile account, AccountSetup accounts, IAccountSchemeStore schemes,
         Func<CancellationToken, Task<RoutePosition>>? readRoutePosition = null, ISharedRouteStore? sharedRoutes = null,
@@ -129,7 +130,11 @@ internal sealed partial class AccountSettingsForm : Form
         _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage]);
         if ((_cloudDraft?.Automation ?? account.Automation)?.Mode != HuntMode.Free) _tabs.TabPages.Add(_pathPage);
         _mode.SelectedIndexChanged += (_, _) => UpdatePathTabVisibility();
-        Disposed += (_, _) => { if (!_pathPage.IsDisposed) _pathPage.Dispose(); };
+        Disposed += (_, _) =>
+        {
+            _manualMaintenanceRequest?.Cancel();
+            if (!_pathPage.IsDisposed) _pathPage.Dispose();
+        };
         root.ResumeLayout(false);
         Controls.Add(root);
 
@@ -167,7 +172,7 @@ internal sealed partial class AccountSettingsForm : Form
             }
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error) && IsDisposed) { }
         };
-        _save.Click += async (_, _) => await EditSettingsAsync(SaveAsync);
+        _save.Click += async (_, _) => await EditSettingsAsync(() => SaveAndRefreshAsync?.Invoke(SaveAsync) ?? SaveAsync());
         _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing ||
             (_cloudDraft is null && _cloudSource.Checked &&
                 (args.TabPage == _pathPage || args.TabPage == _skillPage ||
@@ -465,12 +470,13 @@ internal sealed partial class AccountSettingsForm : Form
         var settings = ReadAutomationSettings();
         var character = _loginCharacter.Text;
         var schedule = _scheduleDraft;
+        var pointMouseMovement = ReadPointMouseMovement();
         _status.Text = UiText.Get("正在保存账号设置…");
         await Task.Run(() =>
         {
             if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
                 _workspace?.NavigationClient.ReadConfiguredDirectory();
-            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule);
+            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule, pointMouseMovement);
         });
 
         HasSaved = true;

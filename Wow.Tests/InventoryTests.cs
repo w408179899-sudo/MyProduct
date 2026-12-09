@@ -16,8 +16,9 @@ internal static class InventoryTests
     internal static void ReadsRepairWithoutGoodsLayout() => VerifyUi(shortNodeTail: false, repairOnly: true);
 
     internal static void ReadsTaxiGossipDiagnostics() => VerifyUi(shortNodeTail: false, taxiGossip: true);
+    internal static void ReadsTaxiButtonSlotDiagnostics() => VerifyUi(shortNodeTail: false, taxiMap: true);
 
-    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false)
+    private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false, bool taxiMap = false)
     {
         const ulong module = 0x10000, heap = 0x40000000;
         const int nodeSize = 0x38;
@@ -28,10 +29,10 @@ internal static class InventoryTests
         var state = Allocate(0x100);
         var render = Allocate(0x50);
         var cursor = Allocate(0xE40);
-        Code(0x6B9AC0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
-        Code(0x1A2CF32, "488B15", "488D45E833DB488945E8", 0x2010);
-        Code(0x14E594E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
-        Code(0x12E37B7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        Code(0x6BBA40, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x19B2E62, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x149236E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x129F0C7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
         instructions[module + 0x2000] = BitConverter.GetBytes(state);
         instructions[module + 0x2010] = BitConverter.GetBytes(render);
         instructions[module + 0x2020] = BitConverter.GetBytes(cursor);
@@ -68,7 +69,7 @@ internal static class InventoryTests
         Value(slotValues, 5, button);
         var bags = Table(Frame());
         Set(bags, "Items", 5, slots);
-        var globals = Table(0);
+        var globals = Table(0, taxiMap ? (byte)8 : (byte)5);
         Set(globals, "UIParent", 5, Table(Frame()));
         Set(globals, "TradeFrame", 5, trade);
         Set(globals, "MailFrame", 5, mail);
@@ -79,14 +80,14 @@ internal static class InventoryTests
 
         if (repairOnly)
         {
-            Code(0x2D64A20, "4883EC28E8", "C744243005000000C644243401", 0x3000);
+            Code(0x2CB7480, "4883EC28E8", "C744243005000000C644243401", 0x3000);
             Code(0x3020, "488D05", "4883C428C3", 0x2038);
             var guid = new byte[16];
             WriteUInt64LittleEndian(guid.AsSpan(8), (8UL << 58) | (3488UL << 6));
             instructions[module + 0x2048] = guid;
-            instructions[module + 0x98FEEC] = Convert.FromHexString("488B5D408B8348010000894538");
-            instructions[module + 0x9A232C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
-            instructions[module + 0xB2934C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
+            instructions[module + 0x98BE6C] = Convert.FromHexString("488B5D408B8348010000894538");
+            instructions[module + 0x99DA4C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+            instructions[module + 0xB1984C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
             var merchant = Table(Frame());
             Set(merchant, "selectedTab", 3, BitConverter.DoubleToUInt64Bits(1));
             Set(merchant, "page", 3, BitConverter.DoubleToUInt64Bits(1));
@@ -110,6 +111,38 @@ internal static class InventoryTests
         });
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
+        if (taxiMap)
+        {
+            var map = Frame();
+            WriteSingleLittleEndian(At(map + 0x4C, 4), 0.75f);
+            Set(globals, "TaxiFrame", 5, Table(map));
+            Set(globals, "NUM_TAXI_BUTTONS", 3, BitConverter.DoubleToUInt64Bits(5));
+            var hidden = Frame();
+            At(hidden + 0x11C, 1)[0] = 0;
+            Set(globals, "TaxiButton1", 5, Table(hidden));
+            var empty = Frame();
+            WriteSingleLittleEndian(At(empty + 0x4C, 4), 0);
+            Set(globals, "TaxiButton3", 5, Table(empty));
+            Set(globals, "TaxiButton4", 5, Table(Frame()));
+            var visible = Frame();
+            WriteSingleLittleEndian(At(visible + 0x4C, 4), 0.5f);
+            Set(globals, "TaxiButton5", 5, Table(visible));
+
+            var window = ui.ReadTaxiWindow(session, default, out var scan, out _);
+            Check(window.Buttons is [{ Slot: 5 }] &&
+                scan is { HiddenFrames: 1, MissingFrames: 1, EmptyBounds: 1, OutsideMap: 1 },
+                "只发布位于航线图内且可见的有效按钮。");
+            Check(scan is
+                {
+                    RejectedSlots:
+                    [
+                        { Slot: 1, Reason: "hidden" }, { Slot: 2, Reason: "missing_frame" },
+                        { Slot: 3, Reason: "empty_bounds" }, { Slot: 4, Reason: "outside_map" }
+                    ]
+                },
+                "航线图采集诊断应逐槽位保留过滤原因。");
+            return;
+        }
         if (taxiGossip)
         {
             var gossip = Table(Frame());
@@ -173,12 +206,12 @@ internal static class InventoryTests
             WriteUInt64LittleEndian(At(address, 8), value);
             At(address + 8, 1)[0] = kind;
         }
-        ulong Table(ulong native)
+        ulong Table(ulong native, byte nodeBits = 5)
         {
             var table = Allocate(0x48);
-            var nodes = Allocate(32 * nodeSize);
+            var nodes = Allocate((uint)((1 << nodeBits) * nodeSize));
             At(table + 0x10, 1)[0] = 5;
-            At(table + 0x13, 1)[0] = 5;
+            At(table + 0x13, 1)[0] = nodeBits;
             WriteUInt64LittleEndian(At(table + 0x28, 8), nodes);
             if (native != 0)
             {
@@ -198,7 +231,8 @@ internal static class InventoryTests
         }
         void Set(ulong table, string key, byte kind, ulong value)
         {
-            var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (Hash(key) & 31) * nodeSize;
+            var nodeMask = (1u << At(table + 0x13, 1)[0]) - 1;
+            var node = ReadUInt64LittleEndian(At(table + 0x28, 8)) + (Hash(key) & nodeMask) * nodeSize;
             var text = Allocate((uint)(0x20 + key.Length));
             At(text + 0x10, 1)[0] = 4;
             WriteUInt64LittleEndian(At(text + 0x18, 8), (uint)key.Length);

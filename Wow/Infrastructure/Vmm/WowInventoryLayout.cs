@@ -10,24 +10,24 @@ internal sealed record WowInventoryLayout(uint EquippedBags, uint ItemTable, uin
 
     internal static WowInventoryLayout Resolve(Func<uint, int, byte[]> read)
     {
-        // Mapped 71309 instructions. Verify each hint and resolve the actual RIP target.
-        var equipped = Rip(0x2C15173, "48 8D 0D ?? ?? ?? ?? 48 C1 E0 04 48 03 C1");
-        var item = Rip(0x22C2EB, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 C7 05");
-        var sparse = Rip(0x2292A1, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 FF 48 C7 05");
-        Match(0x2C15243, "48 85 C0 74 ?? 89 3E 85 DB 0F 89 ?? ?? ?? ?? 48 8D 88 60 94 00 00 49 89 0E");
-        Match(0x27DCDF4, "0F B6 80 04 7D 00 00 48 83 C4 28 C3 33 C0");
-        Match(0x2C152F3, "E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 05 C0 0A 00 00 49 89 06");
-        Match(0x5DB2F5, "48 8B 89 80 00 00 00 4D 8B 98 88 00 00 00 49 C1 E3 04");
-        Match(0x26BC613, "48 8B 83 C8 01 00 00 48 8D 14 C8 48 3B C2 74 ?? 80 38 04 74 ?? 48 83 C0 08 48 3B C2 75 ??");
-        Match(0x26BC633, "48 8D 93 08 01 00 00 48 8D 4C 24 40 E8 ?? ?? ?? ?? 0F B6 83 40 01 00 00");
-        Match(0x26BC732, "F7 80 20 01 00 00 00 02 00 00 74 ?? B0 07 C6 43 01 01 88 03 EB ?? 0F B6 80 7C 01 00 00 88 03 C6 43 01 01");
-        var instanceRecords = Rip(0x24C66AC, "4C 8B 2D ?? ?? ?? ?? 4C 8B 3D ?? ?? ?? ?? 49 8D 4D FF 48 8B D9 48 23 D8");
-        var buckets = Rip(0x24C66B3, "4C 8B 3D ?? ?? ?? ?? 49 8D 4D FF 48 8B D9 48 23 D8 48 8D 04 DB 49 8D 3C C7");
+        // Mapped 71346 instructions. Verify each hint and resolve the actual RIP target.
+        var equipped = Rip(0x2B68DA3, "48 8D 0D ?? ?? ?? ?? 48 C1 E0 04 48 03 C1");
+        var item = Rip(0x22AEAB, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 05 ?? ?? ?? ?? 48 C7 05");
+        var sparse = Rip(0x227E61, "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 FF 48 C7 05");
+        Match(0x2B68E73, "48 85 C0 74 ?? 89 3E 85 DB 0F 89 ?? ?? ?? ?? 48 8D 88 60 94 00 00 49 89 0E");
+        Match(0x2736B94, "0F B6 80 04 7D 00 00 48 83 C4 28 C3 33 C0");
+        Match(0x2B68F23, "E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 05 C0 0A 00 00 49 89 06");
+        Match(0x5DE4F5, "48 8B 89 80 00 00 00 4D 8B 98 88 00 00 00 49 C1 E3 04");
+        Match(0x2617273, "48 8B 83 C8 01 00 00 48 8D 14 C8 48 3B C2 74 ?? 80 38 04 74 ?? 48 83 C0 08 48 3B C2 75 ??");
+        Match(0x2617293, "48 8D 93 08 01 00 00 48 8D 4C 24 40 E8 ?? ?? ?? ?? 0F B6 83 40 01 00 00");
+        Match(0x2617392, "F7 80 20 01 00 00 00 02 00 00 74 ?? B0 07 C6 43 01 01 88 03 EB ?? 0F B6 80 7C 01 00 00 88 03 C6 43 01 01");
+        var instanceRecords = Rip(0x24243EC, "4C 8B 2D ?? ?? ?? ?? 4C 8B 3D ?? ?? ?? ?? 49 8D 4D FF 48 8B D9 48 23 D8");
+        var buckets = Rip(0x24243F3, "4C 8B 3D ?? ?? ?? ?? 49 8D 4D FF 48 8B D9 48 23 D8 48 8D 04 DB 49 8D 3C C7");
         Require(buckets == instanceRecords + 8, "物品实例缓存表头布局不匹配。");
-        Match(0x24BE520, "0F B6 02 49 BB B3 01 00 00 00 01 00 00 48 B9 25 23 22 84 E4 9C F2 CB");
-        Match(0x7DC1E2, "39 01 0F 85 ?? ?? ?? ?? 48 8B 41 10 48 3B 42 10 75 ?? 48 8B 79 28 48 3B 7A 28");
-        Match(0x26C0943, "8B 8E 24 01 00 00 8B D0 C1 E9 13 0A CB 80 E1 01 0F B6 C1 85 D2 B9 01 00 00 00 0F 44 C1");
-        Match(0x47E21A, "F7 81 1C 01 00 00 00 40 00 00 8B FA 48 8B D9 74 ?? 8B 81 04 01 00 00");
+        Match(0x241C260, "0F B6 02 49 BB B3 01 00 00 00 01 00 00 48 B9 25 23 22 84 E4 9C F2 CB");
+        Match(0x7DE142, "39 01 0F 85 ?? ?? ?? ?? 48 8B 41 10 48 3B 42 10 75 ?? 48 8B 79 28 48 3B 7A 28");
+        Match(0x261B513, "8B 8E 24 01 00 00 8B D0 C1 E9 13 0A CB 80 E1 01 0F B6 C1 85 D2 B9 01 00 00 00 0F 44 C1");
+        Match(0x4803FA, "F7 81 1C 01 00 00 00 40 00 00 8B FA 48 8B D9 74 ?? 8B 81 04 01 00 00");
         return new(equipped, item, sparse) { InstanceRecords = instanceRecords };
 
         uint Rip(uint rva, string pattern)
@@ -51,17 +51,17 @@ internal sealed record WowInventoryLayout(uint EquippedBags, uint ItemTable, uin
     internal WowInventoryLayout WithDurability(Func<uint, int, byte[]> read)
     {
         var equipment = Convert.FromHexString("4C8DB8609400000F297424208BD3498BCF");
-        Require(read(0x2D64F08, equipment.Length).AsSpan().SequenceEqual(equipment),
+        Require(read(0x2CB7968, equipment.Length).AsSpan().SequenceEqual(equipment),
             "当前客户端未通过修理装备槽特征码校验。");
         var field = Convert.FromHexString("8BAF9C010000488B03488BCBFF5008A808");
-        var code = read(0x26C0A59, field.Length);
+        var code = read(0x261B629, field.Length);
         Require(code.AsSpan().SequenceEqual(field), "当前客户端未通过装备耐久特征码校验。");
         return this with { DurabilityOffset = ReadUInt32LittleEndian(code.AsSpan(2)) };
     }
 
     internal static uint ResolveWalletCopperOffset(Func<uint, int, byte[]> read)
     {
-        const uint load = 0x18E08C1;
+        const uint load = 0x1870CE1;
         ReadOnlySpan<byte> readCopper = [0x48, 0x8B, 0x88];
         ReadOnlySpan<byte> convertToNumber = [0x48, 0x85, 0xC9, 0x78, 0x07, 0xF2, 0x48, 0x0F, 0x2A, 0xC1];
         var code = read(load, 7 + convertToNumber.Length).AsSpan();

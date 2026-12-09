@@ -46,14 +46,18 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
-    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token) =>
-        item is { EntryId: HearthstoneEntryId, Quantity: 1 } &&
-        Capture(MaintenanceSupplies, token, sample => sample.Value.HasBrokenEquipment == true)?.Session == expected.Session &&
-        Capture(Inventory, token, sample => sample.Value.Items.Any(current => current.Id == item.Id &&
-            current.EntryId == item.EntryId && current.Bag == item.Bag && current.Slot == item.Slot &&
-            current.Quantity == item.Quantity)) is not null &&
-        // This inventory snapshot already verifies out-of-combat, alive and idle using the live client.
-        Capture(BagExpansion, token) is { CanEquip: true } inventory && inventory.Session == expected.Session &&
-        Capture(World, token) is { Life: HuntLife.Alive } world && world.Session == expected.Session &&
-        PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= 1.5;
+    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token)
+    {
+        if (item is not { EntryId: HearthstoneEntryId, Quantity: 1 }) return false;
+        var supplies = CaptureInputPublication(MaintenanceSupplies, token, default, out var fields)?.Value;
+        if (!fields.EquipmentDamage || supplies is not { HasBrokenEquipment: true } || supplies.Session != expected.Session)
+            return false;
+        return Capture(Inventory, token)?.Items.Any(current => current.Id == item.Id &&
+                current.EntryId == item.EntryId && current.Bag == item.Bag && current.Slot == item.Slot &&
+                current.Quantity == item.Quantity) == true &&
+            // This inventory snapshot already verifies out-of-combat, alive and idle using the live client.
+            Capture(BagExpansion, token) is { CanEquip: true } inventory && inventory.Session == expected.Session &&
+            Capture(World, token) is { Life: HuntLife.Alive } world && world.Session == expected.Session &&
+            PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= 1.5;
+    }
 }

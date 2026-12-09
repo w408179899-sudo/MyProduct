@@ -601,6 +601,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return true;
         }
 
+        _skills.LogRangedUnavailable(combat);
         if (!combat.ShouldApproach || combat.ApproachRange is not { } range ||
             !_engagedDefense && !InsideHuntArea(frame, position)) return true;
 

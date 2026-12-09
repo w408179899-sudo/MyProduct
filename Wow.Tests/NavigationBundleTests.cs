@@ -14,6 +14,18 @@ namespace Wow.Tests;
 
 internal static class NavigationBundleTests
 {
+    public static void RegistersMapsUnlockedBy71346()
+    {
+        var hyjal = WowNavigationMaps.All.SingleOrDefault(map => map.Id == 2981);
+        var barrowDeeps = WowNavigationMaps.All.SingleOrDefault(map => map.Id == 3052);
+        Check(hyjal is { WdtId: 7096265, ParentMapId: -1, Name: "Hyjal Summit" },
+            "71346 Map.db2 registers the Hyjal Summit terrain.");
+        Check(barrowDeeps is { WdtId: 7642759, ParentMapId: -1, Name: "The Barrow Deeps" },
+            "71346 Map.db2 registers the Barrow Deeps terrain.");
+        Check(WowNavigationMaps.DataBuild == new Version(1, 60, 1, 71139),
+            "The map registry must keep the resource version of the existing navigation ZIP.");
+    }
+
     public static void ExportsReferencedFiles()
     {
         var index = new byte[64 * 64 * 32];

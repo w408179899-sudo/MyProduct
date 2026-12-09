@@ -9,8 +9,8 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
 {
     internal static WowPlayerManaLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint currentCode = 0x2F5C109;
-        const uint maximumCode = 0x2F5C20D;
+        const uint currentCode = 0x2EACF69;
+        const uint maximumCode = 0x2EAD06D;
         var current = Match(currentCode, "E8 ?? ?? ?? ?? 83 F8 FF 74 0A 48 98 44 8B 8C 86 C0 1B 00 00");
         var maximum = Match(maximumCode,
             "E8 ?? ?? ?? ?? 83 F8 FF 74 15 8B C0 44 0F B6 C6 41 8B 8C 81 F0 20 00 00");

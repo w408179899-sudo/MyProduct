@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Input;
 using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
@@ -22,6 +23,8 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
     private readonly CheckBox _autoHunt = Check(UiText.Get("启用自动挂机"), "autoHuntEnabled");
     private readonly TextBox _loginCharacter = TextField("autoLoginCharacter");
+    private readonly RadioButton _pointMouseStandard = new() { Name = "pointMouseStandard", Text = UiText.Get("现有移动"), AutoSize = true };
+    private readonly RadioButton _pointMouseSegmented = new() { Name = "pointMouseSegmented", Text = UiText.Get("分段移动"), AutoSize = true };
     private readonly CheckBox _hunter = Check(UiText.Get("猎人"), "hunterEnabled");
     private readonly Button _pickPetSummonKey = Button("=", "petSummonKey");
     private readonly Button _pickPetAttackKey = Button("-", "petAttackKey");
@@ -136,6 +139,10 @@ internal sealed partial class AccountSettingsForm
             _loginCharacter.MaxLength = 64;
             TrackChanges(_loginCharacter);
             var login = SettingsLayout.Section(UiText.Get("游戏登录"), Row(Caption(UiText.Get("角色名")), _loginCharacter));
+            var mouse = SettingsLayout.Section(UiText.Get("鼠标移动"), Row(_pointMouseStandard, _pointMouseSegmented));
+            _pointMouseSegmented.Checked = _account.PointMouseMovement == PointMouseMovementMode.Segmented;
+            _pointMouseStandard.Checked = !_pointMouseSegmented.Checked;
+            _pointMouseSegmented.CheckedChanged += (_, _) => MarkDirty();
             var timing = CreateAccountScheduleSection();
             _localSections = [hunt, combat, routes];
             var columns = new TableLayoutPanel
@@ -147,7 +154,7 @@ internal sealed partial class AccountSettingsForm
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, hunt, combat), 0, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, mouse, hunt, combat), 0, 0);
             columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, scheme, timing), 1, 0);
             page.Controls.Add(columns);
             columns.ResumeLayout(false);
@@ -166,9 +173,13 @@ internal sealed partial class AccountSettingsForm
         return page;
     }
 
-    private void ApplyFreeHuntStart(FreeHuntStart? start)
+    private PointMouseMovementMode ReadPointMouseMovement() =>
+        _pointMouseSegmented.Checked ? PointMouseMovementMode.Segmented : PointMouseMovementMode.Standard;
+
+    private void ApplyFreeHuntStart(FreeHuntStart? start, string? presetName = null)
     {
         _freeStart = start;
+        _freeStartPresetName = start is null ? null : presetName;
         _clearFreeStart.Enabled = start is not null;
         _freeStartCaption.Text = start is null ? UiText.Get("使用启动时位置") :
             UiText.Format("地图 {0} · X {1:F1} · Y {2:F1} · Z {3:F1}", start.MapId, start.Point.X, start.Point.Y, start.Point.Z);
@@ -230,7 +241,7 @@ internal sealed partial class AccountSettingsForm
         _preferAggressive.Checked = settings.PreferAggressiveMonster;
         _freeLevelsBelow.Value = settings.FreeHunt.LevelsBelow;
         _freeLevelsAbove.Value = settings.FreeHunt.LevelsAbove;
-        ApplyFreeHuntStart(settings.FreeHunt.Start);
+        ApplyFreeHuntStart(settings.FreeHunt.Start, settings.FreeHunt.StartPresetName);
         _idleReturn.Checked = settings.ReturnHomeWhenIdle;
         _idleSit.Checked = settings.SitWhenIdle;
         _combatReturn.Checked = settings.ReturnHomeAfterCombat;
@@ -293,7 +304,8 @@ internal sealed partial class AccountSettingsForm
         {
             LevelsBelow = (int)_freeLevelsBelow.Value,
             LevelsAbove = (int)_freeLevelsAbove.Value,
-            Start = _freeStart
+            Start = _freeStart,
+            StartPresetName = _freeStartPresetName
         },
         ReturnHomeWhenIdle = _idleReturn.Checked,
         SitWhenIdle = _idleSit.Checked,

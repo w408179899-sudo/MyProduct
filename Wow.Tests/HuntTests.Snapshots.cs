@@ -7,6 +7,26 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task InputPredicateReceivesPublishedWorldAsync()
+    {
+        var target = new HuntTarget(Guid.NewGuid(), 100, true, false, Point2, 15) { Name = "已确认目标" };
+        var frame = FrameWorld() with { Target = target };
+        var reader = new FakeReader { World = frame };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var published = await provider.ReadWorldAsync(default);
+        reader.World = frame with { Target = target with { Name = null } };
+        reader.WorldComplete = false;
+        var sent = false;
+
+        var result = await provider.TryHuntInputAsync(published, (current, _) =>
+        {
+            sent = current.Target.Name == target.Name;
+            return Task.FromResult(sent);
+        }, default, current => current.Target.Name == target.Name);
+
+        Check(result && sent, "发键判断和发键回调都应收到同一份已合并的正式快照。");
+    }
+
     internal static async Task RadarReusesPublishedPoseWithoutWaitingForCombatAsync()
     {
         var world = FrameWorld();

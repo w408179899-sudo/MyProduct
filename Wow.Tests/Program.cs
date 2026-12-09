@@ -72,6 +72,7 @@ internal static partial class Program
             ("雷达中英文导航文案", NavigationRadarTests.NavigationLabelsAreLocalized),
             ("雷达复用已发布位置，忙时跳帧，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
+            ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
             ("雷达远距离预览与走路规划使用相同航点", NavigationBundleTests.RadarPreviewsDistantClientRoute),
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
@@ -79,6 +80,7 @@ internal static partial class Program
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
             ("账号默认隐藏寻路页签，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
             ("自由打怪挂机点独立按名称保存地图和坐标", FreeHuntPointPresetPersistence),
+            ("自由打怪显示当前挂机点名称并恢复选中项", AccountFreeHuntPointSelectionRestores),
             ("配置保存、按 ID 修改和删除", RoundTrip),
             ("USB、VMM、KMBox 绑定冲突", RejectConflicts),
             ("设备离线与变更身份", VerifyBindingIdentity),
@@ -104,6 +106,8 @@ internal static partial class Program
             ("整备方案红框入口可命名、切换、更新并保持背包名单", MaintenanceSchemeEditorFlow),
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
             ("账号设置弹窗快速打开", AccountSettingsOpensQuickly),
+            ("账号设置 整备期间可操作其他账号", AccountSettingsAllowsOtherAccountsDuringMaintenance),
+            ("PointMouseMode 账号设置切换、保存和恢复默认", AccountPointMouseModeCanBeEdited),
             ("账号设置已移除怪物名称限制区块", AccountSettingsHasNoMonsterAllowlist),
             ("账号设置移除打怪跳跃并兼容旧配置", AccountSettingsHasNoCombatJump),
             ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
@@ -148,12 +152,33 @@ internal static partial class Program
             ("整备飞行航点不可用时走地面", () => HuntTests.MaintenanceTaxiRoundTripAsync(false).GetAwaiter().GetResult()),
             ("整备飞行只接受可购票航点的提示", HuntTests.TaxiOfferRequiresAnActualFare),
             ("整备飞行登机等待航线图显示", () => HuntTests.TaxiWaitsForPanelAsync(false).GetAwaiter().GetResult()),
+            ("整备飞行开窗复核 短读后等待正式快照再交互", () => HuntTests.TaxiOpeningWaitsForWindowPublicationAsync(false).GetAwaiter().GetResult()),
+            ("整备飞行开窗复核 短读后遇阻挡禁止交互", () => HuntTests.TaxiOpeningWaitsForWindowPublicationAsync(true).GetAwaiter().GetResult()),
+            ("整备飞行开窗复核 持续短读可取消等待", () => HuntTests.TaxiOpeningSnapshotWaitCanBeCancelledAsync().GetAwaiter().GetResult()),
+            ("整备飞行开窗复核 等待快照时隔离换角", () => HuntTests.TaxiWindowWaitEndsWhenSessionChangesAsync().GetAwaiter().GetResult()),
+            ("整备飞行开窗复核 旧快照和部分采集不能发键", () => HuntTests.TaxiOpeningRequiresNewCompleteWindowAsync().GetAwaiter().GetResult()),
             ("整备飞行登机等待可见面板的航点加载", () => HuntTests.TaxiWaitsForPanelAsync(true).GetAwaiter().GetResult()),
             ("整备飞行追踪空航点和快照沿用", () => HuntTests.TaxiLogsEmptyMapAndRetainedSnapshotAsync().GetAwaiter().GetResult()),
             ("整备飞行追踪空运选项缺失和对话快照沿用", () => HuntTests.TaxiLogsMissingServiceAndRetainedGossipAsync().GetAwaiter().GetResult()),
             ("整备飞行追踪选项筛选和滚动列表按钮绑定", InventoryTests.ReadsTaxiGossipDiagnostics),
             ("整备飞行登机等待目的地提示刷新", () => HuntTests.TaxiWaitsForDestinationTooltipAsync().GetAwaiter().GetResult()),
+            ("整备飞行航点诊断 出发槽位缺失", () => HuntTests.TaxiLogsButtonSearchAsync("missing_origin").GetAwaiter().GetResult()),
+            ("整备飞行航点诊断 当前航点提示不匹配", () => HuntTests.TaxiLogsButtonSearchAsync("wrong_origin_detail").GetAwaiter().GetResult()),
+            ("整备飞行航点诊断 目的地无有效票价", () => HuntTests.TaxiLogsButtonSearchAsync("invalid_destination_fare").GetAwaiter().GetResult()),
+            ("整备飞行航点诊断 过滤原因按槽位记录", InventoryTests.ReadsTaxiButtonSlotDiagnostics),
             ("整备飞行登机阻挡窗口禁止购票并记录原因", () => HuntTests.TaxiStopsAtBlockedPanelAsync().GetAwaiter().GetResult()),
+            ("整备飞行航点鼠标 已在按钮内直接核对提示", () => HuntTests.TaxiAcceptsCursorInsideVerifiedButtonAsync(true).GetAwaiter().GetResult()),
+            ("整备飞行航点鼠标 移进按钮后停止微调", () => HuntTests.TaxiAcceptsCursorInsideVerifiedButtonAsync(false).GetAwaiter().GetResult()),
+            ("整备飞行航点鼠标 持续无响应及时退出", () => HuntTests.TaxiStopsWaitingForUnresponsiveCursorAsync().GetAwaiter().GetResult()),
+            ("恢复续跑 航点购票前钱包短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_recovers").GetAwaiter().GetResult()),
+            ("恢复续跑 航点购票前航线图短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("map_recovers").GetAwaiter().GetResult()),
+            ("恢复续跑 航点钱包持续短读限时放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_unavailable").GetAwaiter().GetResult()),
+            ("恢复续跑 确认航点不匹配立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wrong_offer").GetAwaiter().GetResult()),
+            ("恢复续跑 确认航点不可负担立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("insufficient").GetAwaiter().GetResult()),
+            ("恢复续跑 确认未起飞后走地面", () => HuntTests.TaxiConfirmationRecoversAsync("grounded").GetAwaiter().GetResult()),
+            ("恢复续跑 起飞状态不明后恢复观察", () => HuntTests.TaxiConfirmationRecoversAsync("unknown").GetAwaiter().GetResult()),
+            ("恢复续跑 落地超时后观察至实际落点", () => HuntTests.TaxiConfirmationRecoversAsync("late_landing").GetAwaiter().GetResult()),
+            ("恢复续跑 飞行结束只接受新鲜地面读数", () => HuntTests.TaxiConfirmationRecoversAsync("stale_ground").GetAwaiter().GetResult()),
             ("整备飞行距离门槛、跨楼层路线和节时比较", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
             ("整备飞行日志区分落地后无步行路线", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
             ("整备飞行特征码解析和不匹配保护", HuntTests.TaxiLayoutComesFromVerifiedInstructions),
@@ -166,7 +191,11 @@ internal static partial class Program
             ("非战斗点对点飞行 启动航线不可用走地面", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 手动整备去商人", () => HuntTests.ManualMerchantTravelComparesTaxiAsync().GetAwaiter().GetResult()),
             ("手动整备 确认绑定窗口后才交易", () => MerchantSaleTests.ManualMerchantWindowAsync().GetAwaiter().GetResult()),
+            ("恢复续跑 手动整备首次读商人面板限时退出", () => MerchantSaleTests.ManualMerchantInitialReadAsync(false).GetAwaiter().GetResult()),
+            ("恢复续跑 手动整备首次读商人面板短读后恢复", () => MerchantSaleTests.ManualMerchantInitialReadAsync(true).GetAwaiter().GetResult()),
             ("手动整备 关闭设置取消正在进行的整备", ManualMaintenanceClosing),
+            ("手动整备 商人短读保留出售结果并解除等待", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 0)),
+            ("手动整备 商人短读保留已确认的补箭组数", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 1)),
             ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
@@ -192,8 +221,25 @@ internal static partial class Program
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
             ("整备诊断 商人零出售记录候选与拦截原因", () => MerchantSaleTests.LogsReasonsForZeroSalesAsync().GetAwaiter().GetResult()),
             ("整备诊断 会话失效记录原进程和失效环节", () => HuntTests.SessionLossLogsPreviousProcessAsync().GetAwaiter().GetResult()),
+            ("快照版本 商人出售不能用恢复后会话确认旧交易", () => MerchantSaleTests.SaleConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
+            ("快照版本 发布、失败保留、局部更新与新会话", () => HuntTests.SnapshotVersionsTrackPublicationAsync().GetAwaiter().GetResult()),
+            ("快照边界 挂机一般读取短读时保留已发布值", () => HuntTests.OrdinaryHuntReadsHoldTheirPublicationAsync().GetAwaiter().GetResult()),
+            ("快照边界 状态技能换会话后等待首份发布", () => HuntTests.StatusReadsWaitForFirstPublicationAfterSessionChangeAsync().GetAwaiter().GetResult()),
+            ("快照边界 登录和退出适配器只依赖 Provider", HuntTests.AccountDesktopReadsStayBehindSnapshotProviders),
+            ("快照边界 桌面短读保留发布但不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
+            ("快照边界 换进程时拒绝晚到的退出读数", () => HuntTests.DesktopSnapshotsRejectLateExitObservationAsync().GetAwaiter().GetResult()),
+            ("快照版本 拾取确认等待同一具尸体的后续发布", () => HuntTests.LootConfirmationWaitsForNewPublicationAsync().GetAwaiter().GetResult()),
+            ("PointMouseMode 商人出售实际使用选定的移动方式", () => MerchantSaleTests.SellWithSelectedMouseModeAsync().GetAwaiter().GetResult()),
             ("商人出售白色装备勾选、名单优先级及分类复核", () => MerchantSaleTests.WhiteEquipmentSaleAsync().GetAwaiter().GetResult()),
             ("商人整备按顺序出售、修理、按箭袋容量翻页补箭", () => MerchantSaleTests.ResupplyAsync().GetAwaiter().GetResult()),
+            ("商人整备短读 控件表尾部不完整仍读取原生对象", InventoryTests.ReadsNativeControlWithShortNodeTail),
+            ("商人整备短读 货物布局不可读仍能核对修理按钮", InventoryTests.ReadsRepairWithoutGoodsLayout),
+            ("商人整备短读 修理控件恢复后完成两项服务", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair, recovers: true).GetAwaiter().GetResult()),
+            ("商人整备短读 修理不可用仍可补箭", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair).GetAwaiter().GetResult()),
+            ("商人整备短读 补箭不可用仍可修理", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Arrows).GetAwaiter().GetResult()),
+            ("商人整备短读 两项不可用时返回已出售的七格", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair | MerchantServices.Arrows).GetAwaiter().GetResult()),
+            ("商人整备短读 修理结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: true).GetAwaiter().GetResult()),
+            ("商人整备短读 补箭结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: false).GetAwaiter().GetResult()),
             ("补箭余额 新角色 0 铜时不发送购买", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(0, 10, 0).GetAwaiter().GetResult()),
             ("补箭余额 9 铜买不起 10 铜商品", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(9, 10, 0).GetAwaiter().GetResult()),
             ("补箭余额 刚好 10 铜只买一组", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(10, 10, 1).GetAwaiter().GetResult()),
@@ -260,6 +306,10 @@ internal static partial class Program
             ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
             ("启动技能按已配置列表匹配实际栏位", () => SkillTests.WorkerStartupUsesConfiguredSkillsAsync().GetAwaiter().GetResult()),
             ("启动技能等当前会话确认技能栏", () => SkillTests.WorkerStartupWaitsForConfirmedCatalogAsync().GetAwaiter().GetResult()),
+            ("启动技能绑定每会话确认一次并在换角色时重建", () => SkillTests.WorkerStartupKeepsOneConfirmedCatalogPerSessionAsync().GetAwaiter().GetResult()),
+            ("启动技能绑定用于瞄准射击、重试、换目标和实时出手复核", () => SkillTests.CombatUsesConfirmedStartupBindingsAsync().GetAwaiter().GetResult()),
+            ("后台首次出手前识别奥术射击的共享冷却", () => HuntTests.FreshCombatReaderRespectsSharedCooldownAsync().GetAwaiter().GetResult()),
+            ("启动技能绑定短读支持停止，恢复后只保留已核实键位", () => SkillTests.StartupBindingsRecoverFromPartialReadsAsync().GetAwaiter().GetResult()),
             ("启动技能保留配置里的新旧技能条目", () => SkillTests.WorkerStartupPreservesConfiguredEntriesAsync().GetAwaiter().GetResult()),
             ("启动技能读取未完成时沿用配置并支持停止", () => SkillTests.WorkerStartupContinuesWithoutConfirmedCatalogAsync().GetAwaiter().GetResult()),
             ("技能设置界面刷新、排序、起手及重新打开", SkillSettingsFlow),
@@ -279,6 +329,10 @@ internal static partial class Program
             ("远程普通技能持续补按直到读条或确认", () => SkillTests.RangedPriorityRetriesUntilConfirmationAsync().GetAwaiter().GetResult()),
             ("远程普通技能按满一百次或八秒后让位", () => SkillTests.RangedPriorityRetryLimitsAsync().GetAwaiter().GetResult()),
             ("远程普通技能仅在快照确认不可用后提前让位", () => SkillTests.RangedPriorityYieldsOnUnavailableAsync().GetAwaiter().GetResult()),
+            ("远程首选技能诊断记录选技、首次发键、确认依据和换目标", () => SkillTests.RangedPriorityDiagnosticsAsync().GetAwaiter().GetResult()),
+            ("远程非首选技能诊断逐技能记录和限频", () => SkillTests.RangedSecondaryDiagnosticsAsync().GetAwaiter().GetResult()),
+            ("远程首选技能诊断记录发键前复核原因并限频", () => SkillTests.RangedPriorityInputBlockDiagnosticsAsync().GetAwaiter().GetResult()),
+            ("远程首选技能诊断随快照合并冷却原因并隔离目标", () => SkillTests.RangedPriorityDiagnosticsFollowPublishedKeysAsync().GetAwaiter().GetResult()),
             ("远程普通技能补按调整保留起手和近战三次限制", () => SkillTests.OpeningAndMeleeRetryLimitsAsync().GetAwaiter().GetResult()),
             ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
@@ -330,6 +384,7 @@ internal static partial class Program
             ("定时计划 优先立即退出并等待进程确认", () => GameAutoExitTests.PrioritizesImmediateExitAndAwaitsProcessAsync().GetAwaiter().GetResult()),
             ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
             ("自动登录 战网主窗口与版本不符时不提交", GameAutoLoginTests.OnlyTargetsTheKnownBattleNetWindow),
+            ("自动登录 其他窗口短读时仍能识别前台战网", GameAutoLoginTests.ActiveBattleNetWindowIsIndependentOfUnreadableSiblings),
             ("自动登录 从桌面到确认指定角色且每步仅提交一次", () => GameAutoLoginTests.StartsThroughLauncherAndConfirmsCharacterAsync().GetAwaiter().GetResult()),
             ("自动登录 接续已打开游戏并核对进场角色", () => GameAutoLoginTests.ResumesExistingScreenAndRejectsWrongCharacterAsync().GetAwaiter().GetResult()),
             ("自动登录 界面变化时复核及取消", () => GameAutoLoginTests.RechecksChangedTargetAndRespectsCancellationAsync().GetAwaiter().GetResult()),
@@ -339,7 +394,13 @@ internal static partial class Program
             ("挂机恢复 松键失败阻止输入再恢复", () => HuntTests.FailedInputReleaseDefersHuntAsync().GetAwaiter().GetResult()),
             ("挂机恢复 跨图重建原地中心", () => HuntTests.HuntRebuildsHomeOnMapChangeAsync().GetAwaiter().GetResult()),
             ("挂机恢复 商人开关窗限次并恢复", () => HuntTests.MaintenanceWindowRetriesAreBoundedAsync().GetAwaiter().GetResult()),
+            ("恢复续跑 商人关窗三次失败后自动重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("automatic").GetAwaiter().GetResult()),
+            ("恢复续跑 商人手动关窗后立即返程", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("manual").GetAwaiter().GetResult()),
+            ("恢复续跑 商人关窗冷却不关闭其它弹窗", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("popup").GetAwaiter().GetResult()),
+            ("恢复续跑 商人持续关不掉时释放输入并等待重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("persistent").GetAwaiter().GetResult()),
             ("挂机恢复 整备中断后库存可用则返程", () => HuntTests.MaintenanceReturnsAfterPartialServiceAsync().GetAwaiter().GetResult()),
+            ("挂机整备短读 有可用补给时关窗返程并恢复挂机", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(false).GetAwaiter().GetResult()),
+            ("挂机整备短读 关键补给不足时关窗并进入恢复", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 商人点击松键失败释放输入", () => MerchantSaleTests.RecoversFailedMouseUpAsync().GetAwaiter().GetResult()),
             ("复活回程先短步脱困并有界跳过不可达点", () => HuntTests.ReviveReturnRecoversOrSkipsBlockedWaypointAsync().GetAwaiter().GetResult()),
             ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
@@ -364,43 +425,10 @@ internal static partial class Program
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
             ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
-            ("恢复续跑 航点购票前钱包短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_recovers").GetAwaiter().GetResult()),
-            ("恢复续跑 航点购票前航线图短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("map_recovers").GetAwaiter().GetResult()),
-            ("恢复续跑 航点钱包持续短读限时放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_unavailable").GetAwaiter().GetResult()),
-            ("恢复续跑 确认航点不匹配立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wrong_offer").GetAwaiter().GetResult()),
-            ("恢复续跑 确认航点不可负担立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("insufficient").GetAwaiter().GetResult()),
-            ("恢复续跑 确认未起飞后走地面", () => HuntTests.TaxiConfirmationRecoversAsync("grounded").GetAwaiter().GetResult()),
-            ("恢复续跑 起飞状态不明后恢复观察", () => HuntTests.TaxiConfirmationRecoversAsync("unknown").GetAwaiter().GetResult()),
-            ("恢复续跑 落地超时后观察至实际落点", () => HuntTests.TaxiConfirmationRecoversAsync("late_landing").GetAwaiter().GetResult()),
-            ("恢复续跑 飞行结束只接受新鲜地面读数", () => HuntTests.TaxiConfirmationRecoversAsync("stale_ground").GetAwaiter().GetResult()),
-            ("恢复续跑 手动整备首次读商人面板限时退出", () => MerchantSaleTests.ManualMerchantInitialReadAsync(false).GetAwaiter().GetResult()),
-            ("恢复续跑 手动整备首次读商人面板短读后恢复", () => MerchantSaleTests.ManualMerchantInitialReadAsync(true).GetAwaiter().GetResult()),
-            ("手动整备 商人短读保留出售结果并解除等待", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 0)),
-            ("手动整备 商人短读保留已确认的补箭组数", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 1)),
-            ("快照版本 商人出售不能用恢复后会话确认旧交易", () => MerchantSaleTests.SaleConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
-            ("快照版本 发布、失败保留、局部更新与新会话", () => HuntTests.SnapshotVersionsTrackPublicationAsync().GetAwaiter().GetResult()),
-            ("快照边界 挂机一般读取短读时保留已发布值", () => HuntTests.OrdinaryHuntReadsHoldTheirPublicationAsync().GetAwaiter().GetResult()),
-            ("快照边界 状态技能换会话后等待首份发布", () => HuntTests.StatusReadsWaitForFirstPublicationAfterSessionChangeAsync().GetAwaiter().GetResult()),
-            ("快照边界 登录和退出适配器只依赖 Provider", HuntTests.AccountDesktopReadsStayBehindSnapshotProviders),
-            ("快照边界 桌面短读保留发布但不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
-            ("快照边界 换进程时拒绝晚到的退出读数", () => HuntTests.DesktopSnapshotsRejectLateExitObservationAsync().GetAwaiter().GetResult()),
-            ("快照版本 拾取确认等待同一具尸体的后续发布", () => HuntTests.LootConfirmationWaitsForNewPublicationAsync().GetAwaiter().GetResult()),
-            ("商人整备短读 控件表尾部不完整仍读取原生对象", InventoryTests.ReadsNativeControlWithShortNodeTail),
-            ("商人整备短读 货物布局不可读仍能核对修理按钮", InventoryTests.ReadsRepairWithoutGoodsLayout),
-            ("商人整备短读 修理控件恢复后完成两项服务", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair, recovers: true).GetAwaiter().GetResult()),
-            ("商人整备短读 修理不可用仍可补箭", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair).GetAwaiter().GetResult()),
-            ("商人整备短读 补箭不可用仍可修理", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Arrows).GetAwaiter().GetResult()),
-            ("商人整备短读 两项不可用时返回已出售的七格", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair | MerchantServices.Arrows).GetAwaiter().GetResult()),
-            ("商人整备短读 修理结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: true).GetAwaiter().GetResult()),
-            ("商人整备短读 补箭结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: false).GetAwaiter().GetResult()),
-            ("恢复续跑 商人关窗三次失败后自动重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("automatic").GetAwaiter().GetResult()),
-            ("恢复续跑 商人手动关窗后立即返程", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("manual").GetAwaiter().GetResult()),
-            ("恢复续跑 商人关窗冷却不关闭其它弹窗", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("popup").GetAwaiter().GetResult()),
-            ("恢复续跑 商人持续关不掉时释放输入并等待重试", () => HuntTests.MaintenanceRecoversMerchantCloseAsync("persistent").GetAwaiter().GetResult()),
-            ("挂机整备短读 有可用补给时关窗返程并恢复挂机", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(false).GetAwaiter().GetResult()),
-            ("挂机整备短读 关键补给不足时关窗并进入恢复", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(true).GetAwaiter().GetResult()),
-            ("快照版本 自动扩容不能用恢复后会话确认旧提交", () => BagExpansionTests.ExpansionConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
             ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
+            ("WOWwow 正式快照约束 业务判断接口禁止原始采集", HuntTests.DecisionsRequirePublishedSnapshots),
+            ("WOWwow 正式快照约束 发键判断使用合并后的角色快照", () => HuntTests.InputPredicateReceivesPublishedWorldAsync().GetAwaiter().GetResult()),
+            ("WOWwow 正式快照约束 选角滚动进度只随正式快照前进", () => GameAutoLoginTests.CharacterListProgressRequiresPublishedWindowAsync().GetAwaiter().GetResult()),
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("角色快照保留旧键位但更新坐标，发键只用当前确认绑定", () => HuntTests.StableCommandKeysAsync().GetAwaiter().GetResult()),
             ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
@@ -471,6 +499,7 @@ internal static partial class Program
             ("赶路遇宝宝目标漏扫，共享过滤不影响其他怪", () => HuntTests.PetTargetMissingDuringTravelAsync(true, ["另一只怪"]).GetAwaiter().GetResult()),
             ("赶路遇宝宝目标漏扫，锁定后仍排除过滤名单中的怪", () => HuntTests.PetTargetMissingDuringTravelAsync(true, ["宝宝的目标"]).GetAwaiter().GetResult()),
             ("宝宝防守选怪发键后附近目标消失，保留同一迟到锁定", () => HuntTests.PetDefenseUsesLateLockAfterNearbyCandidateDisappearsAsync().GetAwaiter().GetResult()),
+            ("宝宝防守选怪发键前记录拦截阶段和原因", () => HuntTests.FreeDefenseSelectionLogsBlockedStageAsync().GetAwaiter().GetResult()),
             ("复活回程前和途中先打合格怪，打完继续原路点", () => HuntTests.ReviveReturnSearchesBeforeAndDuringTravelAsync().GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无怪则回配置中心", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: true).GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无中心则就地探索", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: false).GetAwaiter().GetResult()),
@@ -531,7 +560,7 @@ internal static partial class Program
             ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
             ("猎人各模式按实际技能射程接近和停步", () => HuntTests.HunterApproachesToActualSkillRangeAsync().GetAwaiter().GetResult()),
             ("猎人近战贴近停步、面对同一目标才释放及补发", () => HuntTests.HunterMeleeClosesAndFacesBeforeCastingAsync().GetAwaiter().GetResult()),
-            ("猎人近战 10 米距离边界和换怪隔离", () => HuntTests.HunterMeleeSwitchesWithDistanceAndTargetAsync().GetAwaiter().GetResult()),
+            ("猎人近战 11 距离边界和换怪隔离", () => HuntTests.HunterMeleeSwitchesWithDistanceAndTargetAsync().GetAwaiter().GetResult()),
             ("猎人近战可用时不拦截远程接近", () => HuntTests.HunterRangedApproachIgnoresMeleeReadinessAsync().GetAwaiter().GetResult()),
             ("猎人近战诊断 首技能未就绪及待确认", () => HuntTests.HunterMeleeLogsFirstSkillDecisionAsync().GetAwaiter().GetResult()),
             ("猎人近战诊断 短距离到点记录三维距离", () => HuntTests.HunterMeleeLogsShortApproachArrivalAsync().GetAwaiter().GetResult()),
@@ -556,6 +585,7 @@ internal static partial class Program
             ("自动扩容 识别普通背包中英文容量行", BagExpansionTests.RecognizesOrdinaryBagCapacity),
             ("自动扩容 同种只尝试一次，不同编号各尝试一次", () => BagExpansionTests.ExpandsOneOfEachKindAsync().GetAwaiter().GetResult()),
             ("自动扩容 先确认实例和容量，再判断剩余空槽", () => BagExpansionTests.WaitsForActualExpansionAsync().GetAwaiter().GetResult()),
+            ("快照版本 自动扩容不能用恢复后会话确认旧提交", () => BagExpansionTests.ExpansionConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
             ("自动扩容 进战、挡窗、短读和移格后的发键复核", () => BagExpansionTests.GuardsClickAndRetriesMovedBagAsync().GetAwaiter().GetResult()),
             ("自动扩容 拾取最后一格时优先扩容再判断清包", () => HuntTests.ExpandsAfterLootBeforeFullBagMaintenanceAsync().GetAwaiter().GetResult()),
             ("自动扩容 先确认同一具尸体剥皮再检查扩容", () => HuntTests.SkinsBeforeCheckingBagExpansionAsync(skinWindowStalls: false).GetAwaiter().GetResult()),
@@ -1074,20 +1104,21 @@ internal static partial class Program
         manager.Show();
 
         var grid = Find<DataGridView>(manager, "accountList");
-        PumpUntil(() => grid.Rows.Count == 1);
+        PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(manager, "accountStatus").Text == "账号配置已载入。");
         var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var settingsCell = new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0);
         var elapsed = new TimeSpan[4];
         for (var attempt = 0; attempt < elapsed.Length; attempt++)
         {
             var clock = Stopwatch.StartNew();
-            DriveDialog(() => click.Invoke(grid, [settingsCell]), dialog => dialog is AccountSettingsForm, dialog =>
-            {
-                elapsed[attempt] = clock.Elapsed;
-                var mode = Find<ComboBox>(dialog, "hangupMode");
-                Require(mode is { Visible: true, Enabled: true, SelectedIndex: (int)HuntMode.Free });
-                Require(Find<TabPage>(dialog, "skillSettingsPage").Controls.Count == 0);
-            });
+            click.Invoke(grid, [settingsCell]);
+            using var dialog = System.Windows.Forms.Application.OpenForms.OfType<AccountSettingsForm>().Single();
+            elapsed[attempt] = clock.Elapsed;
+            dialog.Opacity = 0;
+            var mode = Find<ComboBox>(dialog, "hangupMode");
+            Require(mode is { Visible: true, Enabled: true, SelectedIndex: (int)HuntMode.Free });
+            Require(Find<TabPage>(dialog, "skillSettingsPage").Controls.Count == 0);
+            dialog.Close();
         }
 
         var reopenMedian = elapsed.Skip(1).Order().ElementAt(1);
@@ -1499,7 +1530,7 @@ internal static partial class Program
         Require(new[] { "petSummonKey", "petAttackKey", "petReviveKey" }.Select(key => Find<Button>(settings, key))
             .All(button => button.Visible && button.Parent == hunterRow && button.Right <= hunterRow.ClientSize.Width));
         var nameInput = Find<TextBox>(settings, "freeHuntPresetName");
-        Require(nameInput.TextAlign == HorizontalAlignment.Center && nameInput.PlaceholderText == UiText.Get("挂机点名称"));
+        Require(nameInput.TextAlign == HorizontalAlignment.Center && nameInput.AccessibleName == UiText.Get("挂机点名称"));
         var presetName = SettingsFieldFrame(nameInput);
         var savePreset = Find<Button>(settings, "saveFreeHuntPreset");
         Require(presetName.Parent == savePreset.Parent && presetName.Right <= savePreset.Left &&
@@ -2507,8 +2538,8 @@ internal static partial class Program
         var grid = Find<DataGridView>(manager, "accountList");
         PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(manager, "accountStatus").Text == "账号配置已载入。");
         var click = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        DriveDialog(() => click.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0)]),
-            dialog => dialog.Name == "accountConfigurationDialog", dialog =>
+        UseAccountSettingsWindow(manager, () => click.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["settings"].Index, 0)]),
+            dialog =>
             {
                 try
                 {
@@ -2553,8 +2584,9 @@ internal static partial class Program
                 {
                     stopped.TrySetResult();
                     reached.TrySetResult();
-                    Find<Button>(dialog, "saveAccountSettings").PerformClick();
-                    PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved);
+                    var save = Find<Button>(dialog, "saveAccountSettings");
+                    save.PerformClick();
+                    PumpUntil(() => dialog.HasSaved && save.Enabled);
                 }
             });
 
@@ -2758,11 +2790,12 @@ internal static partial class Program
             Require(Find<ComboBox>(dialog, "dmaReadEndpoint").Text == "fpga://devindex=1"
                 && Find<TextBox>(dialog, "kmBoxIp").Text == "127.0.0.1");
             Find<Button>(dialog, "checkHardware").PerformClick();
-            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains("初始角色"));
+            var saveProfile = Find<Button>(dialog, "saveProfile");
+            PumpUntil(() => saveProfile.Enabled && Find<Label>(dialog, "hardwareMessage").Text.Contains("初始角色"));
             Require(Find<Label>(dialog, "dmaStatus").Text == "模拟读取编号通过" &&
                 Find<Label>(dialog, "kmBoxStatus").Text == "模拟握手通过" && characterReads == 1 &&
                 accounts.Load().Count == 0);
-            Find<Button>(dialog, "saveProfile").PerformClick();
+            saveProfile.PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
         PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(form, "accountStatus").Text == "账号已添加。");
@@ -2776,7 +2809,7 @@ internal static partial class Program
         Require(!grid.Columns.Contains("start") && !grid.Columns.Contains("stop") &&
             grid.Rows[0].Cells["workerToggle"].FormattedValue is "启动");
 
-        DriveDialog(() => RowClick("settings"), dialog => dialog.Name == "accountConfigurationDialog", dialog =>
+        UseAccountSettingsWindow(form, () => RowClick("settings"), dialog =>
         {
             Require(dialog.Size == form.Size && dialog.ClientSize == form.ClientSize);
             Require(dialog.FormBorderStyle == FormBorderStyle.FixedSingle && !dialog.MaximizeBox);
@@ -2786,7 +2819,7 @@ internal static partial class Program
                 dialog.Controls.Find("enableAccountFileLogging", true).Length == 0);
             var save = Find<Button>(dialog, "saveAccountSettings");
             save.PerformClick();
-            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved && save.Enabled);
+            PumpUntil(() => dialog.HasSaved && save.Enabled);
         });
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "账号设置已保存。");
         var savedAccount = accounts.Load().Single();
@@ -2826,10 +2859,11 @@ internal static partial class Program
             endpoint.Text = "4";
             ip.Text = "127.0.0.41";
             fixture.Devices.FailDma = true;
-            Find<Button>(dialog, "checkHardware").PerformClick();
+            var checkHardware = Find<Button>(dialog, "checkHardware");
+            checkHardware.PerformClick();
             var dmaStatus = Find<Label>(dialog, "dmaStatus");
             var kmStatus = Find<Label>(dialog, "kmBoxStatus");
-            PumpUntil(() => kmStatus.Text == "模拟握手通过");
+            PumpUntil(() => checkHardware.Enabled && kmStatus.Text == "模拟握手通过");
             Require(dmaStatus.Text == "模拟打开读取编号失败" && fixture.Devices.LastDmaEndpoint == "fpga://devindex=4"
                 && fixture.Devices.LastKmBoxAddress?.IpAddress == ip.Text && characterReads == 1);
             Require(SameAccount(accounts.Load().Single(), savedAccount) && accounts.ListHardware().Single() == savedHardware);
@@ -2837,9 +2871,10 @@ internal static partial class Program
             endpoint.Text = "5";
             Require(dmaStatus.Text == "未测试" && kmStatus.Text == "模拟握手通过");
             fixture.Devices.FailDma = false;
-            Find<Button>(dialog, "checkHardware").PerformClick();
-            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains("角色甲"));
-            Find<Button>(dialog, "saveProfile").PerformClick();
+            checkHardware.PerformClick();
+            var saveProfile = Find<Button>(dialog, "saveProfile");
+            PumpUntil(() => saveProfile.Enabled && Find<Label>(dialog, "hardwareMessage").Text.Contains("角色甲"));
+            saveProfile.PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "设备与角色配置已保存。");
@@ -2857,10 +2892,11 @@ internal static partial class Program
             Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "6";
             observedCharacter = "修改编号前读取的角色";
             Find<Button>(dialog, "checkHardware").PerformClick();
-            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains(observedCharacter));
+            var saveProfile = Find<Button>(dialog, "saveProfile");
+            PumpUntil(() => saveProfile.Enabled && Find<Label>(dialog, "hardwareMessage").Text.Contains(observedCharacter));
             Find<ComboBox>(dialog, "dmaReadEndpoint").Text = "5";
             Require(Find<Label>(dialog, "hardwareMessage").Text.Contains("重新测试"));
-            Find<Button>(dialog, "saveProfile").PerformClick();
+            saveProfile.PerformClick();
             PumpUntil(() => dialog.DialogResult == DialogResult.OK);
         });
         PumpUntil(() => accountStatus.Text == "设备与角色配置已保存。");

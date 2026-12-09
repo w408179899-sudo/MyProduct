@@ -729,17 +729,17 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x2F34090] = "488b0d21581203488b0522581203493bcc",
-            [0x2AC4E32] = "488b0587b789030fb6fa4c8bc983f8ff750f4c8b05fdaf89038b05efaf8903eb074c8d05e6af89038bc0486bc878",
-            [0x2AC5C34] = "488b058db5890383f8ff0f440583a98903660f6ec8",
-            [0x271D7A0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+            [0x2E85010] = "488b0d51290803488b0552290803493bcc",
+            [0x2A1A652] = "488b05f7407f030fb6fa4c8bc983f8ff750f4c8b056d397f038b055f397f03eb074c8d0556397f038bc0486bc878",
+            [0x2A1B454] = "488b05fd3e7f0383f8ff0f4405f3327f03660f6ec8",
+            [0x26785A0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
         };
         var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { SoftInteract: 0x60598B8, Sources: 0x635FE40, SourceSelector: 0x63605C0,
-            Slots: 0x63605C8, SlotSelector: 0x63611C8, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+        Check(layout is { SoftInteract: 0x5F07968, Sources: 0x620DFD0, SourceSelector: 0x620E750,
+            Slots: 0x620E758, SlotSelector: 0x620F358, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
             SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
-            "解析 71309 的拾取来源、软交互和剥皮标志");
-        code[0x271D7A0] = code[0x271D7A0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+            "解析 71346 的拾取来源、软交互和剥皮标志");
+        code[0x26785A0] = code[0x26785A0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
         try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
@@ -751,7 +751,7 @@ internal static partial class HuntTests
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "BagExpansion", "Care", "CarriedArrows", "Catalog", "Character", "CleanupNpc", "Combat", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
-                "RecoveryUi", "RepairItems", "SpiritHealer", "SpiritHealerUi", "StartupCatalog", "Status", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
+                "RecoveryUi", "RepairItems", "SpiritHealer", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -815,19 +815,37 @@ internal static partial class HuntTests
         }
     }
 
+    internal static void DecisionsRequirePublishedSnapshots()
+    {
+        var providerMethods = typeof(WowSkillSnapshotProvider).GetMethods(BindingFlags.Instance |
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        var violations = providerMethods.Where(method => method.GetParameters().Any(parameter =>
+        {
+            var type = parameter.ParameterType;
+            if (!type.IsGenericType || !typeof(Delegate).IsAssignableFrom(type)) return false;
+            return type.GetGenericArguments().Any(argument => argument.IsGenericType &&
+                argument.GetGenericTypeDefinition() == typeof(SkillObservation<>));
+        })).Select(method => method.Name).Distinct().ToList();
+        var accept = typeof(IWowSkillObservationSource).GetMethod("AcceptStartupBindings");
+        var input = accept?.GetParameters().Single().ParameterType;
+        if (input is null || !input.IsGenericType || input.GetGenericTypeDefinition() != typeof(PublishedWowSnapshot<>))
+            violations.Add("AcceptStartupBindings");
+        Check(violations.Count == 0, "业务判断回调和启动绑定入口不能接收采集对象。" + string.Join(", ", violations));
+    }
+
     internal static void CorpseSignatureAndCoordinates()
     {
         var code = new Dictionary<uint, string>
         {
-            [0x1DCF134] = "f6848e50391a05407438f680d826000010742f400fb6c7",
-            [0x1D9DB9B] = "4885c07412f780581e0000000008007406400fb6c7",
-            [0x1DD9D1B] = "4885c0740ff68094000000107406400fb6c7",
-            [0x26E922D] = "f68194000000047406b801000000c3",
-            [0x10C4CF3] = "488d0d861fd304f30f7f45e7e86cc87a01f30f106d97",
-            [0x2871876] = "f20f104340f20f11078b4348894708e9"
+            [0x1D37F24] = "f6848e90480f05407436f680d826000010742d0fb6c3",
+            [0x1D07CBB] = "4885c07412f780581e0000000008007406400fb6c7",
+            [0x1D4271B] = "4885c0740ff68094000000107406400fb6c7",
+            [0x264398D] = "f68194000000047406b801000000c3",
+            [0x108FFD3] = "488d0d864cc104f30f7f45e7e8fcae7301f30f106d97",
+            [0x27CB1E6] = "f20f104340f20f11078b4348894708e9"
         };
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5DF6C80, CorpseX: 0x40, CorpseZ: 0x48 },
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5CA4C60, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
         var record = new byte[0x4C];
         BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
@@ -839,7 +857,7 @@ internal static partial class HuntTests
         record[0x28] = 1;
         Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
 
-        code[0x1DCF134] = code[0x1DCF134].Replace("10", "20", StringComparison.Ordinal);
+        code[0x1D37F24] = code[0x1D37F24].Replace("10", "20", StringComparison.Ordinal);
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");

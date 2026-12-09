@@ -1,3 +1,4 @@
+using System.Drawing;
 using Wow.Application.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Infrastructure.Vmm;
@@ -7,6 +8,102 @@ namespace Wow.Tests;
 
 internal static class GameAutoLoginTests
 {
+    internal static async Task CharacterListProgressRequiresPublishedWindowAsync()
+    {
+        var progress = new WowLoginSnapshotProvider.CharacterListProgress();
+        var scope = 1;
+        var position = 0.5;
+        var rejectFirst = true;
+        var failValidation = false;
+        var captures = 0;
+        var area = new Rectangle(10, 10, 100, 300);
+        using var channel = new WowDesktopSnapshotChannel<int, WowLoginSnapshotProvider.LoginFrame>(
+            "login.ui", ReadScope, (_, generation, _) =>
+            {
+                captures++;
+                var observedPosition = position;
+                if (rejectFirst)
+                {
+                    rejectFirst = false;
+                    failValidation = true;
+                    observedPosition = 1;
+                }
+                var frame = new GameLoginSnapshot(LoginStage.CharacterSelection) { SessionGeneration = generation };
+                var scroll = new WowLoginSnapshotProvider.CharacterListScroll(area, observedPosition, progress.ScannedDown(generation));
+                return Task.FromResult(new WowLoginSnapshotProvider.LoginFrame(frame, scroll));
+            }, NoOpAppLogger.Instance, progress.OnPublish);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == -1 && captures == 2);
+        position = 1;
+        Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == 1);
+        position = 0.5;
+        Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == 1);
+        scope = 2;
+        Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == -1);
+
+        int ReadScope()
+        {
+            if (!failValidation) return scope;
+            failValidation = false;
+            throw new IOException("会话复核短读。");
+        }
+    }
+
+    internal static void ActiveBattleNetWindowIsIndependentOfUnreadableSiblings()
+    {
+        const ulong entries = 0x2000000, mapping = 0x1930000, desktop = 4;
+        const uint thread = 6372, handle = 0x20001;
+        const ulong unreadable = 0x1A960, active = 0x29180;
+        var shared = new byte[64];
+        SetEntry(shared.AsSpan(0, 32), unreadable, 1);
+        SetEntry(shared.AsSpan(32), active, 2);
+        var header = new byte[0x78];
+        WriteUInt64LittleEndian(header, handle);
+        WriteUInt32LittleEndian(header.AsSpan(0x1C), 0x17CF0000);
+        WriteInt32LittleEndian(header.AsSpan(0x68), -1);
+        WriteInt32LittleEndian(header.AsSpan(0x6C), -1);
+        WriteInt32LittleEndian(header.AsSpan(0x70), 1281);
+        WriteInt32LittleEndian(header.AsSpan(0x74), 679);
+        var title = new byte[16];
+        WriteUInt16LittleEndian(title, 4);
+        WriteUInt64LittleEndian(title.AsSpan(8), 0x30000);
+
+        var table = new LoginWindowTable(entries, 2, mapping, desktop, thread);
+        var windows = WowLoginWindows.ReadWindowEntries(table, ReadTable, ReadWindow, default, readTitles: true, expectedHandle: handle);
+        Require(BattleNetLoginLayout.SelectWindow(windows)?.Handle == handle);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, ReadWindow, default, true, expectedHandle: 0x30001).Count == 0);
+        Require(WowLoginWindows.ReadWindowEntries(table with { ThreadId = thread + 1 }, ReadTable, ReadWindow, default, true,
+            expectedHandle: handle).Count == 0);
+        Require(WowLoginWindows.ReadWindowEntries(table with { DesktopId = desktop + 1 }, ReadTable, ReadWindow, default, true,
+            expectedHandle: handle).Count == 0);
+
+        try
+        {
+            WowLoginWindows.ReadWindowEntries(table, ReadTable, (_, _) => throw new IOException("前台窗口短读"),
+                default, true, expectedHandle: handle);
+        }
+        catch (IOException error) when (error.Message == "前台窗口短读") { return; }
+        throw new InvalidOperationException("前台窗口短读时必须等待重新采集。");
+
+        void SetEntry(Span<byte> entry, ulong offset, ushort generation)
+        {
+            WriteUInt64LittleEndian(entry, offset);
+            WriteUInt64LittleEndian(entry[8..], thread);
+            WriteUInt64LittleEndian(entry[16..], desktop);
+            entry[24] = 1;
+            WriteUInt16LittleEndian(entry[26..], generation);
+        }
+
+        byte[] ReadTable(ulong address, int count) => shared.AsSpan((int)(address - entries), count).ToArray();
+        byte[] ReadWindow(ulong address, int count) => (address - mapping, count) switch
+        {
+            (active, 0x78) => header,
+            (active + 0xB8, 16) => title,
+            (0x30000, 4) => System.Text.Encoding.Unicode.GetBytes("战网"),
+            _ => throw new IOException("读取了其他窗口")
+        };
+    }
+
     internal static void OnlyTargetsTheKnownBattleNetWindow()
     {
         var window = new LoginWindow(0x2039C, 0x17CF0000, new(-1, -1, 1282, 680), "战网");
@@ -23,7 +120,18 @@ internal static class GameAutoLoginTests
         WriteUInt32LittleEndian(image.AsSpan(0x88), 0x6B108942);
         WriteUInt32LittleEndian(image.AsSpan(0xd0), 0xF8000);
         Require(BattleNetLoginLayout.MatchesImage(image));
+
+        WriteUInt32LittleEndian(image.AsSpan(0x88), 0x6B18C005);
+        var updated = BattleNetLoginLayout.Read(image, [window]);
+        Require(updated is { Window: 0x2039C } &&
+            updated.PlayButton == new System.Drawing.Rectangle(63, 567, 176, 36));
+        Require(BattleNetLoginLayout.Read(image, [window with { Title = "登录" }]) is null);
+        Require(BattleNetLoginLayout.Read(image, [window with { Client = new(-1, -1, 1024, 680) }]) is null);
         image[0x88] ^= 1;
+        Require(!BattleNetLoginLayout.MatchesImage(image));
+
+        WriteUInt32LittleEndian(image.AsSpan(0x88), 0x6B18C005);
+        WriteUInt32LittleEndian(image.AsSpan(0xd0), 0xF9000);
         Require(!BattleNetLoginLayout.MatchesImage(image));
     }
 

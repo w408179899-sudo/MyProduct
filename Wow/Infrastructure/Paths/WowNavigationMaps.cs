@@ -7,7 +7,7 @@ internal static class WowNavigationMaps
     // This is the resource build used by package manifests and saved radar maps.
     internal static Version DataBuild { get; } = new(1, 60, 1, 71139);
 
-    // Map.db2 for WoW Forever 1.60.1.71139 and 1.60.1.71309. Both builds publish the same table and WDT references.
+    // WDT references verified against WoW Forever 1.60.1.71346. The bundled archive records its own coverage.
     private static readonly WowNavigationMap[] Maps =
     [
         new(0, 775971, -1, "Eastern Kingdoms"),
@@ -72,6 +72,7 @@ internal static class WowNavigationMaps
         new(2970, 6992746, -1, "The Drowned City"),
         new(2974, 7011642, -1, "Blackmaw Hold"),
         new(2980, 7090844, 0, "Dalaran City"),
+        new(2981, 7096265, -1, "Hyjal Summit"),
         new(2991, 7198644, -1, "Zephras Isle"),
         new(2994, 7244526, -1, "Alcaz Prison"),
         new(2995, 7245741, -1, "Hyjal Crater"),
@@ -83,6 +84,7 @@ internal static class WowNavigationMaps
         new(3005, 7338374, -1, "Battle for Gilneas"),
         new(3021, 7456538, -1, "Eastern Kingdoms Preserved"),
         new(3039, 7540069, -1, "Krol'dok Stronghold"),
+        new(3052, 7642759, -1, "The Barrow Deeps"),
         new(3065, 7713294, -1, "The Hall of Thanes"),
         new(3104, 7898491, -1, "nothing to see here"),
         new(3109, 7937200, -1, "Manor Mistmantle"),
