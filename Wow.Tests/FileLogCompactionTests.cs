@@ -159,6 +159,21 @@ internal static class FileLogCompactionTests
                 .Where(row => row.TryGetProperty("spellId", out _)).ToArray();
             Require(skillWarnings.Select(row => row.GetProperty("spellId").GetInt32()).SequenceEqual([14283, 20900]),
                 "the first warning for each spell must be written immediately");
+
+            var taxi = new Dictionary<string, object?>(fields)
+            {
+                ["channel"] = "maintenance.taxi_map", ["taxiReadStep"] = "blocking_panels",
+                ["observedTaxiFrame"] = "hidden", ["sessionGeneration"] = Guid.NewGuid()
+            };
+            foreach (var frame in new[] { "hidden", "hidden", "visible" })
+                logger.Warn(eventName, new Dictionary<string, object?>(taxi) { ["observedTaxiFrame"] = frame });
+            logger.Warn(eventName, new Dictionary<string, object?>(taxi)
+                { ["observedTaxiFrame"] = "visible", ["taxiReadStep"] = "verify_frame" });
+            var taxiWarnings = Read(root).Select(row => row.GetProperty("Fields"))
+                .Where(row => row.TryGetProperty("taxiReadStep", out _) && !row.TryGetProperty("suppressedCount", out _))
+                .Select(row => (row.GetProperty("observedTaxiFrame").GetString(), row.GetProperty("taxiReadStep").GetString()));
+            Require(taxiWarnings.SequenceEqual([("hidden", "blocking_panels"), ("visible", "blocking_panels"),
+                ("visible", "verify_frame")]), "taxi frame status and read step changes must survive file log sampling");
         }
         finally { Directory.Delete(root, true); }
         return Task.CompletedTask;

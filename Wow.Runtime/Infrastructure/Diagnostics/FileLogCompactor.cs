@@ -95,6 +95,9 @@ internal sealed class FileLogCompactor
             return name switch
             {
                 "worker.task_retry" => Every(30, Signature("error"), "|" + Signature("workerId", "attempt")),
+                "skill.snapshot.read" when Text(fields, "channel") == "maintenance.taxi_map" => Every(5,
+                    Signature("reason", "readOperation", "taxiReadStep", "observedTaxiFrame", "sessionGeneration"),
+                    "|" + Signature("processId", "channel", "readStage")),
                 "skill.snapshot.read" => Every(30, Signature("reason", "readOperation"),
                     "|" + Signature("processId", "channel", "readStage", "spellId")),
                 "vmm.world_objects.read_quality" or "vmm.summoned_pet_roster.read_quality" or "vmm.snapshot.fallback" or

@@ -810,13 +810,13 @@ internal static class MerchantSaleTests
             "初始已打开的绑定商人窗口也要确认关闭才能前往拍卖师。");
     }
 
-    internal static async Task ManualAuctionInputAsync(bool blockOnRecheck)
+    internal static async Task ManualAuctionInputAsync(bool blockOnRecheck, string? bagReadFails = null, bool changePriceOnRecheck = false)
     {
         var point = new HuntRoutePoint(5, 5, 5);
         var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true, SellsGoods = false };
-        var items = new[] { Item("中皮", ItemQuality.Common, 2), Item("重皮", ItemQuality.Common, 3) };
+        BagItem[] items = bagReadFails == "close" ? [] : [Item("中皮", ItemQuality.Common, 2), Item("重皮", ItemQuality.Common, 3)];
         var filter = new BagFilterSettings { Auction = ["中皮", "重皮"] }.Normalize();
-        var source = new AuctionSource(npc, items, point);
+        var source = new AuctionSource(npc, items, point) { FailBagReadWithDraft = bagReadFails == "draft" };
         List<string> events = [];
         var input = new Input(source)
         {
@@ -860,15 +860,67 @@ internal static class MerchantSaleTests
             }
         };
         source.BlockPostOnProbe = blockOnRecheck;
+        source.ChangePriceOnProbe = changePriceOnRecheck;
         using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var listing = await new DmaAuctionListing(snapshots, input).ListAsync(source.World, npc, filter, deadline.Token);
-        Check(source.Faults == (blockOnRecheck ? 1 : 2), "创建前的短读应在 Provider 内重试。");
-        Check(blockOnRecheck
+        var listing = await new DmaAuctionListing(snapshots, input).ListAsync(source.World, npc, filter, deadline.Token,
+            onOpened: _ => source.FailBagRead = source.FailPriceRead = bagReadFails == "close");
+        Check(source.UnrelatedReads == 0, "关窗及确认登记不得尝试读取当前步骤不需要的字段。");
+        if (bagReadFails == "close")
+        {
+            Check(events.SequenceEqual(["F", "close"]) && !source.Open &&
+                listing is { Candidates: 0, Pending: null, Failure: null, WindowClosed: true },
+                "拍卖窗口和关闭按钮正常时，背包控件及报价持续短读不应阻止关闭窗口。");
+            return;
+        }
+        var expectCancelled = blockOnRecheck || changePriceOnRecheck;
+        Check(source.Faults == (expectCancelled ? 1 : 2), "创建前的短读应在 Provider 内重试。");
+        Check(expectCancelled
             ? events.SequenceEqual(["F", "tab", "register:2"]) && source.Open && listing is { Listed: 0, Pending: null, Failure.Length: > 0, WindowClosed: null }
             : events.SequenceEqual(["F", "tab", "register:2", "post:2", "register:3", "post:3", "close"]) && !source.Open &&
                 listing is { Listed: 2, Candidates: 2, Quantity: 2, Pending: null, Failure: null, WindowClosed: true },
-            "全部上架确认后点击关闭并核实窗口状态，遇到遮挡时保留现场。");
+            "全部上架确认后点击关闭并核实窗口状态，遇到遮挡或售价变化时保留现场。");
+    }
+
+    internal static async Task AuctionOpeningRetriesAsync(string scenario)
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+        var source = new AuctionSource(npc, [], point);
+        var interactions = 0;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var input = new Input(source)
+        {
+            HandleKey = key =>
+            {
+                if (key == "F")
+                {
+                    interactions++;
+                    if (scenario == "opens" && interactions == 3) source.Open = true;
+                    if (scenario == "blocked") source.AuctionPopup = true;
+                    if (scenario == "cancelled") deadline.Cancel();
+                }
+                else if (key == "W" && scenario == "late") source.Open = true;
+                return true;
+            }
+        };
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        AuctionWindowUi? opened = null;
+        var stopped = false;
+        try { opened = await new DmaAuctionListing(snapshots, input).OpenAsync(source.World, npc, deadline.Token); }
+        catch (InvalidOperationException) when (scenario is "exhausted" or "blocked") { stopped = true; }
+        catch (OperationCanceledException) when (scenario == "cancelled") { stopped = true; }
+
+        string[] expected = scenario switch
+        {
+            "opens" => ["F", "W", "F", "W", "F"],
+            "late" => ["F", "W"],
+            "exhausted" => ["F", "W", "F", "W", "F", "W", "F", "W", "F", "W", "F"],
+            _ => ["F"]
+        };
+        Check(input.Keys.SequenceEqual(expected), $"拍卖行开窗按键顺序不符：{string.Join(", ", input.Keys)}。");
+        Check(scenario is "opens" or "late" ? opened is { Window.IsEmpty: false } : stopped,
+            "已确认开窗则结束重试，达到上限、遇阻挡或取消则结束本次开窗。");
     }
 
     internal static void AuctionBagSlotOverlap()
@@ -901,23 +953,57 @@ internal static class MerchantSaleTests
         internal bool Selling;
         internal bool FailPostProbe;
         internal bool BlockPostOnProbe;
+        internal bool ChangePriceOnProbe;
         internal bool AuctionPopup;
+        internal bool FailBagRead;
+        internal bool FailBagReadWithDraft;
+        internal bool FailPriceRead;
+        internal int UnrelatedReads;
         internal int Faults;
         internal AuctionDraft? Draft;
 
-        public SkillObservation<AuctionSellUi> ObserveAuction(SkillGameSession session, CancellationToken token)
+        private AuctionWindowUi Window(SkillGameSession session) =>
+            new(session, new(Cursor, new(0, 0, 800, 600)), Open ? new(200, 100, 300, 300) : Rectangle.Empty, AuctionPopup);
+
+        public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session) => new(Window(session), true);
+
+        public SkillObservation<AuctionSellTabUi> ObserveAuctionSellTab(SkillGameSession session) =>
+            new(new(Window(session), Selling, Tab), true);
+
+        public SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session) =>
+            new(new(Window(session), Selling, Draft is not null), true);
+
+        public SkillObservation<AuctionCloseUi> ObserveAuctionClose(SkillGameSession session) =>
+            new(new(Window(session), Draft is not null, Open ? CloseHit : Rectangle.Empty), true);
+
+        public SkillObservation<AuctionBagUi> ObserveAuctionBag(SkillGameSession session, AuctionBagLocation location, CancellationToken token)
         {
+            if (Open && (FailBagRead || FailBagReadWithDraft && Draft is not null))
+            {
+                UnrelatedReads++;
+                throw new IOException("背包控件短读");
+            }
+            var item = Bags.SingleOrDefault(item => (item.Bag, item.Slot) == (location.Bag, location.Slot));
+            MerchantBagSlot? slot = item is null ? null : new(item.Bag, item.Slot, item.Quantity, Hit(item.Slot));
+            return new(new(Window(session), location, Selling, Draft is not null, true, slot), true);
+        }
+
+        public SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session)
+        {
+            if (FailPriceRead)
+            {
+                UnrelatedReads++;
+                throw new IOException("拍卖报价短读");
+            }
             if (FailPostProbe && Draft is { } draft && draft.Post.Contains(Cursor))
             {
                 FailPostProbe = false;
                 AuctionPopup = BlockPostOnProbe;
+                if (ChangePriceOnProbe) Draft = draft with { MarketPrice = 1000, TotalPrice = 1000 };
                 Faults++;
                 throw new IOException("拍卖行按钮短读");
             }
-            return new(new(session, new(Cursor, new(0, 0, 800, 600)), Open ? new(200, 100, 300, 300) : Rectangle.Empty,
-                AuctionPopup, Selling, Tab, Draft,
-                Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray())
-                { CloseButton = Open ? CloseHit : Rectangle.Empty }, true);
+            return new(new(Window(session), Selling, Draft), true);
         }
     }
 

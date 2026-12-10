@@ -749,9 +749,10 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionUi", "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
+                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
-                "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
+                "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -761,9 +762,9 @@ internal static partial class HuntTests
             Check(field.IsInitOnly && type.IsNestedPrivate && type.IsSealed &&
                 type.GetProperty("Name")?.GetValue(channel) is string name && name.Length > 0 && names.Add(name),
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
-            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name == "Loot"),
+            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name is "AuctionBag" or "Loot"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "Care", "Catalog", "Character", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "World" };
+            var partialChannels = new[] { "Care", "Catalog", "Character", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
         }
@@ -1179,6 +1180,7 @@ internal static partial class HuntTests
         internal readonly List<string> LeftButtons = [];
         internal Action? OnLeftDown;
         internal Action? OnForwardDown;
+        internal bool FailLeftDown;
         internal bool FailLeftUp;
         internal bool FailKeyPress;
         internal Action? OnRightUp;
@@ -1213,7 +1215,8 @@ internal static partial class HuntTests
             cancellationToken.ThrowIfCancellationRequested();
             (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("down");
             if (button == InputMouseButton.Left) OnLeftDown?.Invoke();
-            return Task.FromResult(OperationResult.Ok());
+            return Task.FromResult(button == InputMouseButton.Left && FailLeftDown
+                ? OperationResult.Fail("Simulated lost mouse-down acknowledgement.") : OperationResult.Ok());
         }
         public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken)
         {

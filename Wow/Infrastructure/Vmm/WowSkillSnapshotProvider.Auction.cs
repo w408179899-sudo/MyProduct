@@ -9,23 +9,50 @@ namespace Wow.Infrastructure.Vmm;
 
 internal interface IWowAuctionObservationSource
 {
-    SkillObservation<AuctionSellUi> ObserveAuction(SkillGameSession session, CancellationToken token);
+    SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session);
+    SkillObservation<AuctionSellTabUi> ObserveAuctionSellTab(SkillGameSession session);
+    SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session);
+    SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session);
+    SkillObservation<AuctionCloseUi> ObserveAuctionClose(SkillGameSession session);
+    SkillObservation<AuctionBagUi> ObserveAuctionBag(SkillGameSession session, AuctionBagLocation location, CancellationToken token);
 }
 
 internal sealed partial class WowSkillSnapshotProvider
 {
-    private static readonly Channel<AuctionSellUi> AuctionUi = new("maintenance.auction_ui",
-        (source, session, _, token) => ((IWowAuctionObservationSource)source).ObserveAuction(session, token));
+    private static readonly Channel<AuctionWindowUi> AuctionWindow = new("maintenance.auction_window",
+        (source, session, _, _) => ((IWowAuctionObservationSource)source).ObserveAuctionWindow(session));
+    private static readonly Channel<AuctionSellTabUi> AuctionSellTab = new("maintenance.auction_sell_tab",
+        (source, session, _, _) => ((IWowAuctionObservationSource)source).ObserveAuctionSellTab(session));
+    private static readonly Channel<AuctionSellState> AuctionSaleState = new("maintenance.auction_sell_state",
+        (source, session, _, _) => ((IWowAuctionObservationSource)source).ObserveAuctionSellState(session));
+    private static readonly Channel<AuctionDraftUi> AuctionDraftPrice = new("maintenance.auction_draft",
+        (source, session, _, _) => ((IWowAuctionObservationSource)source).ObserveAuctionDraft(session));
+    private static readonly Channel<AuctionCloseUi> AuctionClose = new("maintenance.auction_close",
+        (source, session, _, _) => ((IWowAuctionObservationSource)source).ObserveAuctionClose(session));
+    private static readonly Channel<AuctionBagUi> AuctionBag = new("maintenance.auction_bag",
+        (source, session, partition, token) => ((IWowAuctionObservationSource)source)
+            .ObserveAuctionBag(session, AuctionBagLocation.FromPartition(partition), token), Partitioned: true);
 
-    internal Task<AuctionSellUi?> ReadAuctionAsync(SkillGameSession session, CancellationToken token) =>
-        ReadInSessionAsync(AuctionUi, session, token);
+    internal Task<AuctionWindowUi?> ReadAuctionWindowAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(AuctionWindow, session, token);
+
+    internal Task<AuctionSellTabUi?> ReadAuctionSellTabAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(AuctionSellTab, session, token);
+
+    internal Task<AuctionCloseUi?> ReadAuctionCloseAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(AuctionClose, session, token);
+
+    internal async Task<AuctionBagUi?> ReadAuctionBagAsync(SkillGameSession session, AuctionBagLocation location, CancellationToken token) =>
+        (await ReadPublishedAsync(AuctionBag, token, location.Partition, expectedSession: session).ConfigureAwait(false))?.Value;
 
     internal Task<BagInventory?> ReadAuctionInventoryAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
 
-    internal async Task<WowSnapshotStamp?> TryOpenAuctionAsync(HuntWorld expected, CleanupNpcBinding auctioneer,
-        Func<string, CancellationToken, Task> press, CancellationToken token)
+    internal async Task<(WowSnapshotStamp? Sent, AuctionWindowUi? Opened)> TryOpenAuctionAsync(
+        HuntWorld expected, CleanupNpcBinding auctioneer, Func<string, CancellationToken, Task> press,
+        CancellationToken token, bool stepForward)
     {
+        var acceptOpenWindow = stepForward;
         var selected = false;
         while (true)
         {
@@ -33,23 +60,32 @@ internal sealed partial class WowSkillSnapshotProvider
             try
             {
                 var target = CaptureInputPublication(MerchantInteractionTarget, token, default, out var fields)?.Value;
-                var ui = CaptureComplete(AuctionUi, token);
-                if (_session != expected.Session) return null;
+                var ui = CaptureComplete(AuctionWindow, token);
+                if (_session != expected.Session || ui is { Blocked: true }) return default;
+                if (ui is { Window.IsEmpty: false }) return acceptOpenWindow ? (null, ui) : default;
                 if (target is not null && ui is not null)
                 {
-                    if (!target.Alive || ui.Blocked || !ui.Window.IsEmpty || auctioneer.Position is not { } point ||
+                    if (!target.Alive || auctioneer.Position is not { } point ||
                         Math.Abs(target.Position.Z - point.Z) > 2.5m ||
-                        PathRecordingBuffer.Distance(target.Position, point) > CleanupNpcBinding.AuctionApproachReach) return null;
+                        PathRecordingBuffer.Distance(target.Position, point) > CleanupNpcBinding.AuctionApproachReach) return default;
                     if (target.Npc is { CanAuction: true, Position: { } location } npc && target.Target != Guid.Empty &&
                         npc.EntryId == auctioneer.EntryId && npc.MapId == auctioneer.MapId &&
                         PathRecordingBuffer.Distance(location, point) <= 8)
                     {
                         if (fields.InteractKey)
                         {
-                            if (!string.Equals(target.InteractKey, "F", StringComparison.OrdinalIgnoreCase)) return null;
-                            var stamp = PublicationBoundary(AuctionUi);
-                            await press("F", token).ConfigureAwait(false);
-                            return stamp;
+                            if (!string.Equals(target.InteractKey, "F", StringComparison.OrdinalIgnoreCase)) return default;
+                            if (stepForward)
+                            {
+                                await press("W", token).ConfigureAwait(false);
+                                stepForward = false;
+                            }
+                            else
+                            {
+                                var stamp = PublicationBoundary(AuctionWindow);
+                                await press("F", token).ConfigureAwait(false);
+                                return (stamp, null);
+                            }
                         }
                     }
                     else if (!selected && fields.SelectKey && target.SelectFriendlyKey is { } key)
@@ -64,32 +100,48 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal async Task<AuctionSellUi?> ConfirmAuctionWindowAsync(SkillGameSession session, WowSnapshotStamp sent, bool open,
+    internal async Task<AuctionWindowUi?> ConfirmAuctionWindowAsync(SkillGameSession session, WowSnapshotStamp sent, bool open,
         CancellationToken token)
     {
         while (true)
         {
-            var next = await ReadPublishedAsync(AuctionUi, token, after: sent, expectedSession: session).ConfigureAwait(false);
+            var next = await ReadPublishedAsync(AuctionWindow, token, after: sent, expectedSession: session).ConfigureAwait(false);
             if (next is null || next.Value.Blocked || (!next.Value.Window.IsEmpty) == open) return next?.Value;
             await Task.Delay(80, token).ConfigureAwait(false);
         }
     }
 
-    internal async Task<WowSnapshotStamp?> TryAuctionControlAsync(AuctionSellUi opened, Rectangle bounds,
-        Func<AuctionSellUi, bool> allowed, Func<CancellationToken, Task> dispatch, CancellationToken token)
+    internal Task<WowSnapshotStamp?> TrySelectAuctionSellTabAsync(AuctionWindowUi opened, Rectangle tab,
+        Func<CancellationToken, Task> dispatch, CancellationToken token) =>
+        TryAuctionControlAsync(AuctionSellTab, opened, tab, ui => !ui.Selling && ui.Tab == tab,
+            () => PublicationBoundary(AuctionSellTab), dispatch, token);
+
+    internal Task<WowSnapshotStamp?> TryCloseAuctionWindowAsync(AuctionWindowUi opened, Rectangle button,
+        Func<CancellationToken, Task> dispatch, CancellationToken token) =>
+        TryAuctionControlAsync(AuctionClose, opened, button, ui => !ui.HasDraft && ui.Button == button,
+            () => PublicationBoundary(AuctionWindow), dispatch, token);
+
+    internal Task<WowSnapshotStamp?> TryOpenAuctionBagsAsync(AuctionWindowUi opened, AuctionBagLocation location,
+        Func<CancellationToken, Task> dispatch, CancellationToken token) =>
+        TryAuctionControlAsync(AuctionBag, opened, Rectangle.Empty, ui => ui.Selling && !ui.HasDraft && !ui.BagsOpen,
+            () => PublicationBoundary(AuctionBag, location.Partition), dispatch, token, location.Partition);
+
+    private async Task<WowSnapshotStamp?> TryAuctionControlAsync<T>(Channel<T> channel, AuctionWindowUi opened, Rectangle bounds,
+        Func<T, bool> allowed, Func<WowSnapshotStamp> confirmationBoundary, Func<CancellationToken, Task> dispatch,
+        CancellationToken token, Guid partition = default) where T : class, IAuctionUi
     {
         while (true)
         {
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var ui = CaptureComplete(AuctionUi, token);
+                var ui = Capture(channel, token, requireComplete: true, partition: partition);
                 if (_session != opened.Session) return null;
                 if (ui is not null)
                 {
-                    if (!SameAuction(opened, ui) || !allowed(ui) ||
-                        !bounds.IsEmpty && !bounds.Contains(ui.Cursor.Position)) return null;
-                    var stamp = PublicationBoundary(AuctionUi);
+                    if (!SameAuction(opened, ui.View) || !allowed(ui) ||
+                        !bounds.IsEmpty && !bounds.Contains(ui.View.Cursor.Position)) return null;
+                    var stamp = confirmationBoundary();
                     await dispatch(token).ConfigureAwait(false);
                     return stamp;
                 }
@@ -99,8 +151,29 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal async Task<WowSnapshotStamp?> TryAuctionItemAsync(AuctionSellUi opened, BagFilterSettings filter, BagItem item,
-        MerchantBagSlot slot, AuctionDraft? draft, Func<CancellationToken, Task> dispatch, CancellationToken token)
+    internal Task<WowSnapshotStamp?> TryStageAuctionItemAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
+        MerchantBagSlot slot, Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        var location = new AuctionBagLocation(item.Bag, item.Slot);
+        return TryAuctionItemAsync(opened, filter, item, slot.Bounds,
+            () => Capture(AuctionBag, token, requireComplete: true, partition: location.Partition) is { } ui
+                ? (ui.View, ui.Selling && !ui.HasDraft && ui.Slot == slot &&
+                    (slot.Bag, slot.Slot, slot.Quantity) == (item.Bag, item.Slot, item.Quantity))
+                : null,
+            () => PublicationBoundary(AuctionDraftPrice), dispatch, token);
+    }
+
+    internal Task<WowSnapshotStamp?> TryPostAuctionItemAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
+        AuctionDraft draft, Func<CancellationToken, Task> dispatch, CancellationToken token) =>
+        TryAuctionItemAsync(opened, filter, item, draft.Post,
+            () => CaptureComplete(AuctionDraftPrice, token) is { } ui
+                ? (ui.View, ui.Selling && SameAuctionDraft(draft, ui.Draft, item))
+                : null,
+            () => PublicationBoundary(Inventory), dispatch, token);
+
+    private async Task<WowSnapshotStamp?> TryAuctionItemAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
+        Rectangle bounds, Func<(AuctionWindowUi View, bool Accepted)?> read, Func<WowSnapshotStamp> confirmationBoundary,
+        Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         while (true)
         {
@@ -108,20 +181,17 @@ internal sealed partial class WowSkillSnapshotProvider
             try
             {
                 var inventory = CaptureInputPublication(Inventory, token, new(ItemId: item.Id), out var fields)?.Value;
-                var ui = CaptureComplete(AuctionUi, token);
+                var observed = read();
                 if (_session != opened.Session) return null;
-                if (inventory is not null && ui is not null)
+                if (inventory is not null && observed is { } ui)
                 {
                     var current = inventory.Items.SingleOrDefault(candidate => candidate.Id == item.Id);
-                    var bounds = draft?.Post ?? slot.Bounds;
-                    if (!SameAuction(opened, ui) || !ui.Selling || !SameAuctionDraft(draft, ui.Draft, item) || !ui.Slots.Contains(slot) ||
-                        (slot.Bag, slot.Slot, slot.Quantity) != (item.Bag, item.Slot, item.Quantity) ||
-                        !bounds.Contains(ui.Cursor.Position) || current is null ||
+                    if (!SameAuction(opened, ui.View) || !ui.Accepted || !bounds.Contains(ui.View.Cursor.Position) || current is null ||
                         (current.EntryId, current.Bag, current.Slot, current.Quantity) != (item.EntryId, item.Bag, item.Slot, item.Quantity) ||
                         !filter.CanAuctionAtLowestPrice(current)) return null;
                     if (fields.ItemDetails)
                     {
-                        var stamp = draft is null ? PublicationBoundary(AuctionUi) : PublicationBoundary(Inventory);
+                        var stamp = confirmationBoundary();
                         await dispatch(token).ConfigureAwait(false);
                         return stamp;
                     }
@@ -132,19 +202,31 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal async Task<AuctionSellUi?> WaitForAuctionAsync(AuctionSellUi opened, WowSnapshotStamp sent,
-        Func<AuctionSellUi, bool> ready, CancellationToken token)
+    internal async Task<bool> ConfirmAuctionSellingAsync(AuctionWindowUi opened, WowSnapshotStamp sent, CancellationToken token) =>
+        await WaitForAuctionAsync(AuctionSellTab, opened, sent, ui => ui.Selling, token).ConfigureAwait(false) is not null;
+
+    internal Task<AuctionBagUi?> ConfirmAuctionBagsAsync(AuctionWindowUi opened, WowSnapshotStamp sent, AuctionBagLocation location,
+        CancellationToken token) =>
+        WaitForAuctionAsync(AuctionBag, opened, sent, ui => ui.Selling && !ui.HasDraft && ui.BagsOpen, token, location.Partition);
+
+    internal async Task<AuctionDraft?> ConfirmAuctionDraftAsync(AuctionWindowUi opened, WowSnapshotStamp sent, BagItem item,
+        CancellationToken token) =>
+        (await WaitForAuctionAsync(AuctionDraftPrice, opened, sent, ui => ui.Selling && ui.Draft?.QuantityFor(item) > 0, token)
+            .ConfigureAwait(false))?.Draft;
+
+    private async Task<T?> WaitForAuctionAsync<T>(Channel<T> channel, AuctionWindowUi opened, WowSnapshotStamp sent,
+        Func<T, bool> ready, CancellationToken token, Guid partition = default) where T : class, IAuctionUi
     {
         while (true)
         {
-            var next = await ReadPublishedAsync(AuctionUi, token, after: sent, expectedSession: opened.Session).ConfigureAwait(false);
-            if (next is null || !SameAuction(opened, next.Value)) return null;
+            var next = await ReadPublishedAsync(channel, token, partition, after: sent, expectedSession: opened.Session).ConfigureAwait(false);
+            if (next is null || !SameAuction(opened, next.Value.View)) return null;
             if (ready(next.Value)) return next.Value;
             await Task.Delay(80, token).ConfigureAwait(false);
         }
     }
 
-    internal async Task<AuctionPostConfirmation?> ConfirmAuctionPostedAsync(AuctionSellUi opened, BagItem item, uint quantity,
+    internal async Task<AuctionPostConfirmation?> ConfirmAuctionPostedAsync(AuctionWindowUi opened, BagItem item, uint quantity,
         WowSnapshotStamp sent, CancellationToken token)
     {
         while (true)
@@ -152,12 +234,12 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var ui = CaptureComplete(AuctionUi, token);
+                var ui = CaptureComplete(AuctionSaleState, token);
                 if (_publicationGeneration != sent.Generation || _session != opened.Session) return null;
                 if (ui is not null)
                 {
-                    if (ui.Window != opened.Window || !ui.Selling) return null;
-                    if (!ui.Blocked && ui.Draft is null &&
+                    if (ui.View.Window != opened.Window || !ui.View.Blocked && !ui.Selling) return null;
+                    if (!ui.View.Blocked && !ui.HasDraft &&
                         CaptureAfter(Inventory, sent, token, requireComplete: false) is { } inventory)
                     {
                         var remaining = inventory.Items.SingleOrDefault(candidate => candidate.Id == item.Id);
@@ -171,12 +253,11 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal static bool SameAuction(AuctionSellUi opened, AuctionSellUi current) => current.Session == opened.Session &&
+    internal static bool SameAuction(AuctionWindowUi opened, AuctionWindowUi current) => current.Session == opened.Session &&
         !current.Blocked && !current.Window.IsEmpty && current.Window == opened.Window;
 
-    private static bool SameAuctionDraft(AuctionDraft? expected, AuctionDraft? current, BagItem item)
+    private static bool SameAuctionDraft(AuctionDraft expected, AuctionDraft? current, BagItem item)
     {
-        if (expected is null) return current is null;
         var quantity = expected.QuantityFor(item);
         return current is not null && expected.Post == current.Post && expected.TotalPrice == current.TotalPrice &&
             quantity != 0 && current.QuantityFor(item) == quantity;

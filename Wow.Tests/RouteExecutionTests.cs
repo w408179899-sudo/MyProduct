@@ -335,8 +335,8 @@ internal static class RouteExecutionTests
             input, clock: clock, dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (470, 300) }),
-            "Right-button recovery reuses Roadhog's ordered cursor reset commands");
+        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (2, 2) }),
+            "Right-button recovery resets the cursor to (2, 2) before pressing again");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
             input.UnchangedCameraMoves == 26,

@@ -137,10 +137,14 @@ internal sealed partial class WowRecoveryUi
         return shown ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
     }
 
+    private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token) =>
+        ReadBagSlots(globals, viewport, excluded, token, out _);
+
     private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token,
-        bool clipObstructed = false)
+        out bool bagsOpen, bool clipObstructed = false, (int Bag, int Slot)? target = null)
     {
         var slots = new List<MerchantBagSlot>();
+        var visible = false;
         var merged = Get(globals, "ContainerFrameCombinedBags");
         if (!VisibleFrame(viewport, merged).IsEmpty) AddSlots(merged);
         else
@@ -152,10 +156,12 @@ internal sealed partial class WowRecoveryUi
             }
         }
         Require(slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() == slots.Count, "可见背包格位重复。");
+        bagsOpen = visible;
         return slots.ToArray();
 
         void AddSlots((byte Kind, ulong Address) frame)
         {
+            visible = true;
             var items = Get(Table(frame), "Items");
             if (items.Kind != TableType) return;
             var list = memory.Read(Table(items), 0x48);
@@ -168,11 +174,22 @@ internal sealed partial class WowRecoveryUi
                 var value = buttons.AsSpan(i * ValueSize, ValueSize);
                 if (value[8] != TableType) continue;
                 var button = Table((value[8], ReadUInt64LittleEndian(value)));
-                var hasItem = HasItem(Get(button, "hasItem"));
                 var bag = Integer(Get(button, "bagID"), 0, 5);
+                if (bag is null) continue;
+                ulong native = 0;
+                var slot = 0;
+                if (target is { } expected)
+                {
+                    if (bag != expected.Bag) continue;
+                    native = Native(button);
+                    slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
+                    if (slot != expected.Slot) continue;
+                }
+
+                var hasItem = HasItem(Get(button, "hasItem"));
                 var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
-                if (bag is null || quantity is null) continue;
-                var native = Native(button);
+                if (quantity is null) continue;
+                if (native == 0) native = Native(button);
                 var hit = VisibleFrame(viewport, native);
                 if (hit.IsEmpty) continue;
                 if (hit.IntersectsWith(excluded))
@@ -181,7 +198,7 @@ internal sealed partial class WowRecoveryUi
                     hit = AuctionBagHit(hit, excluded);
                     if (hit.IsEmpty) continue;
                 }
-                var slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
+                if (target is null) slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4));
                 if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
             }
         }

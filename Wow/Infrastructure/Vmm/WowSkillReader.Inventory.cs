@@ -79,8 +79,23 @@ internal sealed partial class WowSkillReader
     public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token) =>
         new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots, token), true);
 
-    public SkillObservation<AuctionSellUi> ObserveAuction(SkillGameSession session, CancellationToken token) =>
-        new((_recoveryUi ??= new(_memory)).ReadAuction(session, token), true);
+    public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionWindow(session), true);
+
+    public SkillObservation<AuctionSellTabUi> ObserveAuctionSellTab(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionSellTab(session), true);
+
+    public SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionSellState(session), true);
+
+    public SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionDraft(session), true);
+
+    public SkillObservation<AuctionCloseUi> ObserveAuctionClose(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionClose(session), true);
+
+    public SkillObservation<AuctionBagUi> ObserveAuctionBag(SkillGameSession session, AuctionBagLocation location, CancellationToken token) =>
+        new((_recoveryUi ??= new(_memory)).ReadAuctionBag(session, location, token), true);
 
     public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token) =>
         new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,

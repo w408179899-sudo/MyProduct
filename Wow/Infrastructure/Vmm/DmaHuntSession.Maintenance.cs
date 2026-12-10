@@ -9,7 +9,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession
 {
     private MerchantSellUi? _maintenanceWindow;
-    private AuctionSellUi? _auctionWindow;
+    private AuctionWindowUi? _auctionWindow;
 
     public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
         snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true);
@@ -91,7 +91,7 @@ internal sealed partial class DmaHuntSession
 
     public async Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token)
     {
-        var current = await snapshots.ReadAuctionAsync(expected.Session, token).ConfigureAwait(false);
+        var current = await snapshots.ReadAuctionWindowAsync(expected.Session, token).ConfigureAwait(false);
         if (current is null || current.Blocked) return false;
 
         var closed = current.Window.IsEmpty || allowInput && _auctionWindow is { } opened && opened.Session == expected.Session &&

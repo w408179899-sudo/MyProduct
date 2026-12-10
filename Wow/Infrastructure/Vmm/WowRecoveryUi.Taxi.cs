@@ -14,6 +14,12 @@ internal readonly record struct TaxiButtonScan(Rectangle MapBounds, Rectangle Vi
     int MissingFrames, int HiddenFrames, int EmptyBounds, int OutsideMap, TaxiButton? FirstOutsideMap,
     TaxiButtonRejection[] RejectedSlots);
 
+internal readonly record struct TaxiFrameRead(string Step, string? FrameState = null, Rectangle Bounds = default);
+internal sealed class TaxiWindowReadException(TaxiFrameRead read, Exception inner) : IOException(inner.Message, inner)
+{
+    internal TaxiFrameRead Read { get; } = read;
+}
+
 internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Cursor, bool Blocked, bool GossipOpen,
     RecoveryButton? Service, bool MapOpen, TaxiButton[] Buttons, string Label, string Detail)
 {
@@ -42,13 +48,19 @@ internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Curso
 internal sealed partial class WowRecoveryUi
 {
     internal TaxiWindow ReadTaxiWindow(SkillGameSession session, CancellationToken token,
-        out TaxiButtonScan? scan, out GossipButtonScan? gossipScan)
+        out TaxiButtonScan? scan, out GossipButtonScan? gossipScan, out TaxiFrameRead read)
     {
         scan = null;
+        read = new("viewport");
         var (state, globals, viewport) = ReadViewport();
+        read = new("taxi_frame");
         var menu = Get(globals, "TaxiFrame");
-        var map = VisibleFrame(viewport, menu);
+        var shown = false;
+        var map = menu.Kind == TableType ? VisibleFrame(viewport, Native(Table(menu)), out shown) : Rectangle.Empty;
+        read = new("blocking_panels", menu.Kind != TableType ? "missing_frame" :
+            !shown ? "hidden" : map.IsEmpty ? "empty_bounds" : "visible", map);
         var blocked = ShownDialogs(globals).Length > 0 || HasTradeOrMailPanel(globals, includeMerchant: true);
+        read = read with { Step = "gossip" };
         gossipScan = blocked || !map.IsEmpty ? null : new GossipButtonScan();
         var gossip = gossipScan is null ? default : ReadGossipButton(globals, viewport, IsTaxiService, token, gossipScan);
         List<TaxiButton> buttons = [];
@@ -56,6 +68,7 @@ internal sealed partial class WowRecoveryUi
         var detail = "";
         if (!blocked && !map.IsEmpty)
         {
+            read = read with { Step = "taxi_buttons" };
             var count = NumberField(globals, "NUM_TAXI_BUTTONS");
             Require(count is >= 0 and <= 512 && Math.Truncate(count.Value) == count, "航线图航点数量无效。");
             var missing = 0;
@@ -74,8 +87,8 @@ internal sealed partial class WowRecoveryUi
                     rejectedSlots.Add(new(i, "missing_frame"));
                     continue;
                 }
-                var bounds = VisibleFrame(viewport, Native(Table(frame)), out var shown);
-                if (!shown)
+                var bounds = VisibleFrame(viewport, Native(Table(frame)), out var buttonShown);
+                if (!buttonShown)
                 {
                     hidden++;
                     rejectedSlots.Add(new(i, "hidden"));
@@ -95,6 +108,7 @@ internal sealed partial class WowRecoveryUi
             }
             scan = new(map, viewport.Bounds, (int)count.Value, missing, hidden, emptyBounds, outsideMap, firstOutside,
                 rejectedSlots.ToArray());
+            read = read with { Step = "tooltip" };
             if (!Bounds("GameTooltip").IsEmpty)
             {
                 label = TooltipLine("GameTooltipTextLeft1");
@@ -103,6 +117,7 @@ internal sealed partial class WowRecoveryUi
                     "读取期间航点提示发生变化。");
             }
         }
+        read = read with { Step = "verify_frame" };
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "读取期间航线图发生变化：Lua 状态已切换。");
         Require(Get(globals, "TaxiFrame") == menu, "读取期间航线图发生变化：TaxiFrame 对象已切换。");
         Require(VisibleFrame(viewport, menu) == map, "读取期间航线图发生变化：TaxiFrame 可见区域已变化。");

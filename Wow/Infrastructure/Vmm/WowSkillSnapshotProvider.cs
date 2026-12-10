@@ -36,6 +36,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal IReadOnlyList<(uint SpellId, Exception Error)>? RangedSkillReadFailures { get; init; }
     internal TaxiButtonScan? TaxiButtons { get; init; }
     internal GossipButtonScan? TaxiGossip { get; init; }
+    internal TaxiFrameRead? TaxiFrame { get; init; }
     internal int RequiredCareActionCount { get; init; }
     internal bool RevivalCoverageVerified { get; init; }
     internal TargetReadings? TargetReadings { get; init; }
@@ -255,7 +256,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (channel.Partitioned && partition != _lootPartition)
+                if (ReferenceEquals(channel, Loot) && partition != _lootPartition)
                 {
                     _published.Remove((Loot, _lootPartition));
                     _lootPartition = partition;
@@ -408,8 +409,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         finally { _gate.Release(); }
     }
 
-    private T? Capture<T>(Channel<T> channel, CancellationToken token, bool requireComplete = false) where T : class =>
-        CapturePublication(channel, token, requireComplete: requireComplete)?.Value;
+    private T? Capture<T>(Channel<T> channel, CancellationToken token, bool requireComplete = false, Guid partition = default)
+        where T : class =>
+        CapturePublication(channel, token, partition, requireComplete)?.Value;
 
     private PublishedWowSnapshot<T>? CapturePublication<T>(Channel<T> channel, CancellationToken token,
         Guid partition = default, bool requireComplete = false) where T : class =>
@@ -560,7 +562,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
             if (publication is PublishedWowSnapshot<TaxiWindow> taxi)
-                LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip);
+                LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip, observed.TaxiFrame);
             var radarPosition = value switch
             {
                 HuntWorld frame => frame.Position,
@@ -627,7 +629,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
         SpiritHealerObservation spiritHealer => spiritHealer.Session == session,
         MerchantSellUi merchant => merchant.Session == session,
-        AuctionSellUi auction => auction.Session == session,
+        AuctionWindowUi auction => auction.Session == session,
+        AuctionBagUi auction => auction.View.Session == session && auction.Location.Partition == partition,
+        IAuctionUi auction => auction.View.Session == session,
         MerchantInteraction interaction => interaction.Session == session,
         EquipmentInventory equipment => equipment.Session == session,
         BagExpansionInventory expansion => expansion.Session == session,
@@ -667,10 +671,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         SkillSessionReadIssue? sessionIssue = null, SkillGameSession? previousSession = null,
         (uint SpellId, Guid Target, uint GameTick)? combatSkill = null)
     {
+        var taxiRead = error as TaxiWindowReadException;
+        error = taxiRead?.InnerException ?? error;
         slots ??= (error as MonsterSlotReadException)?.Issue;
         var shortRead = error as WowDmaShortReadException;
         var operation = shortRead is null ? slots?.Pass : shortRead.Operation ?? ReadOperation(shortRead);
         var diagnostic = sessionIssue?.Reason ?? operation;
+        if (taxiRead is not null) diagnostic = $"{taxiRead.Read.Step}:{taxiRead.Read.FrameState}:{diagnostic}";
         var key = (channel, stage, combatSkill?.SpellId);
         var now = Environment.TickCount64;
         if (_readWarnings.TryGetValue(key, out var last) && now - last.At < 5000 &&
@@ -681,6 +688,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             ["channel"] = channel, ["processId"] = shortRead?.ProcessId ?? sessionIssue?.ProcessId ?? _session?.ProcessId,
             ["reason"] = reason, ["readStage"] = stage
         };
+        if (channel == TaxiMap.Name)
+        {
+            fields["sessionGeneration"] = _publicationGeneration;
+            fields["snapshotVersion"] = GetPublication(TaxiMap)?.Stamp.Version;
+            if (taxiRead is not null)
+            {
+                fields["taxiReadStep"] = taxiRead.Read.Step;
+                fields["observedTaxiFrame"] = taxiRead.Read.FrameState;
+                fields["observedTaxiBounds"] = taxiRead.Read.FrameState is null ? null : taxiRead.Read.Bounds.ToString();
+            }
+        }
         if (combatSkill is { } skill)
         {
             fields["spellId"] = skill.SpellId;

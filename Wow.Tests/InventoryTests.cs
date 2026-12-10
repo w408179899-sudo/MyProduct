@@ -191,7 +191,9 @@ internal static class InventoryTests
             WriteSingleLittleEndian(At(visible + 0x4C, 4), 0.5f);
             Set(globals, "TaxiButton5", 5, Table(visible));
 
-            var window = ui.ReadTaxiWindow(session, default, out var scan, out _);
+            var window = ui.ReadTaxiWindow(session, default, out var scan, out _, out var frame);
+            if (frame.FrameState != "visible" || frame.Bounds.IsEmpty)
+                throw new InvalidOperationException("可见航线图应提供可核对的窗口诊断和矩形。");
             Check(window.Buttons is [{ Slot: 5 }] &&
                 scan is { HiddenFrames: 1, MissingFrames: 1, EmptyBounds: 1, OutsideMap: 1 },
                 "只发布位于航线图内且可见的有效按钮。");
@@ -228,14 +230,16 @@ internal static class InventoryTests
             Set(option, "status", 3, BitConverter.DoubleToUInt64Bits(1));
             Set(option, "gossipOptionID", 3, BitConverter.DoubleToUInt64Bits(95852));
 
-            var rejected = ui.ReadTaxiWindow(session, default, out _, out var rejection);
+            var rejected = ui.ReadTaxiWindow(session, default, out _, out var rejection, out var frame);
+            if (frame.FrameState != "missing_frame")
+                throw new InvalidOperationException("对话中应区分 TaxiFrame 缺失和界面已打开。");
             Check(rejected.GossipOpen && rejected.Service is null &&
                 rejection is { Result: "no_service_option", OptionCount: 1, MatchCount: 0 } &&
                 rejection.Options is [{ Icon: 132057, Status: 1, Result: "status_mismatch" }],
                 "对话里有选项但状态不符时，应记录具体值和筛选结果。");
 
             Set(option, "status", 3, 0);
-            var unbound = ui.ReadTaxiWindow(session, default, out _, out var binding);
+            var unbound = ui.ReadTaxiWindow(session, default, out _, out var binding, out _);
             Check(unbound.GossipOpen && unbound.Service is null &&
                 binding is { Result: "no_clickable_button", MatchCount: 1, FrameCount: 1 } &&
                 binding.Options is [{ Id: 95852, Result: "id_match" }] &&
@@ -243,7 +247,7 @@ internal static class InventoryTests
                 "匹配到空运选项时，应记录是否找到绑定到同一选项的按钮。");
 
             Set(element, "info", 5, option);
-            var ready = ui.ReadTaxiWindow(session, default, out _, out var identified);
+            var ready = ui.ReadTaxiWindow(session, default, out _, out var identified, out _);
             Check(ready is { GossipOpen: true, Service.Slot: 95852 } && identified is { Result: "ready" } &&
                 identified.Options.Count == 1, "按钮核对通过应发布有效的按钮，且一致性复查不重复记录选项。");
             return;
