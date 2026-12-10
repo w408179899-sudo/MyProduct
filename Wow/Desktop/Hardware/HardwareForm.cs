@@ -669,7 +669,7 @@ internal sealed class HardwareForm : Form
     private static void ShowResult(Label status, ConnectionCheck result)
     {
         status.Text = UiText.Get(result.Message);
-        status.ForeColor = result.Passed ? SettingsPalette.Border : SettingsPalette.Danger;
+        status.ForeColor = result.Passed ? SettingsPalette.Success : SettingsPalette.Danger;
     }
 
     private sealed class UnboundOption

@@ -13,5 +13,6 @@ internal static class SettingsPalette
     public static readonly Color Border = Color.FromArgb(12, 90, 144);
     public static readonly Color Outline = Color.FromArgb(151, 196, 228);
     public static readonly Color Disabled = Color.FromArgb(223, 237, 247);
+    public static readonly Color Success = Color.FromArgb(26, 111, 61);
     public static readonly Color Danger = Color.FromArgb(161, 43, 46);
 }

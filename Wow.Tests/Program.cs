@@ -934,6 +934,7 @@ internal static partial class Program
         Require(Find<Label>(form, "dmaStatus").Text == "模拟读取编号通过");
         Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=2";
         Require(Find<Label>(form, "dmaStatus").Text == "未测试");
+        Require(Find<Label>(form, "dmaStatus").ForeColor == SettingsPalette.Muted);
         Require(Find<Label>(form, "kmBoxStatus").Text == "模拟握手通过");
         Find<Button>(form, "saveProfile").PerformClick();
         PumpUntil(() => Find<Button>(form, "saveProfile").Enabled);
@@ -969,18 +970,26 @@ internal static partial class Program
                 fixture.Devices.KmBoxResult = new(true, kmSuccess);
                 check.PerformClick();
                 PumpUntil(() => check.Enabled && dma.Text == UiText.Get(dmaSuccess) && km.Text == UiText.Get(kmSuccess));
+                AssertGreen(dma);
+                AssertGreen(km);
                 AssertVisible(dma);
                 AssertVisible(km);
                 var shortHeight = dma.Height;
 
                 var longDma = string.Join(" ", Enumerable.Repeat(UiText.Get("FT601 通道打开成功，驱动关闭失败。"), 5));
                 var longKm = string.Join(" ", Enumerable.Repeat(UiText.Get("KMBox 未返回有效握手，请检查网线、IP、端口和 MAC。"), 5));
-                fixture.Devices.DmaResult = new(false, longDma);
                 fixture.Devices.KmBoxResult = new(false, longKm);
+                check.PerformClick();
+                PumpUntil(() => check.Enabled && dma.Text == UiText.Get(dmaSuccess) && km.Text == longKm);
+                AssertGreen(dma);
+                Require(km.ForeColor == SettingsPalette.Danger);
+
+                fixture.Devices.DmaResult = new(false, longDma);
                 check.PerformClick();
                 PumpUntil(() => check.Enabled);
                 if (dma.Text != longDma || km.Text != longKm)
                     throw new InvalidOperationException($"{language} · DMA: {dma.Text} · KMBox: {km.Text} · {Find<Label>(form, "hardwareMessage").Text}");
+                Require(dma.ForeColor == SettingsPalette.Danger && km.ForeColor == SettingsPalette.Danger);
                 form.Width = form.MinimumSize.Width;
                 System.Windows.Forms.Application.DoEvents();
                 AssertVisible(dma);
@@ -998,6 +1007,13 @@ internal static partial class Program
             }
         }
         finally { UiText.Language = previousLanguage; }
+
+        static void AssertGreen(Label label)
+        {
+            var color = label.ForeColor;
+            if (color.G <= color.R || color.G <= color.B)
+                throw new InvalidOperationException($"{label.Name} should display a passing result in green, got {color}.");
+        }
 
         static void AssertVisible(Label label)
         {
