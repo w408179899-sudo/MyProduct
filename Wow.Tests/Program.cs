@@ -311,6 +311,7 @@ internal static partial class Program
             ("挂机整备 升到 7 级恢复箭袋容量补给", () => HuntTests.MaintenanceResumesArrowSupplyAtLevelSevenAsync().GetAwaiter().GetResult()),
             ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
             ("挂机整备按旧清包路点顺序分别拜访两个商人", () => HuntTests.MaintenanceRoutesAndDestinationsAsync().GetAwaiter().GetResult()),
+            ("挂机整备同一商人出售并补箭后再去修理", () => HuntTests.MaintenanceBuysArrowsAtCleanupBeforeSeparateRepairAsync().GetAwaiter().GetResult()),
             ("挂机整备低耐久独立触发，并补满高于缺箭阈值的箭袋", () => HuntTests.MaintenanceVisitsRepairAndArrowVendorsAsync(lowDurability: true).GetAwaiter().GetResult()),
             ("装备零耐久 右键背包炉石回程后才整备", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync().GetAwaiter().GetResult()),
             ("装备零耐久 炉石跨图后使用落地图的修理商人", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(crossMap: true).GetAwaiter().GetResult()),

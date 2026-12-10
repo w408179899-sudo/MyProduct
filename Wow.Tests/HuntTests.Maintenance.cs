@@ -406,6 +406,40 @@ internal static partial class HuntTests
             "满包出发时先出售并修理，箭量高于回程阈值也会顺路补满。");
     }
 
+    internal static async Task MaintenanceBuysArrowsAtCleanupBeforeSeparateRepairAsync()
+    {
+        var game = MaintenanceGame();
+        game.World = game.World with { HasActivePet = true };
+        var clock = new Clock();
+        var cleanup = Merchant(3488, 55);
+        var repair = Merchant(3490, 90) with { SellsGoods = false };
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(free: 0, arrows: 1400) with { NeedsRepair = true }
+        };
+        service.OnService = (_, work, _) =>
+        {
+            if (work.HasFlag(MerchantServices.Sale)) service.Supplies = service.Supplies with { FreeBagSlots = 5 };
+            if (work.HasFlag(MerchantServices.Arrows)) service.Supplies = service.Supplies with { Arrows = new(2000, 10) };
+            if (work.HasFlag(MerchantServices.Repair)) service.Supplies = service.Supplies with { NeedsRepair = false };
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        var bot = new HuntController(Settings with
+        {
+            HunterEnabled = true,
+            Maintenance = new() { CleanupNpc = cleanup, ArrowNpc = cleanup, RepairNpc = repair }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start && service.Events.Contains("close:3488"));
+
+        Check(service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Arrows, MerchantServices.Repair]),
+            $"清包商人即使能修理，也应在同一窗口出售并补箭，再去绑定的修理商人。实际服务：{string.Join(", ", service.Work)}。");
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488", "open:3490", "service:3490", "close:3490"]),
+            "清包和补箭共用一次开窗，关窗之后才访问修理商人。");
+        Check(game.Moves.Select(move => move.Route.Points[^1]).SequenceEqual([cleanup.Position!.Value, repair.Position!.Value, Start]),
+            "先到出售和补箭商人，再到修理商人，最后返回挂机点。");
+    }
+
     internal static async Task MaintenanceVisitsRepairAndArrowVendorsAsync(bool lowDurability)
     {
         var clock = new Clock();

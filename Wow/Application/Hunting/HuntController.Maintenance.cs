@@ -98,7 +98,8 @@ internal sealed partial class HuntController
 
             if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
             var sell = cleanup is not null && (bagsFull || lowDurability || lowArrows && SameMerchantLocation(cleanup, arrow));
-            var repairStop = (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
+            var repairStop = (sell && refillArrows && SameMerchantLocation(cleanup, arrow) ? configuredRepair : null) ??
+                (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
             _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null),
