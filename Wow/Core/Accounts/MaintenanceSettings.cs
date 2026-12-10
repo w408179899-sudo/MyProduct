@@ -82,6 +82,11 @@ internal sealed record BagFilterSettings
             SellGreenEquipment && item is { Quality: ItemQuality.Uncommon, IsEquipment: true } ||
             MatchesKeyword(name, Sell));
 
+    internal bool CanAuctionAtLowestPrice(BagItem item) => item.Name is { } name &&
+        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) &&
+        MatchesKeyword(name, Auction) && (AuctionPriceModes is null || !AuctionPriceModes.Any(mode =>
+            mode.Value != AuctionPriceMode.LowestAuction && name.Contains(mode.Key, StringComparison.OrdinalIgnoreCase)));
+
     private static bool MatchesKeyword(string name, IEnumerable<string>? keywords) =>
         NonemptyNames(keywords).Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 

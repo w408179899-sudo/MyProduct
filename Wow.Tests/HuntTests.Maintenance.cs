@@ -10,6 +10,218 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task AutomaticAuctionLastAsync(string scenario)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 40);
+        var repair = Merchant(3290, 65) with { SellsGoods = false };
+        var auctioneer = new CleanupNpcBinding(8673, "拍卖师萨苏恩", 1)
+            { CanAuction = true, SellsGoods = false, Position = new(110, 0, 0) };
+        var auctionPoint = auctioneer.Position!.Value;
+        var stairs = new HuntRoutePoint(92, 18, 22);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var filter = new BagFilterSettings { Auction = ["皮革"] };
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => to == auctionPoint || from.Point == auctionPoint
+                ? new CoordinateRoute(from.MapId, from.Point, [stairs, to], 150)
+                    { DetailedGround = true, JumpWaypoints = from.Point == auctionPoint ? [0] : [] }
+                : GroundRoute(from, to)
+        };
+        var bot = new HuntController(Settings with
+        {
+            Maintenance = new()
+            {
+                CleanupNpc = merchant with { CanRepair = false }, RepairNpc = repair,
+                AuctionNpc = scenario == "unbound" ? null : auctioneer, BagFilter = filter
+            }
+        }, game, logger, [], [], clock, navigation, service);
+        var unconfirmed = new BagItem(Guid.NewGuid(), 12, "皮革", 0, null, 1, 1);
+        service.OnService = (npc, _, _) =>
+        {
+            service.Supplies = Supplies(free: 7, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [],
+                npc == repair && scenario == "merchant_unconfirmed" ? unconfirmed : null));
+        };
+        service.OnAuction = (expected, npc, appliedFilter) =>
+        {
+            Check(expected.Session == game.World.Session && game.World.Position.Point == npc.Position && npc == auctioneer &&
+                appliedFilter == filter && !service.WindowOpen, "商人全部关窗后才在绑定拍卖师处执行上架。");
+            return scenario == "pending"
+                ? new(1, 0, 0, Pending: unconfirmed)
+                : new AuctionListingResult(2, 2, 21) { WindowClosed = true };
+        };
+
+        if (scenario == "pending")
+        {
+            await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
+            for (var tick = 0; tick < 4; tick++)
+            {
+                clock.Advance(3000);
+                await bot.TickAsync(default);
+            }
+            Check(game.World.Position.Point == auctioneer.Position && !logger.Entries.Any(entry =>
+                entry.EventName == "hunt.maintenance.resumed"), "上架结果待确认时保留拍卖窗口和现场。");
+            Check(service.AuctionCloseInputs == 0, "上架待确认时不发出关窗输入。");
+            service.AuctionWindowClosed = true;
+        }
+
+        await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        string[] merchantSteps = ["open:3488", "service:3488", "close:3488", "open:3290", "service:3290", "close:3290"];
+        var expectedSteps = scenario is "unbound" or "merchant_unconfirmed" ? merchantSteps : [.. merchantSteps, "auction:8673"];
+        Check(service.Events.SequenceEqual(expectedSteps), $"实际整备顺序：{string.Join(", ", service.Events)}");
+        Check(game.World.Position.Point == Start, "拍卖行最后一站处理后返回原挂机点。");
+        if (scenario == "listed")
+        {
+            var toAuction = game.Moves[^2];
+            var fromAuction = game.Moves[^1];
+            Check(toAuction.Route.Points.SequenceEqual([stairs, auctionPoint]) && toAuction.JumpWaypoints.Count == 0 &&
+                fromAuction.Route.Points.SequenceEqual([stairs, Start]) && fromAuction.JumpWaypoints.SequenceEqual([0]) &&
+                toAuction.CornerReachDistance == .45m && fromAuction.CornerReachDistance == .45m,
+                "自动整备进拍卖行和返程都保留 A* 楼梯转角、分段航点及单向过渡跳跃。");
+        }
+    }
+
+    internal static async Task ManualAuctionTravelAsync(string scenario)
+    {
+        var game = new Fake { World = FrameWorld() with { OnTaxi = false } };
+        var merchant = Merchant(3488, 10);
+        var auctioneer = new CleanupNpcBinding(8673, "拍卖师萨苏恩", 1)
+            { CanAuction = true, SellsGoods = false, Position = new(110, 10, 21) };
+        var goal = auctioneer.Position!.Value;
+        var approach = goal with { X = 106, Z = 20 };
+        var tower = new HuntRoutePoint(60, 15, 54);
+        var blockedAt = new HuntRoutePoint(70, 14, 45);
+        var settings = new MaintenanceSettings
+        {
+            CleanupNpc = merchant, AuctionNpc = scenario == "unbound" ? null : auctioneer,
+            BagFilter = scenario is "listing_not_run" or "listed" ? new() { Auction = ["皮革"] } : new()
+        };
+        var original = game.World.Session;
+        var sale = new MerchantSaleResult(1, [new BagItem(Guid.NewGuid(), 12, "皮革", 0, null, 1, 1)], [], null)
+        {
+            Repair = scenario == "unconfirmed" ? RepairOutcome.Unconfirmed : RepairOutcome.Repaired,
+            Arrows = ArrowSupplyOutcome.Full
+        };
+        var steps = new List<string>();
+        var planner = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (start, target, reach) =>
+            {
+                var expectedStart = game.Moves.Count == 0 ? merchant.Position : blockedAt;
+                Check(start.Point == expectedStart && target == goal && reach >= 5,
+                    "最后一段以整备后角色坐标为起点，规划到拍卖师附近。");
+                steps.Add("plan");
+                if (start.Point == blockedAt) return new(start.MapId, start.Point, [approach], 55);
+                return scenario == "unreachable" ? null :
+                    new(start.MapId, start.Point, [tower, approach], 125) { DetailedGround = true, JumpWaypoints = [0] };
+            }
+        };
+        game.OnMove = () => steps.Add("walk");
+        game.OnFace = () =>
+        {
+            Check(game.World.Position.Point == approach && game.FacedPoints[^1] == goal,
+                "停在拍卖师附近后，以拍卖师坐标为转向目标。");
+            steps.Add("face");
+            if (scenario == "face_session_changed")
+                game.World = game.World with { Session = original with { ProcessId = 999 } };
+        };
+        if (scenario == "face_blocked") game.FaceOutcome = HuntMove.Blocked;
+        if (scenario == "replan")
+        {
+            game.FollowMovement = (_, _, _) =>
+            {
+                steps.Add("walk");
+                if (game.Moves.Count == 1)
+                {
+                    game.World = game.World with { Position = Position(blockedAt) };
+                    throw new RouteWalkBlockedException("楼梯中途受阻。");
+                }
+                game.World = game.World with { Position = Position(approach) };
+                return Task.FromResult(HuntMove.Arrived);
+            };
+        }
+        using var cancellation = new CancellationTokenSource();
+        var result = await DmaMerchantSale.CompleteManualMaintenanceAsync(settings, original, async token =>
+        {
+            steps.Add("sale");
+            await Task.Yield();
+            token.ThrowIfCancellationRequested();
+            game.World = game.World with { Position = Position(merchant.Position!.Value) };
+            if (scenario == "session_changed") game.World = game.World with { Session = original with { ProcessId = 999 } };
+            steps.Add("maintenance_completed");
+            return sale;
+        }, game, planner, (world, _) =>
+        {
+            Check(world.Session == original && world.Position.Point == merchant.Position,
+                "只关闭本次整备确认的商人窗口。");
+            steps.Add("close");
+            return Task.FromResult(scenario != "close_failed");
+        }, NoOpAppLogger.Instance, cancellation.Token, scenario == "listing_not_run" ? null : (world, binding, filter, _) =>
+        {
+            Check(world.Session == original && binding == auctioneer && filter.Auction!.SequenceEqual(["皮革"]) &&
+                game.PreciselyFacedPoints.SequenceEqual([goal]), "绑定 NPC 到位并对准后才能进入上架流程。");
+            steps.Add("list");
+            return Task.FromResult(new AuctionListingResult(2, 2, 21));
+        });
+        Check(result.Sold.SequenceEqual(sale.Sold) && result.Repair == sale.Repair,
+            "拍卖行阶段不覆盖前面已经确认的整备结果。");
+        var expected = scenario switch
+        {
+            "arrived" or "face_blocked" or "face_session_changed" or "listing_not_run" =>
+                new[] { "sale", "maintenance_completed", "close", "plan", "walk", "face" },
+            "listed" => ["sale", "maintenance_completed", "close", "plan", "walk", "face", "list"],
+            "replan" => ["sale", "maintenance_completed", "close", "plan", "walk", "plan", "walk", "face"],
+            "unreachable" => ["sale", "maintenance_completed", "close", "plan"],
+            "close_failed" => ["sale", "maintenance_completed", "close"],
+            _ => ["sale", "maintenance_completed"]
+        };
+        Check(steps.SequenceEqual(expected), $"手动整备末段顺序错误。实际：{string.Join(", ", steps)}");
+        if (scenario == "arrived")
+            Check(game.World.Position.Point == approach && game.Moves.Single().JumpWaypoints.SequenceEqual([0]) &&
+                game.PreciselyFacedPoints.SequenceEqual([goal]),
+                "共用执行器保留楼梯跳跃标记，并在抵达后对准拍卖师。");
+        Check(scenario switch
+        {
+            "arrived" or "replan" => result.AuctionTravel is { Auctioneer: "拍卖师萨苏恩", Failure: null },
+            "listing_not_run" => result.AuctionTravel is { Failure: null, Listing.Failure.Length: > 0 },
+            "listed" => result.AuctionTravel is { Failure: null, Listing: { Listed: 2, Quantity: 21, Failure: null } },
+            "unbound" or "unconfirmed" => result.AuctionTravel is null,
+            _ => result.AuctionTravel is { Failure.Length: > 0 }
+        }, "拍卖行行程状态应区分成功、跳过和失败。");
+    }
+
+    internal static async Task ManualAuctionQueueAsync(bool confirmed)
+    {
+        var first = new BagItem(Guid.NewGuid(), 1, "中皮", 0, null, 2, 20);
+        var second = first with { Id = Guid.NewGuid(), Slot = 3, Quantity = 4 };
+        var third = first with { Id = Guid.NewGuid(), Slot = 4, Quantity = 1 };
+        var protectedItem = first with { Id = Guid.NewGuid(), Name = "已保留中皮" };
+        var manual = first with { Id = Guid.NewGuid(), Name = "手动中皮" };
+        var discard = first with { Id = Guid.NewGuid(), Name = "破损中皮" };
+        var filter = new BagFilterSettings
+        {
+            Auction = ["中皮", "手动中皮"], Keep = ["已保留"], Discard = ["破损"],
+            AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["手动中皮"] = AuctionPriceMode.Manual }
+        }.Normalize();
+        List<(Guid Id, uint Quantity)> attempts = [];
+        var result = await DmaAuctionListing.RunQueueAsync(new([first, protectedItem, manual, discard, second, third]), filter,
+            (item, _) =>
+            {
+                attempts.Add((item.Id, item.Quantity));
+                if (!confirmed && item == second) return Task.FromResult(new AuctionItemResult(null, true, "上架未确认"));
+                var post = item == first ? new AuctionPostConfirmation(item with { Quantity = 19 }, 1) : new(null, item.Quantity);
+                return Task.FromResult(new AuctionItemResult(post, true, null));
+            }, default);
+        Check(result.Candidates == 3 && result.Listed == (confirmed ? 3 : 1) && result.Quantity == (confirmed ? 25 : 20),
+            "上架计数只包含已确认数量，按配置保留、丢弃和其他定价模式均不能进入最低价队列。");
+        Check(attempts.Take(3).SequenceEqual([(first.Id, 20u), (first.Id, 19u), (second.Id, 4u)]) &&
+            (confirmed ? attempts.Count == 4 && attempts[^1].Id == third.Id && result.Pending is null :
+                attempts.Count == 3 && result.Pending == second), "未确认的提交不能重发，也不能继续处理后一个背包格。");
+    }
+
     internal static async Task ManualMerchantApproachAsync()
     {
         var game = new Fake();
@@ -746,6 +958,9 @@ internal static partial class HuntTests
         internal ulong? WalletCopper;
         internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
+        internal Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, AuctionListingResult>? OnAuction;
+        internal bool AuctionWindowClosed;
+        internal int AuctionCloseInputs;
 
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
         public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
@@ -771,6 +986,18 @@ internal static partial class HuntTests
             Work.Add(services);
             if (DuringService is { } duringService) await duringService(keepTrading, token);
             return OnService is { } service ? await service(npc, services, token) : new(0, [], [], null);
+        }
+        public async Task<AuctionListingResult> ServiceAuctionAsync(HuntWorld expected, CleanupNpcBinding npc,
+            BagFilterSettings filter, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token)
+        {
+            Check(await keepTrading(token), "没有优先战斗时才能开始拍卖。");
+            Events.Add($"auction:{npc.EntryId}");
+            return OnAuction!(expected, npc, filter);
+        }
+        public Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token)
+        {
+            if (allowInput) AuctionCloseInputs++;
+            return Task.FromResult(AuctionWindowClosed);
         }
         public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true)
         {

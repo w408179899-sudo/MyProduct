@@ -51,7 +51,7 @@ internal sealed partial class AccountSettingsForm
         var guide = Caption(string.Join(Environment.NewLine,
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
             UiText.Get("猎人挂机时，箭袋有空格且剩余箭量不超过阈值，就会安排补箭。"),
-            UiText.Get("点击「出售并整备」会自动走到同地图已绑定的清包商人，按背包规则出售，视商人提供的服务修理和补箭。完成后停在商人处。")));
+            UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。")));
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");
         guide.Name = "maintenanceUsage";
@@ -402,10 +402,13 @@ internal sealed partial class AccountSettingsForm
             if (sellInventory is null) return;
             using var request = new CancellationTokenSource();
             _manualMaintenanceRequest = request;
-            _status.Text = UiText.Get("正在前往清包商人并整备…");
             try
             {
-                var result = await sellInventory(ReadMaintenanceSettings(), request.Token);
+                var settings = ReadMaintenanceSettings();
+                _status.Text = UiText.Get(settings.AuctionNpc is null
+                    ? "正在前往清包商人并整备…"
+                    : settings.BagFilter.Auction is { Count: > 0 } ? "正在手动整备，随后前往拍卖行上架…" : "正在手动整备，最后前往拍卖师…");
+                var result = await sellInventory(settings, request.Token);
                 if (IsDisposed || Disposing) return;
                 ShowMaintenanceResult(result);
                 if (readInventory is not null)
@@ -459,6 +462,22 @@ internal sealed partial class AccountSettingsForm
             ArrowSupplyOutcome.InsufficientFunds => UiText.Format(" 铜币余额不足，已补给 {0} 组。", result.ArrowPurchases),
             _ => ""
         };
+        if (result.AuctionTravel is { } travel)
+        {
+            _status.Text += travel.Failure is { } error
+                ? UiText.Format(" 前往拍卖师「{0}」未完成（{1}）", travel.Auctioneer, UiText.Get(error))
+                : UiText.Format(" 已到达拍卖师「{0}」附近并面向拍卖师。", travel.Auctioneer);
+            if (travel.Listing is { } listing)
+            {
+                _status.Text += UiText.Format(" 拍卖行已上架 {0}/{1} 格，共 {2} 件。", listing.Listed, listing.Candidates, listing.Quantity);
+                if (listing.Pending is { } item)
+                    _status.Text += UiText.Format(" 「{0}」已提交，上架结果未确认，操作已停止。", item.Name);
+                else if (listing.Failure is { } failure)
+                    _status.Text += UiText.Format(" 上架未完成（{0}）。", UiText.Get(failure));
+                if (listing.WindowClosed is { } closed)
+                    _status.Text += UiText.Get(closed ? " 拍卖窗口已关闭。" : " 拍卖窗口关闭未确认。");
+            }
+        }
     }
 
     private static string FormatQuality(ItemQuality? quality) => UiText.Get(quality switch

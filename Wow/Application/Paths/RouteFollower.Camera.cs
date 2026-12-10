@@ -23,6 +23,7 @@ internal sealed class RouteCameraInputState
 internal sealed partial class RouteFollower
 {
     internal const double PreLockYawTolerance = 30;
+    private const double InteractionYawTolerance = 3;
     private static readonly TimeSpan AnglePoll = TimeSpan.FromMilliseconds(10);
     private readonly RouteDragOptions _drag = dragOptions ?? new();
     private readonly RouteCameraInputState _cameraInput = cameraInput ?? new();
@@ -36,20 +37,44 @@ internal sealed partial class RouteFollower
         Check(await input.MouseDownAsync(InputMouseButton.Right, token).ConfigureAwait(false), "按下鼠标右键");
     }
 
-    internal async Task<bool> FaceAsync(HuntRoutePoint target, CancellationToken token)
+    internal async Task<bool> FaceAsync(HuntRoutePoint target, CancellationToken token, bool precise = false)
     {
-        var pose = await read(token).ConfigureAwait(false);
-        var map = pose.Position.MapId;
-        ValidatePose(pose, map);
-        try
+        var tolerance = precise ? InteractionYawTolerance : PreLockYawTolerance;
+        var attempts = precise ? 2 : 1;
+        for (var attempt = 0; attempt < attempts; attempt++)
         {
-            await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
-            if (WithinTurnTolerance(AngleErrors(pose, target, routeMovement: false), PreLockYawTolerance))
-                return true;
-            return (await AlignAsync(target, map, PreLockYawTolerance, fixedMove: false, token, routeMovement: false)
-                .ConfigureAwait(false)).Aligned;
+            uint map;
+            try
+            {
+                var pose = await read(token).ConfigureAwait(false);
+                map = pose.Position.MapId;
+                ValidatePose(pose, map);
+                var aligned = WithinTurnTolerance(AngleErrors(pose, target, routeMovement: false), tolerance);
+                if (!precise || !aligned)
+                {
+                    await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
+                    if (!aligned)
+                        aligned = (await AlignAsync(target, map, tolerance, fixedMove: false, token, routeMovement: false)
+                            .ConfigureAwait(false)).Aligned;
+                }
+                if (!precise) return aligned;
+            }
+            finally { await ReleaseAsync(releaseSharedCamera: precise).ConfigureAwait(false); }
+
+            await DelayMs(_drag.AngleChangeSettleMs, token).ConfigureAwait(false);
+            var released = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            var stable = await WaitForStableAnglesAsync(released, map, token).ConfigureAwait(false);
+            var errors = AngleErrors(stable, target, routeMovement: false);
+            var confirmed = WithinTurnTolerance(errors, tolerance);
+            logger?.Info("route.camera.precise_facing", new Dictionary<string, object?>
+            {
+                ["attempt"] = attempt + 1, ["confirmed"] = confirmed,
+                ["yawError"] = errors.Yaw, ["pitchError"] = errors.Pitch,
+                ["yawTolerance"] = tolerance, ["pitchTolerance"] = _drag.PitchTolerance
+            });
+            if (confirmed) return true;
         }
-        finally { await ReleaseAsync().ConfigureAwait(false); }
+        return false;
     }
 
     private async Task<(RouteFollowPose Pose, bool Aligned)> AlignAsync(HuntRoutePoint target, uint map,

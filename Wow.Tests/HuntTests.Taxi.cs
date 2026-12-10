@@ -465,6 +465,40 @@ internal static partial class HuntTests
         if (scenario == "wrong_offer") Check(destinationReads == 1 && fixture.PurchaseChecks == 1, "航点已确认不符就退出。");
     }
 
+    internal static async Task PointTaxiReplansBlockedStationApproachAsync()
+    {
+        var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
+        var crossroads = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
+        var origin = new HuntRoutePoint(1686.421m, -4461.672m, 18.821m);
+        var blockedAt = new HuntRoutePoint(1671.456m, -4337.424m, 60.508m);
+        var game = new Fake { World = FrameWorld() with { Position = Position(origin), OnTaxi = false } };
+        var taxi = new TaxiFake(game, available: false);
+        var plannedStarts = new List<HuntRoutePoint>();
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (start, goal, _) =>
+            {
+                if (goal == city.Master) plannedStarts.Add(start.Point);
+                return new(start.MapId, start.Point, [goal], PathRecordingBuffer.Distance(start.Point, goal)) { DetailedGround = true };
+            }
+        };
+        game.FollowMovement = (_, _, _) =>
+        {
+            if (game.Moves.Count == 1)
+            {
+                game.World = game.World with { Position = Position(blockedAt) };
+                throw new RouteWalkBlockedException("角色停在楼梯转角。");
+            }
+            game.World = game.World with { Position = Position(city.Master) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+
+        await DmaPointTaxi.BeforeGroundWalkAsync("test", game, taxi, navigation, game.World,
+            crossroads.Landing, .85m, 800, null, NoOpAppLogger.Instance, default);
+        Check(game.Moves.Count == 2 && plannedStarts[^1] == blockedAt && taxi.Attempts == 1,
+            "走向飞行管理员受阻时，从最新发布的楼梯坐标重规划一次，抵达后再尝试登机。");
+    }
+
     internal static async Task TaxiConfirmationRecoversAsync(string scenario)
     {
         var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);

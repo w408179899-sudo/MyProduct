@@ -26,7 +26,7 @@ internal sealed partial class WowSkillUnits
         var npc = alive && id != Guid.Empty && high >> 58 is 8 or 10 &&
             (useSoft || ReadUInt32LittleEndian(selected.AsSpan(16)) != 4) &&
             Find(ref _merchantTarget, manager, 0x88, id, token) is { } unit
-            ? ReadServiceNpc(unit, high, session.Map) : null;
+            ? ReadServiceNpc(unit, high, session.Map, includeAuctioneer: true) : null;
         var interact = alive ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
         var select = alive ? bindings.ObserveCommandKey("TARGETNEARESTFRIEND", "CTRL-TAB", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager &&

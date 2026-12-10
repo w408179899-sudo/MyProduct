@@ -627,6 +627,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
         SpiritHealerObservation spiritHealer => spiritHealer.Session == session,
         MerchantSellUi merchant => merchant.Session == session,
+        AuctionSellUi auction => auction.Session == session,
         MerchantInteraction interaction => interaction.Session == session,
         EquipmentInventory equipment => equipment.Session == session,
         BagExpansionInventory expansion => expansion.Session == session,

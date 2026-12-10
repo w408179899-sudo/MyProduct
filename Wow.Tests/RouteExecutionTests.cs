@@ -227,6 +227,61 @@ internal static class RouteExecutionTests
             "Each leg uses one forward hold, and crossing the final waypoint finishes the trip without repeating");
     }
 
+    public static async Task JumpsOnlyAtRecordedPassageAsync()
+    {
+        var approach = new HuntRoutePoint(0, 5, 0);
+        var exit = new HuntRoutePoint(0, 8, 1.4m);
+        var goal = new HuntRoutePoint(0, 13, 1.4m);
+        var plan = new CoordinateRoute(1, Points[0], [approach, exit, goal], 13)
+        {
+            DetailedGround = true,
+            JumpWaypoints = [1]
+        };
+        var observed = plan.Start;
+        var input = new SimulatedInput(90, 10);
+        var reports = new Reports();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await new RouteFollower(_ =>
+        {
+            if (input.Walking)
+                observed = input.Starts switch { 1 => approach, 2 when input.Events.Contains("Space") => exit, 3 => goal, _ => observed };
+            return Task.FromResult(Pose(observed, input));
+        }, input, reports).ExecuteAsync(plan.ToWalkRequest(), deadline.Token);
+
+        Check(reports.Points.Select(point => point.Position.Point).SequenceEqual(plan.Waypoints) &&
+            input.Events.Count(action => action == "Space") == 1 && input.Starts == 3 && !input.Walking && !input.Right,
+            "The route must jump once at the recorded crossing and continue to the remaining waypoint.");
+    }
+
+    public static async Task PreciseFacingConfirmsAfterMouseReleaseAsync()
+    {
+        var target = new HuntRoutePoint(5, 0, 0);
+        foreach (var alwaysDrifts in new[] { false, true })
+        {
+            var input = new SimulatedInput(19, 22) { YawDegreesPerCount = 1d / 5.8, PitchDegreesPerCount = 1d / 8.4 };
+            var camera = new RouteCameraInputState();
+            var releases = 0;
+            var options = new RouteDragOptions(StepDelayMs: 0, SettleMs: 0, AngleChangeSettleMs: 0, AngleStableMs: 0,
+                YawPixelsPerDegree: 5.8, PitchPixelsPerDegree: 8.4, UseWowCameraFeedback: true);
+            var follower = new RouteFollower(_ =>
+            {
+                if (!input.Right && input.Events.Count(action => action == "right-up") > releases)
+                {
+                    releases++;
+                    if (alwaysDrifts || releases == 1) input.DriftYaw(12);
+                }
+                return Task.FromResult(Pose(Points[0], input));
+            }, input, dragOptions: options, cameraInput: camera);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var faced = await follower.FaceAsync(target, limit.Token, precise: true);
+            Check(faced == !alwaysDrifts && releases == 2 && !input.Right && !camera.RightDown && input.Starts == 0,
+                "松开右键后的偏角必须触发一次复核转向，持续偏离最终判为失败，过程中不前进。");
+            if (faced)
+                Check(Math.Abs(RouteFollower.ShortestYaw(input.Yaw)) <= 3 && Math.Abs(input.Pitch - 10) <= 5,
+                    "精准对准同时核对水平朝向和俯仰。");
+        }
+    }
+
     public static async Task MatchesRoadhogTurnAsync()
     {
         Check(RouteFollower.Chunks(-26).SequenceEqual(new[] { -1, -1, -1, -3, -3, -3, -2, -2, -2, -2, -2, -2, -2 }),

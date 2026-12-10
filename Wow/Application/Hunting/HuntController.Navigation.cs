@@ -50,7 +50,8 @@ internal sealed partial class HuntController
         {
             ["state"] = State.ToString(), ["mapId"] = route.MapId,
             ["waypointCount"] = route.Waypoints.Count, ["length"] = route.Length,
-            ["detailedGround"] = route.DetailedGround, ["startZ"] = route.Start.Z,
+            ["detailedGround"] = route.DetailedGround, ["recordedPassages"] = route.RecordedPassages,
+            ["startZ"] = route.Start.Z,
             ["targetZ"] = route.Waypoints.LastOrDefault(route.Start).Z
         });
 

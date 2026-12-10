@@ -38,4 +38,7 @@ internal interface IHuntMaintenanceSession
     Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
         MerchantServices services, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token);
     Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true);
+    Task<AuctionListingResult> ServiceAuctionAsync(HuntWorld expected, CleanupNpcBinding npc, BagFilterSettings filter,
+        Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token);
+    Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token);
 }

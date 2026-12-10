@@ -61,13 +61,32 @@ internal static class DmaPointTaxi
 
         async Task<HuntMove> WalkToStationAsync(HuntWorld frame, HuntRoutePoint station, CancellationToken cancellation)
         {
-            var route = navigation.PlanTravelLeg(frame.Position, station, (double)TaxiTravel.StationReach, cancellation);
-            if (route is not { Waypoints.Count: > 0 } || route.MapId != frame.Position.MapId ||
-                !PointTaxiRoute.WithinReach(route.Waypoints[^1], station, (double)TaxiTravel.StationReach)) return HuntMove.Blocked;
-            var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
-            if (PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
-                !await SafeAsync(current, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
-            return await game.MoveAsync(current, route.ToWalkRequest(), SafeAsync, cancellation).ConfigureAwait(false);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var route = navigation.PlanTravelLeg(frame.Position, station, (double)TaxiTravel.StationReach, cancellation);
+                if (route is not { Waypoints.Count: > 0 } || route.MapId != frame.Position.MapId ||
+                    !PointTaxiRoute.WithinReach(route.Waypoints[^1], station, (double)TaxiTravel.StationReach)) return HuntMove.Blocked;
+                var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                if (PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
+                    !await SafeAsync(current, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
+                try
+                {
+                    var moved = await game.MoveAsync(current, route.ToWalkRequest(), SafeAsync, cancellation).ConfigureAwait(false);
+                    if (moved != HuntMove.Blocked) return moved;
+                }
+                catch (RouteWalkBlockedException) when (!cancellation.IsCancellationRequested) { }
+                if (attempt != 0) break;
+
+                frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                if (!await SafeAsync(frame, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
+                if (PointTaxiRoute.WithinReach(frame.Position.Point, station, (double)TaxiTravel.StationReach)) return HuntMove.Arrived;
+                logger.Info("hunt.travel.taxi_approach_retry", new Dictionary<string, object?>
+                {
+                    ["purpose"] = purpose, ["mapId"] = frame.Position.MapId,
+                    ["startX"] = frame.Position.Point.X, ["startY"] = frame.Position.Point.Y, ["startZ"] = frame.Position.Point.Z
+                });
+            }
+            return HuntMove.Blocked;
         }
     }
 }

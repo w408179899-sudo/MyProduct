@@ -790,6 +790,137 @@ internal static class MerchantSaleTests
         throw new InvalidOperationException("打开商人窗口未确认，应停止交易。");
     }
 
+    internal static async Task ManualMerchantClosesPreopenedWindowAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var vendor = new CleanupNpcBinding(3488, "清包商人", 1) { Position = point };
+        var source = new HearthstoneMaintenanceSource(vendor, [], point);
+        source.OpenMerchant();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var input = new Input(source);
+        var game = new DmaHuntSession(provider, input, input);
+        var opened = await provider.ReadMerchantAsync(deadline.Token, readSlots: false);
+        source.Merchant = Vendor(77);
+        Check(!await game.TryCloseManualMerchantAsync(source.World, vendor, opened, deadline.Token) && input.Keys.Count == 0,
+            "已被替换的商人窗口不能授权关闭。");
+        source.Merchant = Vendor(vendor.EntryId);
+        Check(await game.TryCloseManualMerchantAsync(source.World, vendor, opened, deadline.Token) &&
+            input.Keys.SequenceEqual(["Escape"]) && source.Merchant == Guid.Empty,
+            "初始已打开的绑定商人窗口也要确认关闭才能前往拍卖师。");
+    }
+
+    internal static async Task ManualAuctionInputAsync(bool blockOnRecheck)
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true, SellsGoods = false };
+        var items = new[] { Item("中皮", ItemQuality.Common, 2), Item("重皮", ItemQuality.Common, 3) };
+        var filter = new BagFilterSettings { Auction = ["中皮", "重皮"] }.Normalize();
+        var source = new AuctionSource(npc, items, point);
+        List<string> events = [];
+        var input = new Input(source)
+        {
+            HandleKey = key =>
+            {
+                if (key != "F") return false;
+                events.Add("F");
+                source.Open = true;
+                return true;
+            },
+            HandleOutsideMerchantClick = button =>
+            {
+                if (AuctionSource.CloseHit.Contains(source.Cursor))
+                {
+                    Check(button == InputMouseButton.Left && source.Draft is null && source.Bags.Length == 0,
+                        "全部上架确认后才能左键点击拍卖窗口的右上角关闭按钮。");
+                    events.Add("close");
+                    source.Open = false;
+                }
+                else if (AuctionSource.Tab.Contains(source.Cursor))
+                {
+                    Check(button == InputMouseButton.Left, "出售标签使用左键。");
+                    source.Selling = true;
+                    events.Add("tab");
+                }
+                else if (source.Draft is { } draft && draft.Post.Contains(source.Cursor))
+                {
+                    Check(button == InputMouseButton.Left && !source.AuctionPopup, "创建拍卖使用左键且不得点击被遮挡的按钮。");
+                    events.Add($"post:{draft.Slot}");
+                    source.Draft = null;
+                    source.Bags = source.Bags.Where(item => item.Slot != draft.Slot).ToArray();
+                }
+                else
+                {
+                    Check(button == InputMouseButton.Right && source.Selling && source.Draft is null, "拍卖行从背包右键登记。");
+                    var item = source.Bags.Single(item => Source.Hit(item.Slot).Contains(source.Cursor));
+                    events.Add($"register:{item.Slot}");
+                    source.Draft = new(item.Bag, item.Slot, item.Slot == 2 ? 900 : null, 900 * item.Quantity, AuctionSource.Post);
+                    source.FailPostProbe = true;
+                }
+            }
+        };
+        source.BlockPostOnProbe = blockOnRecheck;
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var listing = await new DmaAuctionListing(snapshots, input).ListAsync(source.World, npc, filter, deadline.Token);
+        Check(source.Faults == (blockOnRecheck ? 1 : 2), "创建前的短读应在 Provider 内重试。");
+        Check(blockOnRecheck
+            ? events.SequenceEqual(["F", "tab", "register:2"]) && source.Open && listing is { Listed: 0, Pending: null, Failure.Length: > 0, WindowClosed: null }
+            : events.SequenceEqual(["F", "tab", "register:2", "post:2", "register:3", "post:3", "close"]) && !source.Open &&
+                listing is { Listed: 2, Candidates: 2, Quantity: 2, Pending: null, Failure: null, WindowClosed: true },
+            "全部上架确认后点击关闭并核实窗口状态，遇到遮挡时保留现场。");
+    }
+
+    internal static void AuctionBagSlotOverlap()
+    {
+        var auction = new Rectangle(34, 84, 750, 505);
+        var bagSlot = new Rectangle(780, 425, 34, 34);
+        var target = WowRecoveryUi.AuctionBagHit(bagSlot, auction);
+        Check(target == new Rectangle(784, 425, 30, 34) && !auction.IntersectsWith(target),
+            "拍卖行压住背包格左边时，移动到仍可右键点击的区域。");
+        Check(WowRecoveryUi.AuctionBagHit(new(770, 425, 20, 34), auction).IsEmpty &&
+            WowRecoveryUi.AuctionBagHit(new(740, 425, 34, 34), auction).IsEmpty,
+            "拍卖行只露出过窄的一条或完全遮挡时不得点背包格。");
+    }
+
+    internal static void AuctionCloseButtonOverlap()
+    {
+        var window = new Rectangle(34, 84, 750, 505);
+        Check(WowRecoveryUi.AuctionCloseHit(window, new(758, 82, 26, 26)) == new Rectangle(758, 84, 26, 24) &&
+            WowRecoveryUi.AuctionCloseHit(window, new(758, 58, 26, 26)).IsEmpty,
+            "右上角关闭按钮部分超出窗口边沿时点击重叠区域，完全在窗口外时禁止点击。");
+    }
+
+    private sealed class AuctionSource(CleanupNpcBinding npc, BagItem[] items, HuntRoutePoint point)
+        : HearthstoneMaintenanceSource(npc, items, point), IWowAuctionObservationSource
+    {
+        internal static Rectangle Tab => new(280, 110, 30, 20);
+        internal static Rectangle Post => new(280, 250, 45, 20);
+        internal static Rectangle CloseHit => new(477, 106, 18, 18);
+        internal bool Open;
+        internal bool Selling;
+        internal bool FailPostProbe;
+        internal bool BlockPostOnProbe;
+        internal bool AuctionPopup;
+        internal int Faults;
+        internal AuctionDraft? Draft;
+
+        public SkillObservation<AuctionSellUi> ObserveAuction(SkillGameSession session, CancellationToken token)
+        {
+            if (FailPostProbe && Draft is { } draft && draft.Post.Contains(Cursor))
+            {
+                FailPostProbe = false;
+                AuctionPopup = BlockPostOnProbe;
+                Faults++;
+                throw new IOException("拍卖行按钮短读");
+            }
+            return new(new(session, new(Cursor, new(0, 0, 800, 600)), Open ? new(200, 100, 300, 300) : Rectangle.Empty,
+                AuctionPopup, Selling, Tab, Draft,
+                Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray())
+                { CloseButton = Open ? CloseHit : Rectangle.Empty }, true);
+        }
+    }
+
     internal static async Task StarterArrowStockLimitAsync()
     {
         var point = new HuntRoutePoint(5, 5, 5);
@@ -1043,10 +1174,12 @@ internal static class MerchantSaleTests
         internal bool FailMouseUp;
         internal bool Register = true;
         internal Action<InputMouseButton>? HandleOutsideMerchantClick;
+        internal Func<string, bool>? HandleKey;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
             Keys.Add(key);
+            if (HandleKey?.Invoke(key) == true) return Task.FromResult(OperationResult.Ok());
             if (key == "F") source.OpenMerchant();
             if (key == "Escape") source.Merchant = Guid.Empty;
             if (key == "Shift+B") source.BagsOpen = !source.BagsOpen;

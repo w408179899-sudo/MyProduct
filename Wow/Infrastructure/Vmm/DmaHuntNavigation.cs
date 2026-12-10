@@ -31,8 +31,75 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     {
         var localStairs = Math.Abs(start.Point.Z - destination.Z) > 2.5m &&
             PathRecordingBuffer.Distance(start.Point, destination) <= 160;
-        return PlanRoute("travel", start, destination, token, Math.Max(0, reach - .85), monsterObstacles, localStairs);
+        var goalReach = Math.Max(0, reach - .85);
+        var route = PlanRoute("travel", start, destination, token, goalReach, monsterObstacles, localStairs);
+        if (route is null && !localStairs && RouteDistance(start.Point, destination) <= 160 &&
+            RecordedGroundPassage.ForMap(start.MapId).Any(passage => passage.Near(start.Point)))
+            route = TryPlanRoute(start, destination, token, goalReach, monsterObstacles, detailed: true, out _);
+        return route ?? PlanViaGroundPassages(start, destination, goalReach, token, monsterObstacles);
     }
+
+    private CoordinateRoute? PlanViaGroundPassages(RoutePosition start, HuntRoutePoint destination, double goalReach,
+        CancellationToken token, HuntMonsterObstacles? monsterObstacles)
+    {
+        var passages = RecordedGroundPassage.ForMap(start.MapId);
+        var candidates = passages.Where(passage => passage.Near(start.Point) || passage.Near(destination))
+            .OrderBy(passage => RouteDistance(start.Point, passage.Start) + RouteDistance(passage.End, destination)).ToArray();
+        if (candidates.Length == 0) return null;
+        var map = LoadMap(start.MapId);
+        var plans = new Dictionary<(HuntRoutePoint From, HuntRoutePoint To, double Reach), CoordinateRoute?>();
+        return Connect(start, previous: null);
+
+        CoordinateRoute? Connect(RoutePosition origin, RecordedGroundPassage? previous)
+        {
+            foreach (var passage in candidates)
+            {
+                token.ThrowIfCancellationRequested();
+                if (passage.Site == previous?.Site) continue;
+                var approach = Leg(origin, passage.Start, .35);
+                if (approach is null) continue;
+                var afterPassage = origin with { Point = passage.End };
+                var remaining = Leg(afterPassage, destination, goalReach) ??
+                    (previous is null ? Connect(afterPassage, passage) : null);
+                if (remaining is null) continue;
+
+                var points = approach.Waypoints.ToList();
+                if (points.LastOrDefault(origin.Point) != passage.Start) points.Add(passage.Start);
+                var jump = passage.JumpOnLastStep ? points.Count + passage.Path.Length - 2 : -1;
+                points.AddRange(passage.Path.Skip(1));
+                var following = points.Count;
+                points.AddRange(remaining.Waypoints);
+                var route = new CoordinateRoute(start.MapId, origin.Point, points,
+                    approach.Length + RouteDistance(approach.Waypoints.LastOrDefault(origin.Point), passage.Start) +
+                        passage.Length + remaining.Length, approach.ThroughDoor || remaining.ThroughDoor)
+                {
+                    DetailedGround = true,
+                    ProjectedGoal = remaining.ProjectedGoal,
+                    RecordedPassages = 1 + remaining.RecordedPassages,
+                    JumpWaypoints = jump < 0
+                        ? remaining.JumpWaypoints.Select(index => index + following).ToArray()
+                        : [jump, .. remaining.JumpWaypoints.Select(index => index + following)]
+                };
+                if (RespectWalls(route, map) is not null && monsterObstacles?.Blocks(route) != true) return route;
+            }
+            return null;
+        }
+
+        CoordinateRoute? Leg(RoutePosition from, HuntRoutePoint to, double reach)
+        {
+            if (RouteDistance(from.Point, to) <= .45) return new(from.MapId, from.Point, [], 0);
+            var key = (from.Point, to, reach);
+            if (plans.TryGetValue(key, out var cached)) return cached;
+            var nearby = RouteDistance(from.Point, to) <= 160;
+            var route = PlanRoute("travel", from, to, token, reach, monsterObstacles, nearby);
+            if (route is not null && RouteDistance(route.Waypoints.LastOrDefault(from.Point), to) > Math.Max(.9, reach))
+                route = null;
+            plans[key] = route;
+            return route;
+        }
+    }
+
+    private static double RouteDistance(HuntRoutePoint first, HuntRoutePoint second) => PathRecordingBuffer.Distance(first, second);
 
     private CoordinateRoute? PlanRoute(string operation, RoutePosition start, HuntRoutePoint destination, CancellationToken token,
         double goalReach, HuntMonsterObstacles? monsterObstacles, bool tryDetailed = false)

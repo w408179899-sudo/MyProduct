@@ -5,6 +5,8 @@ namespace Wow.Core.Paths;
 
 internal sealed record CleanupNpcBinding(uint EntryId, string Name, uint MapId)
 {
+    internal const double AuctionApproachReach = 6;
+
     public HuntRoutePoint? Position { get; init; }
     public bool SellsGoods { get; init; } = true;
     public bool CanRepair { get; init; }

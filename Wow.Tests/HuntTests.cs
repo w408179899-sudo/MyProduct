@@ -749,7 +749,7 @@ internal static partial class HuntTests
     {
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionUi", "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
@@ -778,7 +778,7 @@ internal static partial class HuntTests
         };
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
-            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs",
+            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
             "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
@@ -800,13 +800,13 @@ internal static partial class HuntTests
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
             var parts = path.Split('/');
             if (parts[1] is "Application" or "Core" or "Desktop" ||
-                providerDirectory && (name.StartsWith("DmaHuntSession", StringComparison.Ordinal) ||
+                providerDirectory && (name.StartsWith("DmaHuntSession", StringComparison.Ordinal) || name == "DmaAuctionListing.cs" ||
                     name != "DmaMerchantSale.cs" && name.StartsWith("DmaMerchantSale.", StringComparison.Ordinal)))
                 Check(!new[] { "Vmmsharp", "WowSkillReader", "ObservationSource", "RequireFresh", "requireCurrent", "SkillObservation<",
                         "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
@@ -979,6 +979,7 @@ internal static partial class HuntTests
         internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
+        internal readonly List<HuntRoutePoint> PreciselyFacedPoints = [];
         internal readonly List<uint> Spells = [];
         internal Func<CancellationToken, Task<HuntWorld>>? WorldRead;
         internal Func<CancellationToken, Task<HuntMonsters>>? MonsterRead;
@@ -1104,10 +1105,11 @@ internal static partial class HuntTests
             return HuntMove.Arrived;
         }
         public async Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token)
+            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false)
         {
             Faces++;
             FacedPoints.Add(target);
+            if (precise) PreciselyFacedPoints.Add(target);
             OnFace?.Invoke();
             return await keepFacing(World, token) ? FaceOutcome : HuntMove.Interrupted;
         }

@@ -28,6 +28,7 @@ internal sealed partial class RouteFollower(
             throw new ArgumentException("请先录制路径点并设置有效的到点距离。", nameof(request));
         var refreshRoute = request.RefreshRoute;
         var cornerReach = request.CornerReachDistance ?? request.ReachDistance;
+        var jumpWaypoints = request.JumpWaypoints;
         Exception? failure = null;
         try
         {
@@ -55,6 +56,8 @@ internal sealed partial class RouteFollower(
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
                 var finalPoint = !loop && index == points.Length - 1;
+                var jumpPending = jumpWaypoints.Contains(index);
+                if (jumpPending) await StopForwardAsync(token).ConfigureAwait(false);
                 CoordinateRoute? replacement;
                 while (true)
                 {
@@ -124,6 +127,11 @@ internal sealed partial class RouteFollower(
                             continue;
                         _forward = true;
                         Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
+                        if (jumpPending)
+                        {
+                            Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(55), token).ConfigureAwait(false), "按下空格");
+                            jumpPending = false;
+                        }
                         if (refreshRoute is not null) logger?.Info("route.forward.down");
                         progressPoint = pose.Position.Point;
                         lastJump = lastProgress = _clock.GetTimestamp();
@@ -187,6 +195,7 @@ internal sealed partial class RouteFollower(
                     if (replacement.Waypoints.Count == 0) return;
                     points = replacement.Waypoints.ToArray();
                     cornerReach = replacement.ToWalkRequest().CornerReachDistance ?? request.ReachDistance;
+                    jumpWaypoints = replacement.JumpWaypoints;
                     index = 0;
                     request.WaypointChanged?.Invoke(points, index);
                     continue;
@@ -293,9 +302,9 @@ internal sealed partial class RouteFollower(
         if (reason is not null) logger?.Info("route.forward.up", new Dictionary<string, object?> { ["reason"] = reason });
     }
 
-    private async Task ReleaseAsync(string? forwardReason = null)
+    private async Task ReleaseAsync(string? forwardReason = null, bool releaseSharedCamera = false)
     {
-        var ownsRight = cameraInput is null && _cameraInput.RightDown;
+        var ownsRight = (cameraInput is null || releaseSharedCamera) && _cameraInput.RightDown;
         if (!_forward && !ownsRight) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try

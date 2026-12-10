@@ -14,7 +14,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false,
     IReadOnlyList<StatusSkill>? statusSkills = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
-        IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
+        IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowAuctionObservationSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
         IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
         IWowStatusObservationSource
 {

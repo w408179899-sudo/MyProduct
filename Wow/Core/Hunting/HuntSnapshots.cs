@@ -21,7 +21,7 @@ internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
     TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked, Care,
-    HearthstoneReturn, SpiritHealer
+    HearthstoneReturn, SpiritHealer, TravelToAuction, AuctionMaintenance
 }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
@@ -121,7 +121,7 @@ internal interface IHuntSession : ISkillCombatSession
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
-        CancellationToken token);
+        CancellationToken token, bool precise = false);
     bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => true;
     Task ReleaseAsync(CancellationToken token);
 }

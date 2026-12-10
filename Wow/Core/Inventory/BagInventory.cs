@@ -42,6 +42,16 @@ internal sealed record QuiverArrowStock(long Quantity, int SlotCount = 0, int Fr
 internal enum RepairOutcome { Skipped, Repaired, Interrupted, Unconfirmed, Unavailable }
 internal enum ArrowSupplyOutcome { Skipped, Full, NoOffer, Interrupted, Unconfirmed, NoFreeSlots, InsufficientFunds, StockLimitReached, Unavailable }
 
+internal sealed record AuctionTravelResult(string Auctioneer, string? Failure = null)
+{
+    internal AuctionListingResult? Listing { get; init; }
+}
+
+internal sealed record AuctionListingResult(int Candidates, int Listed, long Quantity, BagItem? Pending = null, string? Failure = null)
+{
+    internal bool? WindowClosed { get; init; }
+}
+
 internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagItem[] NoVendorValue, BagItem? Unconfirmed)
 {
     internal RepairOutcome Repair { get; init; }
@@ -49,4 +59,5 @@ internal sealed record MerchantSaleResult(int Candidates, BagItem[] Sold, BagIte
     internal QuiverArrowStock? Quiver { get; init; }
     internal int ArrowPurchases { get; init; }
     internal int? LowestArrowPriceCopper { get; init; }
+    internal AuctionTravelResult? AuctionTravel { get; init; }
 }

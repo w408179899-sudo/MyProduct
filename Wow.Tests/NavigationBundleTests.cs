@@ -2,9 +2,11 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
+using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
 using Wow.Infrastructure.Paths;
@@ -14,6 +16,46 @@ namespace Wow.Tests;
 
 internal static class NavigationBundleTests
 {
+    internal static void VerifyOrgrimmarRepairRoundtrip(string directory)
+    {
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "orgrimmar-test-mesh"));
+        using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+        var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
+        var crossroads = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
+        var auction = new HuntRoutePoint(1686.421m, -4461.672m, 18.82142m);
+        var repair = new HuntRoutePoint(-351.1844m, -2556.512m, 95.78769m);
+        var origin = new RoutePosition(1, auction, DateTimeOffset.UnixEpoch);
+        var blockedAt = origin with { Point = new(1671.463m, -4337.423m, 60.50653m) };
+
+        var recovery = navigation.PlanTravelLeg(blockedAt, city.Master, 2.75, default);
+        Check(recovery is { Waypoints.Count: > 0 } &&
+            PointTaxiRoute.WithinReach(recovery.Waypoints[^1], city.Master, 2.75),
+            "停在奥格瑞玛上层楼梯拐角后，正式选线仍需找到到多拉斯的路。");
+
+        var outbound = navigation.PlanTravelLeg(origin, city.Master, 2.75, default);
+        var inbound = navigation.PlanTravelLeg(origin with { Point = city.Landing }, auction, .85, default);
+        Check(outbound is { DetailedGround: true, Waypoints.Count: > 10, RecordedPassages: > 0, JumpWaypoints.Count: 1 } &&
+            PointTaxiRoute.WithinReach(outbound.Waypoints[^1], city.Master, 2.75),
+            "从拍卖师出发要连续接入街道与飞行塔楼梯，到达多拉斯。");
+        Check(inbound is { DetailedGround: true, Waypoints.Count: > 10, RecordedPassages: > 0, JumpWaypoints.Count: 0 } &&
+            PointTaxiRoute.WithinReach(inbound.Waypoints[^1], auction, .85),
+            "降落后要连续下楼梯、接入街道并回到拍卖师出发点。");
+        var toRepair = PointTaxiRoute.Choose(navigation, origin, repair, .85m, 800, null,
+            HuntMonsterObstacles.Empty, default, out var outboundReason);
+        var toAuction = PointTaxiRoute.Choose(navigation, origin with { Point = repair }, auction, .85m, 800, null,
+            HuntMonsterObstacles.Empty, default, out var inboundReason);
+        var boundAuctioneer = new HuntRoutePoint(1687.257m, -4464.714m, 20.06493m);
+        var auctionApproach = navigation.PlanTravelLeg(origin with { Point = city.Landing }, boundAuctioneer, 6, default);
+        Check(auctionApproach is { RecordedPassages: > 0, Waypoints.Count: > 10 } &&
+            PointTaxiRoute.WithinReach(auctionApproach.Waypoints[^1], boundAuctioneer, 6),
+            "手动整备最后一段可以下塔并到已绑定拍卖师附近。");
+        Check(toRepair?.From == city && toRepair.To == crossroads,
+            $"去程应使用奥格瑞玛到十字路口的正常航线。{outboundReason}");
+        Check(toAuction?.From == crossroads && toAuction.To == city,
+            $"返程应使用十字路口到奥格瑞玛的正常航线。{inboundReason}");
+        Console.WriteLine($"Verified Orgrimmar ↔ Crossroads. City walks: {outbound!.Waypoints.Count}/{inbound!.Waypoints.Count} waypoints.");
+    }
+
     public static void RegistersMapsUnlockedBy71346()
     {
         var hyjal = WowNavigationMaps.All.SingleOrDefault(map => map.Id == 2981);

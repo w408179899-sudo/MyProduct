@@ -180,7 +180,7 @@ internal sealed partial class DmaMerchantSale
         }, movementMode: pointMouseMovement).MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);
     }
 
-    private static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token)
+    internal static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token)
     {
         try
         {

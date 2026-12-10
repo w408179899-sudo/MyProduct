@@ -15,6 +15,7 @@ internal sealed partial class HuntController
     private static readonly TimeSpan MerchantRetry = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan MerchantCloseRecoveryRetry = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MerchantTradeTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan AuctionTradeTimeout = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan UnreachableMerchantRetry = TimeSpan.FromSeconds(30);
     private const int MerchantAttemptLimit = 3;
     private const int SupplyVerifyLimit = 2;
@@ -101,7 +102,11 @@ internal sealed partial class HuntController
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
             _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null),
-                bagsFull, lowDurability, lowArrows, refillArrows);
+                bagsFull, lowDurability, lowArrows, refillArrows)
+            {
+                Auctioneer = settings.Maintenance.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
+                    auctioneer.MapId == frame.Position.MapId ? auctioneer : null
+            };
             PauseLoot();
             ResetEngagement();
             logger.Info("hunt.maintenance.started", new Dictionary<string, object?>
@@ -113,7 +118,8 @@ internal sealed partial class HuntController
 
         var trip = _maintenanceTrip;
         if (now < trip.RetryAt)
-            return trip.WaitingForSafeRoute || trip.Phase is MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close;
+            return trip.WaitingForSafeRoute || trip.Phase is MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close or
+                MaintenancePhase.AuctionClose;
         switch (trip.Phase)
         {
             case MaintenancePhase.Travel:
@@ -242,7 +248,62 @@ internal sealed partial class HuntController
                 {
                     if (!after.NeedsRepair) ResetHearthstone();
                     trip.DeferSupplies |= trip.ArrowsUnaffordable;
+                    trip.Phase = trip.Auctioneer is not null && !trip.StoppedEarly ? MaintenancePhase.AuctionTravel : MaintenancePhase.Return;
+                }
+                break;
+            case MaintenancePhase.AuctionTravel:
+                SetState(HuntState.TravelToAuction);
+                var toAuction = await TravelForMaintenanceAsync(trip, frame, trip.Auctioneer!.Position!.Value,
+                    (decimal)CleanupNpcBinding.AuctionApproachReach, token).ConfigureAwait(false);
+                if (toAuction == HuntMove.Arrived)
+                {
+                    trip.RouteFailures = 0;
+                    trip.Phase = MaintenancePhase.AuctionTrade;
+                }
+                else if (toAuction == HuntMove.Blocked) return RetryMaintenanceRoute(trip);
+                break;
+            case MaintenancePhase.AuctionTrade:
+                SetState(HuntState.AuctionMaintenance);
+                trip.Phase = MaintenancePhase.AuctionClose;
+                var auctioneer = trip.Auctioneer!;
+                _stepDeadline?.CancelAfter(AuctionTradeTimeout);
+                try
+                {
+                    var listing = await maintenance.ServiceAuctionAsync(frame, auctioneer, settings.Maintenance.BagFilter,
+                        KeepTradingAsync, token).ConfigureAwait(false);
+                    trip.CanCloseAuction = listing.Pending is null;
+                    if (listing is { WindowClosed: true, Pending: null }) trip.Phase = MaintenancePhase.Return;
+                    trip.DeferSupplies |= listing.Failure is not null || listing.Pending is not null;
+                    logger.Info("hunt.maintenance.auction_serviced", new Dictionary<string, object?>
+                    {
+                        ["entryId"] = auctioneer.EntryId, ["candidates"] = listing.Candidates,
+                        ["listed"] = listing.Listed, ["quantity"] = listing.Quantity, ["pending"] = listing.Pending is not null,
+                        ["windowClosed"] = listing.WindowClosed, ["reason"] = listing.Failure
+                    });
+                    if (listing.WindowClosed == false) trip.CloseInputAt = _clock.GetUtcNow() + MerchantCloseRecoveryRetry;
+                }
+                catch (Exception error) when (!token.IsCancellationRequested && error is not HuntInputReleaseException &&
+                    error is (InvalidOperationException or IOException or TimeoutException))
+                {
+                    trip.DeferSupplies = true;
+                    logger.Warn("hunt.maintenance.auction_failed", new Dictionary<string, object?>
+                        { ["entryId"] = auctioneer.EntryId, ["reason"] = error.Message });
+                }
+                break;
+            case MaintenancePhase.AuctionClose:
+                var allowAuctionClose = trip.CanCloseAuction && now >= trip.CloseInputAt;
+                if (allowAuctionClose) trip.CloseInputAt = now + MerchantCloseRecoveryRetry;
+                if (await maintenance.TryCloseAuctionAsync(frame, allowAuctionClose, token).ConfigureAwait(false))
+                {
                     trip.Phase = MaintenancePhase.Return;
+                    break;
+                }
+                trip.RetryAt = now + MerchantRetry;
+                if (State != HuntState.MaintenanceBlocked)
+                {
+                    SetState(HuntState.MaintenanceBlocked);
+                    logger.Warn("hunt.maintenance.auction_window_unresolved");
+                    await RecoverInputAsync(token).ConfigureAwait(false);
                 }
                 break;
             case MaintenancePhase.Return:
@@ -309,6 +370,15 @@ internal sealed partial class HuntController
         if (++trip.RouteFailures < 3)
         {
             trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
+            return true;
+        }
+        if (trip.Phase == MaintenancePhase.AuctionTravel)
+        {
+            logger.Warn("hunt.maintenance.auction_route_deferred");
+            trip.DeferSupplies = true;
+            trip.Phase = MaintenancePhase.Return;
+            trip.RetryAt = default;
+            trip.RouteFailures = 0;
             return true;
         }
         if (trip.UsedTaxi)
@@ -482,7 +552,7 @@ internal sealed partial class HuntController
         trip.Phase = MaintenancePhase.Travel;
     }
 
-    private enum MaintenancePhase { Travel, Open, Trade, Close, Verify, Return }
+    private enum MaintenancePhase { Travel, Open, Trade, Close, Verify, AuctionTravel, AuctionTrade, AuctionClose, Return }
     private sealed record MerchantStop(CleanupNpcBinding Npc, IReadOnlyList<HuntRoutePoint> Anchors, MerchantServices Services);
     private sealed record MerchantArrowQuote(SkillGameSession Session, CleanupNpcBinding Merchant, int Copper);
 
@@ -493,6 +563,7 @@ internal sealed partial class HuntController
         internal bool UsedTaxi;
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; } = stops;
+        internal CleanupNpcBinding? Auctioneer { get; init; }
         internal bool BagsFull { get; } = bagsFull;
         internal bool LowDurability { get; } = lowDurability;
         internal bool LowArrows { get; } = lowArrows;
@@ -514,6 +585,7 @@ internal sealed partial class HuntController
         internal bool FacedMerchant { get; set; }
         internal bool StoppedEarly { get; set; }
         internal bool ReopenAfterClose { get; set; }
+        internal bool CanCloseAuction { get; set; }
         internal DateTimeOffset RetryAt { get; set; }
         internal MerchantStop CurrentStop => Stops[StopIndex];
     }

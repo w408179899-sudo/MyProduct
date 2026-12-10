@@ -40,6 +40,11 @@ internal static partial class Program
             NavigationBundleTests.CompareRealRoute(gameDirectory, scriptDirectory);
             return 0;
         }
+        if (args is ["--verify-orgrimmar-repair-roundtrip", var navigationDirectory])
+        {
+            NavigationBundleTests.VerifyOrgrimmarRepairRoundtrip(navigationDirectory);
+            return 0;
+        }
         if (args is ["--execute-route-live", var accountName, var routeName])
             return RouteExecutionTests.LiveAsync(accountName, routeName, fromStart: false).GetAwaiter().GetResult();
         if (args is ["--execute-route-live", var startAccountName, var startRouteName, "--from-start"])
@@ -148,6 +153,23 @@ internal static partial class Program
             ("整备使用说明在中英文界面可读", MaintenanceUsageLayout),
             ("账号设置中英文输入框、下拉框和按钮等高对齐", AccountSettingsFieldAlignment),
             ("手动整备 A* 抵达后才能打开商人", () => HuntTests.ManualMerchantApproachAsync().GetAwaiter().GetResult()),
+            ("手动整备拍卖行 在商人整备后接续分段寻路", () => HuntTests.ManualAuctionTravelAsync("arrived").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 有上架配置时仅抵达不能报完成", () => HuntTests.ManualAuctionTravelAsync("listing_not_run").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 先到位转向再启动上架流程", () => HuntTests.ManualAuctionTravelAsync("listed").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 只处理最低价物品且核对部分上架", () => HuntTests.ManualAuctionQueueAsync(true).GetAwaiter().GetResult()),
+            ("手动整备拍卖行 未确认提交保留进度且不重发", () => HuntTests.ManualAuctionQueueAsync(false).GetAwaiter().GetResult()),
+            ("手动整备拍卖行 F 开窗后右键登记并左键创建", () => MerchantSaleTests.ManualAuctionInputAsync(false).GetAwaiter().GetResult()),
+            ("手动整备拍卖行 短读后复核到弹窗禁止创建", () => MerchantSaleTests.ManualAuctionInputAsync(true).GetAwaiter().GetResult()),
+            ("手动整备拍卖行 背包格部分遮挡时点击露出区域", MerchantSaleTests.AuctionBagSlotOverlap),
+            ("手动整备拍卖行 关闭按钮超出边沿时点击窗口内区域", MerchantSaleTests.AuctionCloseButtonOverlap),
+            ("手动整备拍卖行 视角未对准不报完成", () => HuntTests.ManualAuctionTravelAsync("face_blocked").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 转向期间换角色不报完成", () => HuntTests.ManualAuctionTravelAsync("face_session_changed").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 楼梯受阻后按实际坐标重规划", () => HuntTests.ManualAuctionTravelAsync("replan").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 未绑定时保留原行为", () => HuntTests.ManualAuctionTravelAsync("unbound").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 结果未确认时保留现场", () => HuntTests.ManualAuctionTravelAsync("unconfirmed").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 商人窗口未关闭时停止", () => HuntTests.ManualAuctionTravelAsync("close_failed").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 切换会话禁止续走", () => HuntTests.ManualAuctionTravelAsync("session_changed").GetAwaiter().GetResult()),
+            ("手动整备拍卖行 不可达时保留商人结果", () => HuntTests.ManualAuctionTravelAsync("unreachable").GetAwaiter().GetResult()),
             ("整备飞行比较距离兼容旧配置", HuntTests.MaintenanceTaxiDefaults),
             ("整备飞行往返与购票后短读", () => HuntTests.MaintenanceTaxiRoundTripAsync(true).GetAwaiter().GetResult()),
             ("整备飞行航点不可用时走地面", () => HuntTests.MaintenanceTaxiRoundTripAsync(false).GetAwaiter().GetResult()),
@@ -194,11 +216,16 @@ internal static partial class Program
             ("非战斗点对点飞行 启动航线不可用走地面", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 手动整备去商人", () => HuntTests.ManualMerchantTravelComparesTaxiAsync().GetAwaiter().GetResult()),
             ("手动整备 确认绑定窗口后才交易", () => MerchantSaleTests.ManualMerchantWindowAsync().GetAwaiter().GetResult()),
+            ("手动整备拍卖行 预先打开的绑定商人窗口也要核对关闭", () => MerchantSaleTests.ManualMerchantClosesPreopenedWindowAsync().GetAwaiter().GetResult()),
             ("恢复续跑 手动整备首次读商人面板限时退出", () => MerchantSaleTests.ManualMerchantInitialReadAsync(false).GetAwaiter().GetResult()),
             ("恢复续跑 手动整备首次读商人面板短读后恢复", () => MerchantSaleTests.ManualMerchantInitialReadAsync(true).GetAwaiter().GetResult()),
             ("手动整备 关闭设置取消正在进行的整备", ManualMaintenanceClosing),
             ("手动整备 商人短读保留出售结果并解除等待", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 0)),
             ("手动整备 商人短读保留已确认的补箭组数", () => ManualMaintenanceShowsPartialResult(arrowPurchases: 1)),
+            ("手动整备拍卖行 展示抵达并保留商人结果",
+                () => ManualMaintenanceShowsPartialResult(1, new("萨苏恩"), "已到达拍卖师「萨苏恩」附近")),
+            ("手动整备拍卖行 展示寻路失败并保留商人结果",
+                () => ManualMaintenanceShowsPartialResult(1, new("萨苏恩", "找不到前往拍卖师的可走路线。"), "前往拍卖师「萨苏恩」未完成")),
             ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
@@ -261,6 +288,10 @@ internal static partial class Program
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 上架待确认时保留现场且不重发", () => HuntTests.AutomaticAuctionLastAsync("pending").GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 商人交易未确认时不进入上架", () => HuntTests.AutomaticAuctionLastAsync("merchant_unconfirmed").GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 未绑定时商人整备后返程", () => HuntTests.AutomaticAuctionLastAsync("unbound").GetAwaiter().GetResult()),
             ("挂机整备 满 3 级才能出发，低级继续打怪", () => HuntTests.MaintenanceWaitsForLevelThreeAsync().GetAwaiter().GetResult()),
             ("挂机整备 升到 7 级恢复箭袋容量补给", () => HuntTests.MaintenanceResumesArrowSupplyAtLevelSevenAsync().GetAwaiter().GetResult()),
             ("挂机整备缺箭出发、确认补给并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: false).GetAwaiter().GetResult()),
@@ -297,6 +328,9 @@ internal static partial class Program
             ("A* 日志记录卡住的航点和高度差", () => RouteExecutionTests.LogsBlockedWaypointAsync().GetAwaiter().GetResult()),
             ("A* 穿越终点立即松键并确认停稳", () => RouteExecutionTests.StopsAtPlannedDestinationAsync().GetAwaiter().GetResult()),
             ("A* 多航点单程执行，按住 W 走直段，终点不折返", () => RouteExecutionTests.FollowsPlannedRouteOnceAsync().GetAwaiter().GetResult()),
+            ("A* 记录过渡只跳一次并连续走到终点", () => RouteExecutionTests.JumpsOnlyAtRecordedPassageAsync().GetAwaiter().GetResult()),
+            ("路径精准朝向 松开右键后复核并处理回偏", () => RouteExecutionTests.PreciseFacingConfirmsAfterMouseReleaseAsync().GetAwaiter().GetResult()),
+            ("点对点飞行楼梯受阻后从实际坐标重规划", () => HuntTests.PointTaxiReplansBlockedStationApproachAsync().GetAwaiter().GetResult()),
             ("寻路页签读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
@@ -2501,8 +2535,8 @@ internal static partial class Program
                     Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
                         guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
                     var phrases = language == UiText.Chinese
-                        ? new[] { "绑定当前 NPC", "箭袋", "同地图", "出售并整备" }
-                        : ["Bind Selected NPC", "quiver", "same map", "Sell and Resupply"];
+                        ? new[] { "绑定当前 NPC", "箭袋", "同地图", "出售并整备", "拍卖师附近" }
+                        : ["Bind Selected NPC", "quiver", "same map", "Sell and Resupply", "walking to the auctioneer"];
                     Require(phrases.All(phrase => guide.Text.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
                 });
             }
@@ -2537,7 +2571,8 @@ internal static partial class Program
         });
     }
 
-    private static void ManualMaintenanceShowsPartialResult(int arrowPurchases)
+    private static void ManualMaintenanceShowsPartialResult(int arrowPurchases, AuctionTravelResult? auctionTravel = null,
+        string? expectedAuction = null)
     {
         using var fixture = new Fixture();
         var accounts = fixture.NewAccounts();
@@ -2557,12 +2592,14 @@ internal static partial class Program
             {
                 Repair = RepairOutcome.Unavailable,
                 Arrows = ArrowSupplyOutcome.Unavailable,
-                ArrowPurchases = arrowPurchases
+                ArrowPurchases = arrowPurchases,
+                AuctionTravel = auctionTravel
             });
             PumpUntil(() => button.Enabled);
             var status = Find<Label>(dialog, "accountSettingsStatus").Text;
             var expectedArrows = arrowPurchases == 0 ? "补箭未执行" : "已补给 1 组，剩余补箭未执行";
             Require(status.Contains("已出售 7 格") && status.Contains("修理未执行") && status.Contains(expectedArrows));
+            if (expectedAuction is not null) Require(status.Contains(expectedAuction));
             dialog.Close();
         });
     }

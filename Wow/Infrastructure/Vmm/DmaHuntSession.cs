@@ -175,9 +175,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
 
     public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token) =>
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false) =>
         RunMovementAsync(expected, keepFacing,
-            async (follower, cancellation) => await follower.FaceAsync(target, cancellation).ConfigureAwait(false)
+            async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise).ConfigureAwait(false)
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
     private async Task<HuntMove> RunMovementAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,

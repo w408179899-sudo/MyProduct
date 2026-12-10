@@ -11,6 +11,7 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     internal Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? RefreshRoute { get; init; }
     internal Action<IReadOnlyList<HuntRoutePoint>, int>? WaypointChanged { get; init; }
     internal TimeSpan? PreciseProgressTimeout { get; init; }
+    internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
 }
 internal sealed record RouteExecutionProgress(int PointNumber, int PointCount, double Distance, RoutePosition Position);
 internal delegate Task ExecuteRoute(RouteExecutionRequest request, IProgress<RouteExecutionProgress> progress, CancellationToken token);

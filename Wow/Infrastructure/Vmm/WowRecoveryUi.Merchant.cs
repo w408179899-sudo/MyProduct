@@ -137,7 +137,8 @@ internal sealed partial class WowRecoveryUi
         return shown ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
     }
 
-    private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token)
+    private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token,
+        bool clipObstructed = false)
     {
         var slots = new List<MerchantBagSlot>();
         var merged = Get(globals, "ContainerFrameCombinedBags");
@@ -173,7 +174,13 @@ internal sealed partial class WowRecoveryUi
                 if (bag is null || quantity is null) continue;
                 var native = Native(button);
                 var hit = VisibleFrame(viewport, native);
-                if (hit.IsEmpty || hit.IntersectsWith(excluded)) continue;
+                if (hit.IsEmpty) continue;
+                if (hit.IntersectsWith(excluded))
+                {
+                    if (!clipObstructed) continue;
+                    hit = AuctionBagHit(hit, excluded);
+                    if (hit.IsEmpty) continue;
+                }
                 var slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
                 if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
             }

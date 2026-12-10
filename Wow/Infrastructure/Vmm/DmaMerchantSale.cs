@@ -4,6 +4,7 @@ using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
 using Wow.Infrastructure.Paths;
@@ -40,12 +41,12 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 var window = await snapshots.ReadMerchantAsync(exclusive, readSlots: false).ConfigureAwait(false);
                 if (window.BlockingPopup || window.Held != MerchantCursorItem.Empty)
                     throw new InvalidOperationException("请先处理游戏弹窗或放下鼠标携带的物品。");
+                using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
+                    navigationCache, logger);
+                var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
+                    logger: logger, pointMouseMovement: account.PointMouseMovement);
                 if (window.Merchant == Guid.Empty)
                 {
-                    using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
-                        navigationCache, logger);
-                    var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
-                        logger: logger, pointMouseMovement: account.PointMouseMovement);
                     var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
                     if (start.Session != window.Session)
                         throw new InvalidOperationException("整备期间角色或地图已变化。");
@@ -54,11 +55,15 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     window = await game.OpenManualMerchantAsync(arrived, npc, exclusive).ConfigureAwait(false);
                 }
 
-                using var tradeDeadline = CancellationTokenSource.CreateLinkedTokenSource(exclusive);
-                tradeDeadline.CancelAfter(TimeSpan.FromMinutes(3));
-                return await SellAsync(settings, snapshots, input, logger, tradeDeadline.Token, expectedWindow: window,
-                        pointMouseMovement: account.PointMouseMovement)
-                    .ConfigureAwait(false);
+                return await CompleteManualMaintenanceAsync(settings, window.Session, SellAtMerchantAsync,
+                    game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
+                    logger, exclusive, (frame, auctioneer, filter, cancellation) =>
+                        new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement)
+                            .ListAsync(frame, auctioneer, filter, cancellation)).ConfigureAwait(false);
+
+                Task<MerchantSaleResult> SellAtMerchantAsync(CancellationToken cancellation) =>
+                    SellAsync(settings, snapshots, input, logger, cancellation, expectedWindow: window,
+                        pointMouseMovement: account.PointMouseMovement);
             }
             finally
             {
@@ -68,45 +73,164 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         }
     }
 
-    internal static async Task<HuntWorld> ApproachMerchantAsync(CleanupNpcBinding npc, IHuntSession game,
+    internal static async Task<MerchantSaleResult> CompleteManualMaintenanceAsync(MaintenanceSettings settings,
+        SkillGameSession session, Func<CancellationToken, Task<MerchantSaleResult>> sell, IHuntSession game,
+        IHuntNavigation navigation, Func<HuntWorld, CancellationToken, Task<bool>> closeMerchant,
+        IAppLogger logger, CancellationToken token,
+        Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, CancellationToken, Task<AuctionListingResult>>? list = null)
+    {
+        MerchantSaleResult result;
+        using (var tradeDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            tradeDeadline.CancelAfter(TimeSpan.FromMinutes(3));
+            result = await sell(tradeDeadline.Token).ConfigureAwait(false);
+        }
+        if (settings.AuctionNpc is not { IsValid: true, CanAuction: true, Position: not null } auctioneer ||
+            result.Unconfirmed is not null || result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed ||
+            result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed)
+            return result;
+
+        token.ThrowIfCancellationRequested();
+        HuntWorld arrived;
+        try
+        {
+            var start = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (start.Session != session || start.Life != HuntLife.Alive || start.OnTaxi != false)
+                throw new InvalidOperationException("角色状态或会话已变化。");
+            if (start.Position.MapId != auctioneer.MapId)
+                throw new InvalidOperationException("绑定的拍卖师不在当前地图。");
+            if (!await closeMerchant(start, token).ConfigureAwait(false))
+                throw new InvalidOperationException("未确认清包商人窗口已关闭。");
+
+            var departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (departure.Session != session || departure.Life != HuntLife.Alive || departure.OnTaxi != false)
+                throw new InvalidOperationException("角色状态或会话已变化。");
+            arrived = await ApproachAuctioneerAsync(auctioneer, game, navigation, departure, settings.TaxiDistanceThreshold, logger, token)
+                .ConfigureAwait(false);
+            logger.Info("maintenance.auction.arrived",
+                new Dictionary<string, object?> { ["entryId"] = auctioneer.EntryId, ["mapId"] = auctioneer.MapId });
+        }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is (InvalidOperationException or IOException or TimeoutException))
+        {
+            logger.Error("maintenance.auction.travel_failed", error,
+                new Dictionary<string, object?> { ["entryId"] = auctioneer.EntryId, ["mapId"] = auctioneer.MapId });
+            return result with { AuctionTravel = new(auctioneer.Name, error.Message) };
+        }
+
+        var travel = new AuctionTravelResult(auctioneer.Name);
+        if (settings.BagFilter.Auction is not { Count: > 0 }) return result with { AuctionTravel = travel };
+        try
+        {
+            if (list is null) throw new InvalidOperationException("未执行拍卖行上架。");
+            var listing = await list(arrived, auctioneer, settings.BagFilter, token).ConfigureAwait(false);
+            return result with { AuctionTravel = travel with { Listing = listing } };
+        }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is (InvalidOperationException or IOException or TimeoutException or OperationCanceledException))
+        {
+            logger.Error("maintenance.auction.listing_failed", error,
+                new Dictionary<string, object?> { ["entryId"] = auctioneer.EntryId, ["mapId"] = auctioneer.MapId });
+            return result with { AuctionTravel = travel with { Listing = new(0, 0, 0, Failure: error.Message) } };
+        }
+    }
+
+    internal static async Task FaceAuctioneerAsync(CleanupNpcBinding auctioneer, HuntWorld arrived, IHuntSession game,
+        CancellationToken token)
+    {
+        if (auctioneer.Position is not { } target || !CanFace(arrived) ||
+            await game.FaceAsync(arrived, target, (world, _) => Task.FromResult(CanFace(world)), token, precise: true)
+                .ConfigureAwait(false) != HuntMove.Arrived ||
+            !CanFace(await game.ReadWorldAsync(token).ConfigureAwait(false)))
+            throw new InvalidOperationException("已走到拍卖师附近，但未确认视角对准拍卖师。");
+
+        bool CanFace(HuntWorld world) =>
+            world.Session == arrived.Session && world.Life == HuntLife.Alive && world.OnTaxi == false &&
+            world.Position.MapId == auctioneer.MapId && auctioneer.Position is { } spot &&
+            Math.Abs(world.Position.Point.Z - spot.Z) <= 2.5m &&
+            PathRecordingBuffer.Distance(world.Position.Point, spot) <= CleanupNpcBinding.AuctionApproachReach;
+    }
+
+    internal static async Task<HuntWorld> ApproachAuctioneerAsync(CleanupNpcBinding auctioneer, IHuntSession game,
+        IHuntNavigation navigation, HuntWorld start, int taxiThreshold, IAppLogger logger, CancellationToken token)
+    {
+        var arrived = await ApproachNpcAsync(auctioneer, game, navigation, start, token, taxiThreshold, logger,
+            auctioneerDestination: true).ConfigureAwait(false);
+        await FaceAuctioneerAsync(auctioneer, arrived, game, token).ConfigureAwait(false);
+        return arrived;
+    }
+
+    internal static Task<HuntWorld> ApproachMerchantAsync(CleanupNpcBinding npc, IHuntSession game,
         IHuntNavigation navigation, HuntWorld start, CancellationToken token,
-        int taxiThreshold = MaintenanceSettings.DefaultTaxiDistanceThreshold, IAppLogger? logger = null)
+        int taxiThreshold = MaintenanceSettings.DefaultTaxiDistanceThreshold, IAppLogger? logger = null) =>
+        ApproachNpcAsync(npc, game, navigation, start, token, taxiThreshold, logger, auctioneerDestination: false);
+
+    private static async Task<HuntWorld> ApproachNpcAsync(CleanupNpcBinding npc, IHuntSession game,
+        IHuntNavigation navigation, HuntWorld start, CancellationToken token, int taxiThreshold, IAppLogger? logger,
+        bool auctioneerDestination)
     {
         var destination = npc.Position ?? throw new InvalidOperationException("请先绑定清包商人。");
         if (start.Position.MapId != npc.MapId)
             throw new InvalidOperationException("清包商人不在当前地图。");
         if (start.Life != HuntLife.Alive)
             throw new InvalidOperationException("角色死亡，地面寻路已停止。");
-        if (AtMerchant(start.Position.Point, ManualMerchantReach)) return start;
+        var reach = auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : ManualMerchantReach;
+        var arrivalReach = auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : MerchantInteraction.Reach;
+        if (AtDestination(start.Position.Point, reach)) return start;
 
-        var route = navigation.PlanTravelLeg(start.Position, destination, ManualMerchantReach, token);
+        var route = navigation.PlanTravelLeg(start.Position, destination, reach, token);
+        var departure = start;
         if (game is IHuntTaxiSession taxi)
         {
-            var afterFlight = await DmaPointTaxi.BeforeGroundWalkAsync("manual_merchant", game, taxi, navigation, start, destination,
-                (decimal)ManualMerchantReach, taxiThreshold, route, logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
-            if (afterFlight.OnTaxi == true) throw new InvalidOperationException("角色仍在飞行中，无法打开商人。");
-            if (AtMerchant(afterFlight.Position.Point, ManualMerchantReach)) return afterFlight;
-            if (afterFlight.Position.Point != start.Position.Point)
-                route = navigation.PlanTravelLeg(afterFlight.Position, destination, ManualMerchantReach, token);
+            departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
+                game, taxi, navigation, start, destination, (decimal)reach, taxiThreshold, route,
+                logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
+            if (departure.OnTaxi == true)
+                throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
+            if (AtDestination(departure.Position.Point, reach)) return departure;
+            if (departure.Position.Point != start.Position.Point)
+                route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
         }
-        if (route is null || route.MapId != npc.MapId || route.Waypoints.Count == 0 ||
-            !AtMerchant(route.Waypoints[^1], ManualMerchantReach))
-            throw new InvalidOperationException("找不到前往清包商人的可走路线。");
-        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (!SameLivingSession(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5)
-            throw new InvalidOperationException("规划期间角色状态或位置已变化，请重试。");
-        var moved = await game.MoveAsync(current, route.ToWalkRequest(), (world, _) => Task.FromResult(SameLivingSession(world)),
-            token).ConfigureAwait(false);
-        if (moved != HuntMove.Arrived)
-            throw new InvalidOperationException("前往清包商人的路线已中断。");
-        var arrived = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (!SameLivingSession(arrived) || !AtMerchant(arrived.Position.Point, MerchantInteraction.Reach))
-            throw new InvalidOperationException("未确认抵达清包商人，整备已停止。");
-        return arrived;
 
-        bool AtMerchant(HuntRoutePoint point, double reach) => Math.Abs(point.Z - destination.Z) <= 2.5m &&
-            PathRecordingBuffer.Distance(point, destination) <= reach;
+        for (var attempt = 0; ; attempt++)
+        {
+            if (route is not { Waypoints.Count: > 0 } || route.MapId != npc.MapId || !AtDestination(route.Waypoints[^1], reach))
+                throw new InvalidOperationException(auctioneerDestination ? "找不到前往拍卖师的可走路线。" : "找不到前往清包商人的可走路线。");
+            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (!SameLivingSession(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5)
+                throw new InvalidOperationException("规划期间角色状态或位置已变化，请重试。");
+
+            var retry = auctioneerDestination && attempt == 0;
+            HuntMove moved;
+            try
+            {
+                moved = await game.MoveAsync(current, route.ToWalkRequest(),
+                    (world, _) => Task.FromResult(SameLivingSession(world)), token).ConfigureAwait(false);
+            }
+            catch (RouteWalkBlockedException) when (retry && !token.IsCancellationRequested)
+            {
+                moved = HuntMove.Blocked;
+            }
+            if (moved == HuntMove.Blocked && retry)
+            {
+                departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
+                if (!SameLivingSession(departure)) throw new InvalidOperationException("角色状态或会话已变化。");
+                if (AtDestination(departure.Position.Point, reach)) return departure;
+                route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
+                continue;
+            }
+            if (moved != HuntMove.Arrived)
+                throw new InvalidOperationException(auctioneerDestination ? "前往拍卖师的路线已中断。" : "前往清包商人的路线已中断。");
+            var arrived = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (!SameLivingSession(arrived) || !AtDestination(arrived.Position.Point, arrivalReach))
+                throw new InvalidOperationException(auctioneerDestination ? "未确认抵达拍卖师附近。" : "未确认抵达清包商人，整备已停止。");
+            return arrived;
+        }
+
+        bool AtDestination(HuntRoutePoint point, double radius) => Math.Abs(point.Z - destination.Z) <= 2.5m &&
+            PathRecordingBuffer.Distance(point, destination) <= radius;
         bool SameLivingSession(HuntWorld world) =>
-            world.Session == start.Session && world.Position.MapId == npc.MapId && world.Life == HuntLife.Alive;
+            world.Session == start.Session && world.Position.MapId == npc.MapId && world.Life == HuntLife.Alive &&
+            (!auctioneerDestination || world.OnTaxi == false);
     }
 }

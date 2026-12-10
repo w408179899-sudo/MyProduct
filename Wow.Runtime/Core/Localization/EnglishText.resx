@@ -2977,7 +2977,24 @@
   <data name="在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。" xml:space="preserve"><value>Select an NPC in game, click Bind Selected NPC on the appropriate row, then click Save Account Settings. An NPC can be used for each service they offer.</value></data>
   <data name="请在游戏中选中一位拍卖师，再点绑定。" xml:space="preserve"><value>Select an auctioneer in game, then click Bind Selected NPC.</value></data>
   <data name="猎人挂机时，箭袋有空格且剩余箭量不超过阈值，就会安排补箭。" xml:space="preserve"><value>While a hunter is farming, arrow restock can start when the quiver has a free slot and its arrow count is at or below the threshold.</value></data>
-  <data name="点击「出售并整备」会自动走到同地图已绑定的清包商人，按背包规则出售，视商人提供的服务修理和补箭。完成后停在商人处。" xml:space="preserve"><value>Sell and Resupply walks to your bound cleanup vendor on the same map and sells items according to your bag rules. It repairs gear and restocks arrows when available, then stops at the vendor.</value></data>
+  <data name="点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。" xml:space="preserve"><value>Sell and Resupply visits your cleanup vendor on the same map to sell items, repair gear, and restock arrows when available. If you bind an auctioneer, it finishes by walking to the auctioneer.</value></data>
+  <data name=" 已到达拍卖师「{0}」附近并面向拍卖师。" xml:space="preserve"><value> Reached and faced auctioneer {0}.</value></data>
+  <data name=" 拍卖行已上架 {0}/{1} 格，共 {2} 件。" xml:space="preserve"><value> Listed {0}/{1} bag slots, {2} items total.</value></data>
+  <data name=" 「{0}」已提交，上架结果未确认，操作已停止。" xml:space="preserve"><value> Listing for {0} was submitted but not confirmed. Processing stopped.</value></data>
+  <data name=" 上架未完成（{0}）。" xml:space="preserve"><value> Listing did not finish ({0}).</value></data>
+  <data name=" 拍卖窗口已关闭。" xml:space="preserve"><value> Closed the auction house window.</value></data>
+  <data name=" 拍卖窗口关闭未确认。" xml:space="preserve"><value> The auction house window closure was not confirmed.</value></data>
+  <data name="已走到拍卖师附近，但未确认视角对准拍卖师。" xml:space="preserve"><value>Reached the auctioneer, but could not confirm the camera is facing them.</value></data>
+  <data name="正在手动整备，最后前往拍卖师…" xml:space="preserve"><value>Running manual maintenance, then heading to the auctioneer…</value></data>
+  <data name="正在手动整备，随后前往拍卖行上架…" xml:space="preserve"><value>Running manual maintenance, then listing items at the auction house…</value></data>
+  <data name=" 前往拍卖师「{0}」未完成（{1}）" xml:space="preserve"><value> Could not reach auctioneer {0} ({1})</value></data>
+  <data name="绑定的拍卖师不在当前地图。" xml:space="preserve"><value>The bound auctioneer is on a different map.</value></data>
+  <data name="未确认清包商人窗口已关闭。" xml:space="preserve"><value>Could not confirm that the vendor window closed.</value></data>
+  <data name="找不到前往拍卖师的可走路线。" xml:space="preserve"><value>No walking route to the auctioneer was found.</value></data>
+  <data name="前往拍卖师的路线已中断。" xml:space="preserve"><value>Travel to the auctioneer was interrupted.</value></data>
+  <data name="未确认抵达拍卖师附近。" xml:space="preserve"><value>Could not confirm arrival near the auctioneer.</value></data>
+  <data name="角色状态或会话已变化。" xml:space="preserve"><value>The character or game session changed.</value></data>
+  <data name="角色仍在飞行中。" xml:space="preserve"><value>The character is still in flight.</value></data>
   <data name="背包处理名单" xml:space="preserve"><value>Bag item lists</value></data>
   <data name="品质处理" xml:space="preserve"><value>Item quality</value></data>
   <data name="自动出售白色装备" xml:space="preserve"><value>Automatically sell common equipment</value></data>
