@@ -166,6 +166,120 @@ internal static class MerchantSaleTests
         internal void Advance(int milliseconds) => _now = _now.AddMilliseconds(milliseconds);
     }
 
+    internal static async Task HearthstoneUsesBindingPositionAsync(string scenario)
+    {
+        var point = new HuntRoutePoint(-1594.476m, 3146.21m, 46.49511m);
+        var bind = new HuntRoutePoint(-1594m, 3149m, 46.49m);
+        if (scenario is "far" or "rebound") point = point with { Y = point.Y + 60 };
+        if (scenario == "other-floor") point = point with { Z = point.Z + 4 };
+        var vendor = new CleanupNpcBinding(3160, "修理商人", 1)
+            { Position = new(-1677m, 3073m, 34.53744m), CanRepair = true };
+        var hearthstone = new BagItem(Guid.NewGuid(), 6948, "炉石", 0, null, 7, 1);
+        var source = new BoundHearthstoneMaintenanceSource(vendor, [hearthstone], point)
+        {
+            Gear = [new(Guid.NewGuid(), 0, 40), new(Guid.NewGuid(), 30, 30)],
+            HasRepair = true,
+            BagsOpen = false,
+            BindingMap = scenario == "other-map" ? 0u : 1u,
+            BindingPoint = bind,
+            RebindOnHover = scenario == "rebound"
+        };
+        var clicks = 0;
+        var input = new Input(source) { HandleOutsideMerchantClick = _ => clicks++ };
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log, input);
+        var session = new DmaHuntSession(provider, input, input);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+
+        if (scenario == "short-read")
+        {
+            source.BindingShortRead = true;
+            await session.TryUseHearthstoneAsync(source.World, timeout.Token);
+            Check(clicks == 0 && input.Keys.Count == 0, "炉石绑定坐标短读时不能开背包或使用炉石。");
+            source.BindingShortRead = false;
+        }
+
+        if (scenario is "near" or "short-read")
+        {
+            var destinations = new List<HuntRoutePoint>();
+            var navigation = new HuntTests.FakeHuntNavigation
+            {
+                Near = (_, destination, _) =>
+                {
+                    destinations.Add(destination);
+                    return null;
+                }
+            };
+            var settings = new AccountAutomationSettings { AutoHuntEnabled = true, Maintenance = new() { RepairNpc = vendor } };
+            var bot = new HuntController(settings, session, log, [], [], new HearthstoneMaintenanceClock(), navigation, session);
+            await bot.TickAsync(timeout.Token);
+            Check(clicks == 0 && input.Keys.Count == 0 && destinations.Contains(vendor.Position!.Value),
+                "在同地图的炉石返程点附近时直接走向修理商，跳过开背包和使用炉石。");
+        }
+        else if (scenario == "rebound")
+        {
+            var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
+            Check(result == HearthstoneUseResult.Deferred && source.BindingPoint == point && clicks == 0,
+                "鼠标移到炉石期间重新绑定到脚下时，点击复核须中止炉石使用。");
+            Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) == HearthstoneUseResult.AtBindPoint,
+                "下一轮使用新发布的绑定，跳过去修理。");
+        }
+        else
+        {
+            var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
+            Check(result == HearthstoneUseResult.Sent && clicks == 1 && input.Keys.SequenceEqual(["Shift+B"]),
+                "其他地图、相同平面位置的其他楼层及距离较远时仍可按原流程使用炉石。");
+        }
+    }
+
+    private sealed class BoundHearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint origin)
+        : HearthstoneMaintenanceSource(npc, bags, origin), IWowHearthstoneBindingSource
+    {
+        internal uint BindingMap;
+        internal HuntRoutePoint BindingPoint;
+        internal bool BindingShortRead;
+        internal bool RebindOnHover;
+
+        public SkillObservation<HearthstoneBinding> ObserveHearthstoneBinding(SkillGameSession session, CancellationToken token)
+        {
+            if (BindingShortRead) throw new InvalidDataException("绑定记录短读");
+            return new(new(session, BindingMap, BindingPoint, 2408), true);
+        }
+
+        public override SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        {
+            var ui = base.ObserveEquipmentUi(session, token);
+            if (RebindOnHover && ui.Value.Tooltip.Length > 0) BindingPoint = World.Position.Point;
+            return ui;
+        }
+    }
+
+    internal static void HearthstoneBindingReadsMapAndCoordinates()
+    {
+        var scope = new SkillGameSession(1, 0x140000000, 1, Guid.NewGuid(), 1);
+        var code = Convert.FromHexString("4883EC388B1502E525054C8D4C24404533C0488D0D77D12203E822F872FD");
+        var record = new byte[24];
+        WriteSingleLittleEndian(record.AsSpan(8), -1594.5f);
+        WriteSingleLittleEndian(record.AsSpan(12), 3149.25f);
+        WriteSingleLittleEndian(record.AsSpan(16), 46.5f);
+        WriteUInt32LittleEndian(record.AsSpan(20), 2408);
+        byte[] Read(uint rva, int size) => rva switch
+        {
+            0x2EA5440 when size == code.Length => code,
+            0x8103938 when size == record.Length => record,
+            _ => throw new InvalidOperationException($"意外的炉石绑定地址 {rva:X}，长度 {size}。")
+        };
+
+        Check(WowSkillReader.ReadHearthstoneBinding(scope, Read, Read) is
+            { MapId: 0, AreaId: 2408, Point: { X: -1594.5m, Y: 3149.25m, Z: 46.5m } },
+            "绑定记录应解析地图和三维世界坐标，地图 0 是合法地图。");
+        var changed = record.ToArray();
+        WriteSingleLittleEndian(changed.AsSpan(16), 50);
+        try { WowSkillReader.ReadHearthstoneBinding(scope, Read, (_, _) => changed); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("读取期间变化的炉石绑定不能用于发键判断。");
+    }
+
     private class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
         IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
     {

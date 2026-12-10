@@ -16,6 +16,29 @@ namespace Wow.Tests;
 
 internal static class NavigationBundleTests
 {
+    internal static void VerifyInnDoorway(string directory)
+    {
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "inn-doorway-test-mesh"));
+        using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+        var room = new HuntRoutePoint(-1600.051m, 3137.420m, 46.49479m);
+        var merchant = new HuntRoutePoint(-1701.760m, 3112.569m, 32.64042m);
+        var porch = new HuntRoutePoint(-1607.333m, 3128.501m, 47.359m);
+        var start = new RoutePosition(1, room, DateTimeOffset.UnixEpoch);
+
+        var outward = navigation.PlanTravelLeg(start, merchant, 2.75, default);
+        Check(outward is { ThroughDoor: true, Waypoints.Count: > 0 } &&
+            outward.Waypoints.Any(point => PathRecordingBuffer.Distance(point, porch) < 4) &&
+            PointTaxiRoute.WithinReach(outward.Waypoints[^1], merchant, 2.75),
+            "自动寻路须从旅店右下的门口出去并到达图克，无需手动画门线。");
+
+        var inward = navigation.PlanTravelLeg(start with { Point = merchant }, room, 1.4, default);
+        Check(inward is { ThroughDoor: true, Waypoints.Count: > 0 } &&
+            inward.Waypoints.Any(point => PathRecordingBuffer.Distance(point, porch) < 4) &&
+            PointTaxiRoute.WithinReach(inward.Waypoints[^1], room, 1.4),
+            "同一门口的反向路线须从图克走回旅店。");
+        Console.WriteLine($"Verified automatic inn doorway in both directions ({outward!.Length:F1}/{inward!.Length:F1} yd).");
+    }
+
     internal static void VerifyOrgrimmarRepairRoundtrip(string directory)
     {
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "orgrimmar-test-mesh"));

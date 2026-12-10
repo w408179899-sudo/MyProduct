@@ -56,6 +56,11 @@ internal sealed partial class HuntController
 
         _hearthstonePrepareUntil = null;
         _hearthstoneTried = true;
+        if (result == HearthstoneUseResult.AtBindPoint)
+        {
+            logger.Info("hunt.maintenance.hearthstone_at_bind_point");
+            return false;
+        }
         if (result != HearthstoneUseResult.Sent)
         {
             logger.Info("hunt.maintenance.hearthstone_unavailable");

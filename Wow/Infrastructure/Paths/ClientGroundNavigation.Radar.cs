@@ -88,7 +88,7 @@ internal static partial class ClientGroundNavigation
         const float pad = 1f;
         var geometry = source.Read(Math.Min(a.X, b.X) - pad, Math.Min(a.Z, b.Z) - pad,
             Math.Max(a.X, b.X) + pad, Math.Max(a.Z, b.Z) + pad, token);
-        return new RadarSurfaceProbe(geometry).Check(door) ? door : null;
+        return new RadarSurfaceProbe(geometry).Check(door, allowDoorThreshold: true) ? door : null;
     }
 
     private static RadarPolygon[] ReadRadarPolygons(DtNavMesh nav, float minX, float minY, float maxX, float maxY,

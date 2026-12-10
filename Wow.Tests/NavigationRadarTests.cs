@@ -60,6 +60,18 @@ internal static class NavigationRadarTests
         AddWall(-.8f, .8f);
         Check(!probe.Check(open), "补上墙段后关闭通道。");
 
+        geometry = new();
+        AddQuad(new(-4, 0, -3), new(-4, 0, 3), new(0, 0, 3), new(0, 0, -3));
+        AddQuad(new(0, .68f, -3), new(0, .68f, 3), new(4, .68f, 3), new(4, .68f, -3));
+        AddQuad(new(0, 0, -3), new(0, .68f, -3), new(0, .68f, 3), new(0, 0, 3));
+        probe = new RadarSurfaceProbe(geometry);
+        var step = new RadarDoor(new(-2, 0, 0), new(2, 0, .68m));
+        Check(!probe.Check(step) && !probe.Check(step, checkSideSupport: true), "普通地面和脱困短步仍限制台阶高度。");
+        Check(probe.Check(step, allowDoorThreshold: true) &&
+            probe.Check(new(step.Inside, step.Outside), allowDoorThreshold: true), "门槛两侧有地面和净空时可双向穿过。");
+        AddQuad(new(-.8f, 2, -1), new(0, 2, -1), new(0, 2, 1), new(-.8f, 2, 1));
+        Check(!probe.Check(step, allowDoorThreshold: true), "跨门槛抬高后的头顶碰撞仍须阻止连接。");
+
         void AddWall(float lo, float hi) => AddQuad(new(0, 0, lo), new(0, 3, lo), new(0, 3, hi), new(0, 0, hi));
         void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
         {

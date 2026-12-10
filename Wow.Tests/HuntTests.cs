@@ -750,7 +750,7 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
@@ -781,6 +781,7 @@ internal static partial class HuntTests
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
             "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
+            "WowSkillSnapshotProvider.Hearthstone.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
         };
@@ -801,7 +802,7 @@ internal static partial class HuntTests
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");

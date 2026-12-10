@@ -6,10 +6,13 @@ namespace Wow.Infrastructure.Paths;
 
 internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
 {
+    private const float NormalStep = .60f;
+    private const float DoorThresholdStep = .75f;
+
     public static Vector3 ToMesh(HuntRoutePoint p) => new((float)p.X, (float)p.Z, (float)p.Y);
     public static HuntRoutePoint ToWorld(Vector3 p) => new((decimal)p.X, (decimal)p.Z, (decimal)p.Y);
 
-    public bool Check(RadarDoor requested, bool checkSideSupport = false)
+    public bool Check(RadarDoor requested, bool checkSideSupport = false, bool allowDoorThreshold = false)
     {
         var a = ToMesh(requested.Outside);
         var b = ToMesh(requested.Inside);
@@ -19,11 +22,17 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         var lateral = new Vector3(-direction.Z, 0, direction.X) / distance * .28f;
         var count = (int)MathF.Ceiling(distance / .4f);
         var adjusted = new Vector3[count + 1];
+        var threshold = -1;
         for (var i = 0; i <= count; i++)
         {
             var sample = Vector3.Lerp(a, b, (float)i / count);
             if (!FindFloor(sample, i == 0 || i == count ? 1.35f : 1.15f, out var ground)) return false;
-            if (i != 0 && Math.Abs(adjusted[i - 1].Y - ground.Y) > .60f) return false;
+            var step = i == 0 ? 0 : Math.Abs(adjusted[i - 1].Y - ground.Y);
+            if (step > NormalStep)
+            {
+                if (!allowDoorThreshold || threshold >= 0 || step > DoorThresholdStep) return false;
+                threshold = i;
+            }
             adjusted[i] = ground;
         }
 
@@ -32,17 +41,26 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         for (var i = 0; i < adjusted.Length; i++)
         {
             var to = adjusted[i];
+            var previous = i == 0 ? to : adjusted[i - 1];
+            var crossingHeight = Math.Max(previous.Y, to.Y);
+            var crossingStart = i == threshold ? previous with { Y = crossingHeight } : previous;
+            var crossingEnd = i == threshold ? to with { Y = crossingHeight } : to;
             foreach (var side in offsets)
             {
                 var foot = to + side;
                 if (checkSideSupport && !FindFloor(foot, .6f, out _)) return false;
                 if (Intersects(foot + Vector3.UnitY * .16f, foot + Vector3.UnitY * 1.8f)) return false;
                 if (i == 0) continue;
-                var from = adjusted[i - 1];
+                if (i == threshold)
+                {
+                    // Step up on the low side before moving over the riser, then check headroom at that height.
+                    var lifted = (previous.Y < to.Y ? crossingStart : crossingEnd) + side;
+                    if (Intersects(lifted + Vector3.UnitY * .16f, lifted + Vector3.UnitY * 1.8f)) return false;
+                }
                 foreach (var height in heights)
                 {
                     var offset = side + Vector3.UnitY * height;
-                    if (Intersects(from + offset, to + offset)) return false;
+                    if (Intersects(crossingStart + offset, crossingEnd + offset)) return false;
                 }
             }
         }

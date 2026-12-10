@@ -45,6 +45,11 @@ internal static partial class Program
             NavigationBundleTests.VerifyOrgrimmarRepairRoundtrip(navigationDirectory);
             return 0;
         }
+        if (args is ["--verify-inn-doorway", var innNavigationDirectory])
+        {
+            NavigationBundleTests.VerifyInnDoorway(innNavigationDirectory);
+            return 0;
+        }
         if (args is ["--execute-route-live", var accountName, var routeName])
             return RouteExecutionTests.LiveAsync(accountName, routeName, fromStart: false).GetAwaiter().GetResult();
         if (args is ["--execute-route-live", var startAccountName, var startRouteName, "--from-start"])
@@ -316,6 +321,13 @@ internal static partial class Program
             ("装备零耐久 右键背包炉石回程后才整备", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync().GetAwaiter().GetResult()),
             ("装备零耐久 炉石跨图后使用落地图的修理商人", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(crossMap: true).GetAwaiter().GetResult()),
             ("装备零耐久 炉石未确认回程超时后恢复原整备路线", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(returnTimesOut: true).GetAwaiter().GetResult()),
+            ("炉石绑定 已在返程点直接修理", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("near").GetAwaiter().GetResult()),
+            ("炉石绑定 同图远距离仍可使用", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("far").GetAwaiter().GetResult()),
+            ("炉石绑定 同坐标跨图仍可使用", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("other-map").GetAwaiter().GetResult()),
+            ("炉石绑定 同平面坐标跨楼层仍可使用", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("other-floor").GetAwaiter().GetResult()),
+            ("炉石绑定 坐标核实后恢复整备", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("short-read").GetAwaiter().GetResult()),
+            ("炉石绑定 悬停期间变更绑定后拦截使用", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("rebound").GetAwaiter().GetResult()),
+            ("炉石绑定 解析地图、区域和世界坐标", MerchantSaleTests.HearthstoneBindingReadsMapAndCoordinates),
             ("整备低耐久 15% 同一商人一趟出售、修理和补箭", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: true).GetAwaiter().GetResult()),
             ("整备低耐久 15% 分开商人一趟出售、修理和补箭", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: false).GetAwaiter().GetResult()),
             ("整备低耐久 15% 箭袋已满时同趟出售和修理", () => HuntTests.LowDurabilitySchedulesAllMaintenanceAsync(sameMerchant: true, fullQuiver: true).GetAwaiter().GetResult()),

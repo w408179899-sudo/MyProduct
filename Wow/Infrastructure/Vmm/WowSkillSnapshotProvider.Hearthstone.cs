@@ -1,4 +1,5 @@
 using System.Drawing;
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Skills;
@@ -6,12 +7,45 @@ using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal sealed record HearthstoneBinding(SkillGameSession Session, uint MapId, HuntRoutePoint Point, uint AreaId);
+
+internal interface IWowHearthstoneBindingSource
+{
+    SkillObservation<HearthstoneBinding> ObserveHearthstoneBinding(SkillGameSession session, CancellationToken token);
+}
+
 internal sealed partial class WowSkillSnapshotProvider
 {
     internal const uint HearthstoneEntryId = 6948;
+    private const double HearthstoneArrivalRadius = 15;
+    private const decimal HearthstoneArrivalHeight = 2;
+    private static readonly Channel<HearthstoneBinding> HearthstoneHome = new("inventory.hearthstone_binding",
+        (source, session, _, token) => ((IWowHearthstoneBindingSource)source).ObserveHearthstoneBinding(session, token));
 
     internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
+
+    internal async Task<HearthstoneUseResult?> CheckHearthstoneDestinationAsync(SkillGameSession session, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return CheckHearthstoneDestination(session, token); }
+        finally { _gate.Release(); }
+    }
+
+    private HearthstoneUseResult? CheckHearthstoneDestination(SkillGameSession session, CancellationToken token,
+        RoutePosition? current = null)
+    {
+        if (reader is not IWowHearthstoneBindingSource) return null;
+        var binding = Capture(HearthstoneHome, token, requireComplete: true);
+        if (binding?.Session != session) return HearthstoneUseResult.Deferred;
+        if (binding.MapId != session.Map) return null;
+
+        current ??= Capture(Position, token, requireComplete: true);
+        if (_session != session || current?.MapId != binding.MapId) return HearthstoneUseResult.Deferred;
+        return Math.Abs(current.Point.Z - binding.Point.Z) <= HearthstoneArrivalHeight &&
+            PathRecordingBuffer.Distance(current.Point, binding.Point) <= HearthstoneArrivalRadius
+            ? HearthstoneUseResult.AtBindPoint : null;
+    }
 
     internal async Task<bool> TryOpenHearthstoneBagAsync(HuntWorld expected, BagItem item, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token)
@@ -56,6 +90,7 @@ internal sealed partial class WowSkillSnapshotProvider
             // This inventory snapshot already verifies out-of-combat, alive and idle using the live client.
             Capture(BagExpansion, token) is { CanEquip: true } inventory && inventory.Session == expected.Session &&
             Capture(World, token) is { Life: HuntLife.Alive } world && world.Session == expected.Session &&
-            PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= 1.5;
+            PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= 1.5 &&
+            CheckHearthstoneDestination(world.Session, token, world.Position) is null;
     }
 }

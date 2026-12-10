@@ -16,6 +16,8 @@ internal sealed partial class DmaHuntSession
         var sent = false;
         try
         {
+            if (await snapshots.CheckHearthstoneDestinationAsync(expected.Session, scan).ConfigureAwait(false) is { } decision)
+                return decision;
             var inventory = await snapshots.ReadInventoryInSessionAsync(expected.Session, scan).ConfigureAwait(false);
             if (inventory is null) return HearthstoneUseResult.Deferred;
             var item = inventory.Items.FirstOrDefault(item => item.EntryId == WowSkillSnapshotProvider.HearthstoneEntryId &&
