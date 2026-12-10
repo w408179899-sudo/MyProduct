@@ -21,9 +21,8 @@ internal sealed partial class HuntController
             var blockers = nearby.Where(unit => IsLowAggressorNear(frame, unit, original.Position!.Value)).ToArray();
             if (blockers.Length == 0) return choice;
 
-            var danger = FindDangerousMonsterPositions(frame, nearby);
-            var available = blockers.Where(unit => IsSelectable(frame, unit, allowBelowLevel: true) && !obstacles.Contains(unit.Id) &&
-                !IsInDangerousMonsterRange(unit.Position!.Value, danger)).ToArray();
+            var available = blockers.Where(unit => IsSelectable(frame, unit, allowBelowLevel: true) &&
+                !obstacles.BlocksTarget(unit.Id, unit.Position)).ToArray();
             if (FindFreeTarget(frame, available, token, obstacles, excludeUnreachable) is { } clear)
                 return clear with { ClearsFor = original.Id };
 

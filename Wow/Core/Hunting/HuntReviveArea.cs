@@ -5,7 +5,7 @@ namespace Wow.Core.Hunting;
 
 internal static class HuntReviveArea
 {
-    private const double EliteClearance = (double)HuntMonsterObstacles.EliteRadius;
+    private const double EliteClearance = (double)HuntMonsterObstacles.DangerRadius;
     private const double AggressiveClearance = 25;
 
     internal static bool CanLand(HuntWorld ghost, HuntRevivalSurvey? survey) =>

@@ -303,7 +303,7 @@ internal sealed partial class HuntController
                 .ConfigureAwait(false) is { } flight) return flight;
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
         {
-            if (EliteBlocksGroundRoute(frame, point, reach, obstacles, route, token))
+            if (DangerBlocksGroundRoute(frame, point, reach, obstacles, route, token))
             {
                 _nextReviveRouteAttempt = _clock.GetUtcNow() + ExplorationRetry;
                 return HuntMove.Interrupted;

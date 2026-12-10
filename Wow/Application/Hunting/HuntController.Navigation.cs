@@ -21,7 +21,7 @@ internal sealed partial class HuntController
             ? planner.PlanTravelLeg(frame.Position, point, (double)reach, token, monsterObstacles)
             : planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
         if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route))
-            return EliteBlocksGroundRoute(frame, point, reach, monsterObstacles, route, token) ? HuntMove.Interrupted : HuntMove.Blocked;
+            return DangerBlocksGroundRoute(frame, point, reach, monsterObstacles, route, token) ? HuntMove.Interrupted : HuntMove.Blocked;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
@@ -72,19 +72,19 @@ internal sealed partial class HuntController
     private static bool IsAtNavigationPoint(HuntRoutePoint current, HuntRoutePoint point, decimal reach) =>
         RouteFollower.Distance(current, point) <= (double)reach && Math.Abs(current.Z - point.Z) <= 2.5m;
 
-    private bool EliteBlocksGroundRoute(HuntWorld frame, HuntRoutePoint point, decimal reach, HuntMonsterObstacles obstacles,
+    private bool DangerBlocksGroundRoute(HuntWorld frame, HuntRoutePoint point, decimal reach, HuntMonsterObstacles obstacles,
         CoordinateRoute? rejected, CancellationToken token)
     {
-        if (!obstacles.Circles.Any(circle => circle.IsElite)) return false;
-        if (obstacles.BlocksElite(frame.Position.Point, point)) return true;
+        if (!obstacles.Circles.Any(circle => circle.IsDanger)) return false;
+        if (obstacles.BlocksDanger(frame.Position.Point, point)) return true;
         // In winding terrain the only path may enter a circle even when the straight line does not.
         var groundRoute = rejected ?? navigation?.PlanNear(frame.Position, point, (double)reach, token);
-        return groundRoute is not null && groundRoute.MapId == frame.Position.MapId && obstacles.BlocksElite(groundRoute);
+        return groundRoute is not null && groundRoute.MapId == frame.Position.MapId && obstacles.BlocksDanger(groundRoute);
     }
 
-    private async Task<bool> TryLeaveEliteCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles, CancellationToken token)
+    private async Task<bool> TryLeaveDangerCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles, CancellationToken token)
     {
-        if (!obstacles.CoversElite(frame.Position.Point)) return false;
+        if (!obstacles.CoversDanger(frame.Position.Point)) return false;
         await TryRecoverNavigationAsync(frame, goal: null, DefenseMovementGuard(), token).ConfigureAwait(false);
         return true;
     }
@@ -150,14 +150,14 @@ internal sealed partial class HuntController
     private bool AvoidMonstersDuringMovement(HuntWorld frame) =>
         frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense;
 
-    private HuntMonsterObstacles MonsterObstacles(IReadOnlyList<NearbyMonster> units) =>
-        HuntMonsterObstacles.From(units, includeAggressiveGroups: IsFreeHunt);
+    private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units) =>
+        HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt);
 
     private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token)
     {
         if (!AvoidMonstersDuringMovement(frame)) return HuntMonsterObstacles.Empty;
         var survey = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        return survey.Session == frame.Session ? MonsterObstacles(survey.Units) : null;
+        return survey.Session == frame.Session ? MonsterObstacles(frame, survey.Units) : null;
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> GuardMovementAgainstMonsterGroups(HuntWorld frame,

@@ -76,7 +76,7 @@ internal static partial class HuntTests
         });
     }
 
-    internal static async Task EliteReplansRemainingChaseAsync()
+    internal static async Task DangerReplansRemainingChaseAsync(bool higherAggressive)
     {
         var target = GroupMonster("圈外目标", new(25, 0, 0)) with { Aggressive = false };
         var game = FreeGame(target);
@@ -92,50 +92,84 @@ internal static partial class HuntTests
         ConfirmTarget(game, target);
         game.Monsters = new(Scope, [target]);
         var stopped = new HuntRoutePoint(10, 0, 0);
-        var elite = EliteAt(new(65, 0, 0));
+        var danger = DangerAt(new(65, 0, 0), higherAggressive);
         bool? continued = null;
         game.FollowMovement = async (_, keepMoving, token) =>
         {
             game.World = game.World with { Position = Position(stopped) };
-            game.Monsters = new(Scope, [target, elite]);
+            game.Monsters = new(Scope, [target, danger]);
             clock.Advance(750);
             continued = await keepMoving(game.World, token);
             return HuntMove.Interrupted;
         };
         await bot.TickAsync(default);
-        Check(continued == false, "精英挡住剩余路段时先停，锁定目标无需再移动。");
+        Check(continued == false, "危险怪挡住剩余路段时先停，锁定目标无需再移动。");
 
         game.FollowMovement = null;
         nav.Local = (position, goal, _) => new(position.MapId, position.Point,
             [new(25, 54, 0), new(115, 54, 0), goal], 190);
         await bot.TickAsync(default);
         Check(game.Moves.Count == 2 && game.Moves[1].Route.Points[^1] == target.Position &&
-            CornersClear(stopped, game.Moves[1].Route.Points, [elite.Position!.Value]), "从停步位置绕开精英，继续接近同一目标。");
+            CornersClear(stopped, game.Moves[1].Route.Points, [danger.Position!.Value]), "从停步位置绕开危险怪，继续接近同一目标。");
     }
 
-    internal static async Task EliteSkipsUnsafeTargetsAsync()
+    internal static async Task DangerSkipsUnsafeTargetsAsync(bool higherAggressive)
     {
-        var elite = EliteAt(new(45, 0, 0));
+        var danger = DangerAt(new(45, 0, 0), higherAggressive);
         var inside = GroupMonster("圈内普通怪", new(25, 0, 0)) with { Aggressive = false };
         var safe = GroupMonster("圈外普通怪", new(0, -30, 0)) with { Aggressive = false };
         foreach (var mode in new[] { HuntMode.Free, HuntMode.Path })
         {
-            var game = FreeGame(elite, inside, safe);
-            ConfirmTarget(game, elite);
+            var game = FreeGame(danger, inside, safe);
+            ConfirmTarget(game, danger);
             var clock = new Clock();
             var bot = new HuntController(Settings with { Mode = mode },
                 game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
             await bot.TickAsync(default);
             Check(game.FacedPoints.SequenceEqual([safe.Position!.Value]) && game.Spells.Count == 0,
-                $"{mode} 跳过锁定精英和圈内普通怪，选择圈外同侧目标。");
+                $"{mode} 跳过锁定危险怪和圈内普通怪，选择圈外同侧目标。");
         }
 
-        var assisting = FreeGame(elite, inside, safe);
+        var assisting = FreeGame(danger, inside, safe);
         ConfirmTarget(assisting, inside);
         assisting.World = assisting.World with { LocalPets = [new(Guid.NewGuid(), inside.Id)] };
         assisting.Combat = Frame(inside.Id);
         await FreeBot(assisting, new Clock(), new FakeHuntNavigation()).TickAsync(default);
         Check(assisting.Spells.Count == 0, "宝宝主动打圈内怪时不能当作受到攻击而绕过避障。");
+    }
+
+    internal static async Task LowerLevelAggressiveTargetInDangerCircleIsAbandonedAsync(bool appearsWhileFacing, bool hunter = false)
+    {
+        var target = GroupMonster("32 级主动怪", new(25, 0, 0)) with { Level = 32, Rank = MonsterRank.Normal };
+        var safe = GroupMonster("圈外目标", new(0, -35, 0)) with { Level = 33, Aggressive = false };
+        var center = new HuntRoutePoint(65, 0, 0);
+        var elite = EliteAt(center) with { Level = 32 };
+        var higherAggressive = GroupMonster("36 级主动怪", center) with { Level = 36, Rank = MonsterRank.Normal };
+        foreach (var danger in new[] { elite, higherAggressive })
+        {
+            var game = FreeGame(target, safe);
+            game.World = game.World with { PlayerLevel = 33, HasActivePet = hunter };
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), hunter ? HunterMeleeSettings(HuntMode.Free) : null);
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.SequenceEqual([target.Position!.Value]) &&
+                game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "33 级角色原本可以选择这只 32 级主动怪。");
+
+            ConfirmTarget(game, target);
+            game.Combat = Frame(target.Id);
+            var dangerousSurvey = new HuntMonsters(Scope, [target, safe, danger]);
+            if (appearsWhileFacing) game.OnFace = () => game.Monsters = dangerousSurvey;
+            else game.Monsters = dangerousSurvey;
+            await bot.TickAsync(default);
+
+            Check(game.Spells.Count == 0, $"发现 {danger.Name} 距 32 级主动怪正好 40 码时，不应发出攻击技能。");
+            if (appearsWhileFacing)
+            {
+                game.OnFace = null;
+                await bot.TickAsync(default);
+            }
+            Check(game.FacedPoints.Last() == safe.Position,
+                $"发现 {danger.Name} 后应放弃 32 级主动怪并转向圈外目标。");
+        }
     }
 
     internal static async Task EliteRankSurvivesPartialSnapshotAsync()
@@ -166,7 +200,7 @@ internal static partial class HuntTests
             var vendor = Merchant(3488, 125);
             var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
             var nav = new FakeHuntNavigation();
-            nav.Near = (origin, goal, _) => nav.NearObstacles.Last()?.CoversElite(elite.Position!.Value) == true
+            nav.Near = (origin, goal, _) => nav.NearObstacles.Last()?.CoversDanger(elite.Position!.Value) == true
                 ? null : terrainTurns ? new(origin.MapId, origin.Point, [elite.Position!.Value, goal], 170) : GroundRoute(origin, goal);
             var bot = new HuntController(Settings with { Mode = HuntMode.Path, Maintenance = new() { CleanupNpc = vendor } },
                 game, NoOpAppLogger.Instance, [], [], clock, nav, service);
@@ -176,7 +210,7 @@ internal static partial class HuntTests
                 clock.Advance(2200);
             }
             Check(game.Moves.Count == 0 && service.Events.Count == 0 &&
-                nav.NearObstacles.Any(obstacles => obstacles?.CoversElite(elite.Position!.Value) == true),
+                nav.NearObstacles.Any(obstacles => obstacles?.CoversDanger(elite.Position!.Value) == true),
                 "精英堵住实际地形路线时停在安全位置等候，即使精英不在直线上。");
             game.Monsters = new(Scope, []);
             await bot.TickAsync(default);
@@ -185,16 +219,16 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task EliteDefenseResumesSafeTravelAsync()
+    internal static async Task DangerDefenseResumesSafeTravelAsync(bool higherAggressive)
     {
         foreach (var attacksPet in new[] { false, true })
         {
             var pet = Guid.NewGuid();
-            var elite = EliteAt(new(23, 0, 0)) with { Target = attacksPet ? pet : Scope.Player };
-            var game = FreeGame(elite);
-            ConfirmTarget(game, elite);
+            var danger = DangerAt(new(23, 0, 0), higherAggressive) with { Target = attacksPet ? pet : Scope.Player };
+            var game = FreeGame(danger);
+            ConfirmTarget(game, danger);
             game.World = game.World with { LocalPets = attacksPet ? [new(pet, Guid.Empty)] : [] };
-            game.Combat = Frame(elite.Id);
+            game.Combat = Frame(danger.Id);
             var clock = new Clock();
             var destination = new HuntRoutePoint(-100, 0, 0);
             var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
@@ -202,7 +236,7 @@ internal static partial class HuntTests
                 Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, destination) }
             });
             await bot.TickAsync(default);
-            Check(game.Spells.Count == 1 && game.Moves.Count == 0, "角色或宝宝遭精英攻击时仍然反击。");
+            Check(game.Spells.Count == 1 && game.Moves.Count == 0, "角色或宝宝遭危险怪攻击时仍然反击。");
             game.World = game.World with { Target = game.World.Target with { Health = 0 } };
             game.Monsters = new(Scope, []);
             await bot.TickAsync(default);
@@ -230,6 +264,10 @@ internal static partial class HuntTests
 
     private static NearbyMonster EliteAt(HuntRoutePoint point, MonsterRank rank = MonsterRank.Elite) =>
         GroupMonster("精英", point) with { Aggressive = false, Rank = rank };
+
+    private static NearbyMonster DangerAt(HuntRoutePoint point, bool higherAggressive) => higherAggressive
+        ? GroupMonster("高三级主动怪", point) with { Level = 18, Rank = MonsterRank.Normal }
+        : EliteAt(point);
 
     private static bool CornersClear(HuntRoutePoint start, IReadOnlyList<HuntRoutePoint> points, HuntRoutePoint[] centers)
     {

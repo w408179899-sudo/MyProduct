@@ -40,6 +40,7 @@ internal sealed partial class HuntController
         if (!TryGetCombatTarget(frame, combat, out var target) || !frame.TargetWithinSkillReach) return false;
         var player = frame.Position.Point;
         var bearing = Math.Atan2((double)(target.Y - player.Y), (double)(target.X - player.X)) * 180 / Math.PI;
-        return Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) <= RouteFollower.PreLockYawTolerance;
+        return Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) <= RouteFollower.PreLockYawTolerance &&
+            await ConfirmAttackAvoidanceAsync(frame, token).ConfigureAwait(false);
     }
 }

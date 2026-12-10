@@ -174,7 +174,7 @@ internal sealed partial class HuntController
     private bool HasPriorityCombatTarget(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles? monsterObstacles = null)
     {
-        monsterObstacles ??= MonsterObstacles(nearby);
+        monsterObstacles ??= MonsterObstacles(frame, nearby);
         return (frame.Target is { Eligible: true, Health: > 0 } &&
                 (frame.Target.Defending || !monsterObstacles.BlocksTarget(frame.Target.Id, frame.Target.Position) && IsConfirmedPetEnemy(frame))) ||
             nearby.Any(unit => IsPriorityCombatTarget(frame, unit, monsterObstacles));
@@ -202,7 +202,7 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-            var monsterObstacles = MonsterObstacles(survey.Units);
+            var monsterObstacles = MonsterObstacles(frame, survey.Units);
             var verified = survey.Units;
             if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles) ||
                 routeClear?.Invoke(frame, monsterObstacles) == false) return false;

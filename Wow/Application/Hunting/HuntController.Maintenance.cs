@@ -453,7 +453,7 @@ internal sealed partial class HuntController
         if (route is null || route.MapId != frame.Position.MapId || route.Waypoints.Count == 0 ||
             monsterObstacles.Blocks(route) || CreatePointWalk(route, destination, reach, preciseEnd: false) is not { } request)
         {
-            if (EliteBlocksGroundRoute(frame, destination, reach, monsterObstacles, route, token))
+            if (DangerBlocksGroundRoute(frame, destination, reach, monsterObstacles, route, token))
             {
                 trip.WaitingForSafeRoute = true;
                 trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;

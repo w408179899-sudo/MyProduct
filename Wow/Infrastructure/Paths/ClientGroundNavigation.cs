@@ -132,7 +132,7 @@ internal static partial class ClientGroundNavigation
         throw new InvalidOperationException("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。");
 
         bool Accept(CoordinateRoute route) => monsterObstacles?.Blocks(route) != true &&
-            monsterObstacles?.CoversElite(route.Waypoints.LastOrDefault(route.Start)) != true && acceptRoute?.Invoke(route) != false;
+            monsterObstacles?.CoversDanger(route.Waypoints.LastOrDefault(route.Start)) != true && acceptRoute?.Invoke(route) != false;
     }
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
@@ -203,7 +203,7 @@ internal static partial class ClientGroundNavigation
             token.ThrowIfCancellationRequested();
             if (targets[index] is not { } end) continue;
             var route = PlanOn(mesh, end);
-            if (route is not null && monsterObstacles?.CoversElite(route.Waypoints.LastOrDefault(route.Start)) == true) continue;
+            if (route is not null && monsterObstacles?.CoversDanger(route.Waypoints.LastOrDefault(route.Start)) == true) continue;
             if (route is not null && monsterObstacles?.Blocks(route) == true)
             {
                 var landing = route.Waypoints.Count == 0 ? route.Start : route.Waypoints[^1];

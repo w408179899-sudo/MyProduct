@@ -52,19 +52,22 @@ internal static partial class HuntTests
             game.FacedPoints.SequenceEqual([safe.Position.Value]), "左中和中右各距 27 米，首尾相距 54 米时三只都参与。");
     }
 
-    internal static async Task AggressiveGroupIgnoresPassiveMonstersAsync()
+    internal static async Task AggressiveGroupHeightBoundaryAsync()
     {
         var active = GroupMonster("主动", new(22, 0, 0));
         var passive = GroupMonster("被动", new(26, 0, 0)) with { Aggressive = false };
-        var sameFloor = GroupMonster("同层主动", new(24, 0, 3));
-        var otherFloor = sameFloor with { Position = new(24, 0, 3.01m) };
-        Check(HuntMonsterObstacles.From([active, sameFloor]).Circles.Count == 2, "高度差正好 3 米时仍属于同层怪群。");
-        var game = FreeGame(active, passive, otherFloor);
+        var atLimit = GroupMonster("高差 10 码的主动怪", new(24, 0, 10));
+        var beyondLimit = atLimit with { Position = new(24, 0, 10.01m) };
+        var game = FreeGame(active, atLimit);
+        await FreeBot(game, new Clock(), new FakeHuntNavigation()).TickAsync(default);
+        Check(game.Inputs.Count == 0 && game.FacedPoints.Count == 0, "高差正好 10 码时，两只主动怪联动并跳过锁定。");
+
+        game = FreeGame(active, passive, beyondLimit);
         var nav = new FakeHuntNavigation();
         await FreeBot(game, new Clock(), nav).TickAsync(default);
 
         Check(game.FacedPoints.SequenceEqual([active.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
-            "被动怪和不同楼层的主动怪都不把这只主动怪加入怪群。");
+            "被动怪和高差超过 10 码的主动怪都不触发联动。");
     }
 
     internal static void AggressiveGroupDetoursOnGroundMesh()

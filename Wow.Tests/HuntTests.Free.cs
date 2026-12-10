@@ -42,7 +42,7 @@ internal static partial class HuntTests
             "上下限独立，允许只打同级或以上");
 
         var low = FreeMonster("低两级", 13, 4);
-        var high = FreeMonster("高两级", 17, 9, aggressive: true);
+        var high = FreeMonster("高两级的被动怪", 17, 9);
         var outsideLow = FreeMonster("低三级主动怪", 12, -31, aggressive: true);
         var outsideHigh = FreeMonster("高三级主动怪", 18, 100, aggressive: true);
         var unknown = FreeMonster("无等级", null, 0, aggressive: true) with { Position = new(0, -40, 0) };
@@ -62,18 +62,18 @@ internal static partial class HuntTests
 
     internal static async Task FreeHuntDangerRadiusFiltersBeforeNavigationAsync()
     {
-        var danger = FreeMonster("高三级的危险主动怪", 20, 8, aggressive: true);
-        var inside = FreeMonster("危险怪 29 米内的主动怪", 19, 37, aggressive: true);
-        var boundary = FreeMonster("危险怪 30 米的被动怪", 19, -22);
-        var outside = FreeMonster("危险怪 31 米的被动怪", 19, -23);
-        var upperFloor = FreeMonster("危险怪正上方 31 米", 19, 8) with { Position = new(8, 0, 31) };
+        var danger = FreeMonster("高三级的主动怪", 20, 65, aggressive: true);
+        var inside = FreeMonster("距主动怪 39.9 码的被动怪", 19, 25) with { Position = new(25.1m, 0, 0) };
+        var boundary = FreeMonster("距主动怪 40 码的被动怪", 19, 25);
+        var outside = FreeMonster("距主动怪 40.1 码的被动怪", 19, 24) with { Position = new(24.9m, 0, 0) };
+        var upperFloor = FreeMonster("主动怪正上方 4 码", 19, 65) with { Position = new(65, 0, 4) };
         var game = FreeGame(danger, inside, boundary, outside, upperFloor);
         game.World = game.World with { PlayerLevel = 17, Position = Position(new(0, 20, 0)) };
         var navigation = new FakeHuntNavigation
         {
-            Direct = (_, point) => point == outside.Position,
             Local = (start, point, _) => point == upperFloor.Position ? null : GroundRoute(start, point)
         };
+        navigation.Direct = (_, point) => navigation.LocalCalls.Count > 0 && point == outside.Position;
         var bot = FreeBot(game, new Clock(), navigation, Settings with
         {
             Mode = HuntMode.Free, PreferAggressiveMonster = true, FreeHunt = new() { LevelsAbove = 5 }
@@ -81,29 +81,33 @@ internal static partial class HuntTests
 
         await bot.TickAsync(default);
 
-        Check(navigation.LocalCalls.Single().Destinations.SequenceEqual([upperFloor.Position!.Value, outside.Position!.Value]) &&
+        Check(navigation.LocalCalls.Single().Destinations.SequenceEqual([outside.Position!.Value, upperFloor.Position!.Value]) &&
             game.FacedPoints.SequenceEqual([outside.Position.Value]),
-            "危险怪本身、29 米的主动怪和正好 30 米的被动怪都在算路前过滤，两只 31 米外的怪保留。");
+            "单只高三级主动怪和同层 40 码内的目标先过滤，40.1 码和不同楼层的目标保留。");
     }
 
-    internal static async Task FreeHuntDangerRadiusUsesOnlyHigherAggressiveMonstersAsync()
+    internal static async Task FreeHuntDangerRadiusIgnoresMonstersBelowThresholdAsync()
     {
         var target = FreeMonster("要打的合格怪", 19, 9);
-        var higherPassive = FreeMonster("高很多的被动怪", 28, 6);
-        var twoLevelsAbove = FreeMonster("高两级的主动怪", 19, 5, aggressive: true);
-        var game = FreeGame(target, higherPassive, twoLevelsAbove);
-        game.World = game.World with { PlayerLevel = 17 };
-        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), excluded: [twoLevelsAbove.Name]);
+        foreach (var other in new[] { FreeMonster("高等级被动怪", 28, 6),
+            FreeMonster("高两级主动怪", 19, 6, aggressive: true), FreeMonster("高一级主动怪", 18, 6, aggressive: true),
+            FreeMonster("同级主动怪", 17, 6, aggressive: true), FreeMonster("低一级主动怪", 16, 6, aggressive: true),
+            FreeMonster("无等级主动怪", null, 6, aggressive: true) })
+        {
+            var game = FreeGame(target, other);
+            game.World = game.World with { PlayerLevel = 17 };
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), excluded: [other.Name]);
 
-        await bot.TickAsync(default);
-        Check(game.FacedPoints.SequenceEqual([target.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
-            "高等级被动怪和高两级的主动怪都不阻止选怪。");
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.SequenceEqual([target.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+                $"{other.Name}单独出现时不触发 40 码避让。");
+        }
     }
 
     internal static async Task FreeHuntDangerRadiusRevalidatesSelectionAsync(bool afterInput)
     {
         var target = FreeMonster("选怪期间遇到危险的目标", 19, 9);
-        var danger = FreeMonster("选怪过程中出现的危险怪", 20, 15, aggressive: true);
+        var danger = FreeMonster("选怪过程中出现的高三级主动怪", 20, 49, aggressive: true);
         var game = FreeGame(target);
         game.World = game.World with { PlayerLevel = 17 };
         var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
@@ -301,7 +305,7 @@ internal static partial class HuntTests
     internal static async Task FreeHuntPrioritiesAndReachabilityAsync()
     {
         var passive = FreeMonster("近处被动", 13, 3);
-        var active = FreeMonster("远处主动", 17, -31, aggressive: true);
+        var active = FreeMonster("远处同级主动", 15, -31, aggressive: true);
         var pathLong = FreeMonster("墙边主动", 15, 24, aggressive: true);
         var taken = FreeMonster("有归属的主动怪", 15, 0, aggressive: true) with { Tapped = true, Position = new(0, 31, 0) };
         var excluded = FreeMonster("全局排除", 15, 0, aggressive: true) with { Position = new(0, -32, 0) };

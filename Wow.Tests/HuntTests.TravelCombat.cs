@@ -91,8 +91,8 @@ internal static partial class HuntTests
         var game = FreeGame();
         game.World = game.World with { PlayerLevel = 17 };
         var clock = new Clock();
-        var candidate = FreeMonster("途中发现的圈内候选", 19, 9);
-        var danger = FreeMonster("途中发现的危险主动怪", 21, 10, aggressive: true);
+        var candidate = FreeMonster("途中发现的圈内候选", 19, 9) with { Position = new(9, -12, 0) };
+        var danger = FreeMonster("途中发现的危险主动怪", 21, 9, aggressive: true) with { Position = new(9, -42, 0) };
         var otherDanger = FreeMonster("一个无关的危险主动怪", 20, -80, aggressive: true);
         var settings = Settings with
         {

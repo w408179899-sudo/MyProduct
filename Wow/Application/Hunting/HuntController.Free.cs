@@ -7,8 +7,6 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
-    private const int DangerousMonsterLevelDifference = 3;
-    private const double DangerousMonsterRadius = 30;
     private static readonly TimeSpan ExplorationRetry = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan FreeSelectionTimeout = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan FreeApproachProgressTimeout = TimeSpan.FromSeconds(15);
@@ -137,32 +135,8 @@ internal sealed partial class HuntController
             nearby, token, monsterObstacles, excludeUnreachable: false);
 
     private IEnumerable<NearbyMonster> SelectFreeHuntCandidates(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
-        HuntMonsterObstacles monsterObstacles)
-    {
-        var dangerPositions = FindDangerousMonsterPositions(frame, nearby);
-        return nearby.Where(unit => !monsterObstacles.BlocksTarget(unit.Id, unit.Position) && IsSelectable(frame, unit) &&
-            !IsInDangerousMonsterRange(unit.Position!.Value, dangerPositions));
-    }
-
-    private static HuntRoutePoint[] FindDangerousMonsterPositions(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby)
-    {
-        if (frame.PlayerLevel is not int playerLevel || playerLevel <= 0) return [];
-        return nearby.Where(unit => unit is { Aggressive: true, Level: > 0, Position: not null } &&
-                unit.Level.Value - playerLevel >= DangerousMonsterLevelDifference)
-            .Select(unit => unit.Position!.Value).ToArray();
-    }
-
-    private static bool IsInDangerousMonsterRange(HuntRoutePoint target, HuntRoutePoint[] dangerPositions)
-    {
-        foreach (var danger in dangerPositions)
-        {
-            var dx = (double)target.X - (double)danger.X;
-            var dy = (double)target.Y - (double)danger.Y;
-            var dz = (double)target.Z - (double)danger.Z;
-            if (dx * dx + dy * dy + dz * dz <= DangerousMonsterRadius * DangerousMonsterRadius) return true;
-        }
-        return false;
-    }
+        HuntMonsterObstacles monsterObstacles) =>
+        nearby.Where(unit => !monsterObstacles.BlocksTarget(unit.Id, unit.Position) && IsSelectable(frame, unit));
 
     private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null, IReadOnlyList<NearbyMonster>? allUnits = null)
@@ -461,18 +435,13 @@ internal sealed partial class HuntController
             {
                 if (!_nominatedDefense)
                 {
-                    monsterObstacles = HuntMonsterObstacles.From(snapshot.Units);
+                    monsterObstacles = MonsterObstacles(current, snapshot.Units);
                     if (monsterObstacles.BlocksTarget(id, target.Position))
                     {
-                        stopReason = "aggressive_group";
+                        stopReason = monsterObstacles.CoversDanger(target.Position!.Value)
+                            ? "dangerous_monster_nearby" : "aggressive_group";
                         return false;
                     }
-                }
-                if (!_nominatedDefense &&
-                    IsInDangerousMonsterRange(target.Position!.Value, FindDangerousMonsterPositions(current, snapshot.Units)))
-                {
-                    stopReason = "dangerous_monster_nearby";
-                    return false;
                 }
                 var verified = snapshot.Units;
                 if (!_nominatedDefense && !MatchesLowAggressorPriority(current, target, choice.ClearsFor, verified, monsterObstacles))
@@ -647,7 +616,7 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var snapshot = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
-            var obstacles = HuntMonsterObstacles.From(snapshot.Units);
+            var obstacles = MonsterObstacles(next, snapshot.Units);
             var verified = snapshot.Units;
             return snapshot.Session == next.Session && !HasPriorityCombatTarget(next, verified, obstacles) &&
                 routeProgress?.Blocks(next, obstacles) != true && !SelectFreeHuntCandidates(next, verified, obstacles).Any();
@@ -673,12 +642,12 @@ internal sealed partial class HuntController
         var nextReplan = _clock.GetUtcNow() + MovingScanInterval;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (monsterObstacles is null) return;
-        if (monsterObstacles.CoversElite(position))
+        if (monsterObstacles.CoversDanger(position))
         {
             ResetEngagement();
             return;
         }
-        if (await TryLeaveEliteCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
+        if (await TryLeaveDangerCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
         var route = planner.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
         string? reason = null;
         var replans = 0;
@@ -687,7 +656,7 @@ internal sealed partial class HuntController
         var keepMoving = GuardMovementAgainstMonsterGroups(frame, KeepApproachingAsync, (next, observed) =>
         {
             monsterObstacles = observed;
-            if (next.Target.Position is { } aim && !observed.CoversElite(aim) && !routeProgress.Blocks(next, observed)) return true;
+            if (next.Target.Position is { } aim && !observed.CoversDanger(aim) && !routeProgress.Blocks(next, observed)) return true;
             reason = "aggressive_group_blocked_route";
             return false;
         });
