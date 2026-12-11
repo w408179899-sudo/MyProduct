@@ -14,7 +14,7 @@ internal sealed record MaintenanceSupplyFields(SkillGameSession Session, Mainten
         new(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment == true);
 }
 
-internal sealed partial class WowSkillReader
+internal sealed partial class WowSkillReader : IWowTransactionObservationSource
 {
     private uint? _walletCopperOffset;
 
@@ -43,6 +43,14 @@ internal sealed partial class WowSkillReader
     public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
         new(_units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
             arrowsOnly: true, token).Arrows, true);
+
+    public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token) =>
+        new(_units.ReadCarriedItemState(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), id, token), true);
+
+    public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged,
+        CancellationToken token) => new(_units.ReadRepairResult(session,
+            _durabilityLayout ??= (_inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative)).WithDurability(_memory.Relative),
+            damaged, token), true);
 
     public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
     {
@@ -97,16 +105,29 @@ internal sealed partial class WowSkillReader
     public SkillObservation<AuctionBagUi> ObserveAuctionBag(SkillGameSession session, AuctionBagLocation location, CancellationToken token) =>
         new((_recoveryUi ??= new(_memory)).ReadAuctionBag(session, location, token), true);
 
-    public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token) =>
-        new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
-            inventoryLayout: services.HasFlag(MerchantServices.Arrows) ? _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative) : null,
-            readRepair: services.HasFlag(MerchantServices.Repair)), true);
+    public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token)
+    {
+        var readArrows = services.HasFlag(MerchantServices.Arrows);
+        var step = "inventory_layout";
+        try
+        {
+            var layout = readArrows ? _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative) : null;
+            step = "merchant_window";
+            return new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
+                inventoryLayout: layout, readRepair: services.HasFlag(MerchantServices.Repair)), true);
+        }
+        catch (Exception error) when (readArrows && error is not MerchantShopReadException && WowSkillMemory.IsReadIssue(error))
+        {
+            throw new MerchantShopReadException(step, null, null, null, error);
+        }
+    }
 
-    public SkillObservation<MerchantInteraction> ObserveMerchantInteraction(SkillGameSession session, CancellationToken token)
+    public SkillObservation<MerchantInteraction> ObserveMerchantInteraction(SkillGameSession session, CancellationToken token,
+        bool readFriendlyKey)
     {
         var hunt = HuntLayout(session);
         var soft = (_loot ??= WowLootLayout.Resolve(_memory.Relative)).SoftInteract;
-        return _units.ReadMerchantInteraction(session, hunt, soft, _bindings, token);
+        return _units.ReadMerchantInteraction(session, hunt, soft, _bindings, token, readFriendlyKey);
     }
 
     public SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token) =>

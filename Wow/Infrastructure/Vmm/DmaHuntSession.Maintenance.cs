@@ -89,8 +89,13 @@ internal sealed partial class DmaHuntSession
         return result;
     }
 
+    public async Task<bool> TryConfirmPendingAuctionAsync(HuntWorld expected, CancellationToken token) =>
+        await snapshots.ConfirmPendingAuctionAsync(expected.Session, token, wait: false).ConfigureAwait(false) is not null;
+
     public async Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token)
     {
+        if (allowInput && snapshots.PendingAuctionItem(expected.Session) is not null)
+            allowInput = await TryConfirmPendingAuctionAsync(expected, token).ConfigureAwait(false);
         var current = await snapshots.ReadAuctionWindowAsync(expected.Session, token).ConfigureAwait(false);
         if (current is null || current.Blocked) return false;
 

@@ -227,6 +227,49 @@ internal static class RouteExecutionTests
             "Each leg uses one forward hold, and crossing the final waypoint finishes the trip without repeating");
     }
 
+    public static async Task RelaxesOnlyFlightMasterStairCornersAsync()
+    {
+        var orgrimmarStair = new HuntRoutePoint(1671.334m, -4337.416m, 60.80891m);
+        var thunderBluffStair = new HuntRoutePoint(-1192.166m, 33.58398m, 171.66220m);
+        foreach (var (map, stair, gap, reachedAtStart) in new (uint, HuntRoutePoint, decimal, bool)[]
+        {
+            (1, orgrimmarStair, .90m, true),
+            (1, thunderBluffStair, .90m, true),
+            (1, orgrimmarStair, .91m, false),
+            (1, thunderBluffStair, .91m, false),
+            (1, orgrimmarStair with { Z = 19m }, .90m, false),
+            (0, orgrimmarStair, .90m, false)
+        })
+        {
+            var start = stair with { Y = stair.Y - gap };
+            var ground = stair with { Y = stair.Y + 10m };
+            var goal = ground with { Y = ground.Y + 5m };
+            var beforeGround = ground with { Y = ground.Y - .70m };
+            var beforeGoal = goal with { Y = goal.Y - .875m };
+            var plan = new CoordinateRoute(map, start, [stair, ground, goal], 15) { DetailedGround = true };
+            var observed = start;
+            var reports = new Reports();
+            var input = new SimulatedInput(90, 10);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await new RouteFollower(_ =>
+            {
+                if (input.Walking)
+                    observed = reports.Points.Count switch
+                    {
+                        0 => stair,
+                        1 => observed == beforeGround ? ground : beforeGround,
+                        _ => observed == beforeGoal ? goal : beforeGoal
+                    };
+                return Task.FromResult(Pose(observed, input, map));
+            }, input, reports).ExecuteAsync(plan.ToWalkRequest(), deadline.Token);
+
+            Check(reports.Points[0].Position.Point == (reachedAtStart ? start : stair),
+                $"Expected reached at start: {reachedAtStart} for a gap of {gap} yd (map {map}, {stair}).");
+            Check(reports.Points[1].Position.Point == ground && reports.Points[2].Position.Point == goal,
+                "The same route should still walk into the existing radii at its ground waypoint and destination.");
+        }
+    }
+
     public static async Task JumpsOnlyAtRecordedPassageAsync()
     {
         var approach = new HuntRoutePoint(0, 5, 0);

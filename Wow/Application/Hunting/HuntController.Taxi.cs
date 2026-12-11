@@ -30,6 +30,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     internal const decimal StationReach = 2.75m;
     private static readonly TimeSpan TaxiConfirmation = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TaxiLandingConfirmation = TimeSpan.FromMinutes(6);
+    private static readonly TimeSpan TaxiLandingGrace = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan TaxiSettle = TimeSpan.FromMilliseconds(700);
     private (string Purpose, HuntRoutePoint Destination)? _leg;
     private PointTaxiRoute? _plan;
@@ -123,7 +124,9 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         AttemptedInput = true;
         await taxi.TryBoardTaxiAsync(atStation, plan.From, plan.To, keepSafe, () =>
         {
-            _transit = new(purpose, plan.To, atStation.Position, clock.GetUtcNow(), onFlight);
+            var estimatedLandingBudget = TimeSpan.FromSeconds(PointTaxiRoute.EstimateFlightSeconds(plan.From, plan.To)) + TaxiLandingGrace;
+            var landingBudget = estimatedLandingBudget > TaxiLandingConfirmation ? estimatedLandingBudget : TaxiLandingConfirmation;
+            _transit = new(purpose, plan.To, atStation.Position, clock.GetUtcNow(), landingBudget, onFlight);
             logger.Info(Event(purpose, "submitted"), new Dictionary<string, object?> { ["purpose"] = purpose, ["to"] = plan.To.EntryId });
         }, token).ConfigureAwait(false);
         if (_transit is null)
@@ -140,7 +143,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     {
         if (_transit is not { } transit) return frame.OnTaxi == true;
         var now = clock.GetUtcNow();
-        var deadline = transit.DepartedAt is { } departed ? departed + TaxiLandingConfirmation : transit.SubmittedAt + TaxiConfirmation;
+        var deadline = transit.DepartedAt is { } departed ? departed + transit.LandingBudget : transit.SubmittedAt + TaxiConfirmation;
         if (!transit.TimedOut && now >= deadline)
         {
             transit.TimedOut = true;
@@ -201,12 +204,14 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     private static string Event(string purpose, string action) =>
         $"{(purpose == "maintenance" ? "hunt.maintenance" : "hunt.travel")}.taxi_{action}";
 
-    private sealed class TaxiTransit(string purpose, TaxiStation station, RoutePosition origin, DateTimeOffset submittedAt, Action? onFlight)
+    private sealed class TaxiTransit(string purpose, TaxiStation station, RoutePosition origin, DateTimeOffset submittedAt,
+        TimeSpan landingBudget, Action? onFlight)
     {
         internal string Purpose { get; } = purpose;
         internal TaxiStation Station { get; } = station;
         internal RoutePosition Origin { get; } = origin;
         internal DateTimeOffset SubmittedAt { get; } = submittedAt;
+        internal TimeSpan LandingBudget { get; } = landingBudget;
         internal Action? OnFlight { get; } = onFlight;
         internal DateTimeOffset? DepartedAt;
         internal bool TimedOut;
@@ -216,7 +221,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     }
 }
 
-internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double Seconds, double GroundSeconds)
+internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double Seconds, double? GroundSeconds)
 {
     private const double RunSpeed = 7;
     private const double MinimumSaving = 20;
@@ -228,12 +233,13 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         var groundDistance = GroundDistance(start.Point, destination, ground);
         reason = "within_threshold";
         if (groundDistance <= threshold) return null;
-        var groundSeconds = groundDistance / RunSpeed;
+        double? groundSeconds = ground is null ? null : groundDistance / RunSpeed;
+        var maximumSeconds = groundSeconds - MinimumSaving ?? double.PositiveInfinity;
         var stations = TaxiStation.Catalog.Where(station => station.MapId == start.MapId).ToArray();
         var sources = stations.OrderBy(station => Distance(start.Point, station.Master)).Take(2).ToArray();
         var targets = stations.OrderBy(station => Distance(station.Landing, destination)).Take(2).ToArray();
         var options = (from source in sources from target in targets where source != target
-                       select (source, target, flight: FlightSeconds(source, target))).OrderBy(option => option.flight +
+                        select (source, target, flight: EstimateFlightSeconds(source, target))).OrderBy(option => option.flight +
             (Distance(start.Point, option.source.Master) + Distance(option.target.Landing, destination)) / RunSpeed);
         var departures = new Dictionary<TaxiStation, double?>();
         var arrivals = new Dictionary<TaxiStation, double?>();
@@ -244,7 +250,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
             hasStationPair = true;
             token.ThrowIfCancellationRequested();
             var optimistic = flight + BoardingSeconds + (Distance(start.Point, source.Master) + Distance(target.Landing, destination)) / RunSpeed;
-            if (optimistic > groundSeconds - MinimumSaving || optimistic >= best?.Seconds) continue;
+            if (optimistic > maximumSeconds || optimistic >= best?.Seconds) continue;
             if (!departures.TryGetValue(source, out var walkOut))
                 departures[source] = walkOut = Leg(start, source.Master, (double)TaxiTravel.StationReach, obstacles);
             if (walkOut is null) continue;
@@ -252,7 +258,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
                 arrivals[target] = walkIn = Leg(start with { Point = target.Landing }, destination, (double)reach, null);
             if (walkIn is null) continue;
             var seconds = BoardingSeconds + flight + (walkOut.Value + walkIn.Value) / RunSpeed;
-            if (seconds <= groundSeconds - MinimumSaving && (best is null || seconds < best.Seconds))
+            if (seconds <= maximumSeconds && (best is null || seconds < best.Seconds))
                 best = new(source, target, seconds, groundSeconds);
         }
         reason = best is not null ? "flight_selected" :
@@ -284,7 +290,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         return Math.Sqrt(x * x + y * y);
     }
 
-    private static double FlightSeconds(TaxiStation source, TaxiStation target) => (source.EntryId, target.EntryId) switch
+    internal static double EstimateFlightSeconds(TaxiStation source, TaxiStation target) => (source.EntryId, target.EntryId) switch
     {
         (3615, 16227) => 53,
         (16227, 3615) => 70,

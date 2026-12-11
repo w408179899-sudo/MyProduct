@@ -460,8 +460,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     if (_publicationGeneration != generation) return null;
                     _lastCombatBindingsAttempt = Environment.TickCount64;
                 }
-                var collect = channel.Observe ?? throw new InvalidOperationException($"通道 {channel.Name} 仅接收派生快照。");
-                if (reader is IWowInventoryAccessSource &&
+                if (ReferenceEquals(channel, RepairResult))
+                {
+                    if (_pendingRepair is not { } repair || repair.Trace.Stamp.Partition != partition ||
+                        repair.Trace.Stamp.Generation != _publicationGeneration) return null;
+                    observed = (SkillObservation<T>)(object)((IWowTransactionObservationSource)reader).ObserveRepairResult(scope, repair.Ids, token);
+                }
+                else if (reader is IWowInventoryAccessSource &&
                     (ReferenceEquals(channel, EquipmentItems) || ReferenceEquals(channel, BagExpansion)))
                 {
                     var access = CapturePublication(ReferenceEquals(channel, EquipmentItems) ? InventoryAccessFacts : BagAccessFacts, token);
@@ -470,13 +475,15 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 }
                 else if (ReferenceEquals(channel, Combat) && input is { SpellId: var spellId })
                     observed = (SkillObservation<T>)(object)reader.ObserveCombatInput(scope, spellId, token);
-                else observed = collect(reader, scope, partition, token);
+                else observed = (channel.Observe ?? throw new InvalidOperationException($"通道 {channel.Name} 仅接收派生快照。"))(
+                    reader, scope, partition, token);
             }
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
-                LogReadIssue(channel.Name, stage, error.Message, error);
+                LogReadIssue(channel.Name, stage, error.Message, error,
+                    transactionPartition: ReferenceEquals(channel, TransactionItem) || ReferenceEquals(channel, RepairResult) ? partition : null);
                 stage = "verify_session";
-                ObserveSession(channel.Name, stage);
+                if (ObserveSession(channel.Name, stage) == scope) TrackUiReadFailure(channel, error);
                 return null;
             }
             stage = "verify_session";
@@ -568,6 +575,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (channel.UiReloadFailure is not null) _uiReadFailures.Remove(channel.Name);
             if (publication is PublishedWowSnapshot<TaxiWindow> taxi)
                 LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip, observed.TaxiFrame);
             var radarPosition = value switch
@@ -633,9 +641,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         HuntPoseObservation pose => pose.Session == session && pose.Fields.Position.MapId == session.Map,
         RoutePosition position => position.MapId == session.Map,
         HuntRecoveryUi recovery => recovery.Session == session,
+        GameUiReloadState ui => ui.Session == session,
         RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
         SpiritHealerObservation spiritHealer => spiritHealer.Session == session,
         MerchantSellUi merchant => merchant.Session == session,
+        CarriedItemState item => item.Session == session && item.Id == partition && (item.Item is null || item.Item.Id == partition),
         AuctionWindowUi auction => auction.Session == session,
         AuctionBagUi auction => auction.View.Session == session && auction.Location.Partition == partition,
         IAuctionUi auction => auction.View.Session == session,
@@ -667,8 +677,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             },
             (MerchantInteraction current, MerchantInteraction previous) => current with
             {
-                SelectFriendlyKey = selectObserved ? current.SelectFriendlyKey : previous.SelectFriendlyKey,
-                InteractKey = interactObserved ? current.InteractKey : previous.InteractKey
+                SelectFriendlyKey = selectObserved ? current.SelectFriendlyKey : previous.SelectFriendlyKey
             },
             _ => value
         };
@@ -677,8 +686,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private void LogReadIssue(string channel, string stage, string reason, Exception? error = null, MonsterSlotReadIssue? slots = null,
         SkillSessionReadIssue? sessionIssue = null, SkillGameSession? previousSession = null,
-        (uint SpellId, Guid Target, uint GameTick)? combatSkill = null)
+        (uint SpellId, Guid Target, uint GameTick)? combatSkill = null, Guid? transactionPartition = null)
     {
+        var merchantRead = error as MerchantShopReadException;
+        var merchantItem = (merchantRead?.InnerException ?? error) as MerchantGoodsItemReadException;
+        error = merchantItem?.InnerException ?? merchantRead?.InnerException ?? error;
+        var itemKind = error as WowItemKindRangeException;
         var taxiRead = error as TaxiWindowReadException;
         error = taxiRead?.InnerException ?? error;
         slots ??= (error as MonsterSlotReadException)?.Issue;
@@ -686,9 +699,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         var operation = shortRead is null ? slots?.Pass : shortRead.Operation ?? ReadOperation(shortRead);
         var diagnostic = sessionIssue?.Reason ?? operation;
         if (taxiRead is not null) diagnostic = $"{taxiRead.Read.Step}:{taxiRead.Read.FrameState}:{diagnostic}";
+        var merchantStep = merchantItem is not null ? "item_kind" : merchantRead?.Step;
+        if (merchantStep is not null)
+            diagnostic = $"{merchantStep}:{merchantRead?.MerchantEntryId}:{merchantRead?.Tab}:{merchantRead?.Page}:{merchantRead?.ButtonSlot}:" +
+                $"{merchantItem?.EntryId}:{merchantItem?.Row}:{shortRead?.Address}:{diagnostic}";
+        if (itemKind is not null)
+            diagnostic = $"{itemKind.EntryId}:{itemKind.ItemClass}:{itemKind.ItemSubclass}:{itemKind.RecordLayout}:{diagnostic}";
+        if (transactionPartition is { } partition) diagnostic = $"{partition}:{diagnostic}";
         var key = (channel, stage, combatSkill?.SpellId);
         var now = Environment.TickCount64;
-        if (_readWarnings.TryGetValue(key, out var last) && now - last.At < 5000 &&
+        var intervalMs = channel == MerchantShop.Name ? 1000 : 5000;
+        if (_readWarnings.TryGetValue(key, out var last) && now - last.At < intervalMs &&
             last.Reason == reason && last.Operation == diagnostic) return;
         _readWarnings[key] = (now, reason, diagnostic);
         var fields = new Dictionary<string, object?>
@@ -696,6 +717,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             ["channel"] = channel, ["processId"] = shortRead?.ProcessId ?? sessionIssue?.ProcessId ?? _session?.ProcessId,
             ["reason"] = reason, ["readStage"] = stage
         };
+        if (transactionPartition is { } transaction)
+        {
+            fields["sessionGeneration"] = _publicationGeneration;
+            fields["partitionId"] = transaction;
+        }
         if (channel == TaxiMap.Name)
         {
             fields["sessionGeneration"] = _publicationGeneration;
@@ -706,6 +732,31 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 fields["observedTaxiFrame"] = taxiRead.Read.FrameState;
                 fields["observedTaxiBounds"] = taxiRead.Read.FrameState is null ? null : taxiRead.Read.Bounds.ToString();
             }
+        }
+        if (channel == MerchantShop.Name)
+        {
+            fields["sessionGeneration"] = _publicationGeneration;
+            fields["snapshotVersion"] = GetPublication(MerchantShop)?.Stamp.Version;
+            if (merchantStep is not null) fields["merchantReadStep"] = merchantStep;
+            if (merchantRead is { } shop)
+            {
+                fields["merchantEntryId"] = shop.MerchantEntryId;
+                fields["merchantTab"] = shop.Tab;
+                fields["merchantPage"] = shop.Page;
+                fields["merchantButtonSlot"] = shop.ButtonSlot;
+            }
+            if (merchantItem is { } item)
+            {
+                fields["itemEntryId"] = item.EntryId;
+                fields["merchantGoodsRow"] = item.Row;
+            }
+        }
+        if (itemKind is { } kind)
+        {
+            fields["itemEntryId"] = kind.EntryId;
+            fields["itemClass"] = kind.ItemClass;
+            fields["itemSubclass"] = kind.ItemSubclass;
+            fields["itemRecordLayout"] = kind.RecordLayout;
         }
         if (combatSkill is { } skill)
         {
@@ -759,7 +810,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         var previous = _session;
         var session = reader.GetSession(out var issue);
-        if (session is not null || issue is not { IsUnconfirmed: true })
+        // A UI reload can briefly remove the world while the same account is still recovering.
+        if (session is not null || !_uiReloadInProgress && issue is not { IsUnconfirmed: true })
             ChangeSession(session);
         if (session is null)
             LogReadIssue(channel, stage, "当前没有可用的游戏角色会话。",
@@ -771,9 +823,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         _sessionObserved = true;
         if (_session == current) return;
+        foreach (var trace in new[] { _pendingSale?.Trace, _pendingRepair?.Trace, _pendingAuction?.Trace })
+        {
+            if (trace is null) continue;
+            var fields = trace.Fields("session_changed");
+            fields["nextProcessId"] = current?.ProcessId;
+            logger.Info(trace.Operation + ".confirmation_invalidated", fields);
+        }
         _publicationGeneration = Guid.NewGuid();
         _published.Clear();
         _pending.Clear();
+        _pendingArrowPurchase = null;
+        _pendingSale = null;
+        _pendingRepair = null;
+        _pendingAuction = null;
+        _uiReadFailures.Clear();
         _readWarnings.Clear();
         _lastCombatBindingsAttempt = Environment.TickCount64 - 1000;
         Volatile.Write(ref _radarPosition, null);
@@ -883,5 +947,6 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private sealed record Channel<T>(string Name,
         Func<IWowSkillObservationSource, SkillGameSession, Guid, CancellationToken, SkillObservation<T>>? Observe,
-        Func<SkillObservation<T>, T, T>? Merge = null, int RetryDelayMs = 80, bool Partitioned = false) where T : class;
+        Func<SkillObservation<T>, T, T>? Merge = null, int RetryDelayMs = 80, bool Partitioned = false,
+        Func<Exception, (string Step, ulong Address)?>? UiReloadFailure = null) where T : class;
 }

@@ -19,6 +19,9 @@ internal sealed record RepairInventory(ItemDurability[] Items)
 
 internal sealed partial class WowSkillUnits
 {
+    private QuiverContainers? _quiverContainers;
+    private sealed record QuiverContainers(SkillGameSession Session, ulong Manager, byte[] EquippedBags, int Mask);
+
     internal MerchantWallet ReadWallet(SkillGameSession session, uint offset, Func<ulong, int, byte[]> readCurrent,
         CancellationToken token)
     {
@@ -42,6 +45,16 @@ internal sealed partial class WowSkillUnits
 
     internal RepairInventory ReadRepairInventory(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
         ReadCarriedItems(session, layout, InventoryRead.Durability, token).Durability;
+
+    internal RepairInventory ReadRepairResult(SkillGameSession session, WowInventoryLayout layout, IReadOnlySet<Guid> damaged,
+        CancellationToken token) => ReadCarriedItems(session, layout, InventoryRead.Durability, token, damaged: damaged).Durability;
+
+    internal CarriedItemState ReadCarriedItemState(SkillGameSession session, WowInventoryLayout layout, Guid item,
+        CancellationToken token)
+    {
+        var result = ReadCarriedItems(session, layout, InventoryRead.Bags, token, transactionItem: item);
+        return new(session, item, result.Inventory.Items.SingleOrDefault());
+    }
 
     internal EquipmentInventory ReadEquipmentInventory(SkillGameSession session, WowInventoryLayout layout,
         CancellationToken token)
@@ -99,7 +112,8 @@ internal sealed partial class WowSkillUnits
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
         ImmutableHashSet<Guid> UnobservedPrices, RepairInventory Durability,
         int BagSlots, int FreeBagSlots, long BackpackArrows, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
-        ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token)
+        ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token,
+            Guid transactionItem = default, IReadOnlySet<Guid>? damaged = null)
     {
         const int carriedBagSlots = 5;
         const int ordinaryBagEquipmentSlots = 4;
@@ -107,22 +121,41 @@ internal sealed partial class WowSkillUnits
         const int entityRowSize = 32;
         const int backpackFirstSlot = 0x23;
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
-        var checkedReads = new List<(ulong Address, byte[] Data)>();
+        var checkedReads = new List<(ulong Address, byte[] Data, string? Operation)>();
         var equippedOnly = kindOfRead == InventoryRead.EquippedDurability;
-        var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize);
+        var arrowsOnly = kindOfRead == InventoryRead.Quiver;
+        var itemOnly = transactionItem != Guid.Empty;
+        var transactionRead = itemOnly || damaged is not null;
+        var readCurrent = arrowsOnly || transactionRead;
+        var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize, "equipped_bag_guids");
+        HashSet<Guid>? neededRows = null;
+        if (transactionRead)
+        {
+            neededRows = damaged is null ? [transactionItem] : new(damaged);
+            for (var offset = 0; offset < equipped.Length; offset += guidSize)
+            {
+                var id = new Guid(equipped.AsSpan(offset, guidSize));
+                if (id != Guid.Empty) neededRows.Add(id);
+            }
+        }
+        // Reuse the classification of unchanged containers while reading the quiver contents every time.
+        var knownQuivers = arrowsOnly && _quiverContainers is { } known && known.Session == session && known.Manager == manager &&
+            equipped.AsSpan().SequenceEqual(known.EquippedBags) ? known.Mask : (int?)null;
+        var quiverMask = 0;
         var rows = new Dictionary<Guid, int>();
         var resolved = new List<UnitRef>();
         var listed = new HashSet<Guid>();
-        var itemTable = Capture(manager + 0x1A0, 16);
+        var itemTable = Capture(manager + 0x1A0, 16, "item_object_table_header");
         var count = BoundedCount(ReadUInt64LittleEndian(itemTable), 524288);
         var address = count == 0 ? 0 : Pointer(itemTable.AsSpan(8));
-        var entries = count == 0 ? [] : memory.Read(address, count * entityRowSize);
+        var entries = count == 0 ? [] : Read(address, count * entityRowSize, "item_object_table_rows");
         for (var i = 0; i < entries.Length; i += entityRowSize)
         {
             if ((i & 0xFFF) == 0) token.ThrowIfCancellationRequested();
             var entry = entries.AsSpan(i, entityRowSize);
-            if (ReadUInt64LittleEndian(entry[8..]) >> 58 == 3)
-                Require(rows.TryAdd(new Guid(entry[..guidSize]), i), "物品对象表出现重复 GUID。");
+            if (ReadUInt64LittleEndian(entry[8..]) >> 58 != 3) continue;
+            var id = new Guid(entry[..guidSize]);
+            if (neededRows is null || neededRows.Contains(id)) Require(rows.TryAdd(id, i), "物品对象表出现重复 GUID。");
         }
 
         var catalog = new WowInventoryCatalog(memory, layout);
@@ -144,7 +177,6 @@ internal sealed partial class WowSkillUnits
         var quiverFreeSlots = 0;
         var bagSlots = 0;
         var freeBagSlots = 0;
-        var arrowsOnly = kindOfRead == InventoryRead.Quiver;
         var allArrows = kindOfRead == InventoryRead.CarriedArrows;
         var countBagSpace = kindOfRead is InventoryRead.Supplies or InventoryRead.BagSpace;
         var repair = kindOfRead == InventoryRead.Durability;
@@ -152,18 +184,19 @@ internal sealed partial class WowSkillUnits
         {
             var player = Resolve(ref _player, manager, 0x60, session.Player, token);
             resolved.Add(player);
-            var mainSlots = Capture(player.Object + 0x9460, 16);
+            var mainSlots = Capture(player.Object + 0x9460, 16, "player_slot_header");
             var totalSlots = ReadInt32LittleEndian(mainSlots);
             var slots = Pointer(mainSlots.AsSpan(8));
-            if (equipment || repair || equippedOnly || kindOfRead == InventoryRead.Supplies)
+            if (equipment || repair || equippedOnly || itemOnly || kindOfRead == InventoryRead.Supplies)
             {
                 const int equipmentSlots = 19;
                 Require(totalSlots >= equipmentSlots, "装备槽位超出有效范围。");
-                ReadSlots(slots, equipmentSlots, bag: 0, null, readDurability: !equipment, readWorn: equipment);
+                ReadSlots(slots, equipmentSlots, bag: 0, null, readDurability: !equipment && !itemOnly, readWorn: equipment,
+                    canList: false);
             }
-            if (!equippedOnly)
+            if (!equippedOnly && !TransactionItemsLocated())
             {
-                var capacity = Capture(player.Object + 0x7D04, 1)[0];
+                var capacity = Capture(player.Object + 0x7D04, 1, "backpack_capacity")[0];
                 Require(capacity is > 0 and <= 128 && totalSlots >= backpackFirstSlot + capacity, "行囊槽位超出有效范围。");
                 ReadSlots(slots + backpackFirstSlot * guidSize, capacity, bag: 0, null, readDurability: repair);
             }
@@ -171,68 +204,91 @@ internal sealed partial class WowSkillUnits
 
         for (var bag = 0; bag < equipped.Length / guidSize; bag++)
         {
+            if (TransactionItemsLocated()) break;
+            if (knownQuivers is { } mask && (mask & (1 << bag)) == 0) continue;
             var id = new Guid(equipped.AsSpan(bag * guidSize, guidSize));
             if (id == Guid.Empty) continue;
             var container = ReadObject(id, 0x04);
-            var entryId = repair ? 0 : ReadEntry(container);
-            var kind = repair ? default : catalog.Kind(entryId);
+            if (itemOnly && id == transactionItem)
+            {
+                Require(listed.Add(id), "多个背包格引用了同一物品实例。");
+                items.Add(new(id, ReadEntry(container, "item_entry"), null, -1, null, bag + 1, 1));
+                break;
+            }
+            var entryId = repair || itemOnly ? 0 : ReadEntry(container, "container_item_id");
+            var kind = repair || itemOnly ? default : catalog.Kind(entryId);
             var arrowBag = kind == (11u, 2u) && (arrowsOnly || allArrows || kindOfRead == InventoryRead.Supplies);
-            if (!repair && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
-            var slots = Capture(container.Object + 0xAC0, 16);
+            if (arrowBag) quiverMask |= 1 << bag;
+            if (!repair && !itemOnly && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
+            var slots = Capture(container.Object + 0xAC0, 16, transactionRead ? "container_slot_header" : "quiver_slot_header");
             var capacity = ReadInt32LittleEndian(slots);
             Require(capacity is > 0 and <= 128, "随身背包槽位数量无效。");
-            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag + 1, kindOfRead == InventoryRead.Bags ? catalog.Name(entryId) : null,
+            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag + 1, !itemOnly && kindOfRead == InventoryRead.Bags ? catalog.Name(entryId) : null,
                 arrowBag, readDurability: repair);
         }
 
-        foreach (var (location, original) in checkedReads)
+        foreach (var (location, original, operation) in checkedReads)
         {
             token.ThrowIfCancellationRequested();
-            Require(memory.Read(location, original.Length).AsSpan().SequenceEqual(original), "背包槽位或物品数量在读取期间变化。");
+            Require(Read(location, original.Length, operation, current: true, verifying: true).AsSpan().SequenceEqual(original), "背包槽位或物品数量在读取期间变化。");
         }
         Require(resolved.All(Valid) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "背包对象在读取期间变化。");
         catalog.Validate();
+        if (arrowsOnly && knownQuivers != quiverMask)
+            _quiverContainers = new(session, manager, equipped, quiverMask);
         return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { Stacks = arrowStacks.ToImmutable() },
             unobservedDetails.ToImmutable(), unobservedPrices.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
             candidates.ToArray(), worn.ToArray(), bagCandidates is null ? null :
                 new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray()));
 
-        byte[] Capture(ulong location, int size)
+        bool TransactionItemsLocated() => itemOnly && items.Count != 0 || damaged is not null && listed.Count == damaged.Count;
+
+        byte[] Capture(ulong location, int size, string? operation = null)
         {
             token.ThrowIfCancellationRequested();
-            var data = memory.Read(location, size);
-            checkedReads.Add((location, data));
+            var data = Read(location, size, operation, current: true);
+            checkedReads.Add((location, data, readCurrent ? operation : null));
             return data;
+        }
+
+        byte[] Read(ulong location, int size, string? operation, bool current = false, bool verifying = false)
+        {
+            try { return readCurrent && current ? memory.ReadUncached(location, size) : memory.Read(location, size); }
+            catch (WowDmaShortReadException error) when (readCurrent && operation is not null)
+            {
+                throw new WowDmaShortReadException(error.Message, error.Address, error.RequestedBytes,
+                    error.FreshBytes, error.CachedBytes, verifying ? $"verify_{operation}" : operation, error.ProcessId);
+            }
         }
 
         UnitRef ReadObject(Guid id, uint mask)
         {
             Require(rows.TryGetValue(id, out var offset), "背包槽内的对象还未发布到物品表。");
             var raw = entries.AsSpan(offset, entityRowSize);
-            Require(Capture(address + (uint)offset, entityRowSize).AsSpan().SequenceEqual(raw), "背包物品表条目已变化。");
+            Require(Capture(address + (uint)offset, entityRowSize, mask == 0x04 ? "container_object_row" : "quiver_object_row").AsSpan().SequenceEqual(raw), "背包物品表条目已变化。");
             var item = ResolveEntity(manager, id, raw);
-            var type = memory.Read(item.Object + 0x24, 1)[0];
+            var type = Read(item.Object + 0x24, 1, mask == 0x04 ? "container_object_type" : arrowsOnly ? "arrow_object_type" : "item_object_type")[0];
             Require(type < 14 && (ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + type * 4U, 4)) & mask) != 0,
                 "背包物品对象类型不匹配。");
             resolved.Add(item);
             return item;
         }
 
-        uint ReadEntry(UnitRef item)
+        uint ReadEntry(UnitRef item, string operation)
         {
-            var entry = ReadUInt32LittleEndian(Capture(item.Object + 0x90, 4));
+            var entry = ReadUInt32LittleEndian(Capture(item.Object + 0x90, 4, operation));
             Require(entry != 0, "背包物品编号无效。");
             return entry;
         }
 
         void ReadSlots(ulong location, int capacity, int bag, string? bagName, bool arrowBag = false,
-            bool readDurability = false, bool readWorn = false)
+            bool readDurability = false, bool readWorn = false, bool canList = true)
         {
             var ordinarySpace = countBagSpace && !arrowBag && !readDurability;
             if (arrowBag) quiverSlots += capacity;
             else if (ordinarySpace || expansion) bagSlots += capacity;
-            var slots = Capture(location, capacity * guidSize);
+            var slots = Capture(location, capacity * guidSize, transactionRead ? "carried_slot_guids" : "quiver_slot_guids");
             for (var i = 0; i < capacity; i++)
             {
                 var id = new Guid(slots.AsSpan(i * guidSize, guidSize));
@@ -242,6 +298,7 @@ internal sealed partial class WowSkillUnits
                     else if (ordinarySpace) freeBagSlots++;
                     continue;
                 }
+                if (itemOnly && id != transactionItem || damaged is not null && !damaged.Contains(id)) continue;
                 Require(listed.Add(id), "多个背包格引用了同一物品实例。");
                 var gearSlot = (HunterGearSlot)(i + 1);
                 if (readWorn && !Enum.IsDefined(gearSlot)) continue;
@@ -249,14 +306,21 @@ internal sealed partial class WowSkillUnits
                 var item = ReadObject(id, 0x02);
                 if (readDurability)
                 {
-                    var values = Capture(item.Object + layout.DurabilityOffset, 8);
+                    var values = Capture(item.Object + layout.DurabilityOffset, 8, "submitted_item_durability");
                     var current = ReadUInt32LittleEndian(values);
                     var maximum = ReadUInt32LittleEndian(values.AsSpan(4));
                     Require(current <= maximum, "物品当前耐久超过最大耐久。");
                     if (maximum != 0) durability.Add(new(id, current, maximum));
                     continue;
                 }
-                var entry = ReadEntry(item);
+                var entry = ReadEntry(item, itemOnly ? "item_entry" : "quiver_item_id");
+                if (itemOnly)
+                {
+                    var currentQuantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "submitted_item_quantity"));
+                    Require(currentQuantity > 0, "背包物品堆叠数量无效。");
+                    items.Add(new(id, entry, null, canList ? bag : -1, null, i + 1, currentQuantity));
+                    continue;
+                }
                 if (bagCandidates is not null)
                 {
                     if (catalog.Kind(entry) == (1u, 0u) && catalog.Name(entry) is { } name)
@@ -272,14 +336,14 @@ internal sealed partial class WowSkillUnits
                 {
                     var (itemClass, subclass) = catalog.Kind(entry);
                     if (AutoEquipRules.GetKind(itemClass, subclass) is not { } gearKind) continue;
-                    var (quality, _, _) = catalog.Details(entry, item.Object, Capture, out var failed);
+                    var (quality, _, _) = catalog.Details(entry, item.Object, (location, size) => Capture(location, size), out var failed);
                     Require(!failed, "背包装备品质读取不完整。");
                     if (quality is { } confirmed && catalog.Name(entry) is { } equipmentName)
                         candidates.Add(new(id, equipmentName, bag, i + 1, confirmed, gearKind));
                     continue;
                 }
                 if ((arrowBag || allArrows) && catalog.Kind(entry) != (6u, 2u)) continue;
-                var quantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4));
+                var quantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "arrow_stack_quantity"));
                 Require(quantity > 0, "背包物品堆叠数量无效。");
                 if (arrowBag)
                 {
@@ -290,7 +354,8 @@ internal sealed partial class WowSkillUnits
                 else if (allArrows) backpackArrows += quantity;
                 else
                 {
-                    var (quality, price, priceUnobserved) = catalog.Details(entry, item.Object, Capture, out var readFailed);
+                    var (quality, price, priceUnobserved) = catalog.Details(entry, item.Object,
+                        (location, size) => Capture(location, size), out var readFailed);
                     if (readFailed) unobservedDetails.Add(id);
                     if (priceUnobserved) unobservedPrices.Add(id);
                     items.Add(new(id, entry, catalog.Name(entry), bag, bagName, i + 1, quantity)

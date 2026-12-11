@@ -148,6 +148,7 @@ internal sealed partial class HuntController
                 }
                 if (await maintenance.TryOpenMerchantAsync(frame, trip.CurrentStop.Npc, token).ConfigureAwait(false))
                 {
+                    if (trip.RetryingArrows) LogArrowRetry(trip, frame, "reopened");
                     trip.OpenAttempts = 0;
                     trip.Phase = MaintenancePhase.Trade;
                     break;
@@ -155,7 +156,12 @@ internal sealed partial class HuntController
                 trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
                 if (++trip.OpenAttempts >= MerchantAttemptLimit)
                 {
-                    trip.StoppedEarly = true;
+                    trip.StoppedEarly = !trip.RetryingArrows;
+                    if (trip.RetryingArrows)
+                    {
+                        trip.MarkArrowsUnavailable();
+                        LogArrowRetry(trip, frame, "reopen_failed");
+                    }
                     trip.OpenAbandoned = true;
                     trip.Phase = MaintenancePhase.Close;
                 }
@@ -167,7 +173,7 @@ internal sealed partial class HuntController
                     if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
                 }
                 logger.Warn("hunt.maintenance.merchant_not_open", new Dictionary<string, object?>
-                    { ["entryId"] = trip.CurrentStop.Npc.EntryId, ["attempt"] = trip.OpenAttempts });
+                    { ["entryId"] = trip.CurrentStop.Npc.EntryId, ["attempt"] = trip.OpenAttempts, ["arrowRetry"] = trip.RetryingArrows });
                 break;
             case MaintenancePhase.Trade:
                 // Advance before dispatch so cancellation or an unknown result cannot replay this visit.
@@ -176,26 +182,38 @@ internal sealed partial class HuntController
                 try
                 {
                     var merchantStop = trip.CurrentStop;
+                    var retryingArrows = trip.RetryingArrows;
+                    var services = retryingArrows ? MerchantServices.Arrows : merchantStop.Services;
                     _stepDeadline?.CancelAfter(MerchantTradeTimeout);
                     var result = await maintenance.ServiceMerchantAsync(frame, merchantStop.Npc, settings.Maintenance,
-                        merchantStop.Services, KeepTradingAsync, token).ConfigureAwait(false);
+                        services, KeepTradingAsync, token).ConfigureAwait(false);
                     if (result.LowestArrowPriceCopper is { } price) _lastArrowQuote = new(frame.Session, merchantStop.Npc, price);
                     else if (result.Arrows == ArrowSupplyOutcome.NoOffer && SameMerchantLocation(_lastArrowQuote?.Merchant, merchantStop.Npc))
                         _lastArrowQuote = null;
-                    if (result.Arrows is ArrowSupplyOutcome.NoOffer or ArrowSupplyOutcome.Unavailable) trip.ArrowsUnavailable = true;
+                    if (result.Arrows == ArrowSupplyOutcome.NoOffer) trip.ArrowsUnavailable = true;
                     if (result.Arrows == ArrowSupplyOutcome.InsufficientFunds) trip.ArrowsUnaffordable = true;
                     if (result.Arrows == ArrowSupplyOutcome.StockLimitReached) trip.ArrowStockLimitReached = true;
                     if (result.Repair == RepairOutcome.Unavailable) trip.UnavailableServices |= MerchantServices.Repair;
-                    if (result.Arrows == ArrowSupplyOutcome.Unavailable) trip.UnavailableServices |= MerchantServices.Arrows;
                     trip.DeferSupplies |= trip.UnavailableServices != 0;
                     trip.StoppedEarly = result.Unconfirmed is not null ||
                         result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed ||
                         result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed;
+                    if (result.Arrows == ArrowSupplyOutcome.Unavailable)
+                    {
+                        if (trip.RetryingArrows || trip.StoppedEarly) trip.MarkArrowsUnavailable();
+                        else
+                        {
+                            trip.RetryingArrows = true;
+                            trip.ReopenAfterClose = true;
+                            LogArrowRetry(trip, frame, "scheduled", result.ArrowPurchases);
+                        }
+                    }
                     logger.Info("hunt.maintenance.serviced", new Dictionary<string, object?>
                     {
-                        ["entryId"] = merchantStop.Npc.EntryId, ["services"] = merchantStop.Services.ToString(), ["sold"] = result.Sold.Length,
+                        ["entryId"] = merchantStop.Npc.EntryId, ["services"] = services.ToString(), ["sold"] = result.Sold.Length,
                         ["repair"] = result.Repair.ToString(), ["arrows"] = result.Arrows.ToString(),
-                        ["purchases"] = result.ArrowPurchases, ["confirmed"] = !trip.StoppedEarly
+                        ["purchases"] = result.ArrowPurchases, ["confirmed"] = !trip.StoppedEarly,
+                        ["arrowRetry"] = retryingArrows
                     });
                 }
                 catch (MerchantTradingPausedException)
@@ -292,6 +310,13 @@ internal sealed partial class HuntController
                 }
                 break;
             case MaintenancePhase.AuctionClose:
+                if (!trip.CanCloseAuction && await maintenance.TryConfirmPendingAuctionAsync(frame, token).ConfigureAwait(false))
+                {
+                    trip.CanCloseAuction = true;
+                    trip.CloseInputAt = default;
+                    logger.Info("hunt.maintenance.auction_reconciled", new Dictionary<string, object?>
+                        { ["entryId"] = trip.Auctioneer?.EntryId, ["processId"] = frame.Session.ProcessId });
+                }
                 var allowAuctionClose = trip.CanCloseAuction && now >= trip.CloseInputAt;
                 if (allowAuctionClose) trip.CloseInputAt = now + MerchantCloseRecoveryRetry;
                 if (await maintenance.TryCloseAuctionAsync(frame, allowAuctionClose, token).ConfigureAwait(false))
@@ -413,6 +438,7 @@ internal sealed partial class HuntController
         var allowInput = !trip.OpenAbandoned && now >= trip.CloseInputAt;
         if (await maintenance!.TryCloseMerchantAsync(frame, trip.CurrentStop.Npc, token, allowInput).ConfigureAwait(false))
         {
+            if (trip.RetryingArrows && trip.ReopenAfterClose) LogArrowRetry(trip, frame, "closed");
             trip.CloseAttempts = 0;
             trip.CloseInputAt = default;
             trip.RetryAt = default;
@@ -429,11 +455,19 @@ internal sealed partial class HuntController
         {
             SetState(HuntState.MaintenanceBlocked);
             logger.Warn("hunt.maintenance.window_unresolved", new Dictionary<string, object?>
-                { ["entryId"] = trip.CurrentStop.Npc.EntryId, ["attempts"] = trip.CloseAttempts });
+                { ["entryId"] = trip.CurrentStop.Npc.EntryId, ["attempts"] = trip.CloseAttempts, ["arrowRetry"] = trip.RetryingArrows });
             await RecoverInputAsync(token).ConfigureAwait(false);
         }
         return false;
     }
+
+    private void LogArrowRetry(MaintenanceTrip trip, HuntWorld frame, string phase, int? purchases = null) =>
+        logger.Info("hunt.maintenance.arrows_retry", new Dictionary<string, object?>
+        {
+            ["entryId"] = trip.CurrentStop.Npc.EntryId, ["processId"] = frame.Session.ProcessId,
+            ["mapId"] = frame.Session.Map, ["phase"] = phase, ["attempt"] = trip.OpenAttempts, ["purchases"] = purchases,
+            ["reason"] = phase == "scheduled" ? "unavailable" : null
+        });
 
     private async Task<HuntMove> TravelForMaintenanceAsync(MaintenanceTrip trip, HuntWorld frame, HuntRoutePoint destination,
         decimal reach, CancellationToken token)
@@ -549,6 +583,9 @@ internal sealed partial class HuntController
         }
         trip.StopIndex++;
         trip.Waypoint = 0;
+        trip.OpenAttempts = 0;
+        trip.OpenAbandoned = false;
+        trip.RetryingArrows = false;
         trip.FacedMerchant = false;
         trip.Phase = MaintenancePhase.Travel;
     }
@@ -569,6 +606,7 @@ internal sealed partial class HuntController
         internal bool LowDurability { get; } = lowDurability;
         internal bool LowArrows { get; } = lowArrows;
         internal bool RefillArrows { get; } = refillArrows;
+        internal bool RetryingArrows { get; set; }
         internal bool ArrowsUnavailable { get; set; }
         internal bool ArrowsUnaffordable { get; set; }
         internal bool ArrowStockLimitReached { get; set; }
@@ -589,5 +627,12 @@ internal sealed partial class HuntController
         internal bool CanCloseAuction { get; set; }
         internal DateTimeOffset RetryAt { get; set; }
         internal MerchantStop CurrentStop => Stops[StopIndex];
+
+        internal void MarkArrowsUnavailable()
+        {
+            ArrowsUnavailable = true;
+            UnavailableServices |= MerchantServices.Arrows;
+            DeferSupplies = true;
+        }
     }
 }

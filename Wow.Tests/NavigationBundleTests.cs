@@ -63,6 +63,14 @@ internal static class NavigationBundleTests
         Check(inbound is { DetailedGround: true, Waypoints.Count: > 10, RecordedPassages: > 0, JumpWaypoints.Count: 0 } &&
             PointTaxiRoute.WithinReach(inbound.Waypoints[^1], auction, .85),
             "降落后要连续下楼梯、接入街道并回到拍卖师出发点。");
+        foreach (var walk in new[] { outbound!.ToWalkRequest(), inbound!.ToWalkRequest() })
+        {
+            var corners = Enumerable.Range(0, walk.Route.Points.Count - 1).ToArray();
+            Check(corners.Any(index => walk.CornerReachOverride?.Invoke(index) == .90m) &&
+                corners.Any(index => walk.Route.Points[index].Y < -4400m && walk.CornerReachOverride?.Invoke(index) is null) &&
+                walk.JumpWaypoints.All(index => walk.CornerReachOverride?.Invoke(index) is null),
+                "奥格瑞玛实际地图的上下塔路线中，楼梯可放宽，拍卖区街道和记录跳点沿用原判定。");
+        }
         var toRepair = PointTaxiRoute.Choose(navigation, origin, repair, .85m, 800, null,
             HuntMonsterObstacles.Empty, default, out var outboundReason);
         var toAuction = PointTaxiRoute.Choose(navigation, origin with { Point = repair }, auction, .85m, 800, null,

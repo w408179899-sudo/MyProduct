@@ -98,6 +98,11 @@ internal sealed class FileLogCompactor
                 "skill.snapshot.read" when Text(fields, "channel") == "maintenance.taxi_map" => Every(5,
                     Signature("reason", "readOperation", "taxiReadStep", "observedTaxiFrame", "sessionGeneration"),
                     "|" + Signature("processId", "channel", "readStage")),
+                "skill.snapshot.read" when Text(fields, "channel") == "maintenance.merchant_services" => Every(1,
+                    Signature("reason", "readOperation", "merchantReadStep", "merchantEntryId", "merchantTab", "merchantPage",
+                        "merchantButtonSlot", "merchantGoodsRow", "itemEntryId", "itemClass", "itemSubclass", "itemRecordLayout",
+                        "readAddress", "sessionGeneration"),
+                    "|" + Signature("processId", "channel", "readStage")),
                 "skill.snapshot.read" => Every(30, Signature("reason", "readOperation"),
                     "|" + Signature("processId", "channel", "readStage", "spellId")),
                 "vmm.world_objects.read_quality" or "vmm.summoned_pet_roster.read_quality" or "vmm.snapshot.fallback" or

@@ -15,6 +15,8 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
     private const int AuctionOpenRetries = 5;
     private static readonly TimeSpan AuctionOpenInputTimeout = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan AuctionOpenConfirmationTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan AutomaticPostConfirmationWindow = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ManualPostConfirmationWindow = TimeSpan.FromSeconds(30);
 
     internal async Task<AuctionListingResult> ListAsync(HuntWorld arrived, CleanupNpcBinding auctioneer, BagFilterSettings filter,
         CancellationToken token, Func<CancellationToken, Task<bool>>? keepTrading = null, Action<AuctionWindowUi>? onOpened = null)
@@ -32,6 +34,10 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
     private async Task<AuctionListingResult> ListFromWindowAsync(AuctionWindowUi opened, BagFilterSettings filter,
         Func<CancellationToken, Task<bool>>? keepTrading, CancellationToken token)
     {
+        if (snapshots.PendingAuctionItem(opened.Session) is { } pending &&
+            await snapshots.ConfirmPendingAuctionAsync(opened.Session, token, wait: false).ConfigureAwait(false) is null)
+            return new(0, 0, 0, pending, "上一笔拍卖仍在等待确认。");
+
         BagInventory inventory;
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -42,7 +48,7 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
         return await RunQueueAsync(inventory, filter, async (item, cancellation) =>
             keepTrading is not null && !await keepTrading(cancellation).ConfigureAwait(false)
                 ? new(null, false, "角色状态变化，已在下一笔上架前暂停。")
-                : await ListOneAsync(opened, filter, item, cancellation).ConfigureAwait(false), token)
+                : await ListOneAsync(opened, filter, item, keepTrading is not null, cancellation).ConfigureAwait(false), token)
             .ConfigureAwait(false);
     }
 
@@ -166,51 +172,51 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
     }
 
     private async Task<AuctionItemResult> ListOneAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
-        CancellationToken token)
+        bool automatic, CancellationToken token)
     {
         var submitted = false;
         var stage = "registration";
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(16));
+        using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            deadline.CancelAfter(TimeSpan.FromSeconds(16));
+            try
+            {
+                var draft = await StageAsync(opened, filter, item, deadline.Token).ConfigureAwait(false);
+                stage = "submit";
+                await MoveAsync(opened, draft.Post, deadline.Token).ConfigureAwait(false);
+                if (await snapshots.TryPostAuctionItemAsync(opened, filter, item, draft, async cancellation =>
+                {
+                    submitted = true;
+                    await DmaMerchantSale.ClickAsync(input, InputMouseButton.Left, cancellation).ConfigureAwait(false);
+                }, deadline.Token).ConfigureAwait(false) is null)
+                    return BeforeSubmitFailure("创建拍卖前物品、价格或窗口已变化。");
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                if (!submitted) return BeforeSubmitFailure(stage == "registration"
+                    ? "未能在限时内确认拍卖行登记及价格。"
+                    : "未能在限时内核对创建拍卖所需的物品、价格及按钮。");
+            }
+            catch (Exception error) when (!token.IsCancellationRequested && error is (InvalidOperationException or IOException or TimeoutException))
+            {
+                if (!submitted) return BeforeSubmitFailure(error.Message);
+            }
+        }
+
+        using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        confirmation.CancelAfter(automatic ? AutomaticPostConfirmationWindow : ManualPostConfirmationWindow);
         try
         {
-            var draft = await StageAsync(opened, filter, item, deadline.Token).ConfigureAwait(false);
-            stage = "submit";
-            var quantity = draft.QuantityFor(item);
-            await MoveAsync(opened, draft.Post, deadline.Token).ConfigureAwait(false);
-            var sent = await snapshots.TryPostAuctionItemAsync(opened, filter, item, draft, async cancellation =>
+            if (await snapshots.ConfirmPendingAuctionAsync(opened.Session, confirmation.Token, wait: true).ConfigureAwait(false) is { } confirmed)
             {
-                submitted = true;
-                await DmaMerchantSale.ClickAsync(input, InputMouseButton.Left, cancellation).ConfigureAwait(false);
-            }, deadline.Token).ConfigureAwait(false);
-            if (sent is not { } stamp)
-                return BeforeSubmitFailure("创建拍卖前物品、价格或窗口已变化。");
-
-            logger?.Info("maintenance.auction.submitted", ItemFields());
-            if (await snapshots.ConfirmAuctionPostedAsync(opened, item, quantity, stamp, deadline.Token).ConfigureAwait(false) is { } confirmed)
-            {
-                logger?.Info("maintenance.auction.listed", ItemFields());
+                logger?.Info("maintenance.auction.listed", new Dictionary<string, object?>
+                    { ["itemId"] = item.Id, ["item"] = item.Name, ["entryId"] = item.EntryId, ["quantity"] = confirmed.Quantity });
                 return new(confirmed, true, null);
             }
-
-            Dictionary<string, object?> ItemFields() => new()
-            {
-                ["item"] = item.Name, ["entryId"] = item.EntryId, ["bag"] = item.Bag, ["slot"] = item.Slot,
-                ["quantity"] = quantity, ["unitCopper"] = draft.TotalPrice / quantity, ["totalCopper"] = draft.TotalPrice
-            };
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
-        {
-            if (!submitted) return BeforeSubmitFailure(stage == "registration"
-                ? "未能在限时内确认拍卖行登记及价格。"
-                : "未能在限时内核对创建拍卖所需的物品、价格及按钮。");
-        }
-        catch (Exception error) when (!token.IsCancellationRequested && error is (InvalidOperationException or IOException or TimeoutException))
-        {
-            if (!submitted) return BeforeSubmitFailure(error.Message);
-        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
         logger?.Warn("maintenance.auction.unconfirmed", new Dictionary<string, object?>
-            { ["item"] = item.Name, ["entryId"] = item.EntryId, ["slot"] = item.Slot, ["bag"] = item.Bag });
+            { ["itemId"] = item.Id, ["item"] = item.Name, ["entryId"] = item.EntryId, ["slot"] = item.Slot, ["bag"] = item.Bag });
         return new(null, true, "创建拍卖已发送，但上架结果未确认。");
 
         AuctionItemResult BeforeSubmitFailure(string reason)

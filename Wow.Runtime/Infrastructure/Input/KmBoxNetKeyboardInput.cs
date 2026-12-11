@@ -7,7 +7,7 @@ using KmBoxMouseButton = Hardware.KmBox.MouseButton;
 
 namespace Wow.Infrastructure.Input;
 
-public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInput, IInputStateReset, IDisposable
+public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInput, IInputStateReset, ITextInput, IDisposable
 {
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly SemaphoreSlim _inputLock = new(1, 1);

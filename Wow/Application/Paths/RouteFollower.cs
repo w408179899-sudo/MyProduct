@@ -27,8 +27,7 @@ internal sealed partial class RouteFollower(
         if (points.Length == 0 || request.ReachDistance <= 0)
             throw new ArgumentException("请先录制路径点并设置有效的到点距离。", nameof(request));
         var refreshRoute = request.RefreshRoute;
-        var cornerReach = request.CornerReachDistance ?? request.ReachDistance;
-        var jumpWaypoints = request.JumpWaypoints;
+        var activeWalk = request;
         Exception? failure = null;
         try
         {
@@ -46,7 +45,8 @@ internal sealed partial class RouteFollower(
             while (true)
             {
                 var target = points[index];
-                var reach = (double)(index < points.Length - 1 ? cornerReach : request.ReachDistance);
+                var reach = (double)(index == points.Length - 1 ? request.ReachDistance :
+                    activeWalk.CornerReachOverride?.Invoke(index) ?? activeWalk.CornerReachDistance ?? request.ReachDistance);
                 var bestDistance = Distance(pose.Position.Point, target);
                 var lastAdvance = _clock.GetTimestamp();
                 var progressPoint = pose.Position.Point;
@@ -56,7 +56,7 @@ internal sealed partial class RouteFollower(
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
                 var finalPoint = !loop && index == points.Length - 1;
-                var jumpPending = jumpWaypoints.Contains(index);
+                var jumpPending = activeWalk.JumpWaypoints.Contains(index);
                 if (jumpPending) await StopForwardAsync(token).ConfigureAwait(false);
                 CoordinateRoute? replacement;
                 while (true)
@@ -194,8 +194,7 @@ internal sealed partial class RouteFollower(
                 {
                     if (replacement.Waypoints.Count == 0) return;
                     points = replacement.Waypoints.ToArray();
-                    cornerReach = replacement.ToWalkRequest().CornerReachDistance ?? request.ReachDistance;
-                    jumpWaypoints = replacement.JumpWaypoints;
+                    activeWalk = replacement.ToWalkRequest();
                     index = 0;
                     request.WaypointChanged?.Invoke(points, index);
                     continue;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
@@ -14,12 +15,13 @@ internal sealed partial class DmaMerchantSale
     {
         if (services.HasFlag(MerchantServices.Repair))
         {
-            var repairUi = await WithServiceDeadlineAsync(snapshots.ReadMerchantRepairAsync, token).ConfigureAwait(false);
-            var repair = RepairOutcome.Unavailable;
-            if (repairUi is not null)
-                repair = CurrentMerchant(merchant, repairUi)
-                    ? await RepairAsync(repairUi, snapshots, input, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
-                    : RepairOutcome.Interrupted;
+            var resumedRepair = await snapshots.ConfirmPendingRepairAsync(token, RecheckTradingAsync).ConfigureAwait(false);
+            var repair = resumedRepair switch
+            {
+                true => RepairOutcome.Repaired,
+                false => RepairOutcome.Unconfirmed,
+                _ => await RepairAtMerchantAsync().ConfigureAwait(false)
+            };
             result = result with { Repair = repair };
             if (repair != RepairOutcome.Skipped)
                 logger.Info("maintenance.repair.result", new Dictionary<string, object?> { ["outcome"] = repair.ToString() });
@@ -28,14 +30,18 @@ internal sealed partial class DmaMerchantSale
         if (!services.HasFlag(MerchantServices.Arrows))
             return result;
 
-        var stock = await WithServiceDeadlineAsync(snapshots.ReadQuiverArrowStockAsync, token).ConfigureAwait(false);
+        var arrowServiceStarted = Stopwatch.GetTimestamp();
         var purchases = 0;
         int? lowestPriceCopper = null;
-        if (stock is null) return Finish(ArrowSupplyOutcome.Unavailable);
+        var resumed = await snapshots.ConfirmPendingArrowPurchaseAsync(token, RecheckTradingAsync).ConfigureAwait(false);
+        var stock = resumed?.Stock;
+        if (resumed is { Stock: null }) return Finish(ArrowSupplyOutcome.Unconfirmed);
+        stock ??= await WithServiceDeadlineAsync(snapshots.ReadQuiverArrowStockAsync, token).ConfigureAwait(false);
+        if (stock is null) return Finish(ArrowSupplyOutcome.Unavailable, "quiver_read");
         if (stock.SlotCount == 0) return result;
         if (stock.FreeSlots == 0) return FinishStocked(stock);
         var ui = await ReadShopAsync().ConfigureAwait(false);
-        if (ui is null) return Finish(ArrowSupplyOutcome.Unavailable);
+        if (ui is null) return Finish(ArrowSupplyOutcome.Unavailable, "shop_read");
         if (!CurrentMerchant(merchant, ui)) return Finish(ArrowSupplyOutcome.Interrupted);
         if (ui.Controls is { Tab: 2 })
         {
@@ -52,7 +58,7 @@ internal sealed partial class DmaMerchantSale
             if (limitStarterStock)
             {
                 var carried = await WithServiceDeadlineAsync(snapshots.ReadCarriedArrowsAsync, token).ConfigureAwait(false);
-                if (carried is null) return Finish(ArrowSupplyOutcome.Unavailable);
+                if (carried is null) return Finish(ArrowSupplyOutcome.Unavailable, "carried_arrows_read");
                 if (carried.Session != merchant.Session) return Finish(ArrowSupplyOutcome.Interrupted);
                 stock = carried.Quiver;
                 if (!carried.CanBuyStarterBundle) return Finish(ArrowSupplyOutcome.StockLimitReached);
@@ -79,7 +85,7 @@ internal sealed partial class DmaMerchantSale
             var purchase = await snapshots.TryBuyArrowsAsync(ui, button,
                 cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token, limitStarterStock).ConfigureAwait(false);
             if (purchase is null) return Finish(ArrowSupplyOutcome.Interrupted);
-            if (purchase.Submitted is not { } submitted)
+            if (purchase.Submitted is null)
             {
                 unaffordableOffers.Add(offer);
                 logger.Info("maintenance.arrows.insufficient_funds", new Dictionary<string, object?>
@@ -89,8 +95,7 @@ internal sealed partial class DmaMerchantSale
                 continue;
             }
             var baseline = purchase.Baseline;
-            var after = await WithServiceDeadlineAsync(cancellation =>
-                snapshots.ConfirmArrowPurchaseAsync(ui, offer.EntryId, baseline, submitted, cancellation), token).ConfigureAwait(false);
+            var after = (await snapshots.ConfirmPendingArrowPurchaseAsync(token, RecheckTradingAsync).ConfigureAwait(false))?.Stock;
             logger.Info(after is null ? "maintenance.arrows.unconfirmed" : "maintenance.arrows.confirmed",
                 new Dictionary<string, object?>
                 {
@@ -104,7 +109,7 @@ internal sealed partial class DmaMerchantSale
             if (stock.FreeSlots == 0) return FinishStocked(stock);
             unaffordableOffers.Clear();
             var refreshed = await ReadShopAsync().ConfigureAwait(false);
-            if (refreshed is null) return Finish(ArrowSupplyOutcome.Unavailable);
+            if (refreshed is null) return Finish(ArrowSupplyOutcome.Unavailable, "shop_refresh");
             ui = refreshed;
         }
         return Finish(ArrowSupplyOutcome.Interrupted);
@@ -112,10 +117,27 @@ internal sealed partial class DmaMerchantSale
         Task<MerchantSellUi?> ReadShopAsync() =>
             WithServiceDeadlineAsync(snapshots.ReadMerchantServicesAsync, token);
 
-        MerchantSaleResult Finish(ArrowSupplyOutcome outcome)
+        Task RecheckTradingAsync(CancellationToken cancellation) => CheckTradingAsync(keepTrading, cancellation);
+
+        async Task<RepairOutcome> RepairAtMerchantAsync()
+        {
+            var repairUi = await WithServiceDeadlineAsync(snapshots.ReadMerchantRepairAsync, token).ConfigureAwait(false);
+            if (repairUi is null) return RepairOutcome.Unavailable;
+            return CurrentMerchant(merchant, repairUi)
+                ? await RepairAsync(repairUi, snapshots, input, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
+                : RepairOutcome.Interrupted;
+        }
+
+        MerchantSaleResult Finish(ArrowSupplyOutcome outcome, string? phase = null)
         {
             if (outcome == ArrowSupplyOutcome.Unavailable)
-                logger.Warn("maintenance.arrows.unavailable", new Dictionary<string, object?> { ["entryId"] = merchant.EntryId });
+                logger.Warn("maintenance.arrows.unavailable", new Dictionary<string, object?>
+                {
+                    ["entryId"] = merchant.EntryId, ["processId"] = merchant.Session.ProcessId,
+                    ["mapId"] = merchant.Session.Map, ["phase"] = phase, ["purchases"] = purchases,
+                    ["arrows"] = stock?.Quantity, ["quiverFreeSlots"] = stock?.FreeSlots,
+                    ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(arrowServiceStarted).TotalMilliseconds
+                });
             return result with
             {
                 Quiver = stock, ArrowPurchases = purchases, Arrows = outcome,
@@ -141,7 +163,7 @@ internal sealed partial class DmaMerchantSale
         var baseline = await snapshots.TryRepairAllAsync(ui, controls.RepairAll,
             cancellation => ClickAsync(input, InputMouseButton.Left, cancellation), token).ConfigureAwait(false);
         if (baseline is null) return RepairOutcome.Interrupted;
-        return await WithServiceDeadlineAsync(cancellation => snapshots.ConfirmRepairAsync(ui, baseline, cancellation), token).ConfigureAwait(false)
+        return await snapshots.ConfirmPendingRepairAsync(token, cancellation => CheckTradingAsync(keepTrading, cancellation)).ConfigureAwait(false) == true
             ? RepairOutcome.Repaired : RepairOutcome.Unconfirmed;
     }
 

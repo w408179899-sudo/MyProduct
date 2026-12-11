@@ -59,36 +59,30 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var target = CaptureInputPublication(MerchantInteractionTarget, token, default, out var fields)?.Value;
+                var target = CaptureComplete(MerchantInteractionTarget, token);
                 var ui = CaptureComplete(AuctionWindow, token);
                 if (_session != expected.Session || ui is { Blocked: true }) return default;
                 if (ui is { Window.IsEmpty: false }) return acceptOpenWindow ? (null, ui) : default;
                 if (target is not null && ui is not null)
                 {
-                    if (!target.Alive || auctioneer.Position is not { } point ||
-                        Math.Abs(target.Position.Z - point.Z) > 2.5m ||
-                        PathRecordingBuffer.Distance(target.Position, point) > CleanupNpcBinding.AuctionApproachReach) return default;
-                    if (target.Npc is { CanAuction: true, Position: { } location } npc && target.Target != Guid.Empty &&
-                        npc.EntryId == auctioneer.EntryId && npc.MapId == auctioneer.MapId &&
-                        PathRecordingBuffer.Distance(location, point) <= 8)
+                    if (!target.Alive || auctioneer.Position is not { } point || !IsNearAuctioneer(target, point)) return default;
+                    if (MatchesAuctioneer(target, point))
                     {
-                        if (fields.InteractKey)
+                        if (stepForward)
                         {
-                            if (!string.Equals(target.InteractKey, "F", StringComparison.OrdinalIgnoreCase)) return default;
-                            if (stepForward)
-                            {
-                                await press("W", token).ConfigureAwait(false);
-                                stepForward = false;
-                            }
-                            else
-                            {
-                                var stamp = PublicationBoundary(AuctionWindow);
-                                await press("F", token).ConfigureAwait(false);
-                                return (stamp, null);
-                            }
+                            await press("W", token).ConfigureAwait(false);
+                            stepForward = false;
+                        }
+                        else
+                        {
+                            var stamp = PublicationBoundary(AuctionWindow);
+                            await press(HuntWorld.InteractionKey, token).ConfigureAwait(false);
+                            return (stamp, null);
                         }
                     }
-                    else if (!selected && fields.SelectKey && target.SelectFriendlyKey is { } key)
+                    else if (!selected &&
+                        CaptureMerchantFriendlyTarget(expected.Session, token) is { SelectFriendlyKey: { } key } selecting &&
+                        IsNearAuctioneer(selecting, point) && !MatchesAuctioneer(selecting, point))
                     {
                         await press(key, token).ConfigureAwait(false);
                         selected = true;
@@ -98,6 +92,15 @@ internal sealed partial class WowSkillSnapshotProvider
             finally { _gate.Release(); }
             await Task.Delay(80, token).ConfigureAwait(false);
         }
+
+        bool MatchesAuctioneer(MerchantInteraction target, HuntRoutePoint point) =>
+            target.Npc is { CanAuction: true, Position: { } location } npc && target.Target != Guid.Empty &&
+            npc.EntryId == auctioneer.EntryId && npc.MapId == auctioneer.MapId &&
+            PathRecordingBuffer.Distance(location, point) <= 8;
+
+        static bool IsNearAuctioneer(MerchantInteraction target, HuntRoutePoint point) =>
+            Math.Abs(target.Position.Z - point.Z) <= 2.5m &&
+            PathRecordingBuffer.Distance(target.Position, point) <= CleanupNpcBinding.AuctionApproachReach;
     }
 
     internal async Task<AuctionWindowUi?> ConfirmAuctionWindowAsync(SkillGameSession session, WowSnapshotStamp sent, bool open,
@@ -136,7 +139,7 @@ internal sealed partial class WowSkillSnapshotProvider
             try
             {
                 var ui = Capture(channel, token, requireComplete: true, partition: partition);
-                if (_session != opened.Session) return null;
+                if (_session != opened.Session || _pendingAuction is not null) return null;
                 if (ui is not null)
                 {
                     if (!SameAuction(opened, ui.View) || !allowed(ui) ||
@@ -169,7 +172,15 @@ internal sealed partial class WowSkillSnapshotProvider
             () => CaptureComplete(AuctionDraftPrice, token) is { } ui
                 ? (ui.View, ui.Selling && SameAuctionDraft(draft, ui.Draft, item))
                 : null,
-            () => PublicationBoundary(Inventory), dispatch, token);
+            () =>
+            {
+                var stamp = PublicationBoundary(TransactionItem, item.Id);
+                var quantity = draft.QuantityFor(item);
+                var trace = new TradeTrace("maintenance.auction", opened.Session, TransactionItem, stamp, item,
+                    quantity: quantity, totalCopper: draft.TotalPrice);
+                _pendingAuction = new(trace, opened, item, quantity);
+                return stamp;
+            }, cancellation => DispatchTradeAsync(_pendingAuction!.Trace, dispatch, cancellation), token);
 
     private async Task<WowSnapshotStamp?> TryAuctionItemAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
         Rectangle bounds, Func<(AuctionWindowUi View, bool Accepted)?> read, Func<WowSnapshotStamp> confirmationBoundary,
@@ -182,7 +193,7 @@ internal sealed partial class WowSkillSnapshotProvider
             {
                 var inventory = CaptureInputPublication(Inventory, token, new(ItemId: item.Id), out var fields)?.Value;
                 var observed = read();
-                if (_session != opened.Session) return null;
+                if (_session != opened.Session || _pendingAuction is not null) return null;
                 if (inventory is not null && observed is { } ui)
                 {
                     var current = inventory.Items.SingleOrDefault(candidate => candidate.Id == item.Id);
@@ -226,30 +237,41 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal async Task<AuctionPostConfirmation?> ConfirmAuctionPostedAsync(AuctionWindowUi opened, BagItem item, uint quantity,
-        WowSnapshotStamp sent, CancellationToken token)
+    internal BagItem? PendingAuctionItem(SkillGameSession session) =>
+        Volatile.Read(ref _pendingAuction) is { } pending && pending.Opened.Session == session ? pending.Item : null;
+
+    internal Task<AuctionPostConfirmation?> ConfirmPendingAuctionAsync(SkillGameSession session, CancellationToken token, bool wait)
     {
-        while (true)
+        if (Volatile.Read(ref _pendingAuction) is not { } pending || pending.Opened.Session != session)
+            return Task.FromResult<AuctionPostConfirmation?>(null);
+        return ConfirmTradeAsync(pending.Trace, () => _pendingAuction == pending, Observe,
+            () => _pendingAuction = null, token, wait: wait, finishOnNoChange: false);
+
+        TradeSample<AuctionPostConfirmation> Observe()
         {
-            await _gate.WaitAsync(token).ConfigureAwait(false);
-            try
+            var current = ReadTradeResult(TransactionItem, pending.Trace.Stamp, token);
+            string? uiMissing = null;
+            if (pending.DraftClearedVersion is null && _publicationGeneration == pending.Trace.Stamp.Generation)
             {
-                var ui = CaptureComplete(AuctionSaleState, token);
-                if (_publicationGeneration != sent.Generation || _session != opened.Session) return null;
-                if (ui is not null)
-                {
-                    if (ui.View.Window != opened.Window || !ui.View.Blocked && !ui.Selling) return null;
-                    if (!ui.View.Blocked && !ui.HasDraft &&
-                        CaptureAfter(Inventory, sent, token, requireComplete: false) is { } inventory)
-                    {
-                        var remaining = inventory.Items.SingleOrDefault(candidate => candidate.Id == item.Id);
-                        if ((remaining?.Quantity ?? 0) == item.Quantity - quantity &&
-                            (remaining is null || remaining.EntryId == item.EntryId)) return new(remaining, quantity);
-                    }
-                }
+                var ui = CapturePublication(AuctionSaleState, token, requireComplete: true);
+                if (ui is null) uiMissing = "auction_sell_state";
+                else if (ui.Stamp.Generation == pending.Trace.Stamp.Generation && ui.Stamp.Version > pending.Trace.Stamp.Version &&
+                    SameAuction(pending.Opened, ui.Value.View) && ui.Value.Selling && !ui.Value.HasDraft)
+                    pending.DraftClearedVersion = ui.Stamp.Version;
             }
-            finally { _gate.Release(); }
-            await Task.Delay(80, token).ConfigureAwait(false);
+            var remaining = current?.Value.Item;
+            uint? observedQuantity = current is null ? null : remaining?.Quantity ?? 0;
+            AuctionPostConfirmation? result = null;
+            if (pending.DraftClearedVersion is not null && observedQuantity == pending.Item.Quantity - pending.Quantity &&
+                (remaining is null || remaining.EntryId == pending.Item.EntryId))
+            {
+                var next = remaining is null ? null : pending.Item with
+                    { Bag = remaining.Bag, Slot = remaining.Slot, Quantity = remaining.Quantity };
+                result = new(next, pending.Quantity);
+            }
+            return new(result, Missing: current is null ? "item_inventory" : uiMissing, Version: current?.Stamp.Version,
+                Quantity: observedQuantity, DraftClearedVersion: pending.DraftClearedVersion,
+                WaitingFor: pending.DraftClearedVersion is null ? "draft_clearance" : "item_quantity_change");
         }
     }
 

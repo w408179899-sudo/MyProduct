@@ -5,6 +5,15 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal sealed class WowItemKindRangeException(uint entryId, uint itemClass, uint itemSubclass, bool packed)
+    : IOException("物品类型字段超出范围。")
+{
+    internal uint EntryId { get; } = entryId;
+    internal uint ItemClass { get; } = itemClass;
+    internal uint ItemSubclass { get; } = itemSubclass;
+    internal string RecordLayout { get; } = packed ? "packed" : "expanded";
+}
+
 internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLayout layout)
 {
     private ItemIndex? _items;
@@ -20,7 +29,8 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     {
         if (_classes.TryGetValue(id, out var kind)) return kind;
         var items = _items ??= LoadItems();
-        if (items.Packed.TryGetValue(id, out var index))
+        var packed = items.Packed.TryGetValue(id, out var index);
+        if (packed)
         {
             var stride = ReadUInt32LittleEndian(items.Table.Storage.AsSpan(0x38));
             var row = memory.Read(Pointer(items.Table.Storage.AsSpan(8)) + (ulong)index * stride, (int)stride);
@@ -47,7 +57,8 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
             var row = memory.Read(address, 5);
             kind = (ReadUInt32LittleEndian(row), row[4]);
         }
-        Require(kind.Class < 32 && kind.Subclass < 64, "物品类型字段超出范围。");
+        if (kind.Class >= 32 || kind.Subclass >= 64)
+            throw new WowItemKindRangeException(id, kind.Class, kind.Subclass, packed);
         _classes.Add(id, kind);
         return kind;
     }

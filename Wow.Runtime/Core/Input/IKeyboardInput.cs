@@ -42,6 +42,11 @@ public interface IInputStateReset
         CancellationToken cancellationToken = default);
 }
 
+public interface ITextInput
+{
+    Task<OperationResult> TypeTextAsync(string text, CancellationToken cancellationToken = default);
+}
+
 public interface ITimedMouseCurveInput
 {
     Task<OperationResult> MoveMouseCurveAsync(Point offset, Point firstControl, Point secondControl, int durationMs,

@@ -17,6 +17,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     private static readonly TimeSpan TaxiCloseTimeout = TimeSpan.FromMilliseconds(650);
     private static readonly TimeSpan TaxiServiceInputTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan TaxiBoardingRetryDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan TaxiReloadJumpDelay = TimeSpan.FromSeconds(1);
     private const int TaxiServiceAttempts = 3;
     private const int TaxiBoardingRetries = 2;
 
@@ -24,73 +25,94 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
     {
         var boardingAttempt = 1;
-        await ReleaseCameraAsync().ConfigureAwait(false);
-        var target = await snapshots.ReadCurrentTaxiTargetAsync(token).ConfigureAwait(false);
-        if (target?.Session != expected.Session) { Unavailable("target_snapshot"); return; }
-        if (!target.CanBoard(from))
-        {
-            if (await FaceAsync(expected, from.Master, keepSafe, token).ConfigureAwait(false) != HuntMove.Arrived)
-            { Unavailable("face_master"); return; }
-            await ReleaseCameraAsync().ConfigureAwait(false);
-            target = await snapshots.ReadCurrentTaxiTargetAsync(token).ConfigureAwait(false);
-            if (target?.Session != expected.Session || !target.CanBoard(from)) { Unavailable("master_interaction"); return; }
-        }
-        var npc = target.SoftTarget;
-        if (!await OpenMasterAsync(token).ConfigureAwait(false))
-        { Unavailable("open_master"); return; }
-
+        var npc = Guid.Empty;
+        var interactionKeyAttempted = false;
+        bool? interactionKeyAcknowledged = null;
         var committed = false;
         try
         {
-            var retry = await BoardOnceAsync(null).ConfigureAwait(false);
-            while (retry is { } cause && boardingAttempt <= TaxiBoardingRetries)
+            if (await FaceAndInteractAsync(token).ConfigureAwait(false) is not { } sent) return;
+            TaxiWindow? existing = null;
+            WowSnapshotStamp? afterKey = sent;
+            var reloaded = false;
+            while (true)
             {
-                boardingAttempt++;
-                logger?.Info("hunt.maintenance.taxi_boarding_retry", new Dictionary<string, object?>
+                var retry = await BoardOnceAsync(existing, afterKey).ConfigureAwait(false);
+                for (var retries = 0; retry is { } cause && retries < TaxiBoardingRetries; retries++)
                 {
-                    ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
-                    ["boardingAttempt"] = boardingAttempt, ["reason"] = "window_timeout", ["phase"] = cause.Phase,
-                    ["waitFor"] = cause.WaitFor, ["retryDelayMs"] = (int)TaxiBoardingRetryDelay.TotalMilliseconds
-                });
-                await Task.Delay(TaxiBoardingRetryDelay, token).ConfigureAwait(false);
-                if (!await IsSafeAsync(token).ConfigureAwait(false))
-                { Unavailable("unsafe_to_interact", "retry_check"); return; }
-
-                TaxiWindow window;
-                using (var check = CancellationTokenSource.CreateLinkedTokenSource(token))
-                {
-                    check.CancelAfter(TaxiMasterWindowTimeout);
-                    try
+                    boardingAttempt++;
+                    logger?.Info("hunt.maintenance.taxi_boarding_retry", new Dictionary<string, object?>
                     {
-                        var current = await snapshots.ReadTaxiRetryStateAsync(expected.Session, check.Token).ConfigureAwait(false);
-                        if (current.Window is not { } observed)
-                        { Unavailable("session_changed", "retry_check"); return; }
-                        if (observed.Blocked)
-                        { Unavailable("window_blocked", "retry_check", observed); return; }
-                        if (current.Actor is not { Alive: true, OnTaxi: false } actor ||
-                            PathRecordingBuffer.Distance(actor.Position, from.Master) > 3)
-                        { Unavailable("actor_not_ready", "retry_check", observed); return; }
-                        if (actor.MasterMismatch(npc, from) is { } mismatch)
-                        { Unavailable(mismatch, "retry_check", observed); return; }
+                        ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
+                        ["boardingAttempt"] = boardingAttempt, ["reason"] = "window_timeout", ["phase"] = cause.Phase,
+                        ["waitFor"] = cause.WaitFor, ["retryDelayMs"] = (int)TaxiBoardingRetryDelay.TotalMilliseconds
+                    });
+                    await Task.Delay(TaxiBoardingRetryDelay, token).ConfigureAwait(false);
+                    if (!await IsSafeAsync(token).ConfigureAwait(false))
+                    { Unavailable("unsafe_to_interact", "retry_check"); return; }
 
-                        window = observed;
-                        if (!window.MapOpen && !window.GossipOpen && !await OpenMasterAsync(check.Token).ConfigureAwait(false))
-                        { Unavailable("open_master", "retry_check", window); return; }
-                    }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested && check.IsCancellationRequested)
+                    TaxiWindow window;
+                    WowSnapshotStamp? reopened = null;
+                    using (var check = CancellationTokenSource.CreateLinkedTokenSource(token))
                     {
-                        Unavailable("window_timeout", "retry_check");
-                        retry = ("retry_check", null);
-                        continue;
+                        check.CancelAfter(TaxiMasterWindowTimeout);
+                        try
+                        {
+                            var current = await snapshots.ReadTaxiRetryStateAsync(expected.Session, check.Token).ConfigureAwait(false);
+                            if (current.Window is not { } observed)
+                            { Unavailable("session_changed", "retry_check"); return; }
+                            if (observed.Blocked)
+                            { Unavailable("window_blocked", "retry_check", observed); return; }
+                            if (current.Actor is not { Alive: true, OnTaxi: false } actor ||
+                                PathRecordingBuffer.Distance(actor.Position, from.Master) > 3)
+                            { Unavailable("actor_not_ready", "retry_check", observed); return; }
+
+                            window = observed;
+                            var closed = !window.MapOpen && !window.GossipOpen;
+                            if (actor.MasterMismatch(npc, from) is { } mismatch &&
+                                !(reloaded && closed && npc == Guid.Empty && actor.ActiveTarget == Guid.Empty))
+                            { Unavailable(mismatch, "retry_check", observed); return; }
+
+                            if (closed)
+                            {
+                                reopened = await FaceAndInteractAsync(check.Token).ConfigureAwait(false);
+                                if (reopened is null) return;
+                            }
+                        }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested && check.IsCancellationRequested)
+                        {
+                            Unavailable("window_timeout", "retry_check");
+                            retry = ("retry_check", null);
+                            continue;
+                        }
                     }
+                    retry = await BoardOnceAsync(window, reopened).ConfigureAwait(false);
                 }
-                retry = await BoardOnceAsync(window).ConfigureAwait(false);
+
+                var reloadDispatched = false;
+                if (reloaded || committed || input is not ITextInput ||
+                    await snapshots.RecoverTaxiWindowAsync(expected.Session, IsSafeAsync,
+                        async (verifyChat, cancel) => reloadDispatched = await ReloadGameUiAsync(verifyChat, cancel)
+                            .ConfigureAwait(false), token)
+                        .ConfigureAwait(false) is not { Blocked: false } restored) return;
+
+                reloaded = true;
+                boardingAttempt++;
+                existing = restored;
+                afterKey = null;
+                if (restored is { MapOpen: false, GossipOpen: false })
+                {
+                    npc = Guid.Empty;
+                    if (await FaceAndInteractAsync(token, jumpFirst: reloadDispatched).ConfigureAwait(false) is not { } afterReload) return;
+                    existing = null;
+                    afterKey = afterReload;
+                }
             }
         }
         catch (Exception error) when (error is IOException or MouseMovementTimeoutException) { Unavailable(error.Message); }
         finally
         {
-            if (!committed && !token.IsCancellationRequested)
+            if (interactionKeyAttempted && !committed && !token.IsCancellationRequested)
             {
                 using var close = CancellationTokenSource.CreateLinkedTokenSource(token);
                 close.CancelAfter(TaxiCloseTimeout);
@@ -104,13 +126,13 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             }
         }
 
-        async Task<(string Phase, string? WaitFor)?> BoardOnceAsync(TaxiWindow? existing)
+        async Task<(string Phase, string? WaitFor)?> BoardOnceAsync(TaxiWindow? existing, WowSnapshotStamp? afterKey)
         {
             var masterWaitStarted = Stopwatch.GetTimestamp();
             var master = existing is { MapOpen: true } or { GossipOpen: true, Service: not null }
                 ? (Window: existing, Failure: (string?)null)
                 : await WaitForWindowAsync(ui => ui.MapOpen || ui.GossipOpen && ui.Service is not null,
-                    TaxiMasterWindowTimeout).ConfigureAwait(false);
+                    TaxiMasterWindowTimeout, afterKey: afterKey).ConfigureAwait(false);
             if (master.Window is not { } opened || master.Failure is { })
             {
                 Unavailable(master.Failure ?? "window_timeout", "master_window", master.Window,
@@ -163,11 +185,41 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             return null;
         }
 
-        Task<bool> OpenMasterAsync(CancellationToken cancel) =>
-            snapshots.TryTaxiInputAsync(expected, (actor, ui) => actor.SoftTarget == npc && actor.CanBoard(from) &&
-                !ui.GossipOpen && !ui.MapOpen, async (actor, inputToken) =>
-                { await input.PressKeyAsync(actor.Key!, Tap, inputToken).ConfigureAwait(false); }, cancel,
-                stillSafe: IsSafeAsync, requireInteractKey: true);
+        async Task<WowSnapshotStamp?> FaceAndInteractAsync(CancellationToken cancel, bool jumpFirst = false)
+        {
+            if (await FaceAsync(expected, from.Master, keepSafe, cancel, precise: true).ConfigureAwait(false) != HuntMove.Arrived)
+            { Unavailable("face_master", "master_input"); return null; }
+
+            if (jumpFirst)
+            {
+                cancel.ThrowIfCancellationRequested();
+                var jump = await input.PressKeyAsync("Space", Tap, cancel).ConfigureAwait(false);
+                logger?.Info("hunt.maintenance.taxi_reload_jump", new Dictionary<string, object?>
+                {
+                    ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
+                    ["acknowledged"] = jump.Success, ["error"] = jump.Error,
+                    ["delayMs"] = (int)TaxiReloadJumpDelay.TotalMilliseconds
+                });
+                if (!jump.Success) return null;
+                await Task.Delay(TaxiReloadJumpDelay, cancel).ConfigureAwait(false);
+                if (!await IsSafeAsync(cancel).ConfigureAwait(false))
+                { Unavailable("unsafe_to_interact", "master_input"); return null; }
+            }
+
+            return await snapshots.DispatchTaxiInteractionAsync(async inputToken =>
+            {
+                interactionKeyAttempted = true;
+                interactionKeyAcknowledged = null;
+                var result = await input.PressKeyAsync(HuntWorld.InteractionKey, Tap, inputToken).ConfigureAwait(false);
+                interactionKeyAcknowledged = result.Success;
+                logger?.Info("hunt.maintenance.taxi_master_input", new Dictionary<string, object?>
+                {
+                    ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
+                    ["boardingAttempt"] = boardingAttempt, ["key"] = HuntWorld.InteractionKey,
+                    ["acknowledged"] = result.Success, ["error"] = result.Error
+                });
+            }, cancel).ConfigureAwait(false);
+        }
 
         void Unavailable(string reason, string? phase = null, TaxiWindow? window = null, long? waitElapsedMs = null,
             string? waitFor = null) =>
@@ -177,6 +229,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             ["mapOpen"] = window?.MapOpen, ["gossipOpen"] = window?.GossipOpen, ["taxiButtonCount"] = window?.Buttons.Length,
             ["serviceFound"] = window is null ? null : window.Service is not null, ["waitElapsedMs"] = waitElapsedMs,
             ["waitFor"] = waitFor, ["boardingAttempt"] = boardingAttempt,
+            ["interactionKeyAttempted"] = interactionKeyAttempted, ["interactionKeyAcknowledged"] = interactionKeyAcknowledged,
             ["processId"] = expected.Session.ProcessId
         });
 
@@ -206,8 +259,9 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                                     ui.Service != service ? "service_moved" :
                                     !service.Bounds.Contains(ui.Cursor.Position) ? "cursor_outside_service" : null);
                             return reason is null;
-                        }, (_, cancel) =>
+                        }, (actor, cancel) =>
                         {
+                            npc = actor.ActiveTarget;
                             var started = Stopwatch.GetTimestamp();
                             return ClickTaxiAsync(cancel, (down, up) => logger?.Info("hunt.maintenance.taxi_service_click",
                                 new Dictionary<string, object?>
@@ -249,7 +303,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         }
 
         async Task<(TaxiWindow? Window, string? Failure)> WaitForWindowAsync(Func<TaxiWindow, bool> verify,
-            TimeSpan timeout, bool requireOpenMap = false)
+            TimeSpan timeout, bool requireOpenMap = false, WowSnapshotStamp? afterKey = null)
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
             wait.CancelAfter(timeout);
@@ -258,8 +312,11 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             {
                 while (true)
                 {
-                    last = await snapshots.ReadTaxiWindowAsync(wait.Token).ConfigureAwait(false);
-                    if (last.Session != expected.Session) return (last, "session_changed");
+                    last = afterKey is { } sent
+                        ? await snapshots.ReadTaxiWindowAfterAsync(expected.Session, sent, wait.Token).ConfigureAwait(false)
+                        : await snapshots.ReadTaxiWindowAsync(wait.Token).ConfigureAwait(false);
+                    if (last is null || last.Session != expected.Session) return (last, "session_changed");
+                    afterKey = null;
                     if (last.Blocked) return (last, "window_blocked");
                     if (requireOpenMap && !last.MapOpen) return (last, "map_closed");
                     if (verify(last)) return (last, null);

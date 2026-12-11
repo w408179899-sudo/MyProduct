@@ -6,23 +6,43 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly TimeSpan TaxiPurchaseReadTimeout = TimeSpan.FromMilliseconds(650);
-    private static readonly Channel<TaxiInteraction> TaxiTarget = new("maintenance.taxi_target",
-        (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiInteraction(scope, token, true));
     private static readonly Channel<TaxiInteraction> TaxiClickTarget = new("maintenance.taxi_click_target",
-        (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiInteraction(scope, token, false));
+        (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiInteraction(scope, token));
     private static readonly Channel<TaxiWindow> TaxiMap = new("maintenance.taxi_map",
-        (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token));
+        (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token),
+        UiReloadFailure: error => error is TaxiWindowReadException
+        {
+            Read.Step: "taxi_frame", InnerException: WowDmaShortReadException { Address: > 0 } read
+        } ? ("taxi_frame", read.Address) : null);
     private (Guid Generation, bool MapOpen, bool GossipOpen, bool Blocked, string? FrameState)? _lastTaxiWindowState;
     private (Guid Generation, TaxiButton[] Buttons, TaxiButtonRejection[] RejectedSlots, long At)? _lastTaxiMapPublicationLog;
     private (Guid Generation, bool GossipOpen, long At)? _lastTaxiMapRetentionLog;
     private (Guid Generation, string? Result, RecoveryButton? Service, long At)? _lastTaxiGossipPublicationLog;
     private (WowSnapshotStamp Stamp, GossipButtonScan? Scan)? _lastPublishedTaxiGossip;
 
-    internal async Task<TaxiInteraction?> ReadCurrentTaxiTargetAsync(CancellationToken token) =>
-        await ReadForHuntAsync(TaxiTarget, token).ConfigureAwait(false);
-
     internal Task<TaxiWindow> ReadTaxiWindowAsync(CancellationToken token) =>
         ReadAsync(TaxiMap, token);
+
+    internal async Task<WowSnapshotStamp> DispatchTaxiInteractionAsync(Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var before = PublicationBoundary(TaxiMap);
+            token.ThrowIfCancellationRequested();
+            await dispatch(token).ConfigureAwait(false);
+            return before;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<TaxiWindow?> ReadTaxiWindowAfterAsync(SkillGameSession expected, WowSnapshotStamp sent, CancellationToken token) =>
+        (await ReadPublishedAsync(TaxiMap, token, after: sent, expectedSession: expected).ConfigureAwait(false))?.Value;
+
+    internal Task<TaxiWindow?> RecoverTaxiWindowAsync(SkillGameSession expected,
+        Func<CancellationToken, Task<bool>> canRecover, Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
+        CancellationToken token) =>
+        TryRecoverUiAsync(TaxiMap, expected, canRecover, dispatch, token);
 
     internal async Task<(TaxiInteraction? Actor, TaxiWindow? Window)> ReadTaxiRetryStateAsync(
         SkillGameSession expected, CancellationToken token)
@@ -167,7 +187,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal async Task<bool> TryTaxiInputAsync(HuntWorld expected, Func<TaxiInteraction, TaxiWindow, bool> verify,
         Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null,
-        Func<CancellationToken, Task<bool>>? stillSafe = null, bool requireInteractKey = false, Action<string>? rejected = null)
+        Func<CancellationToken, Task<bool>>? stillSafe = null, Action<string>? rejected = null)
     {
         if (fare is null) return await WaitForInputAsync(token).ConfigureAwait(false);
 
@@ -197,7 +217,7 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(readToken).ConfigureAwait(false);
             try
             {
-                var target = CapturePublication(requireInteractKey ? TaxiTarget : TaxiClickTarget, readToken);
+                var target = CapturePublication(TaxiClickTarget, readToken);
                 if (SessionChanged()) return Reject("session_changed");
                 if (target?.Value is not { } actor) return null;
                 if (actor.Session != expected.Session) return Reject("session_changed");

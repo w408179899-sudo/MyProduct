@@ -27,7 +27,7 @@ internal sealed partial class DmaMerchantSale
         {
             var opened = await snapshots.TryOpenMerchantAsync(ui, vendor, async cancellation =>
             {
-                var pressed = await input.PressKeyAsync("F", TimeSpan.FromMilliseconds(50), cancellation).ConfigureAwait(false);
+                var pressed = await input.PressKeyAsync(HuntWorld.InteractionKey, TimeSpan.FromMilliseconds(50), cancellation).ConfigureAwait(false);
                 if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "交互按键发送失败。");
             }, open.Token).ConfigureAwait(false);
             if (!opened) throw new InvalidOperationException("请靠近并选中已绑定的清包商人。");
@@ -48,7 +48,7 @@ internal sealed partial class DmaMerchantSale
         if (ui.BlockingPopup || ui.EntryId != vendor.EntryId || ui.Session.Map != vendor.MapId)
             throw new InvalidOperationException("当前窗口与已绑定的清包商人不一致。");
         var result = services.HasFlag(MerchantServices.Sale)
-            ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, open.Token, token).ConfigureAwait(false)
+            ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
             : new MerchantSaleResult(0, [], [], null);
         return result.Unconfirmed is not null ? result :
             await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, pointMouseMovement, token).ConfigureAwait(false);
@@ -57,13 +57,25 @@ internal sealed partial class DmaMerchantSale
     private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger,
         Func<CancellationToken, Task<bool>>? keepTrading, PointMouseMovementMode pointMouseMovement,
-        CancellationToken open, CancellationToken token)
+        CancellationToken token)
     {
+        List<BagItem> sold = [];
+        var resumed = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
+        if (resumed is not null)
+        {
+            ReportSale(resumed.Item, resumed.Confirmed, resumed: true);
+            if (!resumed.Confirmed) return new(1, [], [], resumed.Item);
+            sold.Add(resumed.Item);
+        }
+        var resumedCount = sold.Count;
+        using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
+        opening.CancelAfter(TimeSpan.FromSeconds(8));
+        var open = opening.Token;
         var inventory = await snapshots.ReadBagInventoryAsync(open).ConfigureAwait(false);
         var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
             .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
-        List<BagItem> sold = [];
+        var candidateCount = candidates.Length + resumedCount;
         var unmatchedSlots = 0;
         var inputRejected = 0;
         var submissions = 0;
@@ -76,7 +88,7 @@ internal sealed partial class DmaMerchantSale
             if (candidates.Length == noValue.Length)
             {
                 outcome = candidates.Length == 0 ? "no_candidates" : "no_vendor_value";
-                return new(candidates.Length, [], noValue, null);
+                return new(candidateCount, sold.ToArray(), noValue, null);
             }
 
             var ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
@@ -104,7 +116,7 @@ internal sealed partial class DmaMerchantSale
                 if (!CurrentMerchant(merchant, ui))
                 {
                     outcome = "merchant_window_changed";
-                    return new(candidates.Length, sold.ToArray(), noValue, null);
+                    return new(candidateCount, sold.ToArray(), noValue, null);
                 }
                 var slot = ui.Slots.SingleOrDefault(slot => (slot.Bag, slot.Slot, slot.Quantity) == (item.Bag, item.Slot, item.Quantity));
                 if (slot is null)
@@ -121,35 +133,31 @@ internal sealed partial class DmaMerchantSale
                 await CheckTradingAsync(keepTrading, token).ConfigureAwait(false);
                 var submitted = await snapshots.TrySellBagItemAsync(merchant, item, slot, settings.BagFilter,
                     cancellation => ClickAsync(input, InputMouseButton.Right, cancellation), token).ConfigureAwait(false);
-                if (submitted is not { } stamp)
+                if (submitted is null)
                 {
                     inputRejected++;
                     continue;
                 }
                 submissions++;
-                using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                confirmation.CancelAfter(TimeSpan.FromSeconds(3));
-                var confirmed = false;
-                try { confirmed = await snapshots.ConfirmSaleAsync(merchant, item.Id, stamp, confirmation.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
-                logger.Info(confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
-                    new Dictionary<string, object?> { ["entryId"] = item.EntryId, ["item"] = item.Name, ["quantity"] = item.Quantity });
+                var confirmation = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
+                var confirmed = confirmation is { Confirmed: true } && confirmation.Item.Id == item.Id;
+                ReportSale(item, confirmed, resumed: false);
                 if (!confirmed)
                 {
                     outcome = "unconfirmed";
-                    return new(candidates.Length, sold.ToArray(), noValue, item);
+                    return new(candidateCount, sold.ToArray(), noValue, item);
                 }
                 sold.Add(item);
             }
             outcome = "completed";
-            return new(candidates.Length, sold.ToArray(), noValue, null);
+            return new(candidateCount, sold.ToArray(), noValue, null);
         }
         finally
         {
             logger.Info("maintenance.sale.summary", new Dictionary<string, object?>
             {
                 ["entryId"] = merchant.EntryId, ["processId"] = merchant.Session.ProcessId, ["outcome"] = outcome,
-                ["inventoryItems"] = inventory.Items.Length, ["candidates"] = candidates.Length, ["noVendorValue"] = noValue.Length,
+                ["inventoryItems"] = inventory.Items.Length, ["candidates"] = candidateCount, ["noVendorValue"] = noValue.Length,
                 ["visibleSlots"] = visibleSlots, ["unmatchedSlots"] = unmatchedSlots, ["inputRejected"] = inputRejected,
                 ["submitted"] = submissions, ["sold"] = sold.Count,
                 ["firstUnmatchedItemEntryId"] = firstUnmatched?.EntryId, ["firstUnmatchedBag"] = firstUnmatched?.Bag,
@@ -157,6 +165,13 @@ internal sealed partial class DmaMerchantSale
                 ["firstUnmatchedObservedQuantity"] = firstObservedQuantity
             });
         }
+
+        Task CheckSafetyAsync(CancellationToken cancellation) => CheckTradingAsync(keepTrading, cancellation);
+
+        void ReportSale(BagItem item, bool confirmed, bool resumed) => logger.Info(
+            confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
+            new Dictionary<string, object?> { ["itemId"] = item.Id, ["entryId"] = item.EntryId, ["item"] = item.Name,
+                ["quantity"] = item.Quantity, ["resumed"] = resumed });
     }
 
     private static bool CurrentMerchant(MerchantSellUi expected, MerchantSellUi ui) =>

@@ -40,8 +40,20 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
         new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, .85m,
             FromStart: true, PreciseNavigation: true, CornerReachDistance: DetailedGround ? .45m : ThroughDoor ? .6m : null)
         {
+            CornerReachOverride = DetailedGround && MapId == 1 ? FlightStairCornerReach : null,
             JumpWaypoints = JumpWaypoints
         };
+
+    private decimal? FlightStairCornerReach(int index)
+    {
+        if (JumpWaypoints.Contains(index)) return null;
+
+        // Orgrimmar flight tower and Thunder Bluff totem tower stair bounds, from verified routes.
+        return Waypoints[index] is
+            { X: >= 1669.8m and <= 1677.4m, Y: >= -4339.5m and <= -4332m, Z: >= 33m and <= 61.3m } or
+            { X: >= -1198.5m and <= -1190.3m, Y: >= 22m and <= 37.25m, Z: > 165m and < 176.5m }
+            ? .90m : null;
+    }
 }
 
 internal sealed record CoordinateNavigationProgress(string Message, CoordinateRoute? Route = null,

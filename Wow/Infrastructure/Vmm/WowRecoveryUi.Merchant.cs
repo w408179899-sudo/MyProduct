@@ -10,6 +10,16 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed record MerchantBagSlot(int Bag, int Slot, uint Quantity, Rectangle Bounds);
 internal sealed record MerchantArrowButton(MerchantArrowOffer Offer, Rectangle Bounds);
+
+internal sealed class MerchantShopReadException(string step, uint? merchantEntryId, int? tab, int? page, Exception inner, int? buttonSlot = null)
+    : IOException(inner.Message, inner)
+{
+    internal string Step { get; } = step;
+    internal uint? MerchantEntryId { get; } = merchantEntryId;
+    internal int? Tab { get; } = tab;
+    internal int? Page { get; } = page;
+    internal int? ButtonSlot { get; } = buttonSlot;
+}
 internal sealed record MerchantControls(int Tab, int Page, Rectangle RepairAll, Rectangle ShopTab,
     Rectangle Previous, Rectangle Next, MerchantArrowOffer[] ArrowOffers, MerchantArrowButton[] ArrowButtons);
 internal enum MerchantCursorItem { Empty, Item, Other }
@@ -53,7 +63,7 @@ internal sealed partial class WowRecoveryUi
             if (readSlots && shown.Length == 0)
                 slots.AddRange(ReadBagSlots(globals, viewport, vendorHit, token));
             if ((readRepair || inventoryLayout is not null) && shown.Length == 0)
-                controls = ReadControls(inventoryLayout);
+                controls = ReadControls(inventoryLayout, (uint)((high >> 6) & 0x7FFFFF));
         }
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
             memory.Relative(_merchantGuid.Value, 16).AsSpan().SequenceEqual(firstMerchant) &&
@@ -68,60 +78,76 @@ internal sealed partial class WowRecoveryUi
 
         Rectangle FrameHit((byte Kind, ulong Address) value) => VisibleFrame(viewport, value);
 
-        MerchantControls ReadControls(WowInventoryLayout? layout)
+        MerchantControls ReadControls(WowInventoryLayout? layout, uint merchantEntryId)
         {
-            var merchantLayout = layout is null ? null : _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
-            var (enabledOffset, enabledMask) = merchantLayout is { } shop
-                ? (shop.EnabledOffset, shop.EnabledMask)
-                : _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
-            var frame = Table(vendor);
-            var tab = Integer(Get(frame, "selectedTab"), 1, 2);
-            var page = Integer(Get(frame, "page"), 1, 100);
-            Require(tab.HasValue && page.HasValue, "商人窗口页码或标签无效。");
-            var repair = readRepair ? Button("MerchantRepairAllButton") : Rectangle.Empty;
-            var shopTab = layout is not null && tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
-            var previous = layout is not null && tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
-            var next = layout is not null && tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
-            var offers = layout is not null && tab == 1 ? merchantLayout!.ReadArrowOffers(memory, new(memory, layout)) : [];
-            List<MerchantArrowButton> productButtons = [];
-            if (offers.Length != 0)
+            var step = "shop_controls";
+            int? tab = null;
+            int? page = null;
+            int? buttonSlot = null;
+            try
             {
-                for (var i = 1; i <= 10; i++)
+                var merchantLayout = layout is null ? null : _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
+                var (enabledOffset, enabledMask) = merchantLayout is { } shop
+                    ? (shop.EnabledOffset, shop.EnabledMask)
+                    : _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
+                var frame = Table(vendor);
+                tab = Integer(Get(frame, "selectedTab"), 1, 2);
+                page = Integer(Get(frame, "page"), 1, 100);
+                Require(tab.HasValue && page.HasValue, "商人窗口页码或标签无效。");
+                var repair = readRepair ? Button("MerchantRepairAllButton") : Rectangle.Empty;
+                var shopTab = layout is not null && tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
+                var previous = layout is not null && tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
+                var next = layout is not null && tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
+                step = "goods_table";
+                var offers = layout is not null && tab == 1 ? merchantLayout!.ReadArrowOffers(memory, new(memory, layout)) : [];
+                step = "item_buttons";
+                List<MerchantArrowButton> productButtons = [];
+                if (offers.Length != 0)
                 {
-                    token.ThrowIfCancellationRequested();
-                    var key = $"MerchantItem{i}ItemButton";
+                    for (var i = 1; i <= 10; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        buttonSlot = i;
+                        var key = $"MerchantItem{i}ItemButton";
+                        var field = Get(globals, key);
+                        if (field.Kind != TableType || !HasItem(Get(field.Address, "hasItem"))) continue;
+                        var hit = Button(key);
+                        if (hit.IsEmpty) continue;
+                        var identity = Get(field.Address, "link");
+                        var id = ItemLinkEntry(identity.Kind == String ? Text(identity) : "");
+                        if (id == 0 || Integer(Get(field.Address, "count"), 1, int.MaxValue) != QuiverArrowStock.StackSize) continue;
+                        var price = Integer(Get(field.Address, "price"), 0, int.MaxValue);
+                        var stock = Integer(Get(field.Address, "numInStock"), -1, int.MaxValue);
+                        var offer = offers.FirstOrDefault(offer => offer.EntryId == id && offer.Copper == price && offer.Stock == stock);
+                        if (offer is null) continue;
+                        Require(Get(globals, key) == field && Get(field.Address, "link") == identity &&
+                            Integer(Get(field.Address, "price"), 0, int.MaxValue) == price &&
+                            Integer(Get(field.Address, "count"), 1, int.MaxValue) == QuiverArrowStock.StackSize &&
+                            Integer(Get(field.Address, "numInStock"), -1, int.MaxValue) == stock &&
+                            HasItem(Get(field.Address, "hasItem")) && Button(key) == hit, "商人商品格在读取期间变化。");
+                        productButtons.Add(new(offer, hit));
+                    }
+                }
+                step = "verify_page";
+                buttonSlot = null;
+                Require(Integer(Get(frame, "selectedTab"), 1, 2) == tab && Integer(Get(frame, "page"), 1, 100) == page,
+                    "商人窗口正在切换页面。");
+                return new(tab!.Value, page!.Value, repair, shopTab, previous, next, offers, productButtons.ToArray());
+
+                Rectangle Button(string key, bool insideWindow = true)
+                {
                     var field = Get(globals, key);
-                    if (field.Kind != TableType || !HasItem(Get(field.Address, "hasItem"))) continue;
-                    var hit = Button(key);
-                    if (hit.IsEmpty) continue;
-                    var identity = Get(field.Address, "link");
-                    var id = ItemLinkEntry(identity.Kind == String ? Text(identity) : "");
-                    if (id == 0 || Integer(Get(field.Address, "count"), 1, int.MaxValue) != QuiverArrowStock.StackSize) continue;
-                    var price = Integer(Get(field.Address, "price"), 0, int.MaxValue);
-                    var stock = Integer(Get(field.Address, "numInStock"), -1, int.MaxValue);
-                    var offer = offers.FirstOrDefault(offer => offer.EntryId == id && offer.Copper == price && offer.Stock == stock);
-                    if (offer is null) continue;
-                    Require(Get(globals, key) == field && Get(field.Address, "link") == identity &&
-                        Integer(Get(field.Address, "price"), 0, int.MaxValue) == price &&
-                        Integer(Get(field.Address, "count"), 1, int.MaxValue) == QuiverArrowStock.StackSize &&
-                        Integer(Get(field.Address, "numInStock"), -1, int.MaxValue) == stock &&
-                        HasItem(Get(field.Address, "hasItem")) && Button(key) == hit, "商人商品格在读取期间变化。");
-                    productButtons.Add(new(offer, hit));
+                    if (field.Kind != TableType) return Rectangle.Empty;
+                    var native = Native(Table(field));
+                    var bounds = VisibleFrame(viewport, native);
+                    return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
+                        (memory.Read(native + enabledOffset, 1)[0] & enabledMask) != 0
+                        ? bounds : Rectangle.Empty;
                 }
             }
-            Require(Integer(Get(frame, "selectedTab"), 1, 2) == tab && Integer(Get(frame, "page"), 1, 100) == page,
-                "商人窗口正在切换页面。");
-            return new(tab!.Value, page!.Value, repair, shopTab, previous, next, offers, productButtons.ToArray());
-
-            Rectangle Button(string key, bool insideWindow = true)
+            catch (Exception error) when (layout is not null && IsReadIssue(error))
             {
-                var field = Get(globals, key);
-                if (field.Kind != TableType) return Rectangle.Empty;
-                var native = Native(Table(field));
-                var bounds = VisibleFrame(viewport, native);
-                return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
-                    (memory.Read(native + enabledOffset, 1)[0] & enabledMask) != 0
-                    ? bounds : Rectangle.Empty;
+                throw new MerchantShopReadException(step, merchantEntryId, tab, page, error, buttonSlot);
             }
         }
     }
@@ -133,9 +159,11 @@ internal sealed partial class WowRecoveryUi
 
     private Rectangle VisibleFrame(UiViewport viewport, ulong frame, out bool shown)
     {
-        shown = (memory.Read(frame + 0x11C, 1)[0] & 2) != 0;
+        shown = FrameShown(frame);
         return shown ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
     }
+
+    private bool FrameShown(ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0;
 
     private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token) =>
         ReadBagSlots(globals, viewport, excluded, token, out _);

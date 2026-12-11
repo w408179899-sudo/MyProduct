@@ -6,6 +6,12 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed record MerchantArrowOffer(uint EntryId, int Copper, int Stock);
 
+internal sealed class MerchantGoodsItemReadException(uint entryId, int row, Exception inner) : IOException(inner.Message, inner)
+{
+    internal uint EntryId { get; } = entryId;
+    internal int Row { get; } = row;
+}
+
 internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte EnabledMask)
 {
     private const int RowSize = 0x98;
@@ -71,9 +77,15 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
             var id = ReadUInt32LittleEndian(row[0x28..]);
             var price = ReadUInt64LittleEndian(row);
             var stock = ReadInt32LittleEndian(row[0x14..]);
-            if (id != 0 && price <= int.MaxValue && (stock == -1 || stock >= QuiverArrowStock.StackSize) &&
-                itemKind(id) == (6u, 2u))
-                offers.Add(new(id, (int)price, stock));
+            if (id == 0 || price > int.MaxValue || stock != -1 && stock < QuiverArrowStock.StackSize) continue;
+            try
+            {
+                if (itemKind(id) == (6u, 2u)) offers.Add(new(id, (int)price, stock));
+            }
+            catch (Exception error) when (IsReadIssue(error))
+            {
+                throw new MerchantGoodsItemReadException(id, offset / RowSize + 1, error);
+            }
         }
         return offers.Distinct().ToArray();
     }

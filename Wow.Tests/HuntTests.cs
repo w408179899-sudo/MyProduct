@@ -750,9 +750,9 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
-                "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
-                "RecoveryUi", "RepairItems", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TaxiTarget", "Wallet", "World" }),
+                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
+                "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -762,11 +762,13 @@ internal static partial class HuntTests
             Check(field.IsInitOnly && type.IsNestedPrivate && type.IsSealed &&
                 type.GetProperty("Name")?.GetValue(channel) is string name && name.Length > 0 && names.Add(name),
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
-            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name is "AuctionBag" or "Loot"),
+            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name is "AuctionBag" or "Loot" or "RepairResult" or "TransactionItem"),
                 $"快照通道 {field.Name} 分区配置错误。");
             var partialChannels = new[] { "Care", "Catalog", "Character", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
+            Check((type.GetProperty("UiReloadFailure")!.GetValue(channel) is not null) == (field.Name == "TaxiMap"),
+                $"快照通道 {field.Name} 的界面重载条件未登记。");
         }
 
         var sourceRoot = new DirectoryInfo(AppContext.BaseDirectory);
@@ -783,6 +785,7 @@ internal static partial class HuntTests
             "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.Hearthstone.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
+            "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs", "WowSkillSnapshotProvider.Transactions.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
         };
         var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "DmaScheduledGame.cs", "DmaCoordinateNavigator.cs",
@@ -802,7 +805,7 @@ internal static partial class HuntTests
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|CarriedItem|RepairResult|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -1127,6 +1130,7 @@ internal static partial class HuntTests
     {
         internal bool Fail;
         internal bool SessionMissing;
+        internal Func<SkillGameSession?>? SessionRead;
         internal bool WorldComplete = true;
         internal SkillGameSession Scope = HuntTests.Scope;
         internal HuntWorld World = FrameWorld();
@@ -1149,7 +1153,7 @@ internal static partial class HuntTests
             Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
         public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
             Observe(CareRead?.Invoke() ?? throw new NotSupportedException());
-        public SkillGameSession? GetSession() => SessionMissing ? null : Scope;
+        public SkillGameSession? GetSession() => SessionRead is { } read ? read() : SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
@@ -1177,16 +1181,20 @@ internal static partial class HuntTests
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
     }
 
-    internal sealed class RecordingInput : IKeyboardInput, IInputStateReset
+    internal sealed class RecordingInput : IKeyboardInput, IInputStateReset, ITextInput
     {
         internal readonly List<string> Keys = [];
         internal readonly List<string> CameraButtons = [];
         internal readonly List<string> LeftButtons = [];
+        internal readonly List<string> SubmittedText = [];
+        private string? _typedText;
         internal Action? OnLeftDown;
         internal Action? OnForwardDown;
+        internal Action<string>? OnKeyPress;
         internal bool FailLeftDown;
         internal bool FailLeftUp;
         internal bool FailKeyPress;
+        internal bool FailTextInput;
         internal Action? OnRightUp;
         internal Action<int, int>? OnMouseMove;
         internal int Releases;
@@ -1195,7 +1203,20 @@ internal static partial class HuntTests
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
             Keys.Add(key);
+            OnKeyPress?.Invoke(key);
+            if (key == "Enter" && _typedText is { } text)
+            {
+                SubmittedText.Add(text);
+                _typedText = null;
+            }
             return Task.FromResult(FailKeyPress ? OperationResult.Fail("Simulated lost key acknowledgement.") : OperationResult.Ok());
+        }
+        public Task<OperationResult> TypeTextAsync(string text, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (FailTextInput) return Task.FromResult(OperationResult.Fail("Simulated text input failure."));
+            _typedText = text;
+            return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> ReleaseAllAsync(CancellationToken cancellationToken)
         {

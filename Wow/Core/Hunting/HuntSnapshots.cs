@@ -50,6 +50,7 @@ internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
     HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null)
 {
+    internal const string InteractionKey = "F";
     internal const int SkillReach = 35;
     internal const int RangedStopDistance = 32;
     internal const int PetMinimumLevel = 10;

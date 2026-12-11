@@ -174,6 +174,23 @@ internal static class FileLogCompactionTests
                 .Select(row => (row.GetProperty("observedTaxiFrame").GetString(), row.GetProperty("taxiReadStep").GetString()));
             Require(taxiWarnings.SequenceEqual([("hidden", "blocking_panels"), ("visible", "blocking_panels"),
                 ("visible", "verify_frame")]), "taxi frame status and read step changes must survive file log sampling");
+
+            var shop = new Dictionary<string, object?>(fields)
+            {
+                ["channel"] = "maintenance.merchant_services", ["merchantReadStep"] = "item_kind",
+                ["merchantEntryId"] = 12027, ["itemEntryId"] = 2512, ["itemClass"] = 40
+            };
+            logger.Warn(eventName, shop);
+            logger.Warn(eventName, shop);
+            var changed = new Dictionary<string, object?>(shop) { ["itemClass"] = 42 };
+            logger.Warn(eventName, changed);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            logger.Warn(eventName, changed);
+            var shopWarnings = Read(root).Select(row => row.GetProperty("Fields"))
+                .Where(row => row.TryGetProperty("merchantReadStep", out _) && !row.TryGetProperty("suppressedCount", out _))
+                .Select(row => row.GetProperty("itemClass").GetInt32());
+            Require(shopWarnings.SequenceEqual([40, 42, 42]),
+                "merchant classification changes and the repeated fault after reopening must survive file log sampling");
         }
         finally { Directory.Delete(root, true); }
         return Task.CompletedTask;
