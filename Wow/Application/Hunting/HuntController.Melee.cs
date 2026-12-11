@@ -15,7 +15,8 @@ internal sealed partial class HuntController
     private long _lastMeleeApproachAt;
 
     private SkillCombatFrame RangedCombatFrame(SkillCombatFrame combat) => _hunterRangedSpells is { } ranged
-        ? combat with { Keys = combat.Keys.RemoveRange(combat.Keys.Keys.Where(id => !ranged.Contains(id))) } : combat;
+        ? combat with { Keys = combat.Keys.RemoveRange(combat.Keys.Keys.Where(id => !ranged.Contains(id) || combat.IsMeleeReady(id))) }
+        : combat;
 
     private bool EnteredHunterMeleeRange(HuntWorld frame) => _hunterRangedSpells is not null &&
         frame.Target.Position is { } point && PathRecordingBuffer.Distance(frame.Position.Point, point) < HunterCombatDistance.EnterMelee;

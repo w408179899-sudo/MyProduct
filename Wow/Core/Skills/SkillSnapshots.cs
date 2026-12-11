@@ -23,7 +23,7 @@ internal enum SkillReadiness
     InsufficientResources, NoBinding, RangeUnavailable, OutsideSkillRange, ReadIncomplete,
     Casting, Channeling, GlobalCooldown, WaitingForConfirmation, AlreadyReleased, RetryDelay,
     TargetOrFacingRecheck, SnapshotUnavailable, SessionChanged, TargetChanged, BindingChanged, OutsideAllowedSkills,
-    ActionBarPageChanged
+    ActionBarPageChanged, PlayerOutOfCombat, SummonLimitReached
 }
 
 internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Duration, uint Category, uint CategoryStart,
@@ -69,6 +69,8 @@ internal sealed record SkillCombatFrame(
     public bool HasReadySkill => Keys.Values.Any(key => key is not null);
     public bool ShouldApproach => CanFight && !Busy && !HasReadySkill && ApproachRange is > 0;
     public string? ReadyKey(uint spellId) => CanFight && !Busy ? Keys.GetValueOrDefault(spellId) : null;
+    internal bool IsMeleeReady(uint spellId) =>
+        MeleeReadiness.TryGetValue(spellId, out var readiness) && readiness == SkillReadiness.Ready;
     internal SkillReadiness MeleeUnavailableReason(uint spellId) => MeleeReadiness.GetValueOrDefault(spellId) switch
     {
         SkillReadiness.Ready when MeleeDistance > HunterCombatDistance.MeleeReach => SkillReadiness.OutsideMeleeReach,
@@ -90,5 +92,5 @@ internal interface ISkillCombatSession
     Task<SkillCombatFrame> ReadAsync(CancellationToken token);
 
     // Returns the pre-input baseline when the action was handed to the input adapter.
-    Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token);
+    Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null);
 }

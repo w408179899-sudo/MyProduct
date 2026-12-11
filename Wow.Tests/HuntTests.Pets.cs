@@ -917,6 +917,277 @@ internal static partial class HuntTests
             "共享冷却结束时，奥术射击应恢复到可用列表。");
     }
 
+    internal static async Task HunterSharedSkillUsesBothCombatModesAsync()
+    {
+        var hawk = new ConfiguredSkill(1293241, "召唤雄鹰");
+        var aimed = new ConfiguredSkill(20900, "瞄准射击");
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [hawk, aimed], Melee = [hawk] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var reader = memory.CombatReader(settings);
+        reader.ConfigureCombatSkills(new() { AutoHuntEnabled = true, HunterEnabled = true, Skills = settings });
+        var source = new FakeReader { CombatRead = () => reader.ObserveCombat(Scope, default) };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+
+        memory.SetPlayerCombat(true);
+        memory.SetCombatTick(999);
+        var ranged = await provider.ReadAsync(token);
+        Check(ranged.ReadyKey(hawk.SpellId) == "D2" && ranged.RangedStatus(hawk.SpellId) is { Reason: SkillReadiness.Ready },
+            "同时配置远程和近战的雄鹰在 15 码有正式的远程许可。");
+        await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(ranged, token);
+        Check(input.Keys.SequenceEqual(["D2"]), "远程按优先级先发雄鹰。");
+
+        source.CombatRead = () =>
+        {
+            var observed = reader.ObserveCombat(Scope, default);
+            var actions = observed.CombatActions!;
+            return observed with { CombatActions = actions with
+            {
+                Spells = actions.Spells.Select(spell => spell.SpellId == hawk.SpellId
+                    ? spell with { Range = null, RangeVerified = false } : spell).ToImmutableArray()
+            } };
+        };
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk.SpellId) == "D2" &&
+            await provider.TryCastAsync(ranged, hawk.SpellId, token) is null && input.Keys.Count == 1,
+            "同目标射程短读可以保留快照，当前动作复核仍须拦住雄鹰发键。");
+        source.CombatRead = () => reader.ObserveCombat(Scope, default);
+
+        memory.SetMonsterPosition(2);
+        Check(await provider.TryCastAsync(ranged, hawk.SpellId, token) is null && input.Keys.Count == 1,
+            "发键前目标已贴脸时，近战许可不能用于刚选出的远程动作。");
+        var melee = await provider.ReadAsync(token);
+        Check(melee.ReadyKey(hawk.SpellId) == "D2" && melee.MeleeReadiness[hawk.SpellId] == SkillReadiness.Ready,
+            "进入 2.5 码后，雄鹰在近战列表同样就绪。");
+        await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(melee, token, melee: true);
+        Check(input.Keys.SequenceEqual(["D2", "D2"]), "近战仍能释放雄鹰。");
+
+        memory.SetMonsterPosition(15);
+        Check(await provider.TryCastAsync(melee, hawk.SpellId, token, melee: true) is null && input.Keys.Count == 2,
+            "目标在发键前重新拉远时，远程许可不能用于近战动作。");
+
+        memory.SetMonsterPosition(6);
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk.SpellId) is null,
+            "在远程与近战出手距离之间时，雄鹰等待接近。");
+        memory.SetCombatTick(2000);
+        foreach (var distance in new[] { 15, 2 })
+        {
+            memory.SetMonsterPosition(distance);
+            Check((await provider.ReadAsync(token)).ReadyKey(hawk.SpellId) is null,
+                "同一技能冷却同时限制远程和近战。");
+        }
+    }
+
+    internal static async Task SummonedHawkCastUsesCombatAndCountAsync(bool inCombat, int livingHawks, bool expectSummon)
+    {
+        var hawk = new ConfiguredSkill(1293241, "召唤雄鹰");
+        var aimed = new ConfiguredSkill(20900, "瞄准射击");
+        (string Name, bool Opening, bool Melee, bool Moving)[] modes =
+            [("起手", true, false, false), ("移动起手", true, false, true), ("远程", false, false, false), ("近战", false, true, false)];
+        var failures = new List<string>();
+        foreach (var (name, opening, melee, moving) in modes)
+        {
+            var settings = new AccountSkillSettings
+            {
+                Enabled = true, Priority = [hawk, aimed], OpeningEnabled = opening,
+                Opening = opening ? [hawk] : [], Melee = melee ? [hawk] : []
+            };
+            var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+            var input = new RecordingInput();
+            using var provider = HawkCombatProvider(memory, settings, input, melee);
+            memory.SetPlayerCombat(inCombat);
+            memory.SetPetCombat(false);
+            memory.SetSummonedHawks(livingHawks);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var token = stop.Token;
+
+            var frame = await provider.ReadAsync(token);
+            Check(frame.CanFight, $"{name}样本应有一个已选中且可攻击的目标。");
+            var rotation = new SkillRotation(settings, provider, NoOpAppLogger.Instance);
+            await rotation.TickAsync(frame, token, melee: melee,
+                allowedSpells: moving ? new HashSet<uint> { hawk.SpellId, aimed.SpellId } : null);
+            string[] expectedKeys = expectSummon ? ["D2"] : melee ? [] : ["D6"];
+            if (!input.Keys.SequenceEqual(expectedKeys))
+                failures.Add($"{name}预期按键 [{string.Join(", ", expectedKeys)}]，实际 [{string.Join(", ", input.Keys)}]。");
+        }
+        Check(failures.Count == 0,
+            $"角色{(inCombat ? "战斗中" : "已脱战")}，有 {livingHawks} 只活鹰。{string.Join(" ", failures)}");
+    }
+
+    internal static async Task SummonedHawkReplenishesDuringSameFightAsync(bool melee)
+    {
+        var hawk = new ConfiguredSkill(1293241, "召唤雄鹰");
+        var other = new ConfiguredSkill(20900, "测试攻击技能");
+        var settings = new AccountSkillSettings
+        {
+            Enabled = true, Priority = [hawk, other], Melee = melee ? [hawk, other] : []
+        };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var input = new RecordingInput();
+        using var provider = HawkCombatProvider(memory, settings, input, melee);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+        var rotation = new SkillRotation(settings, provider, NoOpAppLogger.Instance);
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(1);
+
+        var initial = await provider.ReadAsync(token);
+        await rotation.TickAsync(initial, token, melee: melee);
+        Check(input.Keys.SequenceEqual(["D2"]), "一只活鹰时应先召唤。");
+
+        memory.SetHawkCooldownStart(9010);
+        memory.SetCombatTick(9020);
+        memory.SetSummonedHawks(2);
+        await rotation.TickAsync(await provider.ReadAsync(token), token, melee: melee);
+        Check(input.Keys.SequenceEqual(["D2"]), "确认第一次召唤时不应重复发键。");
+
+        memory.SetCombatTick(15100);
+        var capped = await provider.ReadAsync(token);
+        Check(capped.ReadyKey(hawk.SpellId) is null && capped.ReadyKey(other.SpellId) == "D6",
+            "冷却已结束，但同场两只活鹰时只允许其他攻击技能。");
+
+        memory.SetSummonedHawks(1);
+        memory.SetCombatTick(15120);
+        var replenishment = await provider.ReadAsync(token);
+        Check(replenishment.Target == initial.Target && replenishment.ReadyKey(hawk.SpellId) == "D2" &&
+            replenishment.ReadyKey(other.SpellId) == "D6", "同一目标少一只活鹰后，正式快照应重新放行召唤。");
+        await rotation.TickAsync(replenishment, token, melee: melee);
+        Check(input.Keys.SequenceEqual(["D2", "D2"]),
+            $"本轮召唤过也应立即补召，实际按键为 {string.Join(", ", input.Keys)}。");
+    }
+
+    internal static async Task SummonedHawkCastRechecksBeforeInputAsync(bool leavesCombat)
+    {
+        const uint hawk = 1293241;
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [new(hawk, "召唤雄鹰"), new(20900, "瞄准射击")] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var input = new RecordingInput();
+        using var provider = HawkCombatProvider(memory, settings, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(1);
+
+        var before = await provider.ReadAsync(token);
+        Check(before.ReadyKey(hawk) == "D2", "战斗中只有一只活鹰时，召唤应可用。");
+        if (leavesCombat) memory.SetPlayerCombat(false);
+        else memory.SetSummonedHawks(2);
+        Check(await provider.TryCastAsync(before, hawk, token) is null && input.Keys.Count == 0,
+            leavesCombat ? "选技后、发键前脱战时，应撤回召唤许可。" : "选技后、发键前变为两只活鹰时，应撤回召唤许可。");
+
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(1);
+        var after = await provider.ReadAsync(token);
+        Check(await provider.TryCastAsync(after, hawk, token) is not null && input.Keys.SequenceEqual(["D2"]),
+            leavesCombat ? "重新进入战斗时仍只有一只活鹰，召唤应恢复可用。" : "同场战斗中一只鹰消失后，召唤应恢复可用。");
+    }
+
+    internal static async Task SummonedHawkShortReadOnlyBlocksHawkInputAsync()
+    {
+        const uint hawk = 1293241;
+        const uint aimed = 20900;
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [new(hawk, "召唤雄鹰"), new(aimed, "瞄准射击")] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var input = new RecordingInput();
+        using var provider = HawkCombatProvider(memory, settings, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(1);
+        var before = await provider.ReadAsync(token);
+        Check(before.ReadyKey(hawk) == "D2", "当前会话已经发布雄鹰可用。");
+
+        memory.ShortHawkOwner = true;
+        var retained = await provider.ReadAsync(token);
+        Check(retained.ReadyKey(hawk) == "D2" && retained.ReadyKey(aimed) == "D6",
+            "归属短读保留已发布的同目标许可，瞄准射击仍可用。");
+        Check(await provider.TryCastAsync(retained, hawk, token) is null && input.Keys.Count == 0,
+            "雄鹰归属短读时，旧发布不能放行召唤键。");
+        memory.HawkOwnerReads = 0;
+        Check(await provider.TryCastAsync(retained, aimed, token) is not null && input.Keys.SequenceEqual(["D6"]) &&
+            memory.HawkOwnerReads == 0, "发瞄准射击前不读取雄鹰归属。");
+    }
+
+    internal static async Task ExpiredHawkStopsCountingBeforeItsObjectDisappearsAsync()
+    {
+        const uint hawk = 1293241;
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [new(hawk, "召唤雄鹰"), new(20900, "瞄准射击")] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var input = new RecordingInput();
+        using var provider = HawkCombatProvider(memory, settings, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(1);
+        var initial = await provider.ReadAsync(token);
+        Check(initial.ReadyKey(hawk) == "D2", "第一次确认场景中有一只雄鹰。");
+
+        memory.SetCombatTick(15000);
+        memory.SetSummonedHawks(2);
+        Check((await provider.ReadAsync(token)).RangedUnavailableReason(hawk) == SkillReadiness.SummonLimitReached,
+            "第二只鹰出现后应达到数量上限。");
+
+        memory.SetCombatTick(26999);
+        var beforeExpiry = await provider.ReadAsync(token);
+        Check(beforeExpiry.Target == initial.Target && beforeExpiry.ReadyKey(hawk) is null,
+            "第一只鹰差一毫秒到期时，两只仍都计入。");
+
+        // Leave both scene objects present, with unchanged ownership, health and death flags.
+        memory.SetCombatTick(27000);
+        memory.ShortHawkOwner = true;
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk) is null,
+            "只经过时间但未重新核实归属时，保留上一份正式许可。");
+        memory.ShortHawkOwner = false;
+        var afterExpiry = await provider.ReadAsync(token);
+        Check(afterExpiry.Target == initial.Target && afterExpiry.ReadyKey(hawk) == "D2",
+            "首个 GUID 到期时应排除场景残留对象，仍在有效期的另一只鹰保留。");
+        Check(await provider.TryCastAsync(afterExpiry, hawk, token) is not null && input.Keys.SequenceEqual(["D2"]),
+            "发键复核也应排除已到期的雄鹰，允许在同一场战斗中补召。");
+
+        memory.SetCombatTick(27001);
+        memory.SetSummonedHawks(3);
+        var replenished = await provider.ReadAsync(token);
+        Check(replenished.RangedUnavailableReason(hawk) == SkillReadiness.SummonLimitReached,
+            "一只残留对象和两只有效鹰应达到上限，第二只鹰仍按各自的首次核实时间计算。");
+    }
+
+    internal static async Task SummonedHawkCountsOnlyLivingOwnedHawksAsync()
+    {
+        const uint hawk = 1293241;
+        var settings = new AccountSkillSettings { Enabled = true, Priority = [new(hawk, "召唤雄鹰"), new(20900, "瞄准射击")] };
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var input = new RecordingInput();
+        using var provider = HawkCombatProvider(memory, settings, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = stop.Token;
+        memory.SetPlayerCombat(true);
+        memory.SetSummonedHawks(2);
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk) is null, "两只本人的活鹰达到上限。");
+        memory.SetHawkOwner(1, Guid.NewGuid());
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk) == "D2", "别人的鹰不计数。");
+        memory.SetHawkOwner(1, Scope.Player);
+        memory.SetHawkHealth(1, 0);
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk) == "D2", "血量归零的鹰不计数。");
+        memory.SetHawkHealth(1, 100);
+        memory.SetHawkDeadFlag(1);
+        Check((await provider.ReadAsync(token)).ReadyKey(hawk) == "D2", "仍有血量但已标记死亡的鹰不计数。");
+    }
+
+    private static WowSkillSnapshotProvider HawkCombatProvider(PetMemory memory, AccountSkillSettings settings,
+        RecordingInput input, bool melee = false)
+    {
+        var reader = memory.CombatReader(settings);
+        reader.ConfigureCombatSkills(new() { AutoHuntEnabled = true, HunterEnabled = true, Skills = settings });
+        memory.SetCombatTick(9000);
+        if (melee) memory.SetMonsterPosition(2);
+        return new(new FakeReader
+        {
+            CombatRead = () => reader.ObserveCombat(Scope, default),
+            CombatInputRead = spellId => reader.ObserveCombatInput(Scope, spellId, default)
+        }, NoOpAppLogger.Instance, input);
+    }
+
     internal static void SelectedAuctioneerSupportsMaintenanceBinding()
     {
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
@@ -935,6 +1206,8 @@ internal static partial class HuntTests
         private const ulong PlayerObject = 0x40000;
         private const ulong PetObject = 0x44000;
         private const ulong MonsterObject = 0x48000;
+        private const ulong FirstHawkObject = 0x50000;
+        private const ulong HawkObjectStride = 0x4000;
         private const uint ActivePets = 0x80;
         private const ulong ManaIndexTable = 0x29000;
         private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
@@ -955,6 +1228,8 @@ internal static partial class HuntTests
         private static readonly WowUnitLevelLayout Levels = new(0x1E38, 0x1E3C);
 
         internal Guid Pet { get; } = MakeGuid(type: 10, entry: 21);
+        internal bool ShortHawkOwner { get; set; }
+        internal int HawkOwnerReads { get; set; }
         internal Guid Monster { get; } = MakeGuid(type: 8, entry: 42);
         internal bool InvalidManaSignature { get; set; }
         internal bool ShortMana { get; set; }
@@ -1015,7 +1290,7 @@ internal static partial class HuntTests
             WriteUInt64LittleEndian(At(Module + layout.History + 0x10, 8), cooldown);
             WriteUInt32LittleEndian(At(cooldown + 0x10, 4), 1293241);
             WriteUInt32LittleEndian(At(cooldown + 0x24, 4), 1173);
-            WriteUInt32LittleEndian(At(cooldown + 0x28, 4), 1000);
+            SetHawkCooldownStart(1000);
             WriteUInt32LittleEndian(At(cooldown + 0x2C, 4), 6000);
             WriteSingleLittleEndian(At(0x22800 + 0x100 + 0x7C, 4), 15);
             At(Module + layout.ActionRequirements + 1, 1)[0] = 1;
@@ -1053,6 +1328,8 @@ internal static partial class HuntTests
         }
 
         internal void SetCombatTick(uint tick) => WriteUInt32LittleEndian(At(Module + 0x1050, 4), tick);
+
+        internal void SetHawkCooldownStart(uint tick) => WriteUInt32LittleEndian(At(Module + 0x1800 + 0x28, 4), tick);
 
         internal HuntWorld World(bool contest = false, bool checkPetSummon = false)
         {
@@ -1134,6 +1411,48 @@ internal static partial class HuntTests
         }
         internal void SetPetCombat(bool active) => WriteUInt32LittleEndian(At(PetObject + _petLayout.CombatFlagsOffset, 4),
             active ? _petLayout.InCombatMask : 0);
+        internal void SetMonsterPosition(float x) => WriteSingleLittleEndian(At(0x22800 + 0x100 + 0x7C, 4), x);
+
+        private void SetTemplate(ulong unit, ulong template, ulong nameAddress, uint entry, string name)
+        {
+            WriteUInt64LittleEndian(At(unit + 0x120, 8), template);
+            WriteUInt32LittleEndian(At(template + 0x2B0, 4), entry);
+            WriteUInt64LittleEndian(At(template + 0x170, 8), nameAddress);
+            var bytes = At(nameAddress, 128);
+            bytes.Clear();
+            System.Text.Encoding.UTF8.GetBytes(name, bytes);
+        }
+
+        internal void SetPlayerCombat(bool active) => WriteUInt32LittleEndian(At(PlayerObject + _petLayout.CombatFlagsOffset, 4),
+            active ? _petLayout.InCombatMask : 0);
+
+        internal void SetSummonedHawks(int count)
+        {
+            const uint sampleHawkEntry = 264850;
+            const ulong firstHawkRow = 0x21060;
+            WriteUInt64LittleEndian(At(Manager + 0x88, 8), 2UL + (ulong)count);
+            At(firstHawkRow, 2 * 0x20).Clear();
+            for (uint index = 0; index < count; index++)
+            {
+                var id = MakeGuid(type: 8, entry: sampleHawkEntry, instance: index + 1);
+                var entity = 0x24000UL + index * 0x400UL;
+                var obj = FirstHawkObject + index * HawkObjectStride;
+                WriteUnit(id, firstHawkRow + index * 0x20UL, entity, obj);
+                WriteUInt32LittleEndian(At(obj + 0x90, 4), sampleHawkEntry);
+                Scope.Player.TryWriteBytes(At(obj + _petLayout.OwnerOffset, 16));
+                SetTemplate(obj, 0x36000UL + index * 0x1000UL, 0x36400UL + index * 0x1000UL, sampleHawkEntry, "雄鹰");
+            }
+        }
+
+        internal void SetHawkOwner(uint index, Guid owner) =>
+            owner.TryWriteBytes(At(FirstHawkObject + index * HawkObjectStride + _petLayout.OwnerOffset, 16));
+
+        internal void SetHawkHealth(uint index, long health) =>
+            WriteInt64LittleEndian(At(FirstHawkObject + index * HawkObjectStride + _layout.World.HealthOffset, 8), health);
+
+        internal void SetHawkDeadFlag(uint index) =>
+            WriteUInt32LittleEndian(At(FirstHawkObject + index * HawkObjectStride + _layout.World.DeathFlagsOffset, 4), _layout.World.DeadMask);
+
         internal void SetPetHealth(long health) => WriteInt64LittleEndian(At(PetObject + 0x1E28, 8), health);
         internal void SetMonsterHealth(long health) => WriteInt64LittleEndian(At(MonsterObject + 0x1E28, 8), health);
         internal void SetMonsterFlags(uint flags) => WriteUInt32LittleEndian(At(MonsterObject + 0x1E58, 4), flags);
@@ -1161,6 +1480,11 @@ internal static partial class HuntTests
 
         private byte[] Capture(ulong address, int count)
         {
+            if (address >= FirstHawkObject && (address - FirstHawkObject) % HawkObjectStride == _petLayout.OwnerOffset)
+            {
+                HawkOwnerReads++;
+                if (ShortHawkOwner) return [];
+            }
             var rva = checked((uint)(address - Module));
             if (ManaCode.TryGetValue(rva, out var code))
                 return InvalidManaSignature ? new byte[count] : code;
@@ -1192,10 +1516,10 @@ internal static partial class HuntTests
             WriteInt64LittleEndian(At(obj + 0x1E30, 8), 100);
         }
 
-        private static Guid MakeGuid(ulong type, uint entry)
+        private static Guid MakeGuid(ulong type, uint entry, ulong? instance = null)
         {
             Span<byte> bytes = stackalloc byte[16];
-            WriteUInt64LittleEndian(bytes, entry);
+            WriteUInt64LittleEndian(bytes, instance ?? entry);
             WriteUInt64LittleEndian(bytes[8..], (type << 58) | ((ulong)entry << 6));
             return new(bytes);
         }

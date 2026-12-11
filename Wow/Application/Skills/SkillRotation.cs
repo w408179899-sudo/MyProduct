@@ -117,7 +117,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                     (beforeInput is null || await beforeInput(token).ConfigureAwait(false)))
                 {
                     active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
-                    var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token).ConfigureAwait(false);
+                    var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token, melee: attempt.Melee).ConfigureAwait(false);
                     if (rangedPriority && dispatched is null)
                         active.Evidence = active.Evidence with { Presses = attempt.Presses };
                 }
@@ -136,7 +136,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 if (confirmed)
                 {
                     if (attempt.Opening && !_attack.ReleaseAllOpening) _openingComplete = true;
-                    if (!attempt.Opening) ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
+                    if (!attempt.Opening && !HunterHawkSummon.IsSpell(attempt.SpellId))
+                        ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
                     if (rangedPriority)
                         fields["confirmation"] = attempt.SpellCooldown ? "spell_or_category_cooldown" : "global_cooldown";
                     logger.Info("skill.cast.confirmed", fields);
@@ -171,7 +172,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 if (allowedSpells?.Contains(skill.SpellId) == false) return;
                 if (frame.ReadyKey(skill.SpellId) is null)
                 {
-                    if (allowedSpells is not null) return;
+                    if (allowedSpells is not null && frame.RangedUnavailableReason(skill.SpellId) is not
+                        (SkillReadiness.PlayerOutOfCombat or SkillReadiness.SummonLimitReached)) return;
                     continue;
                 }
                 if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeInput, allowedSpells, token).ConfigureAwait(false) is not null)
@@ -181,10 +183,11 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             _openingComplete = true;
         }
 
-        // Roadhog's ordinary quickbar roots yield after a confirmed release for the rest of the round.
+        // Ordinary skills yield for the round. Hawk replenishment follows the current combat snapshot.
         var priority = melee ? _attack.Melee : _attack.Priority;
         var released = ReleasedThisRound(melee);
-        if (!priority.Any(skill => !released.Contains(skill.SpellId) && IsReady(frame, skill)))
+        if (!priority.Any(skill => !HunterHawkSummon.IsSpell(skill.SpellId) &&
+            !released.Contains(skill.SpellId) && IsReady(frame, skill)))
             released.Clear();
         if (melee && priority.Count > 0)
         {
@@ -214,7 +217,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                         LogRangedDecision(frame, skill.SpellId, SkillReadiness.TargetOrFacingRecheck);
                     return false;
                 }
-                var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation).ConfigureAwait(false);
+                var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation, melee: melee).ConfigureAwait(false);
                 if (dispatched is null) return false;
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();

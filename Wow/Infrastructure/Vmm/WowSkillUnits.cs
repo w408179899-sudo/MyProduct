@@ -259,9 +259,11 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         return unit;
     }
 
-    private UnitRef ResolveEntity(ulong manager, Guid guid, ReadOnlySpan<byte> row)
+    private UnitRef ResolveEntity(ulong manager, Guid guid, ReadOnlySpan<byte> row) =>
+        ResolveEntity(manager, guid, Pointer(row[24..]));
+
+    private UnitRef ResolveEntity(ulong manager, Guid guid, ulong entity)
     {
-        var entity = Pointer(row[24..]);
         var archetype = Pointer(memory.Read(entity + 8, 8));
         var descriptor = ReadInt32LittleEndian(memory.Read(archetype + 0x34, 4));
         var address = Component(entity, archetype, descriptor);
@@ -289,15 +291,18 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         return value;
     }
 
-    private (long Current, long Maximum, bool Alive) Health(ulong obj)
+    private (long Current, long Maximum, bool Alive) Health(ulong obj, bool uncached = false)
     {
         var layout = memory.Layout.World;
-        var data = memory.Read(obj + layout.HealthOffset, 16);
+        var data = Read(obj + layout.HealthOffset, 16);
         var hp = ReadInt64LittleEndian(data);
         var max = ReadInt64LittleEndian(data.AsSpan(8));
         Require(hp >= 0 && max > 0 && hp <= max, "战斗单位血量无效。");
-        var dead = ReadUInt32LittleEndian(memory.Read(obj + layout.DeathFlagsOffset, 4));
+        var dead = ReadUInt32LittleEndian(Read(obj + layout.DeathFlagsOffset, 4));
         return (hp, max, hp > 0 && (dead & layout.DeadMask) == 0);
+
+        byte[] Read(ulong address, int length) =>
+            uncached ? memory.ReadUncached(address, length) : memory.Read(address, length);
     }
 
     private float CombatReach(ulong obj)

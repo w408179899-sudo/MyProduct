@@ -70,6 +70,8 @@ internal interface IWowSkillObservationSource
     void AcceptCombatActionFacts(PublishedWowSnapshot<CombatActionReadings> publication) { }
     void AcceptSkillNames(PublishedWowSnapshot<SkillNamesSnapshot> publication) { }
     SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token);
+    SkillObservation<SkillCombatFrame> ObserveCombatInput(SkillGameSession session, uint spellId, CancellationToken token) =>
+        ObserveCombat(session, token);
 }
 
 internal interface IWowCleanupNpcObservationSource
@@ -281,14 +283,16 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
     }
 
-    public async Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
+    public async Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
     {
         if (keyboard is null) throw new InvalidOperationException("技能预览会话无法发键。");
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var observed = CaptureInputPublication(Combat, token, new(SpellId: spellId), out var fields)?.Value;
+            var meleeMode = melee ?? expected.IsMeleeReady(spellId);
             if (!fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
+                observed.IsMeleeReady(spellId) != meleeMode || expected.IsMeleeReady(spellId) != meleeMode ||
                 observed.ReadyKey(spellId) is not { } key || key != expected.ReadyKey(spellId))
             {
                 LogSkillInputBlock(expected, observed, spellId, observed is not null && !fields.Complete && !fields.SkillKey);
@@ -316,7 +320,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             _ when fresh.Target != expected.Target => SkillReadiness.TargetChanged,
             { BusyReason: { } busy } => busy,
             _ when !melee && incompleteKey => SkillReadiness.ReadIncomplete,
-            _ when fresh.ReadyKey(spellId) is null => melee ? fresh.MeleeUnavailableReason(spellId) :
+            _ when fresh.ReadyKey(spellId) is null || fresh.IsMeleeReady(spellId) != expected.IsMeleeReady(spellId) =>
+                expected.IsMeleeReady(spellId) ? fresh.MeleeUnavailableReason(spellId) :
                 fresh.RangedUnavailableReason(spellId),
             _ => SkillReadiness.BindingChanged
         };
@@ -463,6 +468,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     if (access?.Value.Session != scope) return null;
                     observed = ObserveInventoryWithAccess(channel, access, token);
                 }
+                else if (ReferenceEquals(channel, Combat) && input is { SpellId: var spellId })
+                    observed = (SkillObservation<T>)(object)reader.ObserveCombatInput(scope, spellId, token);
                 else observed = collect(reader, scope, partition, token);
             }
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
@@ -800,7 +807,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             ? current with
             {
                 Keys = prior.Keys.SetItems(current.Keys),
-                RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness)
+                RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness),
+                MeleeReadiness = current.MeleeDistance is { } distance && HunterCombatDistance.AllowsInput(melee: true, distance)
+                    ? current.MeleeReadiness.SetItems(prior.MeleeReadiness.Where(entry =>
+                        HunterHawkSummon.IsSpell(entry.Key) && !current.MeleeReadiness.ContainsKey(entry.Key)))
+                    : current.MeleeReadiness
             }
             : current;
     }

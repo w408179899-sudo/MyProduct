@@ -97,6 +97,8 @@ internal static partial class HuntTests
             ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.cs"] = ["ConfirmDefenseLock(", "contest ||", "HuntPetCombat.Priority(", "PetMinimumLevel"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Pets.cs"] = ["_defenseLock"],
+            ["Wow/Infrastructure/Vmm/WowSkillUnits.Hawks.cs"] = ["SummonLimitReached", "PlayerOutOfCombat"],
+            ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "HawkSummonReadings", "ReadHawkSummons("],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Inventory.cs"] = ["CanEquipFromInventory("],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.SpiritHealer.cs"] = ["FindNearest("],
             ["Wow/Infrastructure/Vmm/WowSkillReader.Status.cs"] = [".Allows(inCombat)", ".MatchBound(", ".Blocks(now,"],

@@ -1061,7 +1061,7 @@ internal static partial class HuntTests
             return Task.FromResult(true);
         }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
-        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
         {
             Spells.Add(spellId);
             OnCast?.Invoke(spellId);
@@ -1140,6 +1140,7 @@ internal static partial class HuntTests
         internal SpiritHealerReadings? HealerCandidates;
         internal Func<SkillObservation<HuntWorld>>? WorldRead;
         internal Func<SkillObservation<SkillCombatFrame>>? CombatRead;
+        internal Func<uint, SkillObservation<SkillCombatFrame>>? CombatInputRead;
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
         internal Func<SkillObservation<HuntCareSnapshot>>? CareRead;
         internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
@@ -1152,6 +1153,8 @@ internal static partial class HuntTests
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombatInput(SkillGameSession session, uint spellId, CancellationToken token) =>
+            CombatInputRead is { } read ? Observe(read(spellId)) : ObserveCombat(session, token);
         public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
             Observe(WorldRead?.Invoke() ?? new SkillObservation<HuntWorld>(World, WorldComplete));
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);

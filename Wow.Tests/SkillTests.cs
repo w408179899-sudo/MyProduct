@@ -984,7 +984,7 @@ internal static class SkillTests
         public SkillCombatFrame Frame = frame;
         public List<uint> Sent { get; } = [];
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Frame);
-        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
         {
             Check(expected.ReadyKey(spellId) is not null);
             Sent.Add(spellId);

@@ -55,8 +55,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             ? snapshots.ReadLootAfterAsync(id, submitted, token)
             : Task.FromResult<HuntLoot?>(null);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
-    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token)
-        => snapshots.TryCastAsync(expected, spellId, token);
+    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
+        => snapshots.TryCastAsync(expected, spellId, token, melee);
 
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
 

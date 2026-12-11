@@ -21,7 +21,8 @@ internal sealed record AccountSkillSettings
     public bool HasWork => Enabled && (Priority.Count != 0 || OpeningEnabled && Opening.Count != 0 || Status.Count != 0);
 
     internal IEnumerable<uint> HunterRangedSpellIds() => (OpeningEnabled ? Priority.Concat(Opening) : Priority)
-        .Select(skill => skill.SpellId).Except(Melee.Select(skill => skill.SpellId));
+        .Select(skill => skill.SpellId)
+        .Except(Melee.Where(skill => !HunterHawkSummon.IsSpell(skill.SpellId)).Select(skill => skill.SpellId));
 
     public AccountSkillSettings Normalize() => this with
     {
@@ -60,4 +61,9 @@ internal static class HunterCombatDistance
 
     internal static bool AllowsInput(bool melee, double distance) =>
         melee ? distance <= MeleeReach : distance >= EnterMelee;
+}
+
+internal static class HunterHawkSummon
+{
+    internal static bool IsSpell(uint spellId) => spellId is 1293241 or >= 1293525 and <= 1293527;
 }

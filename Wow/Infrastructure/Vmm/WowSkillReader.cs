@@ -26,6 +26,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private uint[] _configured = [];
     private WowCombatBindings _combatBindings = new();
     private HashSet<uint> _hunterMelee = [];
+    private HashSet<uint> _hunterRanged = [];
     private VmmProcess? _process;
     private SkillGameSession? _session;
     private WowSkillMemory _memory = null!;
@@ -39,7 +40,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     {
         var settings = automation.Skills.ForAttack();
         _hunterMelee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToHashSet() : [];
-        var ids = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().Concat(_hunterMelee) :
+        _hunterRanged = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().ToHashSet() : [];
+        var ids = automation.UsesHunterMelee ? _hunterRanged.Concat(_hunterMelee) :
             settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
         _configured = ids.Distinct().ToArray();
         _combatBindings.Configure(_configured);
@@ -108,7 +110,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         if (_session != session)
         {
             var layout = WowSkillSignatures.Resolve(session.Module, Read);
-            _memory = new(session.Module, layout, Read);
+            _memory = new(session.Module, layout, Read, ReadUncached);
             _bindings = new(_memory);
             _combatBindings = new();
             _combatBindings.Configure(_configured);
@@ -205,7 +207,13 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     public SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token) =>
         new(_units.ReadCleanupNpc(session, token), true);
 
-    public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token)
+    public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
+        ObserveCombat(session, token, inputSpellId: null);
+
+    public SkillObservation<SkillCombatFrame> ObserveCombatInput(SkillGameSession session, uint spellId, CancellationToken token) =>
+        ObserveCombat(session, token, spellId);
+
+    private SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token, uint? inputSpellId)
     {
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
@@ -230,6 +238,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             {
                 token.ThrowIfCancellationRequested();
                 var slots = _combatBindings.Slots(id);
+                var melee = _hunterMelee.Contains(id);
+                var alsoRanged = melee && _hunterRanged.Contains(id);
                 WowSpellRange? range = null;
                 var rangeVerified = true;
                 if (requirements.Length != 0 && slots is { } candidates &&
@@ -240,14 +250,22 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                     catch (Exception error) when (IsReadIssue(error))
                     {
                         rangeVerified = false;
-                        if (!_hunterMelee.Contains(id)) failures.Add((id, error));
+                        if (!melee || alsoRanged) failures.Add((id, error));
                     }
                 }
-                actions.Add(new(id, _hunterMelee.Contains(id), slots, range, rangeVerified));
+                actions.Add(new(id, melee, slots, range, rangeVerified, alsoRanged));
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)
                 Require(_ranges.ReadDifficulty() == before, "技能射程读取期间世界难度已变化。");
+        }
+
+        HawkSummonReadings? hawkSummons = null;
+        if ((inputSpellId is null || HunterHawkSummon.IsSpell(inputSpellId.Value)) &&
+            actions.FirstOrDefault(spell => HunterHawkSummon.IsSpell(spell.SpellId) && spell.Range is not null) is { } hawk)
+        {
+            try { hawkSummons = _units.ReadHawkSummons(session, token); }
+            catch (Exception error) when (IsReadIssue(error)) { failures.Add((hawk.SpellId, error)); }
         }
 
         Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector),
@@ -262,7 +280,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             TargetReadings = units.Target,
             RangedSkillReadFailures = failures,
             CombatActions = new(now, cooldowns, units.Distance, units.Reach, _hunterMelee.Count != 0,
-                limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources, actions.ToImmutable(), difficulty)
+                limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources,
+                actions.ToImmutable(), difficulty, hawkSummons)
         };
     }
 

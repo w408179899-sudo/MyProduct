@@ -4,7 +4,8 @@ using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowSkillMemory(ulong module, WowSkillLayout layout, Func<ulong, int, byte[]> capture)
+internal sealed class WowSkillMemory(ulong module, WowSkillLayout layout, Func<ulong, int, byte[]> capture,
+    Func<ulong, int, byte[]>? captureUncached = null)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
@@ -13,11 +14,14 @@ internal sealed class WowSkillMemory(ulong module, WowSkillLayout layout, Func<u
     internal byte[] Relative(uint rva, int length) => Read(ModuleAddress(rva), length);
     internal ulong UInt64(ulong address) => ReadUInt64LittleEndian(Read(address, 8));
 
-    internal byte[] Read(ulong address, int length)
+    internal byte[] Read(ulong address, int length) => Read(address, length, capture);
+    internal byte[] ReadUncached(ulong address, int length) => Read(address, length, captureUncached ?? capture);
+
+    private static byte[] Read(ulong address, int length, Func<ulong, int, byte[]> read)
     {
         if (length == 0) return [];
         Require(IsPointer(address) && length is > 0 and <= 16 * 1024 * 1024, "技能读取地址或长度无效。");
-        var bytes = capture(address, length);
+        var bytes = read(address, length);
         Require(bytes.Length == length, "技能读取数据不完整。");
         return bytes;
     }
