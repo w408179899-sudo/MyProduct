@@ -9,6 +9,7 @@ internal enum CareMethod { Skill, Potion, Food }
 internal sealed record CareAction(CareMethod Method, uint ActionId = 0, string Key = "")
 {
     internal bool IsConfigured => ActionId != 0 || Key.Length != 0;
+    internal bool IsMendPetSkill => Method == CareMethod.Skill && ActionId == CareRule.MendPetSpellId;
     internal bool UsesBagItem => Method is CareMethod.Potion or CareMethod.Food && ActionId != 0 && Key.Length == 0;
     internal CareAction Normalize() => this with { Key = NormalizeKey(Key) };
 
@@ -20,6 +21,8 @@ internal sealed record CareAction(CareMethod Method, uint ActionId = 0, string K
 internal sealed record CareRule(CareSubject Subject, CareTiming Timing, CareAction Action,
     int BelowPercent = 50, uint AuraId = 0, int RepeatSeconds = 10, bool Enabled = true)
 {
+    internal const uint MendPetSpellId = 3661;
+    internal bool IsMendPet => Subject == CareSubject.PetHealth && Action.IsMendPetSkill;
     internal bool TargetsPet => Subject is CareSubject.PetHealth or CareSubject.PetMana or CareSubject.PetAura;
     internal bool UsesAura => Subject is CareSubject.PlayerAura or CareSubject.PetAura;
     internal bool IsConfigured => Enabled && Action.IsConfigured && (!UsesAura || AuraId != 0);

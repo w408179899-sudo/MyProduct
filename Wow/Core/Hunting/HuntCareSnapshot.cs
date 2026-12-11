@@ -15,9 +15,17 @@ internal sealed record CareUnit(Guid Id, CareResource? Health, CareResource? Man
         subject is CareSubject.PetMana or CareSubject.PlayerMana ? Mana : Health;
 }
 
+internal readonly record struct CareChannelTiming(uint Started, uint Ends);
+
 internal sealed record HuntCareSnapshot(SkillGameSession Session, HuntLife Life, bool InCombat, bool Casting,
     CareUnit Player, CareUnit? Pet, ImmutableDictionary<CareAction, string?> ReadyKeys)
 {
+    internal uint GameTick { get; init; }
+    internal uint CastingSpell { get; init; }
+    internal uint ChannelSpell { get; init; }
+    internal CareChannelTiming? ChannelTiming { get; init; }
+    internal ImmutableDictionary<CareAction, SkillReadiness> MendPetReadiness { get; init; } =
+        ImmutableDictionary<CareAction, SkillReadiness>.Empty;
     internal ImmutableDictionary<CareAction, bool> ReadyBagItems { get; init; } = ImmutableDictionary<CareAction, bool>.Empty;
     internal int ObservedActionCount => ReadyKeys.Count + ReadyBagItems.Count;
 

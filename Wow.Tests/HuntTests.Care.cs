@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -12,6 +13,185 @@ internal static partial class HuntTests
 {
     private static readonly CareAction CareSkill = new(CareMethod.Skill, Key: "D4");
     private static readonly CareAction CarePotion = new(CareMethod.Potion, 118, "D5");
+    private static readonly CareAction MendPet = new(CareMethod.Skill, 3661, "D4");
+
+    internal static async Task MendPetTakesPriorityOverOtherCareAsync()
+    {
+        var potion = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, CarePotion);
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75);
+        var game = new Fake { Care = CareFrame(inCombat: true, MendPet) };
+        var controller = NewBot(game, new Clock(), Settings with { Care = new() { Rules = [potion, heal] } });
+
+        await controller.TickAsync(default);
+
+        Check(game.CareActions.SequenceEqual([heal]), "低血量的治疗宠物先于列表中的普通维护动作发键。");
+    }
+
+    internal static async Task MendPetRetriesMissingChannelAsync()
+    {
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75, RepeatSeconds: 10);
+        var clock = new Clock();
+        var game = new Fake { Care = CareFrame(inCombat: true, MendPet) };
+        var controller = NewBot(game, clock, Settings with { Care = new() { Rules = [heal] } });
+
+        await controller.TickAsync(default);
+        clock.Advance(2500);
+        game.Care = game.Care with { GameTick = 2500, Pet = game.Care.Pet! with { Health = new(40, 100) } };
+        await controller.TickAsync(default);
+
+        Check(game.CareActions.SequenceEqual([heal, heal]), "未看到治疗引导时，允许在维护规则的重复间隔前进行一次复核后的补按。");
+        clock.Advance(2500);
+        game.Care = game.Care with { GameTick = 5000 };
+        await controller.TickAsync(default);
+        Check(game.CareActions.Count == 2, "两次发键都未起引导时应让出施法，避免连续发键。");
+    }
+
+    internal static async Task MendPetWaitsForCastingAndChannelEndAsync()
+    {
+        foreach (var finishes in new[] { true, false })
+        {
+            var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75, RepeatSeconds: 10);
+            var log = new InMemoryAppLogger();
+            var clock = new Clock();
+            var game = FreeGame();
+            SetMeleeTestTarget(game, Guid.NewGuid(), new(20, 0, 0));
+            var ready = CareFrame(inCombat: true, MendPet);
+            game.Care = ready with { Casting = true, CastingSpell = 20900, GameTick = 100 };
+            var controller = new HuntController(Settings with { Care = new() { Rules = [heal] } }, game, log, [], [], clock);
+
+            await controller.TickAsync(default);
+            Check(controller.State == HuntState.Care && game.Spells.Count == 0 && game.CareActions.Count == 0,
+                "低血量时等待已有的瞄准射击，禁止发新攻击。");
+            game.Care = ready with
+            {
+                GameTick = 400, ReadyKeys = ready.ReadyKeys.SetItem(MendPet, null),
+                MendPetReadiness = ready.MendPetReadiness.Add(MendPet, SkillReadiness.GlobalCooldown)
+            };
+            clock.Advance(300);
+            await controller.TickAsync(default);
+            Check(controller.State == HuntState.Care && game.Spells.Count == 0 && game.CareActions.Count == 0,
+                "公共冷却中继续把下一次发键机会留给治疗。");
+
+            clock.Advance(600);
+            game.Care = ready with { GameTick = 1000 };
+            await controller.TickAsync(default);
+            Check(game.CareActions.SequenceEqual([heal]) && game.Spells.Count == 0, "公共冷却结束后先发治疗一次。");
+            clock.Advance(500);
+            game.Care = ready with
+            {
+                GameTick = 1500, Casting = true, ChannelSpell = MendPet.ActionId, ChannelTiming = new(1100, 5100),
+                Pet = ready.Pet! with { Health = new(80, 100) }
+            };
+            await controller.TickAsync(default);
+            clock.Advance(1000);
+            game.Care = game.Care with { GameTick = 2500 };
+            await controller.TickAsync(default);
+            Check(controller.State == HuntState.Care && game.Spells.Count == 0 && game.Moves.Count == 0 && game.CareActions.Count == 1,
+                "宝宝已回血到触发线以上，仍保护完整引导并且不发第二次。");
+
+            clock.Advance(finishes ? 2600 : 300);
+            game.Care = ready with { GameTick = finishes ? 5100u : 2800u };
+            await controller.TickAsync(default);
+            Check(game.Spells.Count > 0 && game.CareActions.Count == 1,
+                "结束或中断后交还战斗，已确认启动的治疗仍遵守重复间隔。");
+            var waits = log.Entries.Where(entry => entry.EventName == "hunt.care.mend_pet_wait").ToArray();
+            Check(waits.Select(entry => entry.Fields["reason"]).SequenceEqual(["Casting", "GlobalCooldown"]) &&
+                log.Entries.Any(entry => entry.EventName == "hunt.care.channel_started" && Equals(entry.Fields["channelEndTick"], 5100u)) &&
+                log.Entries.Count(entry => entry.EventName == "hunt.care.confirmed" &&
+                    Equals(entry.Fields["reason"], "pet_health_increased")) == 1 &&
+                log.Entries.Any(entry => entry.EventName == (finishes ? "hunt.care.channel_completed" : "hunt.care.channel_interrupted")),
+                "日志区分读条、公共冷却、启动、正常结束及中断。");
+        }
+    }
+
+    internal static async Task MendPetPreflightOnlyRequiresItsOwnFieldsAsync()
+    {
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75);
+        var before = CareFrame(inCombat: true, MendPet);
+        var sample = before with
+        {
+            Player = before.Player with { Mana = null, Auras = null },
+            Pet = before.Pet! with { Health = null, Mana = null, Auras = null },
+            ReadyKeys = before.ReadyKeys.Remove(CarePotion).Remove(CareSkill)
+        };
+        var input = new RecordingInput();
+        var log = new InMemoryAppLogger();
+        var reader = new FakeReader
+        {
+            CareRead = () => new(before, true) { RequiredCareActionCount = before.ReadyKeys.Count },
+            CareInputRead = action =>
+            {
+                Check(action == MendPet, "只临发核验选中的治疗动作。");
+                return new(sample, false) { RequiredCareActionCount = before.ReadyKeys.Count };
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var expected = await provider.ReadCareAsync(deadline.Token);
+
+        Check(!await provider.TryCareActionAsync(expected, heal, deadline.Token) && input.Keys.Count == 0,
+            "本次宝宝血量短读时不能拿旧血量授权发键。");
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.care.mend_pet_input_blocked" &&
+            Equals(entry.Fields["reason"], "required_fields_unverified")), "临发核验说明阻挡原因。");
+        sample = sample with { Pet = sample.Pet! with { Health = before.Pet!.Health } };
+        Check(await provider.TryCareActionAsync(expected, heal, deadline.Token) && input.Keys.SequenceEqual(["D4"]),
+            "角色蓝量、光环和其他维护键位读不到也不影响治疗发键。");
+        sample = sample with { Pet = sample.Pet! with { Id = Guid.NewGuid() } };
+        Check(!await provider.TryCareActionAsync(expected, heal, deadline.Token) && input.Keys.Count == 1,
+            "临发更换宝宝时拒绝之前的治疗请求。");
+    }
+
+    internal static async Task MendPetStopsPatrolBeforeCooldownEndsAsync()
+    {
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75);
+        var clock = new Clock();
+        var ready = CareFrame(inCombat: false, MendPet);
+        var game = new Fake { Care = ready with { Pet = ready.Pet! with { Health = new(95, 100) } } };
+        var controller = new HuntController(Settings with
+        {
+            Mode = HuntMode.Path, HuntRoute = new() { MapId = Scope.Map, Points = [Point2, Point3] },
+            Care = new() { Rules = [heal] }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            Check(await keepMoving(game.World, token), "宝宝血量正常时继续巡逻。");
+            clock.Advance(750);
+            game.Care = ready with
+            {
+                ReadyKeys = ready.ReadyKeys.SetItem(MendPet, null),
+                MendPetReadiness = ready.MendPetReadiness.Add(MendPet, SkillReadiness.GlobalCooldown)
+            };
+            Check(!await keepMoving(game.World, token), "巡逻时发现低血就退出走路，在原地等公共冷却。");
+            return HuntMove.Interrupted;
+        };
+
+        await controller.TickAsync(default);
+        await controller.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.CareActions.Count == 0 && controller.State == HuntState.Care,
+            "停步后公共冷却仍在，本轮不移动也不发技能键。");
+        game.Care = ready;
+        await controller.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.CareActions.SequenceEqual([heal]), "冷却结束后先治疗，再恢复巡逻。");
+    }
+
+    internal static void MendPetReadsVerifiedChannelTiming()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet);
+        memory.SetPlayerChannel(MendPet.ActionId, uint.MaxValue - 999, 3000);
+        var channeling = memory.ReadCareVitals(new(), heal);
+        Check(channeling.Casting && channeling.ChannelSpell == MendPet.ActionId &&
+            channeling.ChannelTiming == new CareChannelTiming(uint.MaxValue - 999, 3000),
+            "读取本角色治疗引导的开始和结束时间，支持客户端计时回绕。");
+        memory.ShortChannelTiming = true;
+        var partial = memory.ReadCareVitals(new(), heal);
+        Check(partial.Casting && partial.ChannelSpell == MendPet.ActionId && partial.ChannelTiming is null,
+            "引导时间短读不伪造成引导已经清零。");
+        memory.SetPlayerChannel(0, 0, 0);
+        var finished = memory.ReadCareVitals(new(), heal);
+        Check(!finished.Casting && finished.ChannelSpell == 0 && finished.ChannelTiming is null,
+            "客户端确认引导 ID 清零后才发布空闲。");
+    }
 
     internal static async Task CareRulesUseResourcesAurasAndCombatPhaseAsync()
     {

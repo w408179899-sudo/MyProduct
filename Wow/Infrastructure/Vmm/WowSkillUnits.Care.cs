@@ -14,7 +14,7 @@ internal sealed partial class WowSkillUnits
 
     internal HuntCareSnapshot ReadCare(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout petLayout,
         IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token,
-        out Guid selectedLivingTarget, bool readStatusBuffs = false)
+        out Guid? selectedLivingTarget, bool readStatusBuffs = false, bool readSelectedLivingTarget = true)
     {
         selectedLivingTarget = Guid.Empty;
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -28,9 +28,14 @@ internal sealed partial class WowSkillUnits
         var pets = ReadLocalPets(session, manager, petLayout, token, out _);
         var inCombat = (ReadUInt32LittleEndian(memory.Read(player.Object + petLayout.CombatFlagsOffset, 4)) &
             petLayout.InCombatMask) != 0 || pets.Any(pet => pet.InCombat);
-        if (!inCombat) selectedLivingTarget = ReadLivingSelectedTarget();
-        var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
-            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0;
+        if (!inCombat)
+            selectedLivingTarget = readSelectedLivingTarget ? Observe<Guid?>(() => ReadLivingSelectedTarget(), null) : null;
+        var observeMendPet = rules.Any(rule => rule.IsMendPet);
+        var castSpell = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4));
+        var channelSpell = castSpell == 0 || observeMendPet
+            ? ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) : 0;
+        var channelTiming = observeMendPet && channelSpell == CareRule.MendPetSpellId
+            ? Observe<CareChannelTiming?>(() => ReadMendPetTiming(player.Object), null) : null;
 
         carePlayer = carePlayer with
         {
@@ -57,8 +62,22 @@ internal sealed partial class WowSkillUnits
         }
         Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "维护快照中的玩家对象已变化。");
-        return new(session, life, inCombat, casting, carePlayer, carePet,
-            ImmutableDictionary<CareAction, string?>.Empty);
+        return new(session, life, inCombat, castSpell != 0 || channelSpell != 0, carePlayer, carePet,
+            ImmutableDictionary<CareAction, string?>.Empty)
+        {
+            GameTick = clock, CastingSpell = castSpell, ChannelSpell = channelSpell, ChannelTiming = channelTiming
+        };
+
+    }
+
+    private CareChannelTiming? ReadMendPetTiming(ulong player)
+    {
+        var times = memory.Read(player + 0x430, 8);
+        var start = ReadUInt32LittleEndian(times);
+        var end = ReadUInt32LittleEndian(times.AsSpan(4));
+        return unchecked((int)(end - start)) > 0 &&
+            ReadUInt32LittleEndian(memory.Read(player + memory.Layout.ChannelSpellOffset, 4)) == CareRule.MendPetSpellId
+            ? new(start, end) : null;
     }
 
     private WowPlayerManaLayout ManaLayout => _playerMana ??= WowPlayerManaLayout.Resolve(memory.Relative);

@@ -13,6 +13,8 @@ internal sealed partial class HuntController
     private readonly Dictionary<CareAction, DateTimeOffset> _nextCareAction = [];
     private readonly bool _hasCombatCare = settings.Care.Rules.Any(rule => rule.IsConfigured &&
         rule.Timing != CareTiming.AfterCombat && rule.Action.Method != CareMethod.Food);
+    private readonly bool _hasOrdinaryCare = settings.Care.Rest.IsConfigured ||
+        settings.Care.Rules.Any(rule => rule.IsConfigured && !rule.IsMendPet);
     private CareAttempt? _careAttempt;
     private CareRecovery? _careRecovery;
     private DateTimeOffset _nextCareRest;
@@ -23,7 +25,7 @@ internal sealed partial class HuntController
     {
         if (_careRecovery is null && await _statusSkills.TickAsync(game as IStatusSkillSession, token, frame.Session).ConfigureAwait(false))
             return true;
-        if (!settings.Care.HasWork || game is not IHuntCareSession care) return false;
+        if (!_hasOrdinaryCare || game is not IHuntCareSession care) return false;
         var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
         var now = _clock.GetUtcNow();
@@ -114,19 +116,23 @@ internal sealed partial class HuntController
     }
 
     private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery) =>
-        settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
+        settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
             (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
             snapshot.CanActivate(rule));
 
-    private async Task<bool> ShouldPauseApproachForCareAsync(HuntWorld frame, CancellationToken token)
+    private async Task<bool> ShouldPauseMovementForCareAsync(HuntWorld frame, CancellationToken token,
+        bool onlyMendPet = false)
     {
-        if (_careAttempt is not null || game is not IHuntCareSession care)
-            return false;
         var now = _clock.GetUtcNow();
-        if (now < _nextMovementCare) return false;
+        if (now < _nextMovementCare || game is not IHuntCareSession care) return false;
+        var canCheckOrdinary = !onlyMendPet && _careAttempt is null;
+        var canCheckMendPet = _mendPetRules.Length != 0 && (_mendPetAttempt is not null || now >= _nextMendPet);
+        if (!canCheckOrdinary && !canCheckMendPet) return false;
         _nextMovementCare = now + MovingScanInterval;
         var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
-        return snapshot is not null && snapshot.Session == frame.Session && NextCareRule(snapshot, now, allowRecovery: false) is not null;
+        if (snapshot is not { Life: HuntLife.Alive } || snapshot.Session != frame.Session) return false;
+        if (canCheckMendPet && ShouldPauseForMendPet(snapshot, now)) return true;
+        return canCheckOrdinary && NextCareRule(snapshot, now, allowRecovery: false) is not null;
     }
 
     private async Task<HuntCareSnapshot?> ReadCareForHuntAsync(IHuntCareSession care, CancellationToken token)
@@ -142,11 +148,20 @@ internal sealed partial class HuntController
         }
     }
 
-    private void ResetCare()
+    private void ResetCare(string reason)
     {
         _nextCareAction.Clear();
         _careAttempt = null;
         _careRecovery = null;
+        if (_mendPetAttempt is { } heal)
+            logger.Info("hunt.care.mend_pet_cancelled", new Dictionary<string, object?>
+            {
+                ["actionId"] = heal.Rule.Action.ActionId, ["petId"] = heal.Pet, ["pressCount"] = heal.Presses,
+                ["reason"] = reason, ["channelStarted"] = heal.Started
+            });
+        _mendPetAttempt = null;
+        _mendPetQueuedAt = _nextMendPet = _nextMendPetInput = default;
+        _mendPetWaitLog = default;
         _nextCareRest = _nextMovementCare = default;
         _nextCareRead = default;
     }

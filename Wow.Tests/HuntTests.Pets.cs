@@ -1233,6 +1233,7 @@ internal static partial class HuntTests
         internal Guid Monster { get; } = MakeGuid(type: 8, entry: 42);
         internal bool InvalidManaSignature { get; set; }
         internal bool ShortMana { get; set; }
+        internal bool ShortChannelTiming { get; set; }
 
         internal PetMemory(WowPetCombatLayout layout)
         {
@@ -1347,6 +1348,13 @@ internal static partial class HuntTests
                 checkPetSummon, readTargetLevel: false);
 
         internal void SetPlayerLevel(int level) => WriteInt32LittleEndian(At(PlayerObject + Levels.BaseOffset, 4), level);
+
+        internal void SetPlayerChannel(uint spellId, uint start, uint end)
+        {
+            WriteUInt32LittleEndian(At(PlayerObject + _layout.ChannelSpellOffset, 4), spellId);
+            WriteUInt32LittleEndian(At(PlayerObject + 0x430, 4), start);
+            WriteUInt32LittleEndian(At(PlayerObject + 0x434, 4), end);
+        }
 
         internal HuntCareSnapshot ReadCareVitals(CareRestSettings rest, params CareRule[] rules)
         {
@@ -1480,6 +1488,7 @@ internal static partial class HuntTests
 
         private byte[] Capture(ulong address, int count)
         {
+            if (ShortChannelTiming && address == PlayerObject + 0x430) return [];
             if (address >= FirstHawkObject && (address - FirstHawkObject) % HawkObjectStride == _petLayout.OwnerOffset)
             {
                 HawkOwnerReads++;

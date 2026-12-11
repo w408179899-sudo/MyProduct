@@ -2,6 +2,7 @@ using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
@@ -22,8 +23,9 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
     {
         var key = expected.ReadyKey(rule);
-        return key is null ? Task.FromResult(false) : TryCareInputAsync(expected, key, new(CareAction: rule.Action),
-            (now, fields) => fields.CareKey && IsCareRecipientVerified(expected, rule, now, fields) && now.ReadyKey(rule) == key,
+        return key is null ? Task.FromResult(false) : TryCareInputAsync(expected, key, new(CareAction: rule.Action, MendPet: rule.IsMendPet),
+            (now, fields) => fields.CareKey && (!rule.IsMendPet || rule.Timing == CareTiming.Always || fields.CareActivity) &&
+                IsCareRecipientVerified(expected, rule, now, fields) && now.ReadyKey(rule) == key,
             token);
     }
 
@@ -88,10 +90,35 @@ internal sealed partial class WowSkillSnapshotProvider
             var observed = CaptureInputPublication(Care, token, subject, out var fields)?.Value;
             if (observed is null || observed.Session != expected.Session || observed.Life != HuntLife.Alive ||
                 !canDispatch(observed, fields))
+            {
+                if (subject is { MendPet: true, CareAction: { } heal })
+                    logger.Info("hunt.care.mend_pet_input_blocked", new Dictionary<string, object?>
+                    {
+                        ["actionId"] = heal.ActionId, ["petId"] = expected.Pet?.Id, ["observedPetId"] = observed?.Pet?.Id,
+                        ["key"] = key, ["observedKey"] = observed?.ReadyKeys.GetValueOrDefault(heal),
+                        ["reason"] = observed switch
+                        {
+                            null => "capture_incomplete",
+                            _ when observed.Session != expected.Session => "session_changed",
+                            { Life: not HuntLife.Alive } => "player_not_alive",
+                            _ when observed.Pet?.Id != expected.Pet?.Id => "pet_changed",
+                            _ when !fields.Pet.Health || !fields.CareKey => "required_fields_unverified",
+                            { ChannelSpell: not 0 } => "channeling",
+                            { Casting: true } => "casting",
+                            _ when observed.ReadyKeys.GetValueOrDefault(heal) is null =>
+                                observed.MendPetReadiness.GetValueOrDefault(heal, SkillReadiness.NotReady).ToString(),
+                            _ when observed.ReadyKeys.GetValueOrDefault(heal) != key => "binding_changed",
+                            _ => "care_condition_changed"
+                        },
+                        ["petHealth"] = observed?.Pet?.Health?.Current, ["gameTick"] = observed?.GameTick,
+                        ["combatConditionVerified"] = fields.CareActivity
+                    });
                 return false;
+            }
             token.ThrowIfCancellationRequested();
             var result = await keyboard.PressKeyAsync(key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
-            if (!result.Success) logger.Warn("hunt.care.input_unacknowledged");
+            if (!result.Success) logger.Warn("hunt.care.input_unacknowledged", new Dictionary<string, object?>
+                { ["actionId"] = subject.CareAction?.ActionId, ["petId"] = observed.Pet?.Id, ["key"] = key });
             return true;
         }
         finally { _gate.Release(); }
@@ -106,7 +133,8 @@ internal sealed partial class WowSkillSnapshotProvider
             Player = MergeUnit(now.Player, prior.Player),
             Pet = now.Pet is { } pet ? MergeUnit(pet, prior.Pet) : null,
             ReadyKeys = prior.ReadyKeys.SetItems(now.ReadyKeys),
-            ReadyBagItems = prior.ReadyBagItems.SetItems(now.ReadyBagItems)
+            ReadyBagItems = prior.ReadyBagItems.SetItems(now.ReadyBagItems),
+            MendPetReadiness = prior.MendPetReadiness.SetItems(now.MendPetReadiness)
         };
 
         static CareUnit MergeUnit(CareUnit now, CareUnit? prior) => prior?.Id == now.Id

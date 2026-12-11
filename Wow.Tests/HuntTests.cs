@@ -805,7 +805,7 @@ internal static partial class HuntTests
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|CarriedItem|RepairResult|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|CarriedItem|RepairResult|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -1147,12 +1147,15 @@ internal static partial class HuntTests
         internal Func<uint, SkillObservation<SkillCombatFrame>>? CombatInputRead;
         internal Func<SkillObservation<HuntMonsters>>? MonsterRead;
         internal Func<SkillObservation<HuntCareSnapshot>>? CareRead;
+        internal Func<CareAction, SkillObservation<HuntCareSnapshot>>? CareInputRead;
         internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
         internal int PositionReads;
         public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token) =>
             Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
         public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
             Observe(CareRead?.Invoke() ?? throw new NotSupportedException());
+        public SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
+            CareInputRead is { } read ? Observe(read(action)) : ObserveCare(session, token);
         public SkillGameSession? GetSession() => SessionRead is { } read ? read() : SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>

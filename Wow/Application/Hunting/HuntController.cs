@@ -166,7 +166,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ResetMaintenance();
             _pointTaxi = null;
             _nextAutoEquip = default;
-            ResetCare();
+            ResetCare("session_changed");
             _returnAfterFight = false;
         }
 
@@ -174,7 +174,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         {
             _pointTaxi = null;
             _hearthstoneAttempt = null;
-            ResetCare();
+            ResetCare("player_not_alive");
             await TickCorpseRecoveryAsync(frame, token).ConfigureAwait(false);
             return;
         }
@@ -195,6 +195,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _recoveryState = _recoveryState == HuntState.SpiritHealer ? null : HuntState.ReviveReturn;
             logger.Info("hunt.revive.confirmed");
         }
+        if (_careRecovery is null &&
+            _maintenanceTrip is null or { Phase: MaintenancePhase.Travel or MaintenancePhase.AuctionTravel or MaintenancePhase.Return } &&
+            await TickMendPetAsync(frame, token).ConfigureAwait(false)) return;
         var missingPet = settings.HunterEnabled && !frame.HasActivePet;
         var defendBeforePetRecovery = missingPet && frame.MeetsPetLevelRequirement &&
             await ShouldDefendAsync(frame, Guid.Empty, token).ConfigureAwait(false);
@@ -735,7 +738,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         HuntMove result;
         try
         {
-            result = await game.MoveAsync(frame, request, combatMovement ? KeepMovingForCombatAsync : keepMoving, token)
+            result = await game.MoveAsync(frame, request, combatMovement || _mendPetRules.Length != 0 ? KeepMovingWithCareAsync : keepMoving, token)
                 .ConfigureAwait(false);
         }
         catch (RouteWalkBlockedException error) when (!token.IsCancellationRequested)
@@ -747,10 +750,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         return result;
 
-        async Task<bool> KeepMovingForCombatAsync(HuntWorld next, CancellationToken cancellation) =>
-            !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false) &&
+        async Task<bool> KeepMovingWithCareAsync(HuntWorld next, CancellationToken cancellation) =>
+            (!combatMovement || !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false)) &&
             await keepMoving(next, cancellation).ConfigureAwait(false) &&
-            (!_hasCombatCare || !await ShouldPauseApproachForCareAsync(next, cancellation).ConfigureAwait(false));
+            (_mendPetRules.Length == 0 && !_hasCombatCare ||
+             !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !combatMovement).ConfigureAwait(false));
     }
 
     private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>

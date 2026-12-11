@@ -45,7 +45,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal StatusActionReadings? StatusActions { get; init; }
     internal SpiritHealerReadings? SpiritHealers { get; init; }
     internal ImmutableDictionary<uint, string>? SkillNames { get; init; }
-    internal Guid SelectedLivingTarget { get; init; }
+    internal Guid? SelectedLivingTarget { get; init; }
     public bool PlayerBookComplete { get; init; } = true;
 }
 
@@ -475,6 +475,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 }
                 else if (ReferenceEquals(channel, Combat) && input is { SpellId: var spellId })
                     observed = (SkillObservation<T>)(object)reader.ObserveCombatInput(scope, spellId, token);
+                else if (ReferenceEquals(channel, Care) && input is { MendPet: true, CareAction: { } heal })
+                    observed = (SkillObservation<T>)(object)((IWowHuntCareObservationSource)reader).ObserveCareInput(scope, heal, token);
                 else observed = (channel.Observe ?? throw new InvalidOperationException($"通道 {channel.Name} 仅接收派生快照。"))(
                     reader, scope, partition, token);
             }

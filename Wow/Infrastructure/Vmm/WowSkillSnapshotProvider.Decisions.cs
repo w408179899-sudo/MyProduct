@@ -108,7 +108,8 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         if (observation is SkillObservation<HuntCareSnapshot> care)
         {
-            var activity = Publish(CareActivityFacts, Guid.Empty, new(care.Value.InCombat, care.SelectedLivingTarget));
+            var selectedTarget = care.SelectedLivingTarget ?? GetPublication(CareActivityFacts)?.Value.SelectedLivingTarget ?? Guid.Empty;
+            var activity = Publish(CareActivityFacts, Guid.Empty, new(care.Value.InCombat, selectedTarget));
             var value = care.Value with { InCombat = activity.Value.InCombat || HoldsDefense(activity.Value.SelectedLivingTarget) };
             if (care.CareActions is { } readings)
             {
@@ -293,22 +294,34 @@ internal sealed partial class WowSkillSnapshotProvider
         var gcd = HasGlobalCooldown(facts.Tick, facts.Cooldowns);
         var keys = ImmutableDictionary.CreateBuilder<CareAction, string?>();
         var bagItems = ImmutableDictionary.CreateBuilder<CareAction, bool>();
+        var mendPet = ImmutableDictionary.CreateBuilder<CareAction, SkillReadiness>();
         foreach (var action in facts.Actions)
         {
             var skill = action.Method == CareMethod.Skill;
-            var blocked = facts.Special || skill && gcd || action.ActionId != 0 && facts.Cooldowns.Any(row => skill
+            var cooldown = action.ActionId != 0 && facts.Cooldowns.Any(row => skill
                     ? row.Blocks(facts.Tick, action.ActionId, categories.Value.BySpell.GetValueOrDefault(action.ActionId))
                     : row.ItemId == action.ActionId && (row.Held || SkillCooldown.IsActive(facts.Tick, row.Start, row.Duration) ||
                         SkillCooldown.IsActive(facts.Tick, row.CategoryStart, row.CategoryDuration)));
-            if (action.UsesBagItem) bagItems.Add(action, !blocked);
-            else if (blocked) keys.Add(action, null);
+            SkillReadiness? blocker = facts.Special ? SkillReadiness.SpecialActionBar : skill && gcd ? SkillReadiness.GlobalCooldown :
+                cooldown ? SkillReadiness.Cooldown : null;
+            if (action.UsesBagItem) bagItems.Add(action, blocker is null);
+            else if (blocker is { } reason)
+            {
+                keys.Add(action, null);
+                if (action.IsMendPetSkill) mendPet.Add(action, reason);
+            }
             else if (facts.Bindings.TryGetValue(action, out var slots))
             {
                 var key = slots.FirstOrDefault(slot => slot.Requirements != 0 && slot.Resources == 0 && slot.Key is not null);
-                if (key is not null || slots.All(slot => slot.Verified)) keys.Add(action, key?.Key);
+                if (key is null && slots.Any(slot => !slot.Verified)) continue;
+                keys.Add(action, key?.Key);
+                if (action.IsMendPetSkill)
+                    mendPet.Add(action, key is not null ? SkillReadiness.Ready : slots.IsEmpty ? SkillReadiness.ActionMissing :
+                        slots.Any(slot => slot.Resources != 0) ? SkillReadiness.InsufficientResources :
+                        slots.All(slot => slot.Requirements == 0) ? SkillReadiness.ActionRequirements : SkillReadiness.NoBinding);
             }
         }
-        return snapshot with { ReadyKeys = keys.ToImmutable(), ReadyBagItems = bagItems.ToImmutable() };
+        return snapshot with { ReadyKeys = keys.ToImmutable(), ReadyBagItems = bagItems.ToImmutable(), MendPetReadiness = mendPet.ToImmutable() };
     }
 
     private static StatusSkillFrame EvaluateStatus(StatusSkillFrame frame, PublishedWowSnapshot<StatusActionReadings> evidence,

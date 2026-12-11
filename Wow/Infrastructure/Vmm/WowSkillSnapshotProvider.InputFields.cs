@@ -8,7 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillSnapshotProvider
 {
     private readonly record struct InputSubject(uint SpellId = 0, CareAction? CareAction = null, Guid ItemId = default,
-        Guid MonsterId = default);
+        Guid MonsterId = default, bool MendPet = false);
 
     private readonly record struct CareFields(bool Health, bool Mana, bool Auras);
 
@@ -21,6 +21,7 @@ internal sealed partial class WowSkillSnapshotProvider
         internal bool PlayerLevel { get; init; }
         internal bool PlayerMana { get; init; }
         internal bool CareKey { get; init; }
+        internal bool CareActivity { get; init; }
         internal bool CareBagItem { get; init; }
         internal CareFields Player { get; init; }
         internal CareFields Pet { get; init; }
@@ -51,6 +52,7 @@ internal sealed partial class WowSkillSnapshotProvider
             HuntCareSnapshot care => fields with
             {
                 CareKey = subject.CareAction is { } action && care.ReadyKeys.ContainsKey(action),
+                CareActivity = sample.SelectedLivingTarget.HasValue,
                 CareBagItem = subject.CareAction is { } itemAction && care.ReadyBagItems.ContainsKey(itemAction),
                 Player = VerifyCareFields(care.Player),
                 Pet = VerifyCareFields(care.Pet)

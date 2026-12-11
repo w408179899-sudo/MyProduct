@@ -11,6 +11,8 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowHuntCareObservationSource
 {
     SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
+        ObserveCare(session, token);
 }
 
 internal sealed partial class WowSkillReader
@@ -19,39 +21,60 @@ internal sealed partial class WowSkillReader
     private readonly CareAction[] _careActions = care?.Rules.Where(rule => rule.IsConfigured)
         .Select(rule => rule.Action).Distinct().ToArray() ?? [];
 
-    public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token)
+    public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
+        ObserveCareCore(session, token);
+
+    public SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
+        ObserveCareCore(session, token, action);
+
+    private SkillObservation<HuntCareSnapshot> ObserveCareCore(SkillGameSession session, CancellationToken token, CareAction? input = null)
     {
         var hunt = HuntLayout(session);
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
-        var snapshot = _units.ReadCare(session, hunt, _petCombat!, _careRules, care?.Rest, now, token, out var selectedLivingTarget);
+        var rules = input is null ? _careRules : _careRules.Where(rule => rule.Action == input).ToArray();
+        var requestedActions = input is null ? _careActions : [input];
+        var snapshot = _units.ReadCare(session, hunt, _petCombat!, rules, input is null ? care?.Rest : null, now, token,
+            out var selectedLivingTarget, readSelectedLivingTarget: input is null || rules.Any(rule => rule.Timing != CareTiming.Always));
         if (snapshot.Life != HuntLife.Alive) return new(snapshot, true);
+        if (input is not null)
+            snapshot = snapshot with
+            {
+                Player = snapshot.Player with { Mana = null, Auras = null },
+                Pet = snapshot.Pet is { } pet ? pet with { Mana = null, Auras = null } : null
+            };
 
         CareActionReadings? actions = null;
-        if (_careActions.Length != 0)
+        string? issue = null;
+        if (requestedActions.Length != 0)
         {
-            try { actions = ReadCareActions(now, token); }
-            catch (Exception error) when (IsReadIssue(error)) { }
+            try { actions = ReadCareActions(now, requestedActions, input is not null, token); }
+            catch (Exception error) when (IsReadIssue(error)) { issue = error.Message; }
         }
-        return new(snapshot, WowSkillSnapshotProvider.HasCareVitals(snapshot) && (actions is not null || _careActions.Length == 0))
+        if (snapshot.ChannelSpell == CareRule.MendPetSpellId && snapshot.ChannelTiming is null && rules.Any(rule => rule.IsMendPet))
+            issue ??= "治疗宠物引导起止时间尚未核实。";
+        return new(snapshot, issue is null && WowSkillSnapshotProvider.HasCareVitals(snapshot) &&
+            (actions is not null || _careActions.Length == 0))
         {
             RequiredCareActionCount = _careActions.Length,
             CareActions = actions,
-            SelectedLivingTarget = selectedLivingTarget
+            SelectedLivingTarget = selectedLivingTarget,
+            Issue = issue
         };
     }
 
-    private CareActionReadings ReadCareActions(uint now, CancellationToken token)
+    private CareActionReadings ReadCareActions(uint now, CareAction[] requestedActions, bool inputOnly, CancellationToken token)
     {
         var cooldowns = ReadCooldowns(token);
         var page = ReadPage();
         var layout = _memory.Layout;
-        var readSlots = !page.Special && _careActions.Any(action => !action.UsesBagItem && action.Key.Length == 0);
+        var readSlots = !page.Special && requestedActions.Any(action => !action.UsesBagItem && action.Key.Length == 0);
         var actions = readSlots ? _memory.Relative(layout.ActionSlots, ActionBytes) : [];
-        var requirements = readSlots ? _memory.Relative(layout.ActionRequirements, SlotCount) : [];
-        var resources = readSlots ? _memory.Relative(layout.ActionResources, SlotCount) : [];
+        var requirements = readSlots && !inputOnly ? _memory.Relative(layout.ActionRequirements, SlotCount) : [];
+        var resources = readSlots && !inputOnly ? _memory.Relative(layout.ActionResources, SlotCount) : [];
+        var observedSlots = new List<int>();
         var bindings = ImmutableDictionary.CreateBuilder<CareAction, ImmutableArray<CareBindingReadings>>();
-        foreach (var action in _careActions)
+        foreach (var action in requestedActions)
         {
             token.ThrowIfCancellationRequested();
             if (page.Special) break;
@@ -63,23 +86,27 @@ internal sealed partial class WowSkillReader
             }
             try
             {
-                bindings[action] = ReadCareBindings(action.ActionId, SkillBarActionKind.Spell);
+                bindings[action] = ReadCareBindings(action.ActionId);
             }
             catch (Exception error) when (IsReadIssue(error)) { }
         }
-        Require(ReadPage() == page && (!readSlots || _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions)),
+        Require(ReadPage() == page && (!readSlots || (inputOnly
+                ? observedSlots.All(entry => _memory.Relative(layout.ActionSlots + (uint)(entry * 8), 8).AsSpan()
+                    .SequenceEqual(actions.AsSpan(entry * 8, 8)))
+                : _memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions))),
             "维护动作栏读取期间发生变化。");
-        return new(now, cooldowns, page.Special, _careActions, bindings.ToImmutable());
+        return new(now, cooldowns, page.Special, requestedActions, bindings.ToImmutable());
 
-        ImmutableArray<CareBindingReadings> ReadCareBindings(uint id, SkillBarActionKind kind)
+        ImmutableArray<CareBindingReadings> ReadCareBindings(uint id)
         {
             var result = ImmutableArray.CreateBuilder<CareBindingReadings>();
             foreach (var slot in WowActionBindings.PlayerButtonSlots(page.Page))
             {
                 var entry = slot - 1;
-                if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (kind, id)) continue;
-                var requirement = requirements[entry];
-                var resource = resources[entry];
+                if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (SkillBarActionKind.Spell, id)) continue;
+                if (inputOnly) observedSlots.Add(entry);
+                var requirement = inputOnly ? _memory.Relative(layout.ActionRequirements + (uint)entry, 1)[0] : requirements[entry];
+                var resource = inputOnly ? _memory.Relative(layout.ActionResources + (uint)entry, 1)[0] : resources[entry];
                 if (requirement == 0 || resource != 0)
                 {
                     result.Add(new(requirement, resource, null, true));
@@ -88,8 +115,9 @@ internal sealed partial class WowSkillReader
                 try
                 {
                     var (keys, complete) = _bindings.ObserveKeys(slot, page.Page, pet: false, token);
-                    result.Add(new(requirement, resource, keys.IsDefaultOrEmpty ? null : keys[0], complete));
-                    if (!keys.IsDefaultOrEmpty) break;
+                    var key = keys.IsDefaultOrEmpty ? null : keys[0];
+                    result.Add(new(requirement, resource, key, complete));
+                    if (key is not null) break;
                 }
                 catch (Exception error) when (IsReadIssue(error))
                 {
