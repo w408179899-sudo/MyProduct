@@ -4,6 +4,14 @@ using System.Net;
 using System.Security.Cryptography;
 using Wow.Updater;
 
+if (args is ["--probe-protected-client", var installation])
+{
+    ProtectedClientProbe.Verify(installation);
+    await UpdateSmokeTests.RealManagerStartupProbeAsync(installation);
+    Console.WriteLine("PASS Protected WOWwow apphost startup probe");
+    return;
+}
+
 (string Name, Func<Task> Run)[] tests =
 [
     ("Verified install, retention and version check", UpdateSmokeTests.SignedInstallAsync),
@@ -322,6 +330,7 @@ internal static class UpdateSmokeTests
     private sealed class UpdateFixture : IDisposable
     {
         private readonly string _root = Directory.CreateTempSubdirectory("wowwow-update-test-").FullName;
+        private readonly ProductConfiguration _releaseProduct;
         internal readonly string Commit = new('a', 40);
         private readonly Dictionary<string, string> _customer = new()
         {
@@ -371,6 +380,7 @@ internal static class UpdateSmokeTests
             UpdateStorage.Write(Storage.FeedPath,
                 UpdateProtocol.Serialize(new UpdateFeedSettings("https://updates.example.test/release/latest.json",
                     key.ExportSubjectPublicKeyInfoPem())));
+            _releaseProduct = ProductConfiguration.Load(release);
             UpdatePackage.Build(release, output, "2.0", Commit, privateKeyPath);
             Server = new TestFeed(File.ReadAllBytes(Path.Combine(output, "latest.json")),
                 File.ReadAllBytes(Path.Combine(output, "WOWwow-update-2.0.0.0.zip")));
@@ -399,7 +409,7 @@ internal static class UpdateSmokeTests
             Require(_customer.All(file => ReadClient(file.Key) == file.Value),
                 "customer accounts, preferences, device config, layout, profiles and logs survive");
             using var archive = new ZipArchive(new MemoryStream(Server.Package), ZipArchiveMode.Read);
-            Require(archive.Entries.All(entry => UpdateProtocol.IsRuntimePath(entry.FullName, Storage.Product)),
+            Require(archive.Entries.All(entry => UpdateProtocol.IsRuntimePath(entry.FullName, _releaseProduct)),
                 "release archive contains only runtime paths");
         }
 

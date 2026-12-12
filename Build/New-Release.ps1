@@ -13,6 +13,7 @@ param(
     [ValidatePattern('^[a-fA-F0-9]{40}$')] [string]$Commit,
     [string]$UpdateManifestUrl,
     [string]$UpdatePublicKey,
+    [string]$ConfuserArchive,
     [string]$ReactorConsole,
     [switch]$ReactorEvaluation
 )
@@ -24,6 +25,7 @@ $versionText = '{0}.{1}.{2}.{3}' -f $Version.Major,$Version.Minor,
 if ($SigningKey -and -not $Commit) { throw 'A 40-character commit identifier is required for signed updates.' }
 if ([bool]$UpdateManifestUrl -ne [bool]$UpdatePublicKey) { throw 'Specify both the update URL and its public key.' }
 if ($ExecutableName -ieq $UpdaterName) { throw 'Client and updater filenames must differ.' }
+if ($ConfuserArchive -and $ReactorConsole) { throw 'Choose one release protection tool.' }
 if ($ReactorEvaluation -and -not $ReactorConsole) { throw 'Specify the Reactor console executable.' }
 if ($ReactorEvaluation -and $SigningKey) { throw 'Evaluation output is for local checks and cannot be signed for release.' }
 $resolvedSigningKey = if ($SigningKey) { (Resolve-Path -LiteralPath $SigningKey).Path }
@@ -41,16 +43,17 @@ for ($parent = Split-Path -Parent $output; $parent.Length -ge $repo.Length; $par
     }
 }
 if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory.' }
-$runtime = Join-Path $output 'installation'
+$work = Join-Path $output 'private-protection-output'
+$runtime = Join-Path $work 'staged-installation'
+$build = Join-Path $work 'build'
 $project = Join-Path $repo 'Wow\Wow.csproj'
 $buildOptions = @("-p:Version=$versionText", "-p:WowExecutableName=$ExecutableName", "-p:WowUpdaterName=$UpdaterName")
-& dotnet publish $project -c Release -r win-x64 --self-contained false -o $runtime @buildOptions
+if (-not $ReactorConsole) { $buildOptions += '-p:WowFreeReleaseProtection=true' }
+& dotnet publish $project -c Release -r win-x64 --self-contained false --artifacts-path $build -o $runtime @buildOptions
 if ($LASTEXITCODE -ne 0) { throw 'WOWwow publish failed.' }
 
 if ($ReactorConsole) {
     $reactor = (Resolve-Path -LiteralPath $ReactorConsole).Path
-    $work = Join-Path $output 'private-protection-output'
-    New-Item -ItemType Directory -Path $work | Out-Null
     $main = Join-Path $runtime "$ExecutableName.dll"
     $libraries = 'Wow.Runtime.dll','Hardware.KmBox.dll','Hardware.Dma.dll' | ForEach-Object { Join-Path $runtime $_ }
     $arguments = @('-file', $main, '-files', ($libraries -join ';'),
@@ -70,6 +73,10 @@ if ($ReactorConsole) {
         }
         Copy-Item -LiteralPath $protected -Destination $original
     }
+}
+else {
+    & (Join-Path $PSScriptRoot 'Protect-Release.ps1') -RuntimeDirectory $runtime -WorkDirectory $work `
+        -ExecutableName $ExecutableName -ToolArchive $ConfuserArchive
 }
 
 Get-ChildItem -LiteralPath $runtime -Recurse -File -Filter '*.pdb' |
@@ -100,12 +107,21 @@ if ($UpdateManifestUrl) {
     & $installer --configure-feed $runtime $UpdateManifestUrl $resolvedPublicKey
     if ($LASTEXITCODE -ne 0) { throw 'Update feed configuration failed.' }
 }
+if (-not $ReactorConsole) {
+    $probe = Join-Path $repo 'Wow.Updater.Tests\Wow.Updater.Tests.csproj'
+    & dotnet run --project $probe -c Release --artifacts-path $build -- --probe-protected-client $runtime
+    if ($LASTEXITCODE -ne 0) { throw 'The protected installation failed verification.' }
+}
 if ($SigningKey) {
     & $installer --package $runtime (Join-Path $output 'feed') $versionText $Commit $resolvedSigningKey
     if ($LASTEXITCODE -ne 0) { throw 'Signed update packaging failed.' }
 }
+Move-Item -LiteralPath $runtime -Destination (Join-Path $output 'installation')
 if (-not $ReactorEvaluation) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($runtime, (Join-Path $output "$PackageId-$versionText-win-x64.zip"))
+    $zipName = "$PackageId-$versionText-win-x64.zip"
+    $zip = Join-Path $work $zipName
+    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $output 'installation'), $zip)
+    Move-Item -LiteralPath $zip -Destination (Join-Path $output $zipName)
 }
 Write-Output $output

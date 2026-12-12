@@ -174,6 +174,20 @@ internal static class Program
 
             ApplicationConfiguration.Initialize();
             System.Windows.Forms.Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            if (product.RequireAuthorization)
+            {
+                UiText.Language = workspace.CurrentSettings.UiLanguage;
+                var state = workspace.License.InitializeAsync().GetAwaiter().GetResult();
+                if (!state.IsAuthorized)
+                {
+                    using var activation = new LicenseActivationForm(workspace.License, state, product.ProductName)
+                    {
+                        StartPosition = FormStartPosition.CenterScreen,
+                        ShowInTaskbar = true
+                    };
+                    if (activation.ShowDialog() != DialogResult.OK || !workspace.License.IsAuthorized) return 1;
+                }
+            }
             using var form = CreateForm(workspace, hardwareOnly: args is ["--hardware"]);
             System.Windows.Forms.Application.Run(form);
             return 0;

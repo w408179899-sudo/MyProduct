@@ -1,0 +1,29 @@
+<project xmlns="http://confuser.codeplex.com">
+  <rule pattern="true">
+    <protection id="anti tamper">
+      <argument name="mode" value="normal" />
+    </protection>
+    <protection id="constants">
+      <argument name="elements" value="S" />
+    </protection>
+  </rule>
+  <!-- Keep reflection and JSON/IPC contract identifiers outside these implementation types. -->
+  <rule pattern="match('(^| )Wow[.]Application[.]Hunting[.](HuntController|HuntStallTracker|TaxiTravel)([/:]|$)')
+      or match('(^| )Wow[.]Application[.]Accounts[.](AccountWorkerRuntime|AccountWorkerSchedules|GameAutoLogin|GameAutoExit|GameRecovery)([/:]|$)')
+      or match('(^| )Wow[.]Application[.]Skills[.](SkillRotation|StatusSkillRotation)([/:]|$)')
+      or match('(^| )Wow[.]Application[.]Paths[.]RouteFollower([/:]|$)')">
+    <protection id="ref proxy">
+      <argument name="mode" value="mild" />
+      <argument name="internal" value="true" />
+    </protection>
+    <protection id="ctrl flow">
+      <argument name="predicate" value="expression" />
+      <argument name="intensity" value="35" />
+    </protection>
+    <protection id="rename">
+      <argument name="mode" value="letters" />
+      <argument name="renPublic" value="true" />
+      <argument name="renameArgs" value="false" />
+    </protection>
+  </rule>
+</project>

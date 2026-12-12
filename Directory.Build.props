@@ -3,4 +3,11 @@
     <WowExecutableName Condition="'$(WowExecutableName)' == ''">WOWwow.Hardware</WowExecutableName>
     <WowUpdaterName Condition="'$(WowUpdaterName)' == ''">Wow.Updater</WowUpdaterName>
   </PropertyGroup>
+  <ItemGroup Condition="'$(WowFreeReleaseProtection)' == 'true' And
+                        ('$(MSBuildProjectName)' == 'Wow' Or '$(MSBuildProjectName)' == 'Wow.Runtime' Or
+                         '$(MSBuildProjectName)' == 'Hardware.Dma' Or '$(MSBuildProjectName)' == 'Hardware.KmBox' Or
+                         '$(MSBuildProjectName)' == 'SkillScheduling')">
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Build/ConfuserExNG.LICENSE.txt"
+                      LogicalName="ConfuserExNG.LICENSE.txt" />
+  </ItemGroup>
 </Project>

@@ -22,7 +22,7 @@ Wow.Updater.exe --status <安装目录>
 .\Build\Publish-Feed.ps1 -ReleaseFeed artifacts/WOWwow-1.2.0.0/feed -WebDirectory <静态站点目录>
 ```
 
-发布脚本可选接入 `.NET Reactor`，通过 `-ReactorConsole` 提供已安装的工具路径。保护映射与日志放在安装目录之外。
+发布脚本默认下载并校验固定版本的免费 [ConfuserExNG](https://github.com/uxmanz/ConfuserExNG/releases/tag/v1.4.0)，保护客户端和后台运行库的方法体和字符串。挂机、路线执行、技能轮转、账号调度与进退重连的核心实现另有名称混淆、控制流混淆及调用代理。这些改写在程序集加载后仍保留。使用 `-ConfuserArchive <已下载的 ConfuserEx_bin.zip>` 可复用同一归档。安装 ZIP 和签名更新在受保护程序集通过启动探针后生成。`private-protection-output` 存放构建中间文件和日志。已有 `.NET Reactor` 流程可通过 `-ReactorConsole` 选择。
 
 通用运行时资源可放在 `Wow/assets/`。发布时用 `-RuntimeAssets 'assets/help.txt'` 将指定文件列入 `product.json` 的 `runtimeAssets`。已安装的更新器使用该清单校验资源路径与签名，安装失败时恢复被替换的资源。为既有安装启用这项能力时，完整安装包会带上新版更新器和对应的产品配置。
 

@@ -119,7 +119,7 @@ DMA 枚举使用 Windows 设备信息，联通测试按编号打开并关闭 FT6
 | 请求时间、心跳及重试 | `WOWWOW_LICENSE_REQUEST_TIMEOUT_SECONDS`、`WOWWOW_LICENSE_HEARTBEAT_SECONDS`、`WOWWOW_LICENSE_HEARTBEAT_RETRY_COUNT`、`WOWWOW_LICENSE_HEARTBEAT_RETRY_DELAY_SECONDS` |
 | 全局日志开关 | `WOWWOW_ENABLE_LOGGING`，为 `true`、`false`、`1`、`0`、`on` 或 `off` 等 |
 
-默认安装可运行本地示例任务。启用 `requireAuthorization` 后，从主界面激活并启动后台，主界面持有授权会话并负责续期。授权失效或主界面退出时，已启动的后台会结束。在线授权要求配置 HTTPS 服务，使用 `api/activate`、`api/login` 和 `api/heartbeat`。离线授权公钥 `license-public.pem` 和签发文件 `owner-license.json` 放入数据目录的 `config`。
+默认安装可运行本地示例任务。启用 `requireAuthorization` 后，程序先验证授权，再打开主界面。已有有效的机器码授权或 CDK 会话时直接进入，未授权时显示激活窗口。主界面持有授权会话并负责续期，授权失效或主界面退出时，已启动的后台会结束。在线授权要求配置 HTTPS 服务，使用 `api/activate`、`api/login` 和 `api/heartbeat`。离线授权公钥 `license-public.pem` 和签发文件 `owner-license.json` 放入数据目录的 `config`。
 
 ```powershell
 dotnet run --project Wow.Tools -c Release -- license-key artifacts/example-license-keys

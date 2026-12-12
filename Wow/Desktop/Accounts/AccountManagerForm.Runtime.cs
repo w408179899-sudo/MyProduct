@@ -42,6 +42,7 @@ internal sealed partial class AccountManagerForm
             {
                 var result = await Task.Run(() => UpdateClient.TakeResult(_workspace.InstallRoot), token);
                 if (result is not null) SetStatus(TranslateUpdateMessage(result));
+                if (_workspace.License.IsAuthorized) return;
                 var state = await Task.Run(() => _workspace.License.InitializeAsync(token), token);
                 if (_workspace.Product.RequireAuthorization && state.RequiresStop)
                     await _workspace.Runtime.StopAllAsync(token);
