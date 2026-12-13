@@ -12,8 +12,10 @@ internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind K
 internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots)
 {
     public SkillGameSession? Session { get; init; }
-    internal bool BindingReadIncomplete { get; init; }
+    internal StartupSkillRanks StartupRanks { get; init; } = new(ImmutableHashSet<uint>.Empty, []);
 }
+
+internal sealed record StartupSkillRanks(ImmutableHashSet<uint> BoundSpells, ImmutableArray<LearnedSkill> Candidates);
 
 internal readonly record struct SkillGameSession(uint ProcessId, ulong Module, ulong World, Guid Player, uint Map = 0);
 
@@ -40,6 +42,7 @@ internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Dur
 internal readonly record struct SkillActionState(int Slot, byte Requirements, byte Resources);
 internal readonly record struct RangedSkillStatus(SkillReadiness Reason, float Distance,
     SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null);
+internal readonly record struct OpeningSkillStatus(string? Key, SkillReadiness Reason, float? ApproachRange = null);
 
 internal sealed record SkillCombatFrame(
     SkillGameSession Session,
@@ -62,6 +65,7 @@ internal sealed record SkillCombatFrame(
     internal float? MeleeDistance { get; init; }
     internal ImmutableDictionary<uint, RangedSkillStatus> RangedReadiness { get; init; } =
         ImmutableDictionary<uint, RangedSkillStatus>.Empty;
+    internal ImmutableDictionary<uint, OpeningSkillStatus>? OpeningSkills { get; init; }
     internal HuntLife? PlayerLife { get; init; }
     public bool Busy => BusyReason.HasValue;
     internal SkillReadiness? BusyReason => CastingSpell != 0 ? SkillReadiness.Casting :
@@ -71,6 +75,8 @@ internal sealed record SkillCombatFrame(
     public string? ReadyKey(uint spellId) => CanFight && !Busy ? Keys.GetValueOrDefault(spellId) : null;
     internal bool IsMeleeReady(uint spellId) =>
         MeleeReadiness.TryGetValue(spellId, out var readiness) && readiness == SkillReadiness.Ready;
+    internal string? OpeningKey(uint spellId) => OpeningSkills is null ? ReadyKey(spellId) :
+        CanFight && !Busy ? OpeningSkills.GetValueOrDefault(spellId).Key : null;
     internal SkillReadiness MeleeUnavailableReason(uint spellId) => MeleeReadiness.GetValueOrDefault(spellId) switch
     {
         SkillReadiness.Ready when MeleeDistance > HunterCombatDistance.MeleeReach => SkillReadiness.OutsideMeleeReach,
@@ -92,5 +98,6 @@ internal interface ISkillCombatSession
     Task<SkillCombatFrame> ReadAsync(CancellationToken token);
 
     // Returns the pre-input baseline when the action was handed to the input adapter.
-    Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null);
+    Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
+        bool opening = false, bool melee = false);
 }

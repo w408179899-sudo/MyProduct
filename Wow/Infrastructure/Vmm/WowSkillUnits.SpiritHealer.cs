@@ -13,7 +13,7 @@ internal sealed partial class WowSkillUnits
     private UnitRef? _spiritHealerTarget;
 
     internal SpiritHealerReadings? ReadSpiritHealers(SkillGameSession session, WowHuntLayout hunt, uint softAddress,
-        WowActionBindings bindings, CancellationToken token)
+        CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -27,15 +27,12 @@ internal sealed partial class WowSkillUnits
         if (TryTarget(interact) is { } softTarget) candidates.Add(softTarget);
         if (candidates.Count == 0 && interact != selected && TryTarget(selected) is { } hardTarget) candidates.Add(hardTarget);
         if (candidates.Count == 0) ReadNearbyCandidates();
-        var interactId = interact != Guid.Empty ? interact : selected;
-        var key = candidates.Any(candidate => candidate.Id == interactId)
-            ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && Life(player, hunt) == HuntLife.Ghost &&
             memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager &&
             memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selector) &&
             memory.Relative(softAddress, 16).AsSpan().SequenceEqual(soft),
             "读取灵魂医者时角色或交互目标变化。");
-        return new(origin, interact, selected, key.Observed ? key.Key : null, candidates.ToArray());
+        return new(origin, interact, selected, candidates.ToArray());
 
         HuntSpiritHealer? TryTarget(Guid id)
         {

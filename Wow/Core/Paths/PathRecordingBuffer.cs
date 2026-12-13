@@ -1,8 +1,13 @@
+using System.Text.Json.Serialization;
 using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
-internal sealed record RoutePosition(uint MapId, HuntRoutePoint Point, DateTimeOffset CapturedAt);
+internal sealed record RoutePosition(uint MapId, HuntRoutePoint Point, DateTimeOffset CapturedAt)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RadarActiveRoute? ActiveRoute { get; init; }
+}
 
 internal enum RecordPointResult { Added, TooClose, DifferentMap }
 

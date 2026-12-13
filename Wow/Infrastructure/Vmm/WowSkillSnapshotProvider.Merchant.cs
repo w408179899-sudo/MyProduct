@@ -215,9 +215,6 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<RepairInventory> ReadRepairInventoryAsync(CancellationToken token) =>
         ReadAsync(RepairItems, token);
 
-    internal async Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) =>
-        await ReadForHuntAsync(Wallet, token).ConfigureAwait(false);
-
     internal async Task<PublishedWowSnapshot<RepairInventory>?> TryRepairAllAsync(MerchantSellUi expected, Rectangle target,
         Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
@@ -403,6 +400,7 @@ internal sealed partial class WowSkillSnapshotProvider
         ArrowPurchaseConfirmation Finish(string outcome, QuiverArrowStock? stock = null)
         {
             if (_pendingArrowPurchase == purchase) _pendingArrowPurchase = null;
+            if (stock is not null) TradeConfirmed?.Invoke();
             logger.Info("maintenance.arrows.confirmation_finished", ConfirmationFields(outcome));
             return new(stock);
         }

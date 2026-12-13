@@ -1,10 +1,68 @@
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task HuntsLootAfterDefenseInterruptsTargetLossAsync(bool enableLoot, bool originalDead)
+    {
+        var original = FreeMonster("丢锁的原怪", 15, 0.5m);
+        var first = FreeMonster("第一只防守怪", 15, 1) with { Target = Scope.Player };
+        var second = FreeMonster("第二只防守怪", 15, 2) with { Target = Scope.Player };
+        var game = FreeGame(original);
+        var clock = new Clock();
+        var kills = 0;
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free, EnableLoot = enableLoot },
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), onKillConfirmed: () => kills++);
+
+        await bot.TickAsync(default);
+        ConfirmTarget(game, original);
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 1, "原怪先进入战斗。");
+
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, [first]);
+        clock.Advance(750);
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Last() == first.Position && game.LootActions.Count == 0 && kills == 0,
+            "原怪丢锁后先锁定攻击角色的怪，期间不拾取或预记击杀。");
+        await EngageThreatAsync(first);
+        game.Corpses[first.Id] = new(first.Position!.Value, true, false);
+        game.World = game.World with { Target = game.World.Target with { Health = 0, Defending = false } };
+        game.Monsters = new(Scope, [second]);
+        await bot.TickAsync(default);
+        Check(kills == 1 && game.LootActions.Count == 0, "第一只防守怪死亡后先处理第二只。");
+
+        await EngageThreatAsync(second);
+        if (originalDead) game.Corpses[original.Id] = new(original.Position!.Value, true, false);
+        game.Corpses[second.Id] = new(second.Position!.Value, true, false);
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+
+        Guid[] expected = [];
+        if (enableLoot) expected = originalDead ? [original.Id, first.Id, second.Id] : [first.Id, second.Id];
+        for (var tick = 0; tick < 12; tick++)
+        {
+            foreach (var id in game.LootTargets) game.Corpses[id] = game.Corpses[id] with { Lootable = false };
+            clock.Advance(650);
+            await bot.TickAsync(default);
+        }
+        Check(kills == (originalDead ? 3 : 2), $"清完防守后只统计已确认的死亡，实际为 {kills}。");
+        Check(game.LootTargets.SequenceEqual(expected), "启用拾取时按距离拾取同一批已确认的尸体，每具只发一次。");
+
+        async Task EngageThreatAsync(NearbyMonster threat)
+        {
+            ConfirmTarget(game, threat);
+            game.World = game.World with { Target = game.World.Target with { Defending = true } };
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight, "防守怪确实已进入战斗。");
+        }
+    }
+
     internal static async Task HuntsLootNearestCorpseFirstAsync(bool nearestSkinOnly)
     {
         var first = FreeMonster("先击杀的远尸体", 15, 10);
@@ -24,7 +82,7 @@ internal static partial class HuntTests
     {
         var pet = Guid.NewGuid();
         var game = FreeGame(kills[0]);
-        game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)], InteractKey = "F" };
+        game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)] };
         var clock = new Clock();
         var bot = NewBot(game, clock, Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
 

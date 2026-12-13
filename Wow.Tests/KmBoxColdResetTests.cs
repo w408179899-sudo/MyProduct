@@ -80,6 +80,21 @@ internal static class KmBoxColdResetTests
         Require(!peer.MouseHeld && !peer.KeyboardHeld, "retry resets both device states");
     }
 
+    public static async Task KeyboardFailureReportsMissingReplyAsync()
+    {
+        await using var peer = new LoopbackPeer();
+        using var input = CreateInput(peer, receiveTimeoutMs: 140);
+        Require((await input.ConnectAsync()).Success, "loopback handshake completes before the keyboard failure");
+        peer.ShouldReply = command => command != KeyboardAll;
+        var result = await input.PressKeyAsync("Tab", TimeSpan.FromMilliseconds(45));
+        Require(!result.Success && peer.Packets.Any(packet => Command(packet) == KeyboardAll && !IsNeutral(packet)) &&
+            result.Error?.Contains("KMBox key code down failed", StringComparison.Ordinal) == true &&
+            result.Error.Contains("KMBox UDP receive timed out", StringComparison.Ordinal),
+            "a sent keyboard packet with no reply retains the key-down stage and the UDP timeout");
+        peer.ShouldReply = _ => true;
+        Require((await input.PressKeyAsync("Tab", TimeSpan.Zero)).Success, "a subsequent acknowledged tap succeeds");
+    }
+
     private static KmBoxNetKeyboardInput CreateInput(LoopbackPeer peer, int receiveTimeoutMs = 1000) => new(new KmBoxNetKeyboardInputOptions
     {
         IpAddress = IPAddress.Loopback.ToString(), Port = peer.Port, Mac = "12345678",

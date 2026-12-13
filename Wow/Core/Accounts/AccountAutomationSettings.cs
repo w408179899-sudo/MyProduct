@@ -32,6 +32,8 @@ internal sealed record AccountAutomationSettings
     public bool CounterEnemyRace { get; init; }
     public bool PreferAggressiveMonster { get; init; }
     public FreeHuntSettings FreeHunt { get; init; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MonsterAvoidanceSettings? MonsterAvoidance { get; init; }
     public bool ReturnHomeWhenIdle { get; init; } = true;
     public bool SitWhenIdle { get; init; }
     public bool ReturnHomeAfterCombat { get; init; }
@@ -57,6 +59,7 @@ internal sealed record AccountAutomationSettings
         : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
     internal bool UsesHunterMelee => AutoHuntEnabled && HunterEnabled && Skills.Enabled && Skills.Melee.Count != 0;
     internal bool HasSkillWork => Skills.HasWork || UsesHunterMelee;
+    internal MonsterAvoidanceSettings EffectiveMonsterAvoidance => MonsterAvoidance ?? MonsterAvoidanceSettings.Default;
 
     internal AccountAutomationSettings Normalize() => this with
     {
@@ -65,6 +68,7 @@ internal sealed record AccountAutomationSettings
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
+        MonsterAvoidance = MonsterAvoidance?.NormalizeOverride(),
         AutoEquip = (AutoEquip ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
         PathRadius = Math.Clamp(PathRadius, 1, 500),

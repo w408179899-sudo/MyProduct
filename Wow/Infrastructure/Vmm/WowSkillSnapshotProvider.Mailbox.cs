@@ -1,0 +1,59 @@
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Core.Skills;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed partial class WowSkillSnapshotProvider
+{
+    private static readonly Channel<MailboxSurvey> MailboxObjects = new("maintenance.mail_objects",
+        (source, session, _, token) => ((IWowMailboxObservationSource)source).ObserveMailboxes(session, token),
+        (observed, previous) => new(observed.Value.Session, observed.Value.Objects.Concat(previous.Objects).DistinctBy(box => box.Id).ToArray()));
+    private static readonly Channel<MailboxTarget> MailboxInteraction = new("maintenance.mail_interaction",
+        (source, session, _, token) => ((IWowMailboxObservationSource)source).ObserveMailboxTarget(session, token));
+    private static readonly Channel<MailboxWindow> MailboxWindow = new("maintenance.mail_window",
+        (source, session, _, _) => ((IWowMailboxObservationSource)source).ObserveMailboxWindow(session));
+
+    internal Task<MailboxSurvey?> ReadMailboxesAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(MailboxObjects, session, token);
+
+    internal async Task<MailboxWindow?> ReadMailboxWindowAsync(SkillGameSession session, CancellationToken token, WowSnapshotStamp? after = null) =>
+        (await ReadPublishedAsync(MailboxWindow, token, after: after, expectedSession: session).ConfigureAwait(false))?.Value;
+
+    internal async Task<WowSnapshotStamp?> TryOpenMailboxAsync(SkillGameSession session, MailboxObject box,
+        Func<CancellationToken, Task> send, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var target = CaptureComplete(MailboxInteraction, token);
+            if (_session != session || target?.Session != session || !target.Alive || box.Id == Guid.Empty ||
+                PathRecordingBuffer.Distance(box.Position, target.Position) > MailboxObject.Reach) return null;
+            var boundary = PublicationBoundary(MailboxWindow);
+            await send(token).ConfigureAwait(false);
+            return boundary;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<WowSnapshotStamp?> TryClickMailboxAsync(MailboxWindow before, MailboxControl control,
+        Func<CancellationToken, Task> send, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var ui = CaptureComplete(MailboxWindow, token);
+            var button = before.Button(control);
+            if (_session != before.Session || ui is null || !SameMailbox(before, ui) || ui.Blocked || button.IsEmpty ||
+                ui.Button(control) != button || !button.Contains(ui.Cursor.Position)) return null;
+            var boundary = PublicationBoundary(MailboxWindow);
+            await send(token).ConfigureAwait(false);
+            return boundary;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal static bool SameMailbox(MailboxWindow before, MailboxWindow current) =>
+        current.Open && current.Frame == before.Frame && current.Session == before.Session && current.Bounds == before.Bounds;
+}

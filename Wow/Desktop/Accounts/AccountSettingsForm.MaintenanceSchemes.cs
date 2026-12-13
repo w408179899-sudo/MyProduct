@@ -38,7 +38,7 @@ internal sealed partial class AccountSettingsForm
         {
             if (choices.SelectedIndex < 0) return;
             var selected = choices.SelectedItem as MaintenanceScheme;
-            var draft = ReadMaintenanceNpcDraft() with { SchemeId = selected?.Id };
+            var draft = _maintenance with { SchemeId = selected?.Id };
             if (selected is not null) draft = selected.Npcs.ApplyTo(draft);
             ApplyMaintenanceNpcSettings(draft, refreshChoices: false);
             UpdateMaintenanceSchemeActions(selected);
@@ -96,7 +96,7 @@ internal sealed partial class AccountSettingsForm
                 if (_maintenanceSchemeOptionsLoaded) return;
                 _maintenanceSchemeOptions = options;
                 _maintenanceSchemeOptionsLoaded = true;
-                var draft = ReadMaintenanceNpcDraft();
+                var draft = _maintenance;
                 var wasLoading = _loading;
                 _loading = true;
                 try
@@ -119,7 +119,7 @@ internal sealed partial class AccountSettingsForm
     private async Task SaveMaintenanceSchemeAsync(MaintenanceScheme? expected)
     {
         var name = _maintenanceSchemeName.Text;
-        var draft = ReadMaintenanceNpcDraft();
+        var draft = _maintenance;
         var settings = MaintenanceNpcSettings.From(draft);
         var saved = await Task.Run(() => _maintenanceSchemes!.Save(name, settings, expected));
         UpdateSettingsUi(() =>

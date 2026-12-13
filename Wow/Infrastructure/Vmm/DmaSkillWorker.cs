@@ -107,14 +107,31 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                         async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
                         {
+                            var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasPendingTrade);
+                            using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            session.TradeConfirmed += stall.Progress.Confirmed;
+                            var monitor = automation.AutoHuntEnabled
+                                ? stall.Progress.WatchAsync(session.HasPendingTrade, stall.RequestRecovery, logger, watch.Token)
+                                : Task.CompletedTask;
+                            try { await RunSkillsAsync(stall, cancellationToken).ConfigureAwait(false); }
+                            finally
+                            {
+                                watch.Cancel();
+                                session.TradeConfirmed -= stall.Progress.Confirmed;
+                                await monitor.ConfigureAwait(false);
+                            }
+                        }
+
+                        async Task RunSkillsAsync(HuntStallTracker stall, CancellationToken cancellationToken)
+                        {
                             reader.ConfigureCombatSkills(automation);
                             var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
                                 logger, cancellationToken).ConfigureAwait(false);
                             reader.ConfigureCombatSkills(runAutomation);
-                            var stall = new HuntStallTracker(requestRecovery);
                             var game = new DmaHuntSession(session, keyboard, keyboard,
                                 radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
-                                pointMouseMovement: pointMouseMovement, stall: stall);
+                                pointMouseMovement: pointMouseMovement, stall: stall,
+                                monsterAvoidance: runAutomation.EffectiveMonsterAvoidance);
                             if (!runAutomation.AutoHuntEnabled)
                             {
                                 await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken)
@@ -127,8 +144,9 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     onKillConfirmed: () =>
                                     {
                                         stall.Observe(TimeSpan.Zero, progressed: true);
+                                        stall.Progress.Confirmed();
                                         onKillConfirmed();
-                                    }, taxi: game)
+                                    }, taxi: game, progressMonitor: stall.Progress, reloadIdle: game.ReloadIdleAsync)
                                 .RunAsync(authorized, cancellationToken).ConfigureAwait(false);
                         }
                     }

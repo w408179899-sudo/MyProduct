@@ -17,7 +17,10 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
     internal async Task ExecutePreparedAsync(AccountProfile account,
         Func<Func<CancellationToken, Task<RouteFollowPose>>, CancellationToken, Task<RouteExecutionRequest?>> prepare,
         IProgress<RouteExecutionProgress>? progress, CancellationToken token, Action<RoutePosition>? observePosition = null,
-        Func<HardwareProfile, CancellationToken, Task<bool>>? tryCompleteTravel = null)
+        Func<HardwareProfile, CancellationToken, Task<bool>>? tryCompleteTravel = null,
+        Func<Func<CancellationToken, Task<RouteFollowPose>>, RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? replanGround = null,
+        TimeSpan? walkBudget = null,
+        Func<Func<CancellationToken, Task<RouteFollowPose>>, RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? prepareSideStep = null)
     {
         var binding = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
         var address = binding.KmBox;
@@ -41,9 +44,47 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
                     observePosition(pose.Position);
                     return pose;
                 };
-                await new RouteFollower(read, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
-                    .ExecuteAsync(request, exclusive).ConfigureAwait(false);
+                using var walkDeadline = CancellationTokenSource.CreateLinkedTokenSource(exclusive);
+                if (walkBudget.HasValue) walkDeadline.CancelAfter(walkBudget.Value);
+                try
+                {
+                    await ExecutePreparedRouteAsync(request, FollowAsync, replanGround is null ? null : ReplanAsync,
+                        walkDeadline.Token, prepareSideStep is null ? null : SideStepAsync).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!exclusive.IsCancellationRequested && walkDeadline.IsCancellationRequested)
+                {
+                    throw new TimeoutException("点对点走路超时，移动已停止。");
+                }
                 return true;
+
+                Task FollowAsync(RouteExecutionRequest walk, CancellationToken cancellation) =>
+                    new RouteFollower(read, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
+                        .ExecuteAsync(walk, cancellation);
+                Task<RouteExecutionRequest?> ReplanAsync(RouteWalkBlockedException error, CancellationToken cancellation) =>
+                    replanGround!(stream.ReadAsync, error, cancellation);
+                Task<RouteExecutionRequest?> SideStepAsync(RouteWalkBlockedException error, CancellationToken cancellation) =>
+                    prepareSideStep!(stream.ReadAsync, error, cancellation);
             }, cancellation), token).ConfigureAwait(false);
+    }
+
+    internal static async Task ExecutePreparedRouteAsync(RouteExecutionRequest request,
+        Func<RouteExecutionRequest, CancellationToken, Task> follow,
+        Func<RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? replan, CancellationToken token,
+        Func<RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? sideStep = null)
+    {
+        try { await follow(request, token).ConfigureAwait(false); }
+        catch (RouteWalkBlockedException error) when (replan is not null && !token.IsCancellationRequested)
+        {
+            if (sideStep is not null && await sideStep(error, token).ConfigureAwait(false) is { } escape)
+            {
+                token.ThrowIfCancellationRequested();
+                try { await follow(escape, token).ConfigureAwait(false); }
+                catch (RouteWalkBlockedException) when (!token.IsCancellationRequested) { }
+            }
+            token.ThrowIfCancellationRequested();
+            if (await replan(error, token).ConfigureAwait(false) is not { } replacement) return;
+            token.ThrowIfCancellationRequested();
+            await follow(replacement, token).ConfigureAwait(false);
+        }
     }
 }

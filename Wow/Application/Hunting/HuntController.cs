@@ -12,7 +12,8 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController(AccountAutomationSettings settings, IHuntSession game, IAppLogger logger,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
     IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
-    IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null)
+    IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
+    HuntProgressMonitor? progressMonitor = null, Func<CancellationToken, Task>? reloadIdle = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -26,7 +27,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private static readonly TimeSpan PetSummonRetry = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PetCastGrace = TimeSpan.FromSeconds(8);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
-    private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider);
+    private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider, huntOpening: true);
+    private readonly MonsterAvoidanceSettings _monsterAvoidance = settings.EffectiveMonsterAvoidance;
     private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
     private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
     private readonly Dictionary<Guid, DateTimeOffset> _skipped = [];
@@ -77,6 +79,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         finally
         {
+            if (lifecycle.IsCancellationRequested && _startupStage is not null)
+                logger.Info("hunt.startup.stopped", StartupFields());
             lifecycle.Cancel();
             await check.ConfigureAwait(false);
         }
@@ -98,28 +102,58 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         while (true)
         {
             token.ThrowIfCancellationRequested();
+            var recovery = progressMonitor?.TakeAction();
+            if (recovery is HuntRecoveryAction.Local or HuntRecoveryAction.Reload)
+            {
+                logger.Warn("hunt.progress.recovering", new Dictionary<string, object?>
+                {
+                    ["state"] = State, ["action"] = recovery.ToString(), ["startupStage"] = _startupStage,
+                    ["operation"] = _failedOperation, ["processId"] = _scope?.ProcessId
+                });
+                await RecoverInputAsync(token).ConfigureAwait(false);
+                if (recovery == HuntRecoveryAction.Reload && !_inputReleasePending && reloadIdle is not null)
+                {
+                    try { await reloadIdle(token).ConfigureAwait(false); }
+                    catch (Exception error) when (!token.IsCancellationRequested &&
+                        error is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+                    {
+                        logger.Warn("hunt.progress.reload_failed", new Dictionary<string, object?>
+                            { ["state"] = State, ["reason"] = error.Message });
+                        await RecoverInputAsync(token).ConfigureAwait(false);
+                    }
+                }
+                continue;
+            }
             using var deadline = new CancellationTokenSource(StepTimeout, _clock);
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             _stepDeadline = deadline;
+            progressMonitor?.SetStep(deadline);
             try { await TickAsync(tick.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && tick.IsCancellationRequested)
             {
-                logger.Warn("hunt.step.timeout", new Dictionary<string, object?> { ["state"] = State });
+                logger.Warn("hunt.step.timeout", new Dictionary<string, object?>
+                    { ["state"] = State, ["startupStage"] = _startupStage });
                 await RecoverInputAsync(token).ConfigureAwait(false);
             }
             catch (InvalidOperationException error) when (!token.IsCancellationRequested)
             {
-                logger.Warn("hunt.step.failed", new Dictionary<string, object?> { ["state"] = State, ["reason"] = error.Message });
+                logger.Warn("hunt.step.failed", new Dictionary<string, object?>
+                    { ["state"] = State, ["reason"] = error.Message, ["startupStage"] = _startupStage });
                 await RecoverInputAsync(token).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromMilliseconds(500), _clock, token).ConfigureAwait(false);
             }
-            finally { _stepDeadline = null; }
+            finally
+            {
+                progressMonitor?.SetStep(null);
+                _stepDeadline = null;
+            }
             await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
         }
     }
 
     private async Task TickCoreAsync(CancellationToken token)
     {
+        TrackStartup("world");
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         var actor = (frame.Session.ProcessId, frame.Session.Module, frame.Session.Player);
         if (_actor != actor)
@@ -172,6 +206,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (frame.Life != HuntLife.Alive)
         {
+            TrackStartup("revive");
             _pointTaxi = null;
             _hearthstoneAttempt = null;
             ResetCare("player_not_alive");
@@ -180,12 +215,15 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (_pointTaxi?.WaitForFlight(frame) ?? frame.OnTaxi == true)
         {
+            TrackStartup("taxi");
             if (_pointTaxi?.TakeRecoveryRequest() == true) await RecoverInputAsync(token).ConfigureAwait(false);
             return;
         }
+        if (_hearthstoneAttempt is not null) TrackStartup("hearthstone");
         if (await WaitForHearthstoneAsync(frame, token).ConfigureAwait(false)) return;
         if (_maintenanceTrip is { Phase: MaintenancePhase.AuctionClose })
         {
+            TrackStartup("maintenance");
             await TickMaintenanceAsync(frame, token).ConfigureAwait(false);
             return;
         }
@@ -195,10 +233,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _recoveryState = _recoveryState == HuntState.SpiritHealer ? null : HuntState.ReviveReturn;
             logger.Info("hunt.revive.confirmed");
         }
-        if (_careRecovery is null &&
-            _maintenanceTrip is null or { Phase: MaintenancePhase.Travel or MaintenancePhase.AuctionTravel or MaintenancePhase.Return } &&
-            await TickMendPetAsync(frame, token).ConfigureAwait(false)) return;
+        if (_careRecovery is null && (_maintenanceTrip is null || _maintenanceTrip.IsTraveling) &&
+            await TickMendPetAsync(frame, token).ConfigureAwait(false))
+        {
+            _maintenanceTrip?.Progress?.Pause(_clock.GetTimestamp());
+            return;
+        }
         var missingPet = settings.HunterEnabled && !frame.HasActivePet;
+        if (missingPet) TrackStartup("pet_recovery");
         var defendBeforePetRecovery = missingPet && frame.MeetsPetLevelRequirement &&
             await ShouldDefendAsync(frame, Guid.Empty, token).ConfigureAwait(false);
         if (missingPet && _careRecovery?.RestingPet is not null &&
@@ -208,41 +250,65 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var route = settings.Mode == HuntMode.Path ? settings.HuntRoute : settings.ReviveRoute;
         var onRouteMap = route.Points.Count == 0 || route.MapId is null || route.MapId == frame.Position.MapId;
         if (!IsFreeHunt && onRouteMap && _recoveryState is null) SetHome(frame);
-        if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return;
+        if (_engaged != Guid.Empty)
+        {
+            TrackStartup("combat");
+            if (await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return;
+        }
 
+        TrackStartup("nearby_monsters");
         var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
         if (survey.Session != frame.Session) return;
         var nearby = survey.Units;
         var monsterObstacles = MonsterObstacles(frame, survey.Units);
+        TrackStartup("defense");
         if (_careRecovery is not null && HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return;
         if (_maintenanceTrip is { Phase: MaintenancePhase.Trade or MaintenancePhase.Close } &&
             HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             !await CloseMerchantForDefenseAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickDefenseAsync(frame, nearby, token, monsterObstacles).ConfigureAwait(false)) return;
+        var travelingForMaintenance = _recoveryState is null && _maintenanceTrip is { IsTraveling: true };
         if (_maintenanceTrip is not { Phase: MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close } &&
+            !travelingForMaintenance &&
             await TryLeaveDangerCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
         if (_recoveryState == HuntState.ReviveReturn)
         {
+            TrackStartup("revive_return");
             if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
             await ResumeAfterReviveAsync(frame, nearby, monsterObstacles, token).ConfigureAwait(false);
             return;
         }
-        if (ShouldFinishCorpseBeforeBagExpansion() && await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
+        if (ShouldFinishCorpseBeforeBagExpansion())
+        {
+            TrackStartup("loot");
+            if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
+        }
+        TrackStartup("bag_expansion");
         if (await TickBagExpansionAsync(frame, token).ConfigureAwait(false)) return;
+        TrackStartup("equipment");
         if (await TickEquipmentAsync(frame, token).ConfigureAwait(false)) return;
+        TrackStartup("maintenance");
         if (await TickMaintenanceAsync(frame, token).ConfigureAwait(false)) return;
+        TrackStartup("loot");
         if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickCareAsync(frame, allowRecovery: true, token).ConfigureAwait(false)) return;
 
         if (IsFreeHunt)
         {
+            if (!_freeStarted && settings.FreeHunt.Start is { } start) TrackStartup("free_start", start.MapId);
             if (!await ReachFreeStartAsync(frame, nearby, monsterObstacles, token).ConfigureAwait(false)) return;
         }
-        else if (!onRouteMap || _homeMap != frame.Position.MapId) return;
+        else if (!onRouteMap || _homeMap != frame.Position.MapId)
+        {
+            TrackStartup("route_map_mismatch", route.MapId ?? _homeMap);
+            return;
+        }
+        if (_returnAfterFight) TrackStartup("return_home");
         if (_returnAfterFight && await ReturnHomeAsync(frame, settings.ReturnHomeDistance, token).ConfigureAwait(false)) return;
         _returnAfterFight = false;
 
+        TrackStartup("target_search");
         if (await TryFinishSelectionAsync(frame, nearby, token, monsterObstacles).ConfigureAwait(false)) return;
 
         if (IsFreeHunt)
@@ -256,21 +322,27 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var candidate = Nominate(frame, nearby, monsterObstacles);
         if (candidate is { } unit)
         {
+            ReportStartupReady(nearby.Count, "target_candidate", unit.Id);
             await ApproachCandidateAsync(frame, unit, defense: false, token).ConfigureAwait(false);
             return;
         }
 
+        ReportStartupReady(nearby.Count, settings.Mode == HuntMode.Path ? "patrol" :
+            settings.ReturnHomeWhenIdle ? "return_home" : "wait_for_target");
         _nominated = Guid.Empty;
         if (settings.Mode == HuntMode.Path)
             await PatrolAsync(frame, token).ConfigureAwait(false);
         else if (settings.ReturnHomeWhenIdle)
             await ReturnHomeAsync(frame, settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false);
         else
+        {
+            progressMonitor?.Waiting();
             SetState(HuntState.Acquire);
+        }
     }
 
     private async Task<bool> TryFinishSelectionAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token,
-        HuntMonsterObstacles monsterObstacles)
+        HuntMonsterObstacles monsterObstacles, bool deferCombat = false)
     {
         if (IsFreeHunt && SkipExpiredFreeSelection(frame)) return false;
         if (_selectedAt is not { } pressed) return false;
@@ -300,7 +372,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 ResetEngagement();
                 return false;
             }
-            else await EngageAsync(frame, pressed, defense: false, token, clearingAggressor: _nominatedClearsFor != Guid.Empty)
+            else await EngageAsync(frame, pressed, defense: false, token, clearingAggressor: _nominatedClearsFor != Guid.Empty,
+                    deferCombat: deferCombat)
                 .ConfigureAwait(false);
             return true;
         }
@@ -409,7 +482,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         await ApproachOrSelectAsync(frame, unit.Id, unit.Position!.Value, frame.CombatPriority(unit) > 0, token).ConfigureAwait(false);
     }
 
-    private async Task EngageAsync(HuntWorld frame, DateTimeOffset? pressed, bool defense, CancellationToken token, bool clearingAggressor = false)
+    private async Task EngageAsync(HuntWorld frame, DateTimeOffset? pressed, bool defense, CancellationToken token,
+        bool clearingAggressor = false, bool deferCombat = false)
     {
         _engaged = _nominated = frame.Target.Id;
         _engagedClearingAggressor = clearingAggressor;
@@ -422,7 +496,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (settings.HunterEnabled && frame.CanOrderPetAttack &&
             await game.TryPetAttackAsync(frame, settings.PetAttackKey, token).ConfigureAwait(false))
             logger.Info("hunt.pet.attack_requested", new Dictionary<string, object?> { ["targetId"] = _engaged });
-        await ContinueCombatAsync(frame, token).ConfigureAwait(false);
+        if (!deferCombat) await ContinueCombatAsync(frame, token).ConfigureAwait(false);
     }
 
     private async Task ApproachOrSelectAsync(HuntWorld frame, Guid candidate, HuntRoutePoint position,
@@ -503,6 +577,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         {
             if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
             {
+                CurrentLoot.InterruptedTargets.Add(_engaged);
+                logger.Info("hunt.kill.deferred_for_defense", new Dictionary<string, object?> { ["targetId"] = _engaged });
                 ResetEngagement();
                 return false;
             }
@@ -516,14 +592,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (dead)
         {
-            if (_lastCountedKill != _engaged)
-            {
-                _lastCountedKill = _engaged;
-                onKillConfirmed?.Invoke();
-                logger.Info("hunt.kill.confirmed", new Dictionary<string, object?> { ["targetId"] = _engaged });
-            }
+            var lootQueue = CurrentLoot;
+            lootQueue.InterruptedTargets.Remove(_engaged);
+            RecordConfirmedKill(_engaged);
             if (_engagedClearingAggressor) _clearedLowAggressor = _engaged;
-            if (settings.EnableLoot) QueueLoot(_engaged, confirmedDead: true, corpsePosition);
+            if (settings.EnableLoot) lootQueue.Enqueue(_engaged, corpsePosition);
             ResetEngagement();
             _returnAfterFight |= settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
             return false;
@@ -557,11 +630,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
         if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight ||
             frame.Target.Position is not { } position) return true;
-        if (!frame.TargetWithinSkillReach)
+        var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
+        if (!frame.TargetWithinSkillReach && !outOfArrows)
         {
             _hunterMeleeCombat = false;
             if (_skills.HasPendingAction)
-                await _skills.TickAsync(combat with { Keys = combat.Keys.Clear() }, token).ConfigureAwait(false);
+                await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
 
             if (combat.CastingSpell != 0 || combat.ChannelSpell != 0)
                 SetState(HuntState.Fight);
@@ -574,16 +648,16 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (_hunterRangedSpells is not null)
         {
             var distance = PathRecordingBuffer.Distance(frame.Position.Point, position);
-            _hunterMeleeCombat = distance < HunterCombatDistance.EnterMelee ||
+            _hunterMeleeCombat = outOfArrows || distance < HunterCombatDistance.EnterMelee ||
                 _hunterMeleeCombat && distance <= HunterCombatDistance.ReturnToRanged;
             if (_hunterMeleeCombat)
             {
-                await ContinueHunterMeleeAsync(frame, combat, position, distance, token).ConfigureAwait(false);
+                await ContinueHunterMeleeAsync(frame, combat, position, distance, outOfArrows, token).ConfigureAwait(false);
                 return true;
             }
             combat = RangedCombatFrame(combat);
         }
-        if (combat.Busy || combat.HasReadySkill || _skills.HasPendingAction)
+        if (combat.Busy || combat.HasReadySkill || _skills.HasPendingAction || _skills.HasReadyOpening(combat))
         {
             SetState(HuntState.Fight);
             if (_hunterRangedSpells is null && !combat.Busy && !_skills.HasPendingAction)
@@ -596,14 +670,17 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 if (faced != HuntMove.Arrived) return true;
             }
             Task<bool>? facing = null;
-            await _skills.TickAsync(combat, token, beforeInput: cancellation => facing ??= _hunterRangedSpells is null
+            var handled = await _skills.TickAsync(combat, token, beforeInput: cancellation => facing ??= _hunterRangedSpells is null
                 ? ConfirmCastDistanceAsync(combat, cancellation)
-                : ConfirmHunterFacingAsync(combat, melee: false, cancellation)).ConfigureAwait(false);
-            return true;
+                : ConfirmHunterFacingAsync(combat, melee: false, cancellation), beforeOpeningInput: cancellation =>
+                _hunterRangedSpells is null ? ConfirmCastDistanceAsync(combat, cancellation) :
+                    ConfirmHunterFacingAsync(combat, melee: false, cancellation, opening: true)).ConfigureAwait(false);
+            if (handled) return true;
         }
 
         _skills.LogRangedUnavailable(combat);
-        if (!combat.ShouldApproach || combat.ApproachRange is not { } range ||
+        var approachRange = _skills.OpeningApproachRange(combat) ?? (combat.ShouldApproach ? combat.ApproachRange : null);
+        if (approachRange is not { } range ||
             !_engagedDefense && !InsideHuntArea(frame, position)) return true;
 
         var approachObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
@@ -637,6 +714,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         return true;
     }
 
+    private static readonly IReadOnlySet<uint> NoSpells = new HashSet<uint>();
+
     private async Task<bool> ConfirmCastDistanceAsync(SkillCombatFrame combat, CancellationToken token)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -651,7 +730,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var survey = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         return survey is not null &&
-            !HuntMonsterObstacles.From(survey.Units, frame.PlayerLevel, includeAggressiveGroups: false).CoversDanger(target);
+            !HuntMonsterObstacles.From(survey.Units, frame.PlayerLevel, includeAggressiveGroups: false, settings: _monsterAvoidance)
+                .CoversDanger(target);
     }
 
     private NearbyMonster? Nominate(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, HuntMonsterObstacles obstacles)
@@ -671,7 +751,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private bool IsSelectable(HuntWorld frame, NearbyMonster unit, bool allowBelowLevel = false) => unit.Position is { } position &&
         (frame.IsDefenseTarget(unit) ||
             (!unit.IsElite && !_skipped.ContainsKey(unit.Id) && (!unit.Tapped || settings.ContestMonster || frame.PetCombatPriority(unit) > 0) && InsideHuntArea(frame, position) &&
-             (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) && !_excludedNames.Contains(unit.Name))));
+             (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) &&
+              !_excludedNames.Contains(unit.Name) && !IsPassiveRabbit(frame, unit))));
+
+    private static bool IsPassiveRabbit(HuntWorld frame, NearbyMonster unit) =>
+        !unit.Aggressive && frame.PetCombatPriority(unit) == 0 &&
+        (MonsterSelection.Names.Equals(unit.Name, "兔子") || MonsterSelection.Names.Equals(unit.Name, "Rabbit"));
 
     private bool HasHigherCombatPriority(HuntWorld frame, NearbyMonster current, IReadOnlyList<NearbyMonster> units)
     {
@@ -693,6 +778,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var route = settings.HuntRoute;
         if (_patrolFinished || route.Points.Count == 0 || (route.MapId ?? frame.Position.MapId) != frame.Position.MapId)
         {
+            if (_patrolFinished || route.Points.Count == 0) progressMonitor?.Waiting();
             SetState(HuntState.Acquire);
             return;
         }
@@ -720,7 +806,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (_home is not { } point) return false;
         if (IsAtNavigationPoint(frame.Position.Point, point, reach) && game.IsDirectMovementClear(frame.Position, point))
+        {
+            if (searchWhileMoving) progressMonitor?.Waiting();
             return false;
+        }
         SetState(HuntState.ReturnHome);
         var keepMoving = searchWhileMoving ? HuntTravelMovementGuard() : DefenseMovementGuard();
         var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token, useStairNavigation: true).ConfigureAwait(false);
@@ -729,20 +818,24 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     }
 
     private async Task<HuntMove> MoveAsync(HuntWorld frame, RouteExecutionRequest request,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token,
+        Action<HuntRoutePoint>? onBlockedWaypoint = null)
     {
-        // A fixed route has its own walking budget in addition to the lifecycle cancellation.
-        var deadline = request.PreciseNavigation && request.RefreshRoute is null ? _stepDeadline : null;
+        // A precise route with its own progress deadline can outlast a controller tick.
+        var hasWalkingBudget = request.PreciseNavigation &&
+            (request.RefreshRoute is null || request.PreciseProgressTimeout is not null);
+        var deadline = hasWalkingBudget ? _stepDeadline : null;
         deadline?.CancelAfter(FixedRouteTimeout);
-        var combatMovement = _engaged != Guid.Empty && State == HuntState.Approach;
+        bool IsCombatMovement() => _engaged != Guid.Empty && State == HuntState.Approach;
         HuntMove result;
         try
         {
-            result = await game.MoveAsync(frame, request, combatMovement || _mendPetRules.Length != 0 ? KeepMovingWithCareAsync : keepMoving, token)
+            result = await game.MoveAsync(frame, request, KeepMovingWithCombatPriorityAsync, token)
                 .ConfigureAwait(false);
         }
         catch (RouteWalkBlockedException error) when (!token.IsCancellationRequested)
         {
+            if (error.BlockedWaypoint is { } waypoint) onBlockedWaypoint?.Invoke(waypoint);
             logger.Warn("hunt.navigation.blocked", new Dictionary<string, object?> { ["state"] = State, ["reason"] = error.Message });
             return HuntMove.Blocked;
         }
@@ -750,11 +843,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         return result;
 
-        async Task<bool> KeepMovingWithCareAsync(HuntWorld next, CancellationToken cancellation) =>
-            (!combatMovement || !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false)) &&
+        async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation) =>
+            (!IsCombatMovement() || !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false)) &&
             await keepMoving(next, cancellation).ConfigureAwait(false) &&
-            (_mendPetRules.Length == 0 && !_hasCombatCare ||
-             !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !combatMovement).ConfigureAwait(false));
+            (_mendPetRules.Length == 0 && (!_hasCombatCare || !IsCombatMovement()) ||
+             !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !IsCombatMovement()).ConfigureAwait(false));
     }
 
     private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>
@@ -775,6 +868,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         ResetEngagement();
     }
 
+    private void RecordConfirmedKill(Guid target)
+    {
+        if (_lastCountedKill == target) return;
+        _lastCountedKill = target;
+        onKillConfirmed?.Invoke();
+        logger.Info("hunt.kill.confirmed", new Dictionary<string, object?> { ["targetId"] = target });
+    }
+
     private void ResetEngagement()
     {
         _engaged = _nominated = Guid.Empty;
@@ -784,10 +885,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _nominatedDefense = _engagedDefense = false;
         _nextUrgentDefenseScan = default;
         _selectedAt = null;
-        _freeClosingDistance = false;
         _freeSelectAttempts = 0;
-        _freeBufferedEmptyLocks = 0;
-        _freeBufferedTabPending = false;
         _skills.Reset();
     }
 

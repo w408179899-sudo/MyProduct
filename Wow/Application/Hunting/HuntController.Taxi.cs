@@ -12,13 +12,15 @@ internal sealed partial class HuntController
 
     private Task<HuntMove?> TryTravelByTaxiAsync(string purpose, HuntWorld frame, HuntRoutePoint destination,
         decimal reach, CoordinateRoute? ground, HuntMonsterObstacles obstacles,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action? onFlight = null)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action? onFlight = null,
+        Func<HuntWorld, CancellationToken, Task<bool>>? keepApproaching = null, bool ignoreDanger = false)
     {
         if (taxi is null || navigation is null) return Task.FromResult<HuntMove?>(null);
         _pointTaxi ??= new TaxiTravel(game, taxi, navigation, logger, _clock, settings.Maintenance.TaxiDistanceThreshold);
         return _pointTaxi.TryTravelAsync(purpose, frame, destination, reach, ground, obstacles, keepMoving,
             (current, station, cancellation) => MoveToPlannedPointAsync(current, station, TaxiTravel.StationReach,
-                keepMoving, cancellation, useStairNavigation: true, preciseEnd: false), token, onFlight);
+                keepApproaching ?? keepMoving, cancellation, useStairNavigation: true, preciseEnd: false,
+                ignoreDanger: ignoreDanger), token, onFlight);
     }
 
     private void FinishTaxiLeg(string purpose) => _pointTaxi?.Finish(purpose);
@@ -37,6 +39,8 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     private TaxiTransit? _transit;
     private bool _recoveryRequested;
     internal bool AttemptedInput { get; private set; }
+    internal bool AwaitingFlight => _transit is not null;
+    internal TimeSpan ObservationBudget => TaxiConfirmation + (_transit?.LandingBudget ?? TimeSpan.Zero) + TaxiSettle;
 
     internal void Finish(string purpose)
     {

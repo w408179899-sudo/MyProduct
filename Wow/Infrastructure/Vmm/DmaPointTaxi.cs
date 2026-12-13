@@ -24,7 +24,7 @@ internal static class DmaPointTaxi
             await travel.TryTravelAsync(purpose, start, destination, reach, ground, HuntMonsterObstacles.Empty,
                 SafeAsync, WalkToStationAsync, token).ConfigureAwait(false);
             if (!travel.AttemptedInput) return start;
-            landingDeadline.CancelAfter(TimeSpan.FromMinutes(6));
+            landingDeadline.CancelAfter(travel.ObservationBudget);
             while (true)
             {
                 var current = await game.ReadWorldAsync(landingDeadline.Token).ConfigureAwait(false);
@@ -69,17 +69,30 @@ internal static class DmaPointTaxi
                 var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
                 if (PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
                     !await SafeAsync(current, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
+                HuntRoutePoint? blockedWaypoint = null;
                 try
                 {
                     var moved = await game.MoveAsync(current, route.ToWalkRequest(), SafeAsync, cancellation).ConfigureAwait(false);
                     if (moved != HuntMove.Blocked) return moved;
                 }
-                catch (RouteWalkBlockedException) when (!cancellation.IsCancellationRequested) { }
+                catch (RouteWalkBlockedException error) when (!cancellation.IsCancellationRequested)
+                { blockedWaypoint = error.BlockedWaypoint; }
                 if (attempt != 0) break;
 
                 frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
                 if (!await SafeAsync(frame, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
                 if (PointTaxiRoute.WithinReach(frame.Position.Point, station, (double)TaxiTravel.StationReach)) return HuntMove.Arrived;
+                if (blockedWaypoint is { } blocked && PlanSideStep(frame.Position, blocked, cancellation) is { } step)
+                {
+                    try
+                    {
+                        var moved = await game.MoveAsync(frame, step.ToWalkRequest(), SafeAsync, cancellation).ConfigureAwait(false);
+                        if (moved is HuntMove.Died or HuntMove.Interrupted) return moved;
+                    }
+                    catch (RouteWalkBlockedException) when (!cancellation.IsCancellationRequested) { }
+                    frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                    if (!await SafeAsync(frame, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
+                }
                 logger.Info("hunt.travel.taxi_approach_retry", new Dictionary<string, object?>
                 {
                     ["purpose"] = purpose, ["mapId"] = frame.Position.MapId,
@@ -87,6 +100,26 @@ internal static class DmaPointTaxi
                 });
             }
             return HuntMove.Blocked;
+        }
+
+        CoordinateRoute? PlanSideStep(RoutePosition position, HuntRoutePoint blocked, CancellationToken cancellation)
+        {
+            var point = position.Point;
+            var dx = (double)(blocked.X - point.X);
+            var dy = (double)(blocked.Y - point.Y);
+            var length = Math.Sqrt(dx * dx + dy * dy);
+            if (length < .25) return null;
+            var forwardX = (decimal)(dx / length);
+            var forwardY = (decimal)(dy / length);
+            var back = point with { X = point.X - 1.5m * forwardX, Y = point.Y - 1.5m * forwardY };
+            HuntRoutePoint[] sides =
+            [
+                back with { X = back.X - 3.5m * forwardY, Y = back.Y + 3.5m * forwardX },
+                back with { X = back.X + 3.5m * forwardY, Y = back.Y - 3.5m * forwardX }
+            ];
+            return navigation.PlanLocal(position, sides, projectGround: true, cancellation).FirstOrDefault(route =>
+                route is { Waypoints.Count: > 0, Length: <= 7 } && route.MapId == position.MapId &&
+                Math.Abs(route.Waypoints[^1].Z - point.Z) <= 1.5m);
         }
     }
 }

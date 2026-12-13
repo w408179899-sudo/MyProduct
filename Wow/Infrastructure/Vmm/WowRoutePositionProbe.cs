@@ -32,7 +32,7 @@ internal static class WowRoutePositionProbe
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     Console.WriteLine(command == "pose"
                         ? JsonSerializer.Serialize(channel.ReadAsync(timeout.Token).GetAwaiter().GetResult())
-                        : JsonSerializer.Serialize(positions.ReadAsync(timeout.Token).GetAwaiter().GetResult()));
+                        : JsonSerializer.Serialize(positions.ReadCurrentAsync(timeout.Token).GetAwaiter().GetResult()));
                 }
                 return 0;
             }
@@ -66,9 +66,10 @@ internal static class WowRoutePositionProbe
         public RoutePositionObservation Observe()
         {
             var process = vmm.Process(ImageName);
-            if (process is null || !process.IsValid) return default;
+            if (process is null) return default;
+            if (!process.IsValid) throw new IOException("尚未核实游戏进程身份。");
             var module = process.GetModuleBase(ImageName);
-            if (module == 0) return default;
+            if (module == 0) throw new IOException("尚未核实游戏进程模块。");
             var identity = new RouteProcess(process.PID, module);
             RouteActor? actor = null;
             try
@@ -89,9 +90,10 @@ internal static class WowRoutePositionProbe
         public RouteFollowObservation ObservePose()
         {
             var process = vmm.Process(ImageName);
-            if (process is null || !process.IsValid) return default;
+            if (process is null) return default;
+            if (!process.IsValid) throw new IOException("尚未核实游戏进程身份。");
             var module = process.GetModuleBase(ImageName);
-            if (module == 0) return default;
+            if (module == 0) throw new IOException("尚未核实游戏进程模块。");
             var identity = new RouteProcess(process.PID, module);
             RouteActor? observedActor = null;
             try
@@ -241,13 +243,23 @@ internal static class WowRoutePositionProbe
             ulong World(string name) => Offset("world", name);
             var root = identity.ModuleBase + World("WorldPointerRva");
             var value = ReadUInt64(Read(process, root, 8));
-            if (value == 0) throw new RouteWorldUnavailableException();
+            if (value == 0)
+            {
+                Require(ReadUInt64(Read(process, root, 8)) == 0, "路径快照所属世界在读取期间变化。");
+                throw new RouteWorldUnavailableException();
+            }
             var world = Pointer(value);
             var guidOffset = World("LocalPlayerGuidOffset");
             var mapDelta = (int)(World("MapIdOffset") - guidOffset);
             var actor = Read(process, world + guidOffset, (uint)(mapDelta + sizeof(uint)));
             guid = actor[..16];
-            if (!guid.AsSpan().ContainsAnyExcept((byte)0)) throw new RouteWorldUnavailableException();
+            if (!guid.AsSpan().ContainsAnyExcept((byte)0))
+            {
+                Require(ReadUInt64(Read(process, root, 8)) == world &&
+                    Read(process, world + guidOffset, (uint)actor.Length).AsSpan().SequenceEqual(actor),
+                    "路径快照所属的角色或世界已变化。");
+                throw new RouteWorldUnavailableException();
+            }
             var high = ReadUInt64(actor.AsSpan(8));
             Require((high >> (int)World("GuidTypeShift")) == World("PlayerGuidType") &&
                 ReadUInt64(Read(process, root, 8)) == world, "路径快照所属的角色或世界已变化。");

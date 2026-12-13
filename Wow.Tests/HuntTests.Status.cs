@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
+using Wow.Application.Hunting;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -13,6 +15,51 @@ internal static partial class HuntTests
     private static readonly StatusSkill Hawk = new(13165, "雄鹰守护", CareTiming.Always);
     private static readonly StatusSkillAction HawkAction = new(13165, 13165, "D8", true);
 
+    internal static async Task StatusBindingDiagnosticNamesActionAsync()
+    {
+        const ulong module = 0x10000;
+        var layout = new WowSkillLayout(null!, Book: 0, ActionSlots: 0x1000, MainPage: 0, PetSlots: 0, ActivePets: 0,
+            BonusPage: 4, PageFlags: 8, KeyByCommand: 0x100, CommandByKey: 0x200, SpellNames: 0, SelectedTarget: 0,
+            History: 0x300, GameClock: 0, CastSpellOffset: 0, ChannelSpellOffset: 0, ActionRequirements: 0x2000,
+            ActionResources: 0x2200, SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
+            KeyCommandCount: 0x400, KeyCommandRows: 0, OverrideKeyCount: 0x404, OverrideKeyRows: 0, AlternateKeys: 0,
+            AlternateKeyFlag1: 0x408, AlternateKeyFlag2: 0x409, AlternateKeyFlag3: 0x40A);
+        var memory = new WowSkillMemory(module, layout, (address, size) =>
+        {
+            if (address == module + layout.KeyByCommand)
+                throw new WowDmaShortReadException("模拟正向键表短读", address, size, 4, 0);
+            var bytes = new byte[size];
+            if (address == module + layout.ActionSlots)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(5 * 8), Hawk.SpellId);
+            return bytes;
+        });
+        var statusReader = new WowSkillReader(null!);
+        var source = new FakeReader
+        {
+            StatusRead = () => new(StatusFrame(), true)
+            {
+                StatusActions = ReadStatusActions(statusReader, [Hawk], false, 0, memory, default)
+            }
+        };
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+        Check(await provider.ReadStatusAsync(stop.Token) is { } frame && frame.ReadyAction(Hawk) is null,
+            "短读的状态技能不具备施放条件，角色状态仍可发布。");
+        var entry = logger.Entries.Single(item => item.EventName == "skill.snapshot.read" && Equals(item.Fields["channel"], "skill.status"));
+        Check(Equals(entry.Fields.GetValueOrDefault("spellId"), Hawk.SpellId) &&
+              Equals(entry.Fields.GetValueOrDefault("slot"), 6) && Equals(entry.Fields.GetValueOrDefault("actionPage"), 1) &&
+              Equals(entry.Fields.GetValueOrDefault("statusBindingLookup"), "configured_spell") &&
+              Equals(entry.Fields.GetValueOrDefault("readOperation"), "forward_key_table") &&
+              Equals(entry.Fields.GetValueOrDefault("readAddress"), "0x10100") &&
+              Equals(entry.Fields.GetValueOrDefault("freshBytes"), 4),
+            "Provider 记录读数不完整的技能、槽位、动作页、读取分支及短读证据。");
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReadStatusActions")]
+    private static extern StatusActionReadings? ReadStatusActions(WowSkillReader reader, IReadOnlyList<StatusSkill> skills,
+        bool inCombat, uint now, WowSkillMemory memory, CancellationToken token);
+
     internal static void StatusSkillBinding()
     {
         var old = Hawk with { SpellId = 14318 };
@@ -23,6 +70,43 @@ internal static partial class HuntTests
         Check(old.MatchBound([13165, 14319], names) is null && old.MatchBound([], names) is null,
             "同名候选不唯一或没有绑定时跳过。");
         Check((old with { AuraId = 70001 }).AuraFor(14318) == 70001, "识别与施法 ID 不同的实际 Buff。");
+    }
+
+    internal static async Task StatusUnknownRankDoesNotBlockHuntAsync()
+    {
+        var another = new StatusSkill(145, "另一个状态技能", CareTiming.Always);
+        var olderHawk = Hawk with { SpellId = 14318 };
+        var baseFrame = StatusFrame() with { Bindings = ImmutableDictionary<uint, StatusSkillAction>.Empty };
+        var names = ImmutableDictionary<uint, string>.Empty.Add(Hawk.SpellId, Hawk.Name).Add(another.SpellId, another.Name);
+        var source = new FakeReader
+        {
+            StatusRead = () => new(baseFrame, true)
+            {
+                StatusActions = new(0, [], false, [olderHawk, another], names,
+                    ImmutableDictionary<uint, StatusBindingReadings>.Empty
+                        .Add(Hawk.SpellId, new("D8", 1, 0)).Add(another.SpellId, new("D9", 1, 0))
+                        .Add(99999, new("D0", 1, 0)))
+            }
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var status = await provider.ReadStatusAsync(deadline.Token);
+        Check(status?.ReadyAction(another) is { Key: "D9" } && status.ReadyAction(olderHawk) is null,
+            "无法排除同名等级冲突时只搁置该技能，其余已核实技能仍应发布。");
+        Check(await provider.TryStatusSkillAsync(status!, another, status!.ReadyAction(another)!, deadline.Token) &&
+            input.Keys.SequenceEqual(["D9"]), "使用当前会话的已核实键位维护其它状态技能。");
+
+        using var unavailable = new WowSkillSnapshotProvider(new FakeReader
+            { StatusRead = () => throw new IOException("状态技能持续不可读") }, NoOpAppLogger.Instance);
+        var maintenanceInput = new DmaHuntSession(unavailable, input, input);
+        var game = new Fake { Status = new() { Read = maintenanceInput.ReadStatusAsync } };
+        var log = new InMemoryAppLogger();
+        var hunt = new HuntController(Settings with { Skills = new() { Enabled = true, Status = [Hawk] } },
+            game, log, [], [], new Clock());
+        await hunt.TickAsync(deadline.Token);
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.startup.ready"),
+            "可选状态技能没有首份快照时，挂机应完成搜怪决策。");
     }
 
     internal static async Task StatusSkillRotationAsync()
@@ -129,9 +213,10 @@ internal static partial class HuntTests
     {
         internal StatusSkillFrame Frame = null!;
         internal bool Unavailable;
+        internal Func<CancellationToken, Task<StatusSkillFrame?>>? Read;
         internal readonly List<StatusSkillAction> Inputs = [];
 
-        public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => Task.FromResult(Unavailable ? null : Frame);
+        public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => Read?.Invoke(token) ?? Task.FromResult(Unavailable ? null : Frame);
         public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token)
         {
             Inputs.Add(action);

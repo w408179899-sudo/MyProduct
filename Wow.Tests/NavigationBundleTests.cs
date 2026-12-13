@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -16,6 +17,74 @@ namespace Wow.Tests;
 
 internal static class NavigationBundleTests
 {
+    // First failed return leg of each trip in the 2026-12-13 logs, in time order.
+    internal static bool VerifyDurotarMaintenanceReturn(string directory)
+    {
+        (HuntRoutePoint Start, HuntRoutePoint Goal)[] cases =
+        [
+            (new(-582.7527m, -4111.269m, 43.42289m), new(-450.3991m, -4125.333m, 50.99354m)),
+            (new(-582.183m, -4111.792m, 43.46613m), new(-562.5585m, -4105.36m, 72.14487m)),
+            (new(-582.1916m, -4111.702m, 43.46225m), new(-609.6873m, -4092.126m, 78.11857m)),
+            (new(-582.0916m, -4111.494m, 43.45745m), new(-450.704m, -4125.211m, 50.97675m))
+        ];
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "durotar-return-test-mesh"));
+        var passed = 0;
+        foreach (var (start, goal) in cases)
+        {
+            var logger = new InMemoryAppLogger();
+            using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, logger);
+            var route = navigation.PlanTravelLeg(new RoutePosition(1, start, DateTimeOffset.UnixEpoch), goal, 2.25, default);
+            var search = logger.Entries.LastOrDefault(entry => entry.EventName == "hunt.navigation.travel_detailed");
+            if (route is { MapId: 1, DetailedGround: true, Waypoints.Count: > 1 } &&
+                PointTaxiRoute.WithinReach(route.Waypoints[^1], goal, 2.25) && search?.Fields["searchMargins"] is "72,180")
+            {
+                passed++;
+                Console.WriteLine($"PASS {goal} {route.Length:F1} yd, {route.Waypoints.Count} waypoints");
+            }
+            else Console.Error.WriteLine($"FAIL {goal} {JsonSerializer.Serialize(logger.Entries.LastOrDefault()?.Fields)}");
+        }
+        Console.WriteLine($"{passed}/{cases.Length} passed");
+        return passed == cases.Length;
+    }
+
+    internal static void VerifyShadowpreyMaintenanceTravel(string directory)
+    {
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "shadowprey-maintenance-test-mesh"));
+        var logger = new InMemoryAppLogger();
+        using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, logger);
+        var field = new HuntRoutePoint(-1622.162m, 1700.259m, 63.10715m);
+        var merchant = new HuntRoutePoint(-1701.760m, 3112.569m, 32.64042m);
+        foreach (var (origin, goal) in new[] { (field, merchant), (merchant, field) })
+        {
+            var start = new RoutePosition(1, origin, DateTimeOffset.UnixEpoch);
+            var route = navigation.PlanTravelLeg(start, goal, 2.75, default);
+            if (route is null && logger.Entries.LastOrDefault(entry => entry.EventName == "hunt.free.navigation_failed") is { } error)
+                Console.Error.WriteLine(JsonSerializer.Serialize(error.Fields));
+            Check(route is { MapId: 1, Waypoints.Count: > 1, DetailedGround: true } &&
+                PointTaxiRoute.WithinReach(route.Waypoints[^1], goal, 2.75),
+                $"共享整备寻路须连通凄凉之地起点与图克的同层路线。起点 {origin}，目标 {goal}。");
+            Console.WriteLine($"Verified Shadowprey ground leg: {route!.Length:F1} yd, {route.Waypoints.Count} waypoints.");
+        }
+    }
+
+    internal static void VerifyShadowpreyHuntStart(string directory)
+    {
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "shadowprey-hunt-test-mesh"));
+        using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+        var dock = new HuntRoutePoint(-1758.820m, 3256.421m, 4.947467m);
+        var center = new HuntRoutePoint(-1882.835m, 2547.194m, 59.82m);
+        var position = new RoutePosition(1, dock, DateTimeOffset.UnixEpoch);
+        var outward = navigation.PlanStart(position, center, default);
+        var inward = navigation.PlanStart(position with { Point = center }, dock, default);
+        Check(Arrived(outward, center) && Arrived(inward, dock),
+            "从葬影村码头要能沿详细地面路径到达 33 级猎人的挂机点，并从同一挂机点走回码头。");
+        Console.WriteLine($"Verified Shadowprey ground route in both directions ({outward!.Length:F1}/{inward!.Length:F1} yd).");
+
+        static bool Arrived(CoordinateRoute? route, HuntRoutePoint goal) =>
+            route is { DetailedGround: true, Waypoints.Count: > 0 } &&
+            PointTaxiRoute.WithinReach(route.Waypoints[^1], goal, 2.25);
+    }
+
     internal static void VerifyInnDoorway(string directory)
     {
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "inn-doorway-test-mesh"));
@@ -39,6 +108,54 @@ internal static class NavigationBundleTests
         Console.WriteLine($"Verified automatic inn doorway in both directions ({outward!.Length:F1}/{inward!.Length:F1} yd).");
     }
 
+    internal static void OrgrimmarAuctionDescent()
+    {
+        var city = TaxiStation.Catalog.Single(s => s.EntryId == 3310);
+        var village = TaxiStation.Catalog.Single(s => s.EntryId == 6726);
+        var landing = new RoutePosition(1, city.Landing, DateTimeOffset.UnixEpoch);
+        var auction = new HuntRoutePoint(1687.257m, -4464.714m, 20.06493m);
+        var reads = 0;
+        string NoMap() { reads++; return ""; }
+        using var nav = new DmaHuntNavigation(NoMap, null, new(), null, NoOpAppLogger.Instance);
+        foreach (var reach in new[] { (double)IAuctionMailboxSession.AreaReach, CleanupNpcBinding.AuctionApproachReach })
+        {
+            var actual = landing with { Point = new(1677.59m, -4315.71m, 61.16795m) };
+            var route = nav.PlanTravelLeg(actual, auction, reach, default);
+            Check(reads == 0 && route is { Waypoints.Count: 34, DetailedGround: true, RecordedPassages: 1,
+                    Length: > 233 and < 234, JumpWaypoints.Count: 0, CenteredCorners.Count: 11 } &&
+                route.Start == actual.Point && PointTaxiRoute.WithinReach(route.Waypoints[^1], auction, 6),
+                "落地后去邮箱区域和拍卖师均应直接使用完整下塔路线，无需打开地图。");
+            var walk = route!.ToWalkRequest();
+            Check(walk.CornerReachOverride?.Invoke(0) == .35m && walk.CornerReachOverride(5) == .90m &&
+                walk.CornerReachOverride(31) is null, "保留下塔拐角容差，街道不使用楼梯容差。");
+            var plan = PointTaxiRoute.Choose(nav, landing with { Point = village.Master }, auction, (decimal)reach,
+                800, null, HuntMonsterObstacles.Empty, default, out _);
+            Check(plan?.From == village && plan.To == city && reads == 0, "起飞前应直接算出葬影村至奥格瑞玛的接驳。");
+        }
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        try
+        {
+            nav.PlanTravelLeg(landing, auction, 6, canceled.Token);
+            Check(false, "已取消的固定路线不能继续。");
+        }
+        catch (OperationCanceledException) when (canceled.IsCancellationRequested) { }
+
+        var monsters = HuntMonsterObstacles.From(
+            [new(Guid.NewGuid(), 1, "街道上的危险怪", new(1670, -4431, 19), Level: 35, Aggressive: true)], 15);
+        using var wall = new DmaHuntNavigation(NoMap, null, new ObstacleSettings
+            { Enabled = true, Segments = [new(1650, -4400, 1690, -4400)] }, null, NoOpAppLogger.Instance);
+        Check(nav.PlanTravelLeg(landing, auction, 6, default, monsters) is null &&
+            wall.PlanTravelLeg(landing, auction, 6, default) is null && reads >= 2,
+            "怪物和手绘墙挡路时应退回普通寻路。");
+        Check(nav.PlanTravelLeg(landing with { MapId = 0 }, auction, 6, default) is null &&
+            nav.PlanTravelLeg(landing with { Point = city.Landing with { Z = 32 } }, auction, 6, default) is null &&
+            nav.PlanTravelLeg(landing, auction with { X = 1700 }, 38, default) is null &&
+            nav.PlanTravelLeg(landing, auction, .85, default) is null &&
+            nav.PlanTravelLeg(landing with { Point = auction }, city.Master, 2.75, default) is null,
+            "其他地图、楼层、目的地、精确到点和上塔方向不能误用下塔路线。");
+    }
+
     internal static void VerifyOrgrimmarRepairRoundtrip(string directory)
     {
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "orgrimmar-test-mesh"));
@@ -54,6 +171,14 @@ internal static class NavigationBundleTests
         Check(recovery is { Waypoints.Count: > 0 } &&
             PointTaxiRoute.WithinReach(recovery.Waypoints[^1], city.Master, 2.75),
             "停在奥格瑞玛上层楼梯拐角后，正式选线仍需找到到多拉斯的路。");
+
+        var flagpoleStop = origin with { Point = new(1671.096m, -4337.002m, 60.83204m) };
+        var flagpoleWaypoint = new HuntRoutePoint(1671.334m, -4337.416m, 60.80891m);
+        var sideStep = navigation.PlanBlockedSideStep(flagpoleStop, flagpoleWaypoint, default);
+        Check(sideStep is { Waypoints.Count: 1, Length: >= .5 and <= 2.4 } &&
+            sideStep.Waypoints[0].X < flagpoleStop.Point.X && sideStep.Waypoints[0].Y < flagpoleStop.Point.Y &&
+            Math.Abs(sideStep.Waypoints[0].Z - flagpoleStop.Point.Z) <= .6m,
+            "楼梯旗杆前的实测停点应有同层右移落脚点。");
 
         var outbound = navigation.PlanTravelLeg(origin, city.Master, 2.75, default);
         var inbound = navigation.PlanTravelLeg(origin with { Point = city.Landing }, auction, .85, default);
@@ -272,6 +397,9 @@ internal static class NavigationBundleTests
                     "同楼层走直线有效，直线可穿过多个相连的导航多边形。");
 
                 var outside = new HuntRoutePoint(-42, -20, 7);
+                Check(ClientGroundNavigation.IsOutsideWalkableGround(archive, start with { Point = outside }, cache, default) &&
+                    !ClientGroundNavigation.IsOutsideWalkableGround(archive, start, cache, default),
+                    "离开附近可走网格和站在网格上有独立判定。");
                 var nearest = ClientGroundNavigation.Plan(archive, start, outside, default, cache: cache, goalReach: 7);
                 Check(nearest.ProjectedGoal is { } foot && foot.X < -36 && foot.X > -42 && Math.Abs(foot.Y - outside.Y) < 1 &&
                     Math.Abs(foot.Z - outside.Z) < 1m, "终点在网格外时沿最近垂线投影到同楼层的导航边。");
@@ -321,6 +449,106 @@ internal static class NavigationBundleTests
         });
     }
 
+    public static void GroundRouteCentersTightCornerAndKeepsDirectLeg()
+    {
+        WithHuntPlatforms([(0, 26, 0, 8, 7), (18, 26, 6, 35, 7)], (directory, cache) =>
+        {
+            using var archive = BundledNavigationArchive.Open(directory);
+            var start = new RoutePosition(34, new(-6, -4, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-22, -27, 7);
+            var straight = ClientGroundNavigation.Plan(archive, start, new(-17, -4, 7), default, cache: cache);
+            Check(straight.Waypoints.Count == 1, "净空足够的直线只需一个航点。");
+            var route = ClientGroundNavigation.Plan(archive, start, goal, default, cache: cache);
+            Check(route.Waypoints.Count == 2 && route.Waypoints[0] is { X: < -20.5m, Y: > -5.8m },
+                $"窄路的转角应靠近过道中心且只保留一个转弯点。实际路径: {string.Join(", ", route.Waypoints)}");
+            Check(route.ToWalkRequest().CornerReachOverride?.Invoke(0) == .35m,
+                "走到靠近转角中心后才允许切到下一段。");
+            var origin = start;
+            foreach (var point in route.Waypoints)
+            {
+                Check(ClientGroundNavigation.FindDirect(archive, origin, [point], cache, default) == 0,
+                    "居中后的每条线段都应能在同一网格上直达。");
+                origin = origin with { Point = point };
+            }
+        });
+    }
+
+    public static void GroundRoutePrefersWideAlternative()
+    {
+        WithHuntPlatforms([(0, 27, 0, 54, 7), (63, 90, 0, 54, 7),
+            (24, 66, 8, 12, 7), (24, 66, 26, 40, 7)], (directory, cache) =>
+        {
+            var start = new RoutePosition(34, new(-16, -10, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-79, -10, 7);
+            using var archive = BundledNavigationArchive.Open(directory);
+            var route = ClientGroundNavigation.Plan(archive, start, goal, default, cache: cache);
+            Check(route.Waypoints.Any(point => point.X is < -25m and > -65m && point.Y < -24m),
+                $"无需避怪时选择可达的宽路。实际路径: {string.Join(", ", route.Waypoints)}");
+            var obstacles = HuntMonsterObstacles.From(
+                [new(Guid.NewGuid(), 1, "宽路上的危险怪", new(-45, -33, 7), Level: 35, Aggressive: true)],
+                15, settings: new MonsterAvoidanceSettings { DangerRadius = 8 });
+            var detour = ClientGroundNavigation.Plan(archive, start, goal, default, cache: cache, monsterObstacles: obstacles);
+            Check(detour.Waypoints.Count == 1 && !obstacles.Blocks(detour),
+                "宽路有危险时保留安全的窄路，直通且不增加转弯。");
+        });
+    }
+
+    public static void TravelSearchWidensToNarrowGroundDetour()
+    {
+        WithHuntPlatforms([(0, 52, 0, 190, 7), (190, 240, 0, 190, 7), (40, 201, 170, 172.5f, 7)], (directory, cache) =>
+        {
+            var start = new RoutePosition(34, new(-20, -20, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-215, -20, 7);
+            using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var route = navigation.PlanTravelLeg(start, goal, 2.75, default);
+            Check(route is { DetailedGround: true, Waypoints.Count: > 1 } && route.Waypoints.Any(point => point.Y < -160) &&
+                PointTaxiRoute.WithinReach(route.Waypoints[^1], goal, 2.75),
+                "较窄且远离直线的地面连接须经细网格找到完整路线。");
+            var monsters = HuntMonsterObstacles.From(
+                [new(Guid.NewGuid(), 1, "危险怪", new(-120, -171, 7), Level: 35, Aggressive: true)], 15);
+            Check(navigation.PlanTravelLeg(start, goal, 2.75, default, monsters) is null,
+                "唯一窄道被危险怪封住时，扩大搜索范围仍不得走进避让区。");
+        });
+    }
+
+    public static void ShortTravelDetour(bool stairs, bool nearby = false)
+    {
+        // The narrow bridge is the only connection. Its steps also exercise fine-mesh-first planning.
+        var y = nearby ? 45 : 170;
+        var step = stairs ? .4f : 0f;
+        WithHuntPlatforms([(0, 42, 0, 190, 7), (118, 160, 0, 190, 7 + 9 * step),
+            .. Enumerable.Range(0, 10).Select(i => (40f + i * 8, 48f + i * 8, (float)y, y + 2.5f, 7 + i * step))],
+            (directory, cache) =>
+        {
+            var logger = new InMemoryAppLogger();
+            using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, logger);
+            var start = new RoutePosition(34, new(-20, -20, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-140, -20, stairs ? 10.6m : 7m);
+            var route = navigation.PlanTravelLeg(start, goal, 2.25, default);
+            Check(route is { DetailedGround: true, Waypoints.Count: > 1 } &&
+                route.Waypoints.Any(point => point.Y <= -y) && PointTaxiRoute.WithinReach(route.Waypoints[^1], goal, 2.25),
+                "近程整备必须经窄桥返回目标楼层，不能只走到断口。");
+            var search = logger.Entries.Single(entry => entry.EventName == "hunt.navigation.travel_detailed");
+            Check(search.Fields["searchMargins"] as string == (nearby ? "72" : "72,180") &&
+                Equals(search.Fields["length"], route!.Length), "找到完整路线后应立即停止扩搜并记录搜索范围和路线长度。");
+            if (nearby) return;
+
+            var monsters = HuntMonsterObstacles.From(
+                [new(Guid.NewGuid(), 1, "桥上的危险怪", new(-80, -171, stairs ? 9 : 7), Level: 35, Aggressive: true)], 15);
+            Check(navigation.PlanTravelLeg(start, goal, 2.25, default, monsters) is null,
+                "近程扩搜不能穿过封住唯一通路的危险圈。");
+            var wall = new RadarWall(new(-80, -165, stairs ? 9 : 7), new(-80, -177, stairs ? 9 : 7));
+            var radar = new CloudNavigationRadarStore(71139, [new(34, 71139, [wall], [])]);
+            using var blocked = new DmaHuntNavigation(() => directory, radar, new() { Enabled = true }, cache, logger);
+            var crossing = blocked.PlanTravelLeg(start, goal, 2.25, default);
+            Check(crossing is null, $"近程扩搜不能穿过封住唯一通路的手绘墙。{string.Join(", ", crossing?.Waypoints ?? [])}");
+            var upper = new RadarWall(wall.Start with { Z = 18 }, wall.End with { Z = 18 });
+            var upperRadar = new CloudNavigationRadarStore(71139, [new(34, 71139, [upper], [])]);
+            using var clear = new DmaHuntNavigation(() => directory, upperRadar, new() { Enabled = true }, cache, logger);
+            Check(clear.PlanTravelLeg(start, goal, 2.25, default) is not null, "上层手绘墙不能封住下层的绕行路线。");
+        });
+    }
+
     public static void LogsFailedStairPlanning()
     {
         WithHuntPlatforms([(0, 40, 0, 40, 7), (60, 100, 0, 40, 14)], (directory, cache) =>
@@ -336,7 +564,8 @@ internal static class NavigationBundleTests
                 failure.Fields["targetZ"] is 14m && failure.Fields["failureKind"] is "path_unavailable" &&
                 failure.Fields["searchOutcome"] is "PartialCorridor" &&
                 failure.Fields["detailedSearchOutcome"] is "PartialCorridor" &&
-                failure.Fields["detailedBudgetMs"] is 15000,
+                failure.Fields["detailedBudgetMs"] is 15000 &&
+                failure.Fields["detailedSearchMargins"] is "72,180,240,360",
                 "A failed travel leg records both search modes and the target floor.");
 
             Check(navigation.PlanTravelLeg(start, goal, 2.75, default) is null &&

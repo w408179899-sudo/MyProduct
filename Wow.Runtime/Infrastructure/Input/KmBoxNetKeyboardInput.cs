@@ -215,7 +215,7 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInpu
             return OperationResult.Fail(
                 errorPrefix +
                 " endpoint=" + _options.EndpointText() +
-                " error=" + ex.Message);
+                " error=" + DescribeError(ex));
         }
         finally { if (entered) _inputLock.Release(); }
     }
@@ -254,12 +254,18 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInpu
             _connected = false;
             return OperationResult.Fail(
                 "KMBox Net connect failed. endpoint=" + _options.EndpointText() +
-                " error=" + ex.Message);
+                " error=" + DescribeError(ex));
         }
         finally
         {
             _connectionLock.Release();
         }
+    }
+
+    private static string DescribeError(Exception error)
+    {
+        var cause = error.GetBaseException();
+        return cause == error ? error.Message : error.Message + " cause=" + cause.Message;
     }
 
     private void ThrowIfDisposed()

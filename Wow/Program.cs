@@ -32,7 +32,7 @@ internal static class Program
         }
         if (args is [WowRoutePositionProbe.Command or WowRoutePositionProbe.StreamCommand or WowMonsterProbe.Command or
             WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowHuntProbe.Command or WowSkillProbe.CleanupNpcCommand or
-            WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand,
+            WowSkillProbe.CampNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand,
             var probeEndpoint])
         {
             Console.SetIn(new StreamReader(Console.OpenStandardInput(), System.Text.Encoding.UTF8));
@@ -42,7 +42,7 @@ internal static class Program
             {
                 WowMonsterProbe.Command => WowMonsterProbe.Run(probeEndpoint),
                 WowSkillProbe.Command or WowSkillProbe.PreviewCommand or WowSkillProbe.CleanupNpcCommand or
-                    WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand =>
+                    WowSkillProbe.CampNpcCommand or WowSkillProbe.BagInventoryCommand or WowSkillProbe.QuiverArrowsCommand or WowSkillProbe.CharacterCommand =>
                     WowSkillProbe.Run(probeEndpoint, args[0]),
                 WowHuntProbe.Command => WowHuntProbe.Run(probeEndpoint),
                 _ => WowRoutePositionProbe.Run(probeEndpoint, stream: args[0] == WowRoutePositionProbe.StreamCommand)
@@ -221,6 +221,7 @@ internal static class Program
             () => AccountSetup.ReadDmaOccupancy(accounts, hardware, workspace.Runtime));
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
+        var campNpcs = new JsonCampNpcStore(workspace.Paths.CampNpcs);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowNavigationMaps.DataBuild.Revision);
         var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger,
@@ -244,7 +245,13 @@ internal static class Program
                         workspace.NavigationCache, viewport), token),
                 validateRadarDoor: (directory, mapId, door, token) =>
                     Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token),
-                readCharacter: snapshots.ReadCharacterAsync, watchRadarPosition: snapshots.WatchRadarPositionAsync);
+                readCharacter: snapshots.ReadCharacterAsync, watchRadarPosition: snapshots.WatchRadarPositionAsync,
+                scanCampNpcs: (account, token) => Task.Run(async () =>
+                {
+                    var survey = await snapshots.ReadCampNpcsAsync(account, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    return campNpcs.Save(survey.Npcs);
+                }, token));
         manager.Shown += (_, _) => workspace.WarmNavigation();
         return manager;
     }

@@ -187,7 +187,7 @@ internal sealed partial class RouteFollower(
                             ["precise"] = precise, ["jumps"] = jumpsWithoutProgress
                         });
                     }
-                    return new RouteWalkBlockedException(message);
+                    return new RouteWalkBlockedException(message) { BlockedWaypoint = reason == "no_forward_progress" ? target : null };
                 }
 
                 if (replacement is not null)

@@ -18,6 +18,13 @@ namespace Wow.Tests;
 
 internal static class WorkerSnapshotTests
 {
+    internal static async Task CampScanHasAWorkerEntryPointAsync()
+    {
+        var access = new WorkerSnapshotAccess();
+        Check(await access.ReadAsync(WorkerSnapshotAccess.CampNpcs, default) is null,
+            "营地扫描命令应识别未启动的后台，由界面走独占探针读取。");
+    }
+
     internal static async Task AccountReadsThroughRunningWorkerAsync()
     {
         var root = Directory.CreateTempSubdirectory("wow-worker-snapshot-");
@@ -61,12 +68,14 @@ internal static class WorkerSnapshotTests
             var npc = reader.ReadCleanupNpcAsync(account, lifetime.Token);
             var inventory = reader.ReadBagInventoryAsync(account, lifetime.Token);
             var arrows = reader.ReadQuiverArrowStockAsync(account, lifetime.Token);
-            await Task.WhenAll(position, monsters, skills, npc, inventory, arrows);
+            var camp = reader.ReadCampNpcsAsync(account, lifetime.Token);
+            await Task.WhenAll(position, monsters, skills, npc, inventory, arrows, camp);
             Check(position.Result == source.Position && monsters.Result.SequenceEqual([source.Monster]) &&
                 skills.Result.Learned.SequenceEqual(source.Catalog.Learned) && npc.Result == source.Cleanup.Npc,
                 "坐标、带位置的怪物、技能和 NPC 绑定都从后台的同一只读会话返回。");
             Check(inventory.Result.Items.SequenceEqual(source.Inventory.Items) && arrows.Result == source.Arrows,
                 "普通背包与箭袋分别通过后台的正式快照读取。");
+            Check(camp.Result.Npcs.SequenceEqual(source.Camp.Npcs), "营地一键扫描应使用该账号后台发布的 NPC 列表。");
             var character = await manager.ReadSnapshotAsync<CharacterIdentity>(account.Id, WorkerSnapshotAccess.Character, lifetime.Token);
             Check(character?.Snapshot == source.Character, "角色列读取该账号后台发布的角色资料。");
             var radarPose = await manager.ReadSnapshotAsync<RoutePosition>(account.Id, WorkerSnapshotAccess.RadarPosition, lifetime.Token);
@@ -75,9 +84,14 @@ internal static class WorkerSnapshotTests
             {
                 Check(await tracker.MoveNextAsync() && tracker.Current == source.Position,
                     "实时雷达无需另开设备即可读取账号后台坐标。");
-                source.RadarPosition = source.Position with { Point = new(-11, 45, 6) };
-                Check(await tracker.MoveNextAsync() && tracker.Current == source.RadarPosition,
-                    "连续刷新接收后台移动后的坐标。");
+                var activeRoute = new RadarActiveRoute(Guid.NewGuid(), source.Position.Point, [new(-20, 39, 6), new(-25, 41, 6)], 1);
+                source.RadarPosition = source.Position with { Point = new(-11, 45, 6), ActiveRoute = activeRoute };
+                Check(await tracker.MoveNextAsync() && tracker.Current?.Point == source.RadarPosition.Point &&
+                    tracker.Current.ActiveRoute is { } route && route.Id == activeRoute.Id &&
+                    route.NextWaypoint == activeRoute.NextWaypoint && route.Waypoints.SequenceEqual(activeRoute.Waypoints),
+                    "实时位置与当前活动路线通过同一个账号后台的雷达应答刷新。");
+                Check((await reader.ReadPositionAsync(account, lifetime.Token)).ActiveRoute is null,
+                    "后台保持普通坐标读取与雷达显示数据隔离。");
             }
             var runtime = new AccountWorkerRuntime(manager, null!, false, NoOpAppLogger.Instance);
             await runtime.RefreshAsync(account.Id, lifetime.Token);
@@ -275,6 +289,8 @@ internal static class WorkerSnapshotTests
         internal readonly NearbyMonster Monster = new(Guid.NewGuid(), 3255, "赤鳞尖啸龙", new(-5, 38, 6), Level: 14, Aggressive: true);
         internal readonly SkillCatalog Catalog = new(1, [new(3044, "奥术射击", false)], []);
         internal readonly SelectedCleanupNpc Cleanup = new(new(1, "商人", 1));
+        internal readonly CampNpcSurvey Camp = new(default,
+            [new(Guid.NewGuid(), 6726, "萨隆", 1, new(-1770, 3262, 5), CampNpcServices.Flight)]);
         internal readonly BagInventory Inventory = new([new(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)]);
         internal readonly QuiverArrowStock Arrows = new(200);
         internal CharacterIdentity Character = new(default, "当前角色", 25, 3);
@@ -289,6 +305,7 @@ internal static class WorkerSnapshotTests
             Task.FromResult(new HuntMonsters(default, Empty ? [] : [Monster]));
         public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) =>
             Task.FromResult(Empty ? new SelectedCleanupNpc(null) : Cleanup);
+        public Task<CampNpcSurvey> ReadCampNpcsAsync(CancellationToken token) => Task.FromResult(Camp);
         public Task<BagInventory> ReadBagInventoryAsync(CancellationToken token) => Task.FromResult(Empty ? new BagInventory([]) : Inventory);
         public Task<QuiverArrowStock> ReadQuiverArrowStockAsync(CancellationToken token) => Task.FromResult(Empty ? new QuiverArrowStock(0) : Arrows);
         public Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => Task.FromResult(Character);

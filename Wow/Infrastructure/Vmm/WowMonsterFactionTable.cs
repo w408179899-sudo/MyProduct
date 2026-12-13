@@ -6,6 +6,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowMonsterFactionTable
 {
+    internal const uint FactionTemplateOffset = 0x1E54;
     private readonly WowMonsterReputation _reputation;
     private readonly Lazy<WowMonsterFactionTemplates> _templates;
     private readonly Dictionary<uint, bool> _eligible = [];
@@ -35,12 +36,18 @@ internal sealed class WowMonsterFactionTable
         return eligible;
     }
 
-    internal bool IsHostileToPlayer(WowMonsterPlayerFaction player, uint templateId)
+    internal bool IsHostileToPlayer(WowMonsterPlayerFaction player, uint templateId) =>
+        IsHostileToPlayer(player.TemplateId, templateId);
+
+    internal bool IsHostileToPlayer(uint playerTemplateId, uint templateId)
     {
-        var actor = Template(player.TemplateId);
+        var actor = Template(playerTemplateId);
         var target = Template(templateId);
         return (target.EnemyMask & actor.GroupMask) != 0 || Includes(5, target.EnemyList, actor.Faction);
     }
+
+    internal bool AllowsNpcSummon(WowMonsterPlayerFaction player, uint templateId) =>
+        AllowsTarget(player, templateId) && IsHostileToPlayer(player, templateId);
 
     internal void Confirm()
     {
@@ -75,6 +82,16 @@ internal sealed class WowMonsterFactionTable
 
 internal sealed record WowMonsterPlayerFaction(uint TemplateId, uint UnitFlags2, uint PlayerFlags, byte[] Overrides)
 {
+    internal static WowMonsterPlayerFaction Read(ulong unit, Func<ulong, int, byte[]> read)
+    {
+        var state = read(unit + WowMonsterFactionTable.FactionTemplateOffset, 3 * sizeof(uint));
+        return new(ReadUInt32LittleEndian(state), ReadUInt32LittleEndian(state.AsSpan(8)),
+            ReadUInt32LittleEndian(read(unit + 0x26D8, sizeof(uint))), read(unit + 0x5EB0, 32 * 8));
+    }
+
+    internal bool Matches(WowMonsterPlayerFaction other) => TemplateId == other.TemplateId &&
+        UnitFlags2 == other.UnitFlags2 && PlayerFlags == other.PlayerFlags && Overrides.AsSpan().SequenceEqual(other.Overrides);
+
     internal int? ForcedReaction(uint faction)
     {
         if (faction == 0) return null;

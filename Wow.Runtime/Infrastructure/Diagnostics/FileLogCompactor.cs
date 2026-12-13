@@ -89,6 +89,9 @@ internal sealed class FileLogCompactor
         Rule Every(int seconds, string signature = "", string suffix = "") => new(TimeSpan.FromSeconds(seconds),
             name + "|" + Text(fields, "account") + suffix, signature);
 
+        if (name == "hunt.select.input")
+            return Every(15, Signature("stage", "result", "reason", "key", "inputDevice", "error"), "|" + Signature("processId"));
+
         if (entry.Level == "warn")
         {
             // Keep the first warning for each source and write any changed cause immediately.
@@ -103,7 +106,9 @@ internal sealed class FileLogCompactor
                         "merchantButtonSlot", "merchantGoodsRow", "itemEntryId", "itemClass", "itemSubclass", "itemRecordLayout",
                         "readAddress", "sessionGeneration"),
                     "|" + Signature("processId", "channel", "readStage")),
-                "skill.snapshot.read" => Every(30, Signature("reason", "readOperation"),
+                "skill.snapshot.read" => Every(30, Text(fields, "channel") == "skill.status"
+                        ? Signature("reason", "readOperation", "actionPage", "slot", "statusBindingLookup", "readAddress", "detail")
+                        : Signature("reason", "readOperation"),
                     "|" + Signature("processId", "channel", "readStage", "spellId")),
                 "vmm.world_objects.read_quality" or "vmm.summoned_pet_roster.read_quality" or "vmm.snapshot.fallback" or
                     "snapshot.read.retry" => Every(30, Signature("firstIssue", "error", "observedError", "completeness", "presence", "mode"),

@@ -5,20 +5,30 @@ using Wow.Core.Skills;
 
 namespace Wow.Core.Hunting;
 
+internal interface IAuctionMailboxSession
+{
+    internal const decimal AreaReach = 38m;
+    Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
+        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken token);
+}
+
 internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
     bool NeedsRepair = false, bool HasBrokenEquipment = false)
 {
     internal bool BagsFull => BagSlots > 0 && FreeBagSlots == 0;
     internal bool CanRefillArrows => Arrows.FreeSlots > 0;
+}
 
-    internal bool NeedsArrows(int threshold) =>
-        CanRefillArrows && Arrows.Quantity <= threshold;
+internal sealed record EquippedRangedWeapon(SkillGameSession Session, uint EntryId, uint ItemClass, uint Subclass)
+{
+    internal bool IsGun => (ItemClass, Subclass) == (2u, 3u);
 }
 
 internal sealed record CarriedArrowStock(SkillGameSession Session, QuiverArrowStock Quiver, long BackpackQuantity)
 {
     internal const int StarterLimit = 3 * QuiverArrowStock.StackSize;
     internal static bool HasStarterLimit(int? playerLevel) => playerLevel is >= 3 and <= 6;
+    internal bool HasArrows => Quiver.Quantity > 0 || BackpackQuantity > 0;
     internal bool CanBuyStarterBundle => Quiver.Quantity + BackpackQuantity <= StarterLimit - QuiverArrowStock.StackSize;
 }
 
@@ -33,7 +43,8 @@ internal interface IHuntMaintenanceSession
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
     Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
-    Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token);
+    Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token);
+    Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) => ReadCarriedArrowsAsync(token);
     Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token);
     Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
         MerchantServices services, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token);

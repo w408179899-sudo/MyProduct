@@ -77,6 +77,11 @@ internal static class ServiceSettingsTests
         Require(paths.Root == Path.Combine(install, "configured-data") &&
             paths.WorkerLogs(worker) == Path.Combine(paths.Workers, worker.ToString("N"), "logs") &&
             environment.LicenseServer(product) == product.LicenseServerUrl, "File configuration works independently.");
+
+        var defaultProduct = new ProductConfiguration { LicenseServerUrl = null };
+        Require(environment.LicenseServer(defaultProduct) == "https://account-auth-server.w408179899.workers.dev/" &&
+            !defaultProduct.RequireAuthorization,
+            "A package with no license server configured uses the shared server without requiring authorization.");
     }
 
     public static void LoggingPolicy()

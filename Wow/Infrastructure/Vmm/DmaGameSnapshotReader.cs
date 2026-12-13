@@ -32,6 +32,9 @@ internal sealed partial class DmaGameSnapshotReader(HardwareSetup hardware, Devi
         (await ReadAsync<SelectedCleanupNpc>(account, WorkerSnapshotAccess.CleanupNpc, WowSkillProbe.CleanupNpcCommand,
             "清包 NPC", token).ConfigureAwait(false)).Npc;
 
+    public Task<CampNpcSurvey> ReadCampNpcsAsync(AccountProfile account, CancellationToken token) =>
+        ReadAsync<CampNpcSurvey>(account, WorkerSnapshotAccess.CampNpcs, WowSkillProbe.CampNpcCommand, "附近 NPC", token);
+
     public Task<BagInventory> ReadBagInventoryAsync(AccountProfile account, CancellationToken token) =>
         ReadAsync<BagInventory>(account, WorkerSnapshotAccess.BagInventory, WowSkillProbe.BagInventoryCommand, "背包物品", token);
 

@@ -18,6 +18,80 @@ internal static class RouteExecutionTests
 {
     private static readonly HuntRoutePoint[] Points = [new(0, 0, 0), new(0, 30, 0), new(30, 30, 0)];
 
+    public static async Task CoordinateTravelRelocatesAtMostOnceAsync(bool stillBlocked)
+    {
+        var blocked = new HuntRoutePoint(-1700, 3111, 32.64m);
+        var recoveredFrom = new HuntRoutePoint(-1703, 3110, 32.64m);
+        var merchant = new HuntRoutePoint(-1701.76m, 3112.569m, 32.64m);
+        var initial = new CoordinateRoute(1, new(-1706, 3109, 32.64m), [blocked, merchant], 8).ToWalkRequest();
+        var replacement = new CoordinateRoute(1, recoveredFrom, [new(-1704, 3113, 32.64m), merchant], 7).ToWalkRequest();
+        var requests = new List<RouteExecutionRequest>();
+        var recoveryCount = 0;
+
+        Task Follow(RouteExecutionRequest request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            requests.Add(request);
+            if (requests.Count == 1 || stillBlocked)
+                throw new RouteWalkBlockedException("模拟 NPC 走路受阻。") { BlockedWaypoint = request.Route.Points[0] };
+            return Task.CompletedTask;
+        }
+
+        Task<RouteExecutionRequest?> Replan(RouteWalkBlockedException error, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            recoveryCount++;
+            Check(error.BlockedWaypoint == blocked, "重算应保留第一次实际卡住的航点。");
+            return Task.FromResult<RouteExecutionRequest?>(replacement);
+        }
+
+        if (stillBlocked)
+            await ThrowsAsync<RouteWalkBlockedException>(() => DmaRouteExecutor.ExecutePreparedRouteAsync(initial, Follow, Replan, default));
+        else
+            await DmaRouteExecutor.ExecutePreparedRouteAsync(initial, Follow, Replan, default);
+        Check(recoveryCount == 1 && requests.SequenceEqual([initial, replacement]) &&
+            requests[^1].Route.Points[^1] == merchant, "从新位置重算一次同一目标，再受阻即退出。");
+    }
+
+    public static async Task CoordinateTravelStepsAsideAfterBlockedAsync(bool sideStepAvailable)
+    {
+        var stopped = new HuntRoutePoint(1671.096m, -4337.002m, 60.83204m);
+        var corner = new HuntRoutePoint(1671.334m, -4337.416m, 60.80891m);
+        var side = new HuntRoutePoint(1670.220m, -4337.520m, 60.7m);
+        var goal = new HuntRoutePoint(1686.845m, -4460.421m, 18.844m);
+        var initial = new CoordinateRoute(1, stopped, [corner, goal], 195).ToWalkRequest();
+        var escape = new CoordinateRoute(1, stopped, [side], 1).ToWalkRequest();
+        var replacement = new CoordinateRoute(1, side, [goal], 194).ToWalkRequest();
+        var observed = stopped;
+        var requests = new List<RouteExecutionRequest>();
+
+        Task Follow(RouteExecutionRequest request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            requests.Add(request);
+            if (request == initial)
+                throw new RouteWalkBlockedException("模拟楼梯旗杆挡路。") { BlockedWaypoint = corner };
+            observed = request.Route.Points[^1];
+            return Task.CompletedTask;
+        }
+
+        Task<RouteExecutionRequest?> Replan(RouteWalkBlockedException _, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Check(observed == (sideStepAvailable ? side : stopped), "重算必须用刚确认的坐标。");
+            return Task.FromResult<RouteExecutionRequest?>(replacement);
+        }
+
+        await DmaRouteExecutor.ExecutePreparedRouteAsync(initial, Follow, Replan, default, (error, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            Check(error.BlockedWaypoint == corner && observed == stopped, "侧移必须从受阻位置核对原航点。");
+            return Task.FromResult<RouteExecutionRequest?>(sideStepAvailable ? escape : null);
+        });
+        Check(requests.SequenceEqual(sideStepAvailable ? [initial, escape, replacement] : [initial, replacement]) &&
+            observed == goal, "只执行一次已核实的侧移，随后重算并走完原目的地。");
+    }
+
     public static async Task FollowsThreePointsAsync()
     {
         var input = new SimulatedInput(350, 60);
@@ -270,6 +344,31 @@ internal static class RouteExecutionTests
         }
     }
 
+    public static async Task WalksIntoOrgrimmarUphillTurnBeforeClimbingAsync()
+    {
+        var start = new HuntRoutePoint(1675.823m, -4334.400m, 55.65908m);
+        var turn = new HuntRoutePoint(1676.334m, -4334.416m, 56.10891m);
+        var next = new HuntRoutePoint(1676.084m, -4337.666m, 58.00891m);
+        var upper = new HuntRoutePoint(1675.584m, -4338.416m, 58.40891m);
+        var route = new CoordinateRoute(1, start, [turn, next, upper], 5) { DetailedGround = true };
+        var input = new SimulatedInput(272.8, 10);
+        var reports = new Reports();
+        var position = start;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+        await new RouteFollower(_ =>
+        {
+            if (input.Walking) position = route.Waypoints[reports.Points.Count];
+            return Task.FromResult(Pose(position, input));
+        }, input, reports, new FastClock()).ExecuteAsync(route.ToWalkRequest(), deadline.Token);
+
+        Check(reports.Points.Select(step => step.Position.Point).SequenceEqual(route.Waypoints),
+            "The uphill turn must be walked into before the character heads for the higher stair waypoint.");
+        Check(route.ToWalkRequest().CornerReachOverride?.Invoke(1) == .90m &&
+            (route with { Start = next, Waypoints = [turn, start] }).ToWalkRequest().CornerReachOverride?.Invoke(0) == .90m,
+            "The next stair waypoint and the downhill approach still use the normal stair radius.");
+    }
+
     public static async Task JumpsOnlyAtRecordedPassageAsync()
     {
         var approach = new HuntRoutePoint(0, 5, 0);
@@ -467,6 +566,39 @@ internal static class RouteExecutionTests
         await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, default);
         Check(staleReturned && input.Moves.SequenceEqual([(2, 0), (0, 2), (1, 0), (0, 1)]),
             "Moving correction reads the updated pitch direction after X and spends exact two-count steps and one-count remainders");
+    }
+
+    public static async Task AdjustsPitchWithoutReleasingForwardAsync()
+    {
+        var goal = new HuntRoutePoint(0, 40, 0);
+        var options = new RouteDragOptions(PitchPixelsPerDegree: 2, UseWowCameraFeedback: true, PathPollMs: 1);
+        foreach (var pitchDrift in new[] { -24, 24 })
+        {
+            var input = new SimulatedInput(90, 10) { PitchDegreesPerCount = .5 };
+            var position = Points[0];
+            var reports = new Reports();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Walking)
+                {
+                    if (position == Points[0]) input.DriftPitch(pitchDrift);
+                    position = position with { Y = Math.Min(position.Y + 1, goal.Y) };
+                }
+                return Task.FromResult(Pose(position, input));
+            }, input, reports, dragOptions: options);
+
+            await follower.ExecuteAsync(new CoordinateRoute(1, Points[0], [goal], 40).ToWalkRequest(), deadline.Token);
+
+            Check(input.Moves.Count > 0 && input.Moves.All(move => move.X == 0 && move.Y * pitchDrift < 0) &&
+                Math.Abs(input.Pitch - 10) <= options.PitchTolerance,
+                $"The moving character must correct the {pitchDrift} degree pitch drift using vertical input.");
+            Check(input.Events.Take(2).SequenceEqual(["right-down", "w-down"]) &&
+                input.Events.Skip(2).SkipLast(2).All(action => action == "move") &&
+                input.Events.TakeLast(2).SequenceEqual(["w-up", "right-up"]) &&
+                reports.Points.Count == 1 && reports.Points[0].Position.Point == goal,
+                "Hold W through every pitch correction and release it once at arrival.");
+        }
     }
 
     public static async Task RetriesOvershotTurnAsync()

@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -648,6 +649,65 @@ internal static class NavigationRadarTests
         void Pick(Point point) => Click(canvas, point);
     }
 
+    public static void LiveRouteReplacesPlannedPathWithoutErasingPreview()
+    {
+        var start = new HuntRoutePoint(-40, -50, 20);
+        var samples = Channel.CreateUnbounded<RoutePosition?>();
+        var store = new CloudNavigationRadarStore(71139, []);
+        using var radar = new NavigationRadarForm(store, _ => Task.FromResult(new RoutePosition(1, start, DateTimeOffset.UtcNow)),
+            null, null, "", new(), RadarPreviewKind.ClientMesh, watchPosition: token => samples.Reader.ReadAllAsync(token));
+        radar.Show();
+        var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
+        var checkBox = (CheckBox)radar.Controls.Find("radarLivePosition", true).Single();
+        samples.Writer.TryWrite(new(1, start, DateTimeOffset.UtcNow));
+        Wait(() => canvas.Player == start);
+        var preview = new HuntRoutePoint[] { new(-44, -54, 20) };
+        canvas.Route = preview;
+        canvas.RouteStart = start;
+        var first = Guid.NewGuid();
+        var replacement = Guid.NewGuid();
+        var next = new HuntRoutePoint(-38, -42, 20);
+        Publish(first, [next, new(-30, -34, 20)], 0);
+        Wait(() => canvas.ActiveRoute?.Id == first, "雷达应画出后台已选用的路线。");
+        using (var frame = new Bitmap(canvas.Width, canvas.Height))
+        {
+            canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+            var project = typeof(NavigationRadarCanvas).GetMethod("Project", BindingFlags.Instance | BindingFlags.NonPublic,
+                [typeof(HuntRoutePoint)])!;
+            var midpoint = Point.Round((PointF)project.Invoke(canvas, [new HuntRoutePoint(-39, -46, 20)])!);
+            Check(frame.GetPixel(midpoint.X, midpoint.Y).ToArgb() == Color.FromArgb(200, 159, 255).ToArgb(),
+                "活动路线应实际绘成紫线。");
+        }
+        var firstView = canvas.VisibleTerrain;
+        Publish(first, [next, new(-30, -34, 20)], 1);
+        Wait(() => canvas.ActiveRoute?.NextWaypoint == 1);
+        Check(canvas.VisibleTerrain == firstView, "同一条路线推进时不应反复改变视野。");
+        Publish(replacement, [new(140, 140, 20), new(180, 170, 20)], 0);
+        Wait(() => canvas.ActiveRoute?.Id == replacement);
+        Check(ReferenceEquals(canvas.Route, preview) && canvas.RouteStart == start,
+            "实时路线替换时保留独立的手动预览。");
+        samples.Writer.TryWrite(new(1, start, DateTimeOffset.UtcNow));
+        Wait(() => canvas.ActiveRoute is null);
+        Publish(replacement, [next], 0);
+        Wait(() => canvas.ActiveRoute is not null);
+        checkBox.Checked = false;
+        Wait(() => canvas.ActiveRoute is null);
+        checkBox.Checked = true;
+        Publish(replacement, [next], 0);
+        Wait(() => canvas.ActiveRoute is not null);
+        samples.Writer.TryWrite(new(0, new(100, 100, 15), DateTimeOffset.UtcNow));
+        Wait(() => canvas.ActiveRoute is null && canvas.Player?.Z == 15);
+        radar.Close();
+        Wait(() => !radar.Visible);
+
+        void Publish(Guid id, HuntRoutePoint[] waypoints, int nextWaypoint) =>
+            samples.Writer.TryWrite(JsonSerializer.SerializeToElement(new
+            {
+                MapId = 1, Point = start, CapturedAt = DateTimeOffset.UtcNow,
+                ActiveRoute = new { Id = id, Start = start, Waypoints = waypoints, NextWaypoint = nextWaypoint }
+            }).Deserialize<RoutePosition>());
+    }
+
     public static void NavigationLabelsAreLocalized()
     {
         var previousLanguage = UiText.Language;
@@ -766,11 +826,14 @@ internal static class NavigationRadarTests
             Wait(() => walks == 1 && walk.Text == "停止走路" && canvas.Player == movingPoint);
             Check(canvas.RouteStart == start && canvas.Reached && canvas.Route.SequenceEqual([bend, destination!.Value]),
                 "开始走路时显示寻路器生成的多航点路线。");
+            Check(canvas.ActiveRoute is { } active && active.Waypoints.SequenceEqual(canvas.Route),
+                "手动走路使用同一个活动路线图层。");
             walk.PerformClick();
             Wait(() => cancellations == 1);
             Check(activeReaders == 0 && !walk.Enabled, "等待走路释放设备时保持实时读取暂停。");
             allowWalkerExit[0].SetResult();
             Wait(() => activeReaders == 1 && walk.Enabled && status.Text == "已停止。");
+            Check(canvas.ActiveRoute is null, "手动停止同时清除活动路线。");
 
             walk.PerformClick();
             Wait(() => walks == 2);

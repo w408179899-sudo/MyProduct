@@ -13,6 +13,8 @@ internal sealed partial class HuntController
     private readonly Dictionary<CareAction, DateTimeOffset> _nextCareAction = [];
     private readonly bool _hasCombatCare = settings.Care.Rules.Any(rule => rule.IsConfigured &&
         rule.Timing != CareTiming.AfterCombat && rule.Action.Method != CareMethod.Food);
+    private readonly bool _hasResourceCare = settings.Care.Rest.IsConfigured ||
+        settings.Care.Rules.Any(rule => rule.IsConfigured && !rule.UsesAura);
     private readonly bool _hasOrdinaryCare = settings.Care.Rest.IsConfigured ||
         settings.Care.Rules.Any(rule => rule.IsConfigured && !rule.IsMendPet);
     private CareAttempt? _careAttempt;
@@ -21,11 +23,17 @@ internal sealed partial class HuntController
     private DateTimeOffset _nextMovementCare;
     private DateTimeOffset _nextCareRead;
 
-    private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token)
+    private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token, bool resourcesOnly = false)
     {
-        if (_careRecovery is null && await _statusSkills.TickAsync(game as IStatusSkillSession, token, frame.Session).ConfigureAwait(false))
-            return true;
-        if (!_hasOrdinaryCare || game is not IHuntCareSession care) return false;
+        if (!resourcesOnly && _careRecovery is null)
+        {
+            var statusSession = game as IStatusSkillSession;
+            if (statusSession is not null && settings.Skills.Enabled && settings.Skills.Status.Count > 0)
+                TrackStartup("status_skills");
+            if (await _statusSkills.TickAsync(statusSession, token, frame.Session).ConfigureAwait(false)) return true;
+        }
+        if (!_hasOrdinaryCare || resourcesOnly && !_hasResourceCare || game is not IHuntCareSession care) return false;
+        TrackStartup("care");
         var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
         var now = _clock.GetUtcNow();
@@ -53,6 +61,8 @@ internal sealed partial class HuntController
                     now - recovery.LastProgress < RecoveryProgressWait && now - recovery.Started < RecoveryLimit;
             if (allowRecovery && !snapshot.InCombat && target?.Id == recovery.Recipient && stillRecovering)
             {
+                if (improved) progressMonitor?.Confirmed();
+                else progressMonitor?.Waiting();
                 SetState(HuntState.Care);
                 return true;
             }
@@ -72,6 +82,7 @@ internal sealed partial class HuntController
                 target.Resource(attempt.Rule.Subject)?.Current > attempt.Before)
             {
                 _careAttempt = null;
+                progressMonitor?.Confirmed();
                 logger.Info("hunt.care.confirmed", new Dictionary<string, object?>
                     { ["subject"] = attempt.Rule.Subject.ToString(), ["actionId"] = attempt.Rule.Action.ActionId });
             }
@@ -79,7 +90,9 @@ internal sealed partial class HuntController
                 _careAttempt = null;
         }
 
-        if (_careAttempt is null && NextCareRule(snapshot, now, allowRecovery) is { } rule)
+        if (resourcesOnly && _careAttempt is { Rule.UsesAura: false }) return true;
+
+        if (_careAttempt is null && NextCareRule(snapshot, now, allowRecovery, resourcesOnly) is { } rule)
         {
             var recipient = snapshot.Recipient(rule)!;
             _nextCareAction[rule.Action] = now + TimeSpan.FromSeconds(rule.RepeatSeconds);
@@ -101,8 +114,7 @@ internal sealed partial class HuntController
         }
 
         var rest = settings.Care.Rest;
-        if (_careAttempt is not null || !allowRecovery || now < _nextCareRest || !rest.IsConfigured ||
-            !snapshot.ShouldSit(rest)) return false;
+        if (_careAttempt is not null || !allowRecovery || !CanStartCareRest(snapshot, now)) return false;
         _nextCareRest = now + RecoveryProgressWait;
         if (!await care.TryCarePostureAsync(snapshot, rest, sit: true, token).ConfigureAwait(false)) return false;
         var player = snapshot.Player;
@@ -115,24 +127,29 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery) =>
+    private bool CanStartCareRest(HuntCareSnapshot snapshot, DateTimeOffset now) =>
+        now >= _nextCareRest && settings.Care.Rest.IsConfigured && snapshot.ShouldSit(settings.Care.Rest);
+
+    private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery, bool resourcesOnly) =>
         settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
+            (!resourcesOnly || !rule.UsesAura) &&
             (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
             snapshot.CanActivate(rule));
 
     private async Task<bool> ShouldPauseMovementForCareAsync(HuntWorld frame, CancellationToken token,
-        bool onlyMendPet = false)
+        bool resourcesOnly = false, bool onlyMendPet = false)
     {
         var now = _clock.GetUtcNow();
         if (now < _nextMovementCare || game is not IHuntCareSession care) return false;
-        var canCheckOrdinary = !onlyMendPet && _careAttempt is null;
+        var canCheckOrdinary = !onlyMendPet && (_careAttempt is null || resourcesOnly && now >= _careAttempt.Deadline);
         var canCheckMendPet = _mendPetRules.Length != 0 && (_mendPetAttempt is not null || now >= _nextMendPet);
         if (!canCheckOrdinary && !canCheckMendPet) return false;
         _nextMovementCare = now + MovingScanInterval;
         var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
         if (snapshot is not { Life: HuntLife.Alive } || snapshot.Session != frame.Session) return false;
         if (canCheckMendPet && ShouldPauseForMendPet(snapshot, now)) return true;
-        return canCheckOrdinary && NextCareRule(snapshot, now, allowRecovery: false) is not null;
+        return canCheckOrdinary && (NextCareRule(snapshot, now, allowRecovery: resourcesOnly, resourcesOnly) is not null ||
+            resourcesOnly && CanStartCareRest(snapshot, now));
     }
 
     private async Task<HuntCareSnapshot?> ReadCareForHuntAsync(IHuntCareSession care, CancellationToken token)

@@ -19,6 +19,14 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
             if (reason is null) return;
 
             logger.Info("game_recovery.requested", Fields(reason.Value, online.ProcessId));
+            if (reason == RecoveryReason.Stalled)
+            {
+                token.ThrowIfCancellationRequested();
+                requestWorkerRestart?.Invoke();
+                // Keep serving status until the manager replaces this account or Stop cancels it.
+                await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+                return;
+            }
             online = await RestoreAsync(online, reason.Value, login, observe, exit, token).ConfigureAwait(false);
             logger.Info("game_recovery.completed", Fields(reason.Value, online.ProcessId));
         }
@@ -40,7 +48,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
                 if (!readyForLogin)
                 {
                     var current = await observe(token).ConfigureAwait(false);
-                    if (NeedsExit(reason, online, current))
+                    if (NeedsExit(online, current))
                     {
                         if (exitDispatched) throw new TimeoutException("等待上一次退出请求的结果。");
                         await exit(online with { Stage = current.Stage, Actor = current.Actor ?? online.Actor },
@@ -131,10 +139,9 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
         }
     }
 
-    private static bool NeedsExit(RecoveryReason reason, GameLoginSnapshot online, GameLoginSnapshot current) =>
+    private static bool NeedsExit(GameLoginSnapshot online, GameLoginSnapshot current) =>
         current.ProcessId == online.ProcessId && current.ForegroundProcessIdentity == online.ForegroundProcessIdentity &&
-        (current.Stage == LoginStage.Disconnected ||
-            reason == RecoveryReason.Stalled && current.Stage == LoginStage.InWorld && MatchesActor(online, current));
+        current.Stage == LoginStage.Disconnected;
 
     private static bool MatchesActor(GameLoginSnapshot expected, GameLoginSnapshot current) =>
         GameAutoLogin.Matches(current.CharacterName ?? "", expected.CharacterName ?? "") &&

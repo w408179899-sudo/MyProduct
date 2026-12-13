@@ -12,11 +12,35 @@ internal static class GameRecoveryTests
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.CharacterSelection, ProcessId: 42), close: false);
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.GameClosed), close: false);
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.Disconnected, ProcessId: 42), close: true);
-        await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路"),
-            close: true, stall: true);
     }
 
-    private static async Task CheckRecoveryAsync(GameLoginSnapshot changed, bool close, bool stall = false)
+    internal static async Task StallReplacesWorkerWithoutGameExitAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路");
+        int logins = 0, exits = 0, restarts = 0;
+        var released = false;
+        var recovery = new GameRecovery(NoOpAppLogger.Instance, requestWorkerRestart: () =>
+        {
+            restarts++;
+            stop.Cancel();
+        });
+        try
+        {
+            await recovery.RunAsync(_ => { logins++; return Task.FromResult(online); },
+                _ => Task.FromResult(online), async (request, token) =>
+                {
+                    request();
+                    try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                    finally { released = true; }
+                }, (_, _, _) => { exits++; stop.Cancel(); return Task.CompletedTask; }, stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Require(released && logins == 1 && exits == 0 && restarts == 1,
+            $"发呆只应请求替换后台，退出 {exits} 次、登录 {logins} 次、请求重启 {restarts} 次。");
+    }
+
+    private static async Task CheckRecoveryAsync(GameLoginSnapshot changed, bool close)
     {
         var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路");
         var activity = new List<string>();
@@ -30,11 +54,10 @@ internal static class GameRecoveryTests
         };
         Func<CancellationToken, Task<GameLoginSnapshot>> observe = _ => Task.FromResult(
             Interlocked.Increment(ref probes) == 1 ? online : changed with { });
-        Func<Action, CancellationToken, Task> work = async (requestRecovery, token) =>
+        Func<Action, CancellationToken, Task> work = async (_, token) =>
         {
             activity.Add("work");
             if (++runs == 2) return;
-            if (stall) requestRecovery();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
             finally { activity.Add("released"); }
         };
@@ -73,8 +96,8 @@ internal static class GameRecoveryTests
         var active = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路");
         var task = new GameRecovery(NoOpAppLogger.Instance).RunAsync(
             _ => { logins++; return Task.FromResult(active); },
-            _ => Task.FromResult(active),
-            async (request, token) => { request(); await Task.Delay(Timeout.InfiniteTimeSpan, token); },
+            _ => Task.FromResult(active with { Stage = LoginStage.Disconnected }),
+            (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token),
             async (_, dispatched, token) =>
             {
                 closing++;

@@ -21,8 +21,7 @@ internal sealed record AccountSkillSettings
     public bool HasWork => Enabled && (Priority.Count != 0 || OpeningEnabled && Opening.Count != 0 || Status.Count != 0);
 
     internal IEnumerable<uint> HunterRangedSpellIds() => (OpeningEnabled ? Priority.Concat(Opening) : Priority)
-        .Select(skill => skill.SpellId)
-        .Except(Melee.Where(skill => !HunterHawkSummon.IsSpell(skill.SpellId)).Select(skill => skill.SpellId));
+        .Select(skill => skill.SpellId).Distinct();
 
     public AccountSkillSettings Normalize() => this with
     {

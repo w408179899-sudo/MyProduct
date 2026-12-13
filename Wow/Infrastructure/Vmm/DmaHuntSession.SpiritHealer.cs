@@ -18,11 +18,11 @@ internal sealed partial class DmaHuntSession
 
     public async Task<bool> TryInteractWithSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer, CancellationToken token)
     {
-        if (!healer.InReach(expected) || healer.InteractKey is null) return false;
+        if (!healer.InReach(expected) || !healer.IsInteractionTarget) return false;
         await ReleaseCameraAsync().ConfigureAwait(false);
-        return await snapshots.TryInteractSpiritHealerAsync(expected, healer, async (key, cancellation) =>
+        return await snapshots.TryInteractSpiritHealerAsync(expected, healer, async cancellation =>
         {
-            await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            await input.PressKeyAsync(HuntWorld.InteractionKey, Tap, cancellation).ConfigureAwait(false);
         }, token).ConfigureAwait(false);
     }
 

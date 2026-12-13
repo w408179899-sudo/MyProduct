@@ -23,6 +23,10 @@ internal static partial class ClientGroundNavigation
     private const int PolygonVertices = 6;
     private const int TileBudget = 768;
     private const int Border = 6;
+    private const float DefaultGoalHeightTolerance = 1.75f;
+    private static readonly float[] LocalSearchMargins = [72];
+    private static readonly float[] DetailedTravelSearchMargins = [72, 180, 240, 360];
+    private static readonly float[] GroundSearchMargins = [72, 180, 360, 720];
     private static readonly int WorldTileCount = (int)Math.Ceiling(-2 * Origin / TileSize);
     private static readonly RcConfig Config = new(true, CellsPerTile, CellsPerTile, Border,
         RcPartition.WATERSHED, CellSize, CellHeight, 42, AgentHeight, AgentRadius, AgentClimb,
@@ -46,7 +50,8 @@ internal static partial class ClientGroundNavigation
         CancellationToken token, Action<IReadOnlyDictionary<string, object?>>? reportSearch = null,
         IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null, double goalReach = 0,
         Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null,
-        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false)
+        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false, bool expandDetailedArea = false,
+        float? goalHeightTolerance = null, List<float>? searchMargins = null)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
@@ -58,8 +63,11 @@ internal static partial class ClientGroundNavigation
         var built = new HashSet<(int X, int Z)>();
         var meshTiles = 0;
         var triedDoors = false;
-        foreach (var margin in detailed ? new[] { 72f } : new[] { 72f, 180f, 360f, 720f })
+        var preferWidth = monsterObstacles?.Circles.Count is null or 0 && goalWalls?.Count is null or 0;
+        var margins = !detailed ? GroundSearchMargins : expandDetailedArea ? DetailedTravelSearchMargins : LocalSearchMargins;
+        foreach (var margin in margins)
         {
+            searchMargins?.Add(margin);
             var started = Stopwatch.StartNew();
             var tiles = Corridor(start, end, margin).Where(tile => !built.Contains(tile)).ToArray();
             if (built.Count + tiles.Length > TileBudget)
@@ -79,7 +87,8 @@ internal static partial class ClientGroundNavigation
             token.ThrowIfCancellationRequested();
             var details = new Dictionary<string, object?>();
             details["validatedDoorCount"] = links.EnableConnected(nav);
-            var outcome = FindPath(nav, start, end, out var route, details);
+            var outcome = FindPath(nav, start, end, out var route, details, token: token, preferWidth: preferWidth,
+                acceptAdjusted: AcceptAdjusted);
             if (outcome == SearchOutcome.PartialCorridor && !triedDoors)
             {
                 triedDoors = true;
@@ -88,7 +97,8 @@ internal static partial class ClientGroundNavigation
                 if (active > 0)
                 {
                     details["validatedDoorCount"] = active;
-                    outcome = FindPath(nav, start, end, out route, details);
+                    outcome = FindPath(nav, start, end, out route, details, token: token, preferWidth: preferWidth,
+                        acceptAdjusted: AcceptAdjusted);
                 }
                 details["portalCandidates"] = candidates.Length;
                 details["portalBridges"] = candidates.Count(door => door.Bridges);
@@ -110,7 +120,8 @@ internal static partial class ClientGroundNavigation
                 {
                     goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles, detailed);
                     details = [];
-                    if (FindPath(goalMesh, start, end, out route, details) == SearchOutcome.Reached)
+                    if (FindPath(goalMesh, start, end, out route, details, token: token, preferWidth: false,
+                        acceptAdjusted: AcceptAdjusted) == SearchOutcome.Reached)
                     {
                         var detour = CreateRoute(position, start, route, details) with { DetailedGround = detailed };
                         if (Accept(detour)) return detour;
@@ -120,8 +131,8 @@ internal static partial class ClientGroundNavigation
             var hasNearbyGround = false;
             if (goalReach > 0 && outcome != SearchOutcome.StartOutside)
             {
-                var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, Accept, goalWalls ?? [], token,
-                    out hasNearbyGround);
+                var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, goalHeightTolerance ?? DefaultGoalHeightTolerance,
+                    Accept, goalWalls ?? [], token, preferWidth, out hasNearbyGround);
                 if (nearby is not null) return nearby with { DetailedGround = detailed };
             }
             if (outcome == SearchOutcome.StartOutside)
@@ -133,50 +144,60 @@ internal static partial class ClientGroundNavigation
 
         bool Accept(CoordinateRoute route) => monsterObstacles?.Blocks(route) != true &&
             monsterObstacles?.CoversDanger(route.Waypoints.LastOrDefault(route.Start)) != true && acceptRoute?.Invoke(route) != false;
+
+        bool AcceptAdjusted(RcVec3f[] points) => Accept(CreateRoute(position, start, points, []));
     }
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
-        float reach, Func<CoordinateRoute, bool>? acceptRoute, IReadOnlyList<RadarWall> walls, CancellationToken token, out bool hasGround)
+        float reach, float heightTolerance, Func<CoordinateRoute, bool> acceptRoute, IReadOnlyList<RadarWall> walls,
+        CancellationToken token, bool preferWidth, out bool hasGround)
     {
-        const float floorTolerance = 1.75f;
         var query = new DtNavMeshQuery(mesh);
         var filter = new DtQueryDefaultFilter();
-        query.FindNearestPoly(goal, new(reach, floorTolerance, reach), filter, out var nearest, out var projected, out _);
+        var nearbyPolygons = new long[1024];
+        query.QueryPolygons(goal, new(reach, heightTolerance, reach), filter, nearbyPolygons, out var count, nearbyPolygons.Length);
         var candidates = new HashSet<RcVec3f>();
-        if (nearest != 0 && GoalGap(projected) <= reach) candidates.Add(projected);
-        foreach (var sample in WallLandingSamples(goal, walls, reach))
-            AddGround(sample);
-        foreach (var radius in new[] { reach * .45f, reach * .8f })
+        for (var index = 0; index < count; index++)
         {
-            foreach (var direction in RecoveryDirections)
-            {
-                var sample = new RcVec3f(goal.X + direction.X * radius, goal.Y, goal.Z + direction.Y * radius);
-                AddGround(sample);
-            }
+            mesh.ClosestPointOnPoly(nearbyPolygons[index], goal, out var projected, out _);
+            AddCandidate(projected);
         }
-        hasGround = candidates.Count > 0;
-        foreach (var candidate in candidates.OrderBy(point => MathF.Round(GoalGap(point), 2))
-                     .ThenBy(point => HorizontalDistance(start, point)))
+        foreach (var sample in WallLandingSamples(goal, walls, reach))
+            if (Project(query, filter, sample, out _, out var ground, heightTolerance)) AddCandidate(ground);
+        var tried = new HashSet<RcVec3f>();
+        hasGround = false;
+        for (var radius = Math.Min(2f, reach); ; radius = Math.Min(reach, radius * 2))
         {
             token.ThrowIfCancellationRequested();
-            var details = new Dictionary<string, object?>();
-            if (FindPath(mesh, start, candidate, out var points, details, targetHeightTolerance: floorTolerance) != SearchOutcome.Reached)
-                continue;
-            var landing = points.Length == 0 ? start : points[^1];
-            if (GoalGap(landing) > reach || Math.Abs(landing.Y - goal.Y) > floorTolerance) continue;
-            var route = new CoordinateRoute(position.MapId, position.Point, points.Select(ToWorld).ToArray(), Measure(start, points),
-                details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0)
+            var floorTolerance = Math.Min(heightTolerance, Math.Max(DefaultGoalHeightTolerance, radius));
+            foreach (var direction in RecoveryDirections)
             {
-                ProjectedGoal = ToWorld(landing)
-            };
-            if (acceptRoute?.Invoke(route) != false) return route;
+                var sample = new RcVec3f(goal.X + direction.X * radius * .8f, goal.Y, goal.Z + direction.Y * radius * .8f);
+                if (Project(query, filter, sample, out _, out var ground, floorTolerance)) AddCandidate(ground);
+            }
+            foreach (var candidate in candidates.Where(point => GoalGap(point) <= radius &&
+                    Math.Abs(point.Y - goal.Y) <= floorTolerance && !tried.Contains(point))
+                .OrderBy(point => MathF.Round(GoalGap(point), 2)).ThenBy(point => HorizontalDistance(start, point)).Take(24))
+            {
+                token.ThrowIfCancellationRequested();
+                tried.Add(candidate);
+                hasGround = true;
+                var details = new Dictionary<string, object?>();
+                if (FindPath(mesh, start, candidate, out var points, details, targetHeightTolerance: DefaultGoalHeightTolerance,
+                        token: token, preferWidth: preferWidth, acceptAdjusted: Adjusted) != SearchOutcome.Reached) continue;
+                var landing = points.Length == 0 ? start : points[^1];
+                if (GoalGap(landing) > reach || Math.Abs(landing.Y - goal.Y) > floorTolerance) continue;
+                var route = CreateRoute(position, start, points, details) with { ProjectedGoal = ToWorld(landing) };
+                if (acceptRoute(route)) return route;
+            }
+            if (radius == reach) return null;
         }
-        return null;
 
-        void AddGround(RcVec3f sample)
+        bool Adjusted(RcVec3f[] points) => acceptRoute(CreateRoute(position, start, points, []));
+
+        void AddCandidate(RcVec3f ground)
         {
-            if (Project(query, filter, sample, out _, out var ground, floorTolerance) && GoalGap(ground) <= reach)
-                candidates.Add(ground);
+            if (GoalGap(ground) <= reach && Math.Abs(ground.Y - goal.Y) <= heightTolerance) candidates.Add(ground);
         }
 
         float GoalGap(RcVec3f point)
@@ -219,14 +240,19 @@ internal static partial class ClientGroundNavigation
         CoordinateRoute? PlanOn(DtNavMesh navigation, RcVec3f end)
         {
             var details = new Dictionary<string, object?>();
-            return FindPath(navigation, start, end, out var points, details, targetHeightTolerance: tolerance) == SearchOutcome.Reached
+            return FindPath(navigation, start, end, out var points, details, targetHeightTolerance: tolerance,
+                    token: token, preferWidth: false, improveCorners: false) == SearchOutcome.Reached
                 ? CreateRoute(position, start, points, details) : null;
         }
     }
 
     private static CoordinateRoute CreateRoute(RoutePosition position, RcVec3f start, RcVec3f[] points,
         Dictionary<string, object?> details) => new(position.MapId, position.Point, points.Select(ToWorld).ToArray(), Measure(start, points),
-        details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0);
+        details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0)
+        {
+            CenteredCorners = details.GetValueOrDefault("centeredCorners") is RcVec3f[] centered
+                ? centered.Select(ToWorld).ToHashSet() : []
+        };
 
     internal static int FindDirect(IWowNavigationArchive archive, RoutePosition position, IReadOnlyList<HuntRoutePoint> destinations,
         NavigationMeshCache? cache, CancellationToken token)
@@ -240,16 +266,23 @@ internal static partial class ClientGroundNavigation
         if (!Project(query, filter, start, out var startRef, out var a)) return -1;
 
         // A ray can pass over the target on the wrong floor. Require its final polygon to match.
-        Span<long> crossed = stackalloc long[512];
         for (var index = 0; index < targets.Length; index++)
         {
             token.ThrowIfCancellationRequested();
             if (targets[index] is not { } end || !Project(query, filter, end, out var endRef, out var b)) continue;
-            var status = query.Raycast(startRef, a, b, filter, out var hit, out _, crossed, out var count, crossed.Length);
-            if (status.Succeeded() && hit >= 1f && count > 0 && crossed[count - 1] == endRef)
+            if (HasContinuousGround(query, filter, startRef, a, endRef, b))
                 return index;
         }
         return -1;
+    }
+
+    internal static bool IsOutsideWalkableGround(IWowNavigationArchive archive, RoutePosition position,
+        NavigationMeshCache? cache, CancellationToken token)
+    {
+        if (!InMapBounds(position.Point)) return false;
+        var start = ToMesh(position.Point);
+        var mesh = LoadLocalMesh(archive, position.MapId, start, [start], 2f, null, cache, token);
+        return MeshTiles(mesh).Any() && !Project(new DtNavMeshQuery(mesh), new DtQueryDefaultFilter(), start, out _, out _);
     }
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
@@ -319,7 +352,9 @@ internal static partial class ClientGroundNavigation
     }
 
     private static SearchOutcome FindPath(DtNavMesh nav, RcVec3f start, RcVec3f end, out RcVec3f[] waypoints,
-        Dictionary<string, object?> details, bool allowPartial = false, float targetHeightTolerance = 2.5f)
+        Dictionary<string, object?> details, bool allowPartial = false, float targetHeightTolerance = 2.5f,
+        CancellationToken token = default, bool preferWidth = true, bool improveCorners = true,
+        Func<RcVec3f[], bool>? acceptAdjusted = null)
     {
         waypoints = [];
         var query = new DtNavMeshQuery(nav);
@@ -331,7 +366,8 @@ internal static partial class ClientGroundNavigation
         if (!startAccepted) return SearchOutcome.StartOutside;
         if (!endAccepted) return SearchOutcome.EndOutside;
         var corridor = new long[16_384];
-        var found = query.FindPath(startRef, endRef, a, b, filter, corridor, out var count, corridor.Length);
+        IDtQueryFilter costFilter = preferWidth ? new GroundClearanceFilter(nav, token) : filter;
+        var found = query.FindPath(startRef, endRef, a, b, costFilter, corridor, out var count, corridor.Length);
         details["pathQuerySucceeded"] = found.Succeeded();
         details["corridorPolygons"] = count;
         details["corridorLastPolygon"] = count == 0 ? 0 : corridor[count - 1];
@@ -370,6 +406,15 @@ internal static partial class ClientGroundNavigation
         }
         details["doorCrossings"] = doorCrossings;
         waypoints = points.ToArray();
+        if (!partial && improveCorners && doorCrossings == 0)
+        {
+            var adjusted = CenterGroundCorners(query, filter, a, points, token, out var centered);
+            if (centered.Length > 0 && acceptAdjusted?.Invoke(adjusted) != false)
+            {
+                waypoints = adjusted;
+                details["centeredCorners"] = centered;
+            }
+        }
         return partial ? SearchOutcome.PartialCorridor : SearchOutcome.Reached;
 
         void AddPoint(RcVec3f point)
@@ -391,10 +436,11 @@ internal static partial class ClientGroundNavigation
     }
 
     private static bool Project(DtNavMeshQuery query, IDtQueryFilter filter, RcVec3f point, out long polygon, out RcVec3f projected,
-        float heightTolerance = 2.5f)
+        float heightTolerance = 2.5f, float horizontalTolerance = 1.2f)
     {
-        query.FindNearestPoly(point, new(1.2f, heightTolerance, 1.2f), filter, out polygon, out projected, out _);
-        return polygon != 0 && HorizontalDistance(projected, point) <= 1.2f && Math.Abs(projected.Y - point.Y) <= heightTolerance;
+        query.FindNearestPoly(point, new(horizontalTolerance, heightTolerance, horizontalTolerance), filter, out polygon, out projected, out _);
+        return polygon != 0 && HorizontalDistance(projected, point) <= horizontalTolerance &&
+            Math.Abs(projected.Y - point.Y) <= heightTolerance;
     }
 
     private static IEnumerable<(int X, int Z)> Corridor(RcVec3f a, RcVec3f b, float margin)

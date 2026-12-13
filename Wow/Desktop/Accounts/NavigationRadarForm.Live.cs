@@ -6,7 +6,6 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed partial class NavigationRadarForm
 {
-    private static readonly TimeSpan LivePositionExpiry = TimeSpan.FromMilliseconds(600);
     private readonly CheckBox _live = new()
     {
         Name = "radarLivePosition", Text = UiText.Get("实时位置"), Checked = true, AutoSize = true,
@@ -20,11 +19,8 @@ internal sealed partial class NavigationRadarForm
     private LivePositionRead? _liveRead;
     private bool _closeApproved;
 
-    private static bool IsRecent(RoutePosition? position) =>
-        position is not null && DateTimeOffset.UtcNow - position.CapturedAt <= LivePositionExpiry;
-
-    private RoutePosition? RecentLivePosition() =>
-        _liveRead is not null && _canvas.Player.HasValue && IsRecent(_position) ? _position : null;
+    private RoutePosition? PublishedLivePosition() =>
+        _liveRead is not null && _canvas.Player.HasValue ? _position : null;
 
     private void StartLivePosition()
     {
@@ -62,10 +58,13 @@ internal sealed partial class NavigationRadarForm
         Exception? failure = null;
         try
         {
+            DateTimeOffset? displayedAt = null;
             await foreach (var sample in _watchPosition!(token).WithCancellation(token))
             {
                 if (token.IsCancellationRequested || IsDisposed) return;
+                if (sample is { } position && displayedAt is { } current && position.CapturedAt < current) continue;
                 ApplyLivePosition(sample);
+                displayedAt = sample?.CapturedAt;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -76,6 +75,7 @@ internal sealed partial class NavigationRadarForm
         catch (Exception error) { failure = error; }
         finally
         {
+            if (!IsDisposed) UpdateActiveRoute(null);
             _liveRead = null;
             read.Cancellation.Dispose();
             if (failure is null) read.Completion.SetResult();
@@ -85,18 +85,16 @@ internal sealed partial class NavigationRadarForm
 
     private void ApplyLivePosition(RoutePosition? sample)
     {
-        if (sample is null || !IsRecent(sample))
+        if (sample is null)
         {
-            if (_canvas.Player is null || !IsRecent(_position))
-            {
-                UpdatePlayerMarker(null);
-                _livePosition.Text = UiText.Get("正在等待实时坐标…");
-            }
+            UpdateActiveRoute(null);
+            UpdatePlayerMarker(null);
+            _livePosition.Text = UiText.Get("正在等待实时坐标…");
             return;
         }
-        if (_position is { } previous && sample.CapturedAt < previous.CapturedAt) return;
         if (_map?.MapId != sample.MapId)
         {
+            UpdateActiveRoute(null);
             if (HasChanges || _operation is not null)
             {
                 UpdatePlayerMarker(null);
@@ -110,8 +108,19 @@ internal sealed partial class NavigationRadarForm
             _position = sample;
             UpdatePlayerMarker(sample.Point);
         }
+        UpdateActiveRoute(sample.ActiveRoute);
         var point = sample.Point;
         _livePosition.Text = UiText.Get("角色") + $" X {point.X:F2}  Y {point.Y:F2}  Z {point.Z:F2}";
+    }
+
+    private void UpdateActiveRoute(RadarActiveRoute? route)
+    {
+        var previous = _canvas.ActiveRoute;
+        if (previous?.Id == route?.Id && previous?.NextWaypoint == route?.NextWaypoint) return;
+        _canvas.ActiveRoute = route;
+        if (route is not null && previous?.Id != route.Id && !HasChanges)
+            _canvas.FitActiveRoute(route);
+        _canvas.Invalidate();
     }
 
     private void UpdatePlayerMarker(HuntRoutePoint? point)

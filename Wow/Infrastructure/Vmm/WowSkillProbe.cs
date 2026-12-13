@@ -12,6 +12,7 @@ internal static class WowSkillProbe
     internal const string PreviewCommand = "--capture-skill-preview";
     internal const string CharacterCommand = "--capture-character-name";
     internal const string CleanupNpcCommand = "--capture-cleanup-npc";
+    internal const string CampNpcCommand = "--capture-camp-npcs";
     internal const string BagInventoryCommand = "--capture-bag-inventory";
     internal const string QuiverArrowsCommand = "--capture-quiver-arrows";
 
@@ -28,6 +29,7 @@ internal static class WowSkillProbe
             {
                 CharacterCommand => JsonSerializer.Serialize(provider.ReadCharacterAsync(deadline.Token).GetAwaiter().GetResult()),
                 CleanupNpcCommand => JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult()),
+                CampNpcCommand => JsonSerializer.Serialize(provider.ReadCampNpcsAsync(deadline.Token).GetAwaiter().GetResult()),
                 BagInventoryCommand => JsonSerializer.Serialize(provider.ReadBagInventoryAsync(deadline.Token).GetAwaiter().GetResult()),
                 QuiverArrowsCommand => JsonSerializer.Serialize(provider.ReadQuiverArrowStockAsync(deadline.Token).GetAwaiter().GetResult()),
                 _ => JsonSerializer.Serialize(provider.ReadCatalogAsync(deadline.Token).GetAwaiter().GetResult())

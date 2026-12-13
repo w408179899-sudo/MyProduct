@@ -40,9 +40,9 @@ internal static partial class ClientGroundNavigation
         var outline = probe.Slice(minX, minY, maxX, maxY, (float)floor, token);
         var candidates = DiscoverDoors(source, nav, geometry.Portals, token);
         RcVec3f[] route = [];
-        var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true) : SearchOutcome.NoCorridor;
+        var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true, token: token) : SearchOutcome.NoCorridor;
         if (outcome == SearchOutcome.PartialCorridor && AddDiscoveredDoors(tileSource, nav, links, candidates, token) > 0)
-            outcome = FindPath(nav, start, end, out route, [], allowPartial: true);
+            outcome = FindPath(nav, start, end, out route, [], allowPartial: true, token: token);
         var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
         return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
             distantRoute?.Waypoints.ToArray() ?? route.Select(ToWorld).ToArray(), distantRoute is not null || outcome == SearchOutcome.Reached);

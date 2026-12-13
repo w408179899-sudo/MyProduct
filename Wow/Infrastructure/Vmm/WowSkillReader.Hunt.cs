@@ -38,7 +38,7 @@ internal sealed partial class WowSkillReader
             try { _huntLevels = WowUnitLevelLayout.Resolve(_memory.Relative); }
             catch (Exception error) when (IsReadIssue(error)) { }
         }
-        var observation = _units.ReadHunt(session, layout, _bindings, contest, token, _huntLevels, _petCombat,
+        var observation = _units.ReadHunt(session, layout, contest, token, _huntLevels, _petCombat,
             checkPetSummon, readTargetLevel: freeHunt, taxi: TaxiLayout());
         var world = observation.Value;
         var complete = observation.Complete && (!freeHunt || world.Life != HuntLife.Alive ||
@@ -51,7 +51,7 @@ internal sealed partial class WowSkillReader
         var hunt = HuntLayout(session);
         _loot ??= WowLootLayout.Resolve(_memory.Relative);
         Require(_loot.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
-        return _units.ReadLoot(session, id, hunt, _loot, _bindings, token);
+        return _units.ReadLoot(session, id, hunt, _loot, token);
     }
 
     public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>

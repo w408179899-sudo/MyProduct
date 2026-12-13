@@ -150,4 +150,6 @@ dotnet run --project Wow.Updater.Tests -c Release --no-build -- --probe-client W
 
 启动文件为 `Wow\bin\Release\net8.0-windows\WOWwow.Hardware.exe`。`Build\New-Release.ps1 -Version 1.0.0.0` 在项目的 `artifacts` 目录生成安装目录和 ZIP。签名更新和静态发布的参数见 [更新器文档](Wow.Updater/README.md)，源码对应关系见 [迁移清单](MIGRATION.md)。
 
+单独存放的地图包在 `artifacts\protected-rebuild\maps`。需要携带地图时，把 `navigation-data.zip` 放到 `WOWwow.Hardware.exe` 同级，`navigation-maps.json` 是配套的地图清单。
+
 原有硬件验证记录为 2026-11-29 实机识别到 8 个 FT601 USB 设备。空闲的 `fpga://devindex=4` 驱动通道打开、关闭成功，同套 KMBox 返回有效协议握手。

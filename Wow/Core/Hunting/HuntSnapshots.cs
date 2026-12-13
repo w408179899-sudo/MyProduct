@@ -48,8 +48,9 @@ internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true
 }
 
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
-    HuntTarget Target, RoutePosition? Corpse, string? SelectKey, string? InteractKey, int? PlayerLevel = null)
+    HuntTarget Target, RoutePosition? Corpse, int? PlayerLevel = null)
 {
+    internal const string SelectEnemyKey = "Tab";
     internal const string InteractionKey = "F";
     internal const int SkillReach = 35;
     internal const int RangedStopDistance = 32;
@@ -90,7 +91,7 @@ internal sealed record HuntRevivalSurvey(SkillGameSession Session, IReadOnlyList
     IReadOnlyList<HuntContact> Contacts);
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
-    Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse, string? InteractKey,
+    Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse,
     bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
 {
     internal const decimal Reach = 3;
@@ -105,6 +106,7 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
 
 internal interface IHuntSession : ISkillCombatSession
 {
+    Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) => step(token);
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
@@ -115,7 +117,7 @@ internal interface IHuntSession : ISkillCombatSession
         await ReadLootAsync(id, token).ConfigureAwait(false);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default);
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
@@ -131,12 +133,19 @@ internal interface IHuntNavigation
 {
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
+    CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
+        IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token) => PlanNear(start, corpse, approachReach, token);
     CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
         CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
+    CoordinateRoute? PlanStartRecovery(RoutePosition start, IReadOnlyCollection<HuntRoutePoint> tried,
+        CancellationToken token, HuntMonsterObstacles? monsterObstacles = null) => null;
+    CoordinateRoute? PlanBlockedSideStep(RoutePosition start, HuntRoutePoint blocked, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null) => null;
     // Returns the first directly reachable destination in input order, or -1.
     int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token);
+    bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token);
     IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
         bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
 }

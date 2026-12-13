@@ -13,6 +13,113 @@ internal static partial class HuntTests
 {
     private const uint RaptorStrike = 2973;
 
+    internal static async Task HunterAmmoControlsCombatAsync(long quiver, long backpack, bool direct, decimal targetDistance)
+    {
+        var game = FreeGame();
+        var aim = new HuntRoutePoint(targetDistance, 0, 0);
+        var corner = new HuntRoutePoint(1, 2, 0);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, quiver), BackpackArrows = backpack };
+        var nav = new FakeHuntNavigation
+        {
+            Direct = (_, _) => direct,
+            Near = (start, goal, reach) =>
+            {
+                Check(goal == aim && reach == 2.5, "Empty ammo must use the existing melee approach.");
+                return GroundRoute(start, goal) with { Waypoints = [corner, goal] };
+            }
+        };
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free), game, NoOpAppLogger.Instance, [], [],
+            new Clock(), nav, service);
+        SetMeleeTestTarget(game, Guid.NewGuid(), aim);
+
+        if (quiver > 0 || backpack > 0)
+        {
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 0 && game.Spells.SequenceEqual([Opening.SpellId]),
+                "Arrows in either carried container allow the ordinary ranged opening.");
+            return;
+        }
+
+        game.FollowMovement = async (walk, keepMoving, token) =>
+        {
+            HuntRoutePoint[] expected = direct ? [aim] : [corner, aim];
+            Check(walk.Route.Points.SequenceEqual(expected), "Empty ammo must choose direct movement or the planned detour.");
+            game.World = game.World with { Position = Position(new(1, 0, 0)) };
+            Check(await keepMoving(game.World, token), "Empty ammo must continue toward the target beyond 11 yards.");
+            game.World = game.World with { Position = Position(new(targetDistance - 2.5m, 0, 0)) };
+            Check(!await keepMoving(game.World, token), "Stop at melee reach.");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 0, "Empty ammo must approach before sending any attack skill.");
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([RaptorStrike]), "Empty ammo must cast the configured melee skill.");
+    }
+
+    internal static async Task GunOpensWithoutArrowsAsync()
+    {
+        var game = FreeGame();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, 0), GunEquipped = true };
+        var logger = new InMemoryAppLogger();
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free), game, logger, [], [],
+            new Clock(), new FakeHuntNavigation(), service);
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(20, 0, 0));
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0 && game.Spells.SequenceEqual([Opening.SpellId]),
+            "装备枪时零箭仍应在 20 码使用远程起手。");
+        var fields = logger.Entries.Single(e => e.EventName == "hunt.hunter.ammo").Fields;
+        Check(fields["isGun"] is true && fields["outOfArrows"] is false && fields["quiver"] is null,
+            "枪不需要箭量，日志区分未读取与零库存。");
+        service.GunEquipped = false;
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && logger.Entries.Last(e => e.EventName == "hunt.hunter.ammo").Fields["outOfArrows"] is true,
+            "换回弓时零箭恢复近战追击。");
+    }
+
+    internal static async Task GunUsesAutoShotWithMissingOpenersAsync()
+    {
+        var game = FreeGame();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, 0), GunEquipped = true };
+        var settings = HunterMeleeSettings(HuntMode.Free);
+        var skills = settings.Skills with
+        {
+            ReleaseAllOpening = true,
+            Opening = [new(14323, "猎人印记"), new(13551, "毒蛇钉刺"), new(1293241, "召唤雄鹰")],
+            Priority = [new(1293241, "召唤雄鹰"), new(75, "自动射击")]
+        };
+        var bot = new HuntController(settings with { Skills = skills }, game, NoOpAppLogger.Instance, [], [],
+            new Clock(), new FakeHuntNavigation(), service);
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(20, 0, 0));
+        game.Combat = game.Combat with
+        {
+            Keys = ImmutableDictionary<uint, string?>.Empty.Add(75, "D2").Add(RaptorStrike, "D4"),
+            OpeningSkills = skills.Opening.ToImmutableDictionary(s => s.SpellId,
+                _ => new OpeningSkillStatus(null, SkillReadiness.ActionMissing))
+        };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0 && game.Spells.SequenceEqual([75u]),
+            "持枪零箭且高等级起手都未绑定时，使用已就绪的自动射击。");
+    }
+
+    internal static async Task HunterAmmoStopsRetryingOpeningAsync()
+    {
+        var clock = new Clock();
+        var game = FreeGame();
+        var target = Guid.NewGuid();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, 1) };
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free), game, NoOpAppLogger.Instance, [], [],
+            clock, new FakeHuntNavigation(), service);
+        SetMeleeTestTarget(game, target, new(20, 0, 0));
+
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "Start the opening while the last arrow is still available.");
+        service.Supplies = Supplies(4, 0);
+        clock.Advance(200);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && bot.State == HuntState.Approach && game.Spells.SequenceEqual([Opening.SpellId]),
+            "Once the last arrow is gone, pursue in melee without reissuing the pending opening.");
+    }
+
     internal static async Task HunterMeleeLogsFirstSkillDecisionAsync()
     {
         const uint trap = 13795;
@@ -25,7 +132,7 @@ internal static partial class HuntTests
             Skills = settings.Skills with { Melee = [.. settings.Skills.Melee, new(trap, "献祭陷阱")] }
         }, game, logger, [], [], clock);
         var target = Guid.NewGuid();
-        SetMeleeTestTarget(game, target, new(2, 0, 0));
+        SetMeleeTestTarget(game, target, new(2, 0, 0), openingInRange: false);
         var keys = game.Combat.Keys.Add(trap, "D5");
         game.Combat = game.Combat with
         {
@@ -55,9 +162,13 @@ internal static partial class HuntTests
         var logger = new InMemoryAppLogger();
         var target = Guid.NewGuid();
         var aim = new HuntRoutePoint(4.35m, 0, 1.65m);
-        var nav = new FakeHuntNavigation { Near = (start, _, _) => GroundRoute(start, new(3.2m, 0, 1.4m)) };
+        var nav = new FakeHuntNavigation
+        {
+            Direct = (_, _) => false,
+            Near = (start, _, _) => GroundRoute(start, new(3.2m, 0, 1.4m))
+        };
         var bot = new HuntController(HunterMeleeSettings(HuntMode.Free), game, logger, [], [], new Clock(), nav);
-        SetMeleeTestTarget(game, target, aim);
+        SetMeleeTestTarget(game, target, aim, openingInRange: false);
         game.FollowMovement = async (_, keepMoving, token) =>
         {
             game.World = game.World with { Position = Position(new(2.4m, 0, 0)) };
@@ -76,6 +187,29 @@ internal static partial class HuntTests
             "按目标记录到点实测的水平和三维距离，重复到点限频，移动和出手规则不变。");
     }
 
+    internal static async Task FreeHuntMeleeUsesStraightApproachAsync()
+    {
+        var game = FreeGame();
+        var aim = new HuntRoutePoint(6, 0, 0);
+        var nav = new FakeHuntNavigation
+        {
+            Near = (start, goal, _) => GroundRoute(start, goal) with { Waypoints = [new(1, 2, 0), goal] }
+        };
+        var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
+        SetMeleeTestTarget(game, Guid.NewGuid(), aim, openingInRange: false);
+        var stoppedAtReach = false;
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(3.5m, 0, 0)) };
+            stoppedAtReach = !await keepMoving(game.World, token);
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(stoppedAtReach && nav.DirectCalls.Count == 1 && nav.StartCalls == 0 &&
+            game.Moves.Single().Route.Points.SequenceEqual([aim]) && game.Spells.Count == 0,
+            "近战需要贴近且地面直达时，直走到近战停步距离后交回攻击流程。");
+    }
+
     internal static async Task HunterMeleeClosesAndFacesBeforeCastingAsync()
     {
         foreach (var mode in Enum.GetValues<HuntMode>())
@@ -87,6 +221,7 @@ internal static partial class HuntTests
             var target = new HuntRoutePoint(6, 0, 0);
             var nav = new FakeHuntNavigation
             {
+                Direct = (_, _) => false,
                 Near = (start, goal, reach) =>
                 {
                     Check(goal == target && reach == 2.5, "近战只为当前锁定目标规划到 2.5 米内的路线。");
@@ -94,7 +229,7 @@ internal static partial class HuntTests
                 }
             };
             var bot = FreeBot(game, clock, nav, HunterMeleeSettings(mode));
-            SetMeleeTestTarget(game, Guid.NewGuid(), target);
+            SetMeleeTestTarget(game, Guid.NewGuid(), target, openingInRange: false);
             game.FollowMovement = async (walk, keepMoving, token) =>
             {
                 HuntRoutePoint[] expected = pathBlocked ? [target] : [corner, target];
@@ -127,7 +262,7 @@ internal static partial class HuntTests
             game.OnFace = null;
             await bot.TickAsync(default);
             Check(game.Moves.Count == 1 && game.Faces == 4 && game.Spells.SequenceEqual([RaptorStrike]),
-                "2.5 米内朝向确认后只释放近战组，远程起手不抢占。");
+                "远程起手射程不足，进入 2.5 米后复核朝向并释放近战技能。");
 
             clock.Advance(100);
             game.FaceOutcome = HuntMove.Blocked;
@@ -150,6 +285,7 @@ internal static partial class HuntTests
         await FightAtAsync(11);
         Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "新目标正好 11 时使用远程。");
 
+        await FightAtAsync(10.9m, Opening.SpellId);
         await FightAtAsync(10.9m);
         Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
             "目标进入 10.9 时切换近战并接近，暂停远程技能。");
@@ -158,23 +294,91 @@ internal static partial class HuntTests
             game.Spells.SequenceEqual([Opening.SpellId]), "已进入近战的同一目标拉开至 11 时继续接近。");
 
         await FightAtAsync(11.1m);
-        Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId]) && game.Moves.Count == 2,
-            "超过 11 回远程，近战列表里的技能在旧优先列表里重复配置也不发。");
+        Check(game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike]) && game.Moves.Count == 2,
+            "超过 11 回远程，同时配置在两栏并已通过射程核验的技能按远程优先级出手。");
 
         await FightAtAsync(10.9m);
         target = Guid.NewGuid();
         await FightAtAsync(11);
-        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
+        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike, Opening.SpellId]),
             "换锁定目标后重新判断，旧目标近战模式不带到新目标。");
         target = Guid.NewGuid();
         await FightAtAsync(10);
-        Check(game.Moves.Count == 4 && game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Opening.SpellId]),
-            "首次锁定距离为 10 的新目标时直接接近，跳过远程起手。");
+        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike, Opening.SpellId, Opening.SpellId]),
+            "首次锁定距离为 10 的新目标时，在合法射程内先放起手。");
 
-        async Task FightAtAsync(decimal distance)
+        async Task FightAtAsync(decimal distance, uint confirmed = 0)
         {
             game.MoveOutcome = HuntMove.Interrupted;
             SetMeleeTestTarget(game, target, new(distance, 0, 0));
+            if (confirmed != 0) game.Combat = Frame(target, 200, confirmed) with { Keys = game.Combat.Keys };
+            await bot.TickAsync(default);
+        }
+    }
+
+    internal static async Task HunterOpeningFollowsLockedTargetAsync(string scenario)
+    {
+        var game = FreeGame();
+        var settings = HunterMeleeSettings(HuntMode.Free);
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), settings with
+        {
+            Skills = settings.Skills with { Opening = [Opening, First, Second] }
+        });
+        var target = Guid.NewGuid();
+        var distance = scenario switch { "moves_in" or "move_during_confirmation" => 20m, "inside_trigger" => 10m, _ => 2m };
+        var unavailable = scenario switch
+        {
+            "first_out" => new[] { Opening.SpellId },
+            "middle_out" => new[] { First.SpellId },
+            "all_out" => new[] { Opening.SpellId, First.SpellId, Second.SpellId },
+            _ => Array.Empty<uint>()
+        };
+        var expected = new List<uint>();
+        uint confirmed = 0;
+        uint tick = 100;
+
+        foreach (var spell in new[] { Opening, First, Second })
+        {
+            if (unavailable.Contains(spell.SpellId)) continue;
+            await FightAsync();
+            expected.Add(spell.SpellId);
+            Check(game.Spells.SequenceEqual(expected) && game.Moves.Count == 0,
+                $"{scenario} 应先按当前可用的起手 #{spell.SpellId}，实际按键 [{string.Join(',', game.Spells)}]。");
+            if (spell == Opening && scenario == "move_during_confirmation") distance = 2;
+            confirmed = spell.SpellId;
+            await FightAsync();
+            confirmed = 0;
+            if (spell == Opening && scenario == "moves_in")
+            {
+                distance = 2;
+                unavailable = [First.SpellId];
+            }
+        }
+
+        distance = 2;
+        await FightAsync();
+        expected.Add(RaptorStrike);
+        Check(game.Spells.SequenceEqual(expected), $"{scenario} 起手顺序结束后才施放近战技能。");
+
+        target = Guid.NewGuid();
+        unavailable = [];
+        confirmed = 0;
+        await FightAsync();
+        expected.Add(Opening.SpellId);
+        Check(game.Spells.SequenceEqual(expected), $"{scenario} 新锁定目标从第一个起手重新开始。");
+
+        async Task FightAsync()
+        {
+            SetMeleeTestTarget(game, target, new(distance, 0, 0));
+            var keys = game.Combat.Keys;
+            var opening = new[] { Opening, First, Second }.ToImmutableDictionary(skill => skill.SpellId, skill =>
+                unavailable.Contains(skill.SpellId) ? new OpeningSkillStatus(null, SkillReadiness.OutsideSkillRange) :
+                    new OpeningSkillStatus(keys[skill.SpellId], SkillReadiness.Ready));
+            game.Combat = Frame(target, tick += 10, confirmed) with
+            {
+                Keys = keys.RemoveRange(unavailable),
+                OpeningSkills = opening
+            };
             await bot.TickAsync(default);
         }
     }
@@ -184,10 +388,11 @@ internal static partial class HuntTests
         var game = FreeGame();
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
-        SetMeleeTestTarget(game, Guid.NewGuid(), new(32, 0, 0));
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(32, 0, 0), openingInRange: false);
         game.Combat = game.Combat with
         {
             Keys = ImmutableDictionary<uint, string?>.Empty.Add(RaptorStrike, "D4"),
+            MeleeReadiness = ImmutableDictionary<uint, SkillReadiness>.Empty.Add(RaptorStrike, SkillReadiness.Ready),
             ApproachRange = 25
         };
         var movingBeforeCrossing = false;
@@ -201,8 +406,47 @@ internal static partial class HuntTests
         };
         await bot.TickAsync(default);
         Check(movingBeforeCrossing && !movingInsideMeleeDistance, "远程接近到距离目标 10.9 时停步，下一轮切近战。");
-        Check(game.Moves.Count == 1 && game.Spells.Count == 0 && nav.LocalCalls.Count == 1,
+        Check(game.Moves.Count == 1 && game.Spells.Count == 0 && nav.DirectCalls.Count == 1 && nav.LocalCalls.Count == 0,
             "远程组需要接近时，其他技能的就绪状态不会挡住移动。");
+    }
+
+    internal static async Task HunterOpeningWaitsForOwnRangeAndCooldownAsync()
+    {
+        var game = FreeGame();
+        var nav = new FakeHuntNavigation();
+        var settings = HunterMeleeSettings(HuntMode.Free);
+        var bot = FreeBot(game, new Clock(), nav, settings with
+        {
+            Skills = settings.Skills with { Opening = [Opening, First] }
+        });
+        var target = Guid.NewGuid();
+        SetMeleeTestTarget(game, target, new(10, 0, 0));
+        var opening = game.Combat.OpeningSkills!.Add(First.SpellId, new("D2", SkillReadiness.Ready));
+        game.Combat = game.Combat with
+        {
+            OpeningSkills = opening.SetItem(Opening.SpellId, new(null, SkillReadiness.OutsideSkillRange, ApproachRange: 7))
+        };
+        nav.Near = (start, goal, reach) =>
+        {
+            Check(reach == 7, "先接近到第一招起手的实际射程。");
+            return GroundRoute(start, goal);
+        };
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(3, 0, 0)) };
+            Check(!await keepMoving(game.World, token), "进入起手射程后停止接近。");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 0, "后续起手可用时也应先接近到第一招的射程。");
+
+        game.Combat = game.Combat with { OpeningSkills = opening.SetItem(Opening.SpellId, new(null, SkillReadiness.Cooldown)) };
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 0, "第一招在射程内冷却时保留起手顺序。");
+
+        game.Combat = game.Combat with { OpeningSkills = opening };
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "第一招冷却结束，在近战切换距离内先施放。");
     }
 
     private static AccountAutomationSettings HunterMeleeSettings(HuntMode mode) => Settings with
@@ -220,7 +464,7 @@ internal static partial class HuntTests
             """)!
     };
 
-    private static void SetMeleeTestTarget(Fake game, Guid id, HuntRoutePoint target)
+    private static void SetMeleeTestTarget(Fake game, Guid id, HuntRoutePoint target, bool openingInRange = true)
     {
         game.World = game.World with
         {
@@ -228,6 +472,12 @@ internal static partial class HuntTests
             Target = new(id, 100, true, false, target, 15, Defending: true)
         };
         var ranged = Frame(id);
-        game.Combat = ranged with { Keys = ranged.Keys.Add(RaptorStrike, "D4") };
+        var keys = ranged.Keys.Add(RaptorStrike, "D4");
+        game.Combat = ranged with
+        {
+            Keys = openingInRange ? keys : keys.Remove(Opening.SpellId),
+            OpeningSkills = ImmutableDictionary<uint, OpeningSkillStatus>.Empty.Add(Opening.SpellId,
+                openingInRange ? new("D1", SkillReadiness.Ready) : new(null, SkillReadiness.OutsideSkillRange))
+        };
     }
 }

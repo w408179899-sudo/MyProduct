@@ -147,7 +147,7 @@ internal static class BagExpansionTests
         internal bool ApplyClick = true;
         internal int InventoryReads;
         internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, null, null, 2);
+            new(Guid.Empty, 0, false, false), null, 2);
         internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped], Bags.Select(bag => bag.Item).ToArray());
         public SkillGameSession? GetSession() => SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();

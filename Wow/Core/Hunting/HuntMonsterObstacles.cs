@@ -3,22 +3,14 @@ using Wow.Core.Paths;
 
 namespace Wow.Core.Hunting;
 
-internal readonly record struct HuntMonsterCircle(HuntRoutePoint Center, decimal Radius)
+internal readonly record struct HuntMonsterCircle(HuntRoutePoint Center, decimal Radius, decimal HalfHeight, bool IsDanger)
 {
-    internal bool IsDanger => Radius == HuntMonsterObstacles.DangerRadius;
-
     internal bool ContainsDistanceSquared(decimal distanceSquared) => IsDanger
         ? distanceSquared <= Radius * Radius : distanceSquared < Radius * Radius;
 }
 
 internal sealed class HuntMonsterObstacles
 {
-    private const decimal GroupRadius = 18;
-    internal const decimal DangerRadius = 40;
-    private const int MinimumDangerLevelDifference = 3;
-    internal const decimal FloorTolerance = 3;
-    private const decimal GroupDistance = 30;
-    private const decimal GroupHeightTolerance = 10;
     private readonly HashSet<Guid> _grouped;
 
     private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles)
@@ -36,10 +28,12 @@ internal sealed class HuntMonsterObstacles
     internal bool BlocksDanger(CoordinateRoute route) => Blocks(route.Start, route.Waypoints, 0, dangerOnly: true);
 
     internal static HuntMonsterObstacles From(IReadOnlyList<NearbyMonster> units, int? playerLevel = null,
-        bool includeAggressiveGroups = true)
+        bool includeAggressiveGroups = true, MonsterAvoidanceSettings? settings = null, bool includeDanger = true)
     {
+        settings ??= MonsterAvoidanceSettings.Default;
         var active = includeAggressiveGroups ? units.Where(unit => unit is { Aggressive: true, Position: not null }).ToArray() : [];
         var grouped = new HashSet<Guid>();
+        var groupDistanceSquared = settings.GroupDistance * settings.GroupDistance;
         for (var i = 0; i < active.Length - 1; i++)
         {
             var a = active[i];
@@ -48,8 +42,8 @@ internal sealed class HuntMonsterObstacles
             {
                 var b = active[j];
                 var second = b.Position!.Value;
-                if (a.Id == b.Id || Math.Abs(first.Z - second.Z) > GroupHeightTolerance ||
-                    HorizontalSquared(first, second) >= GroupDistance * GroupDistance) continue;
+                if (a.Id == b.Id || Math.Abs(first.Z - second.Z) > settings.GroupHeightTolerance ||
+                    HorizontalSquared(first, second) >= groupDistanceSquared) continue;
                 grouped.Add(a.Id);
                 grouped.Add(b.Id);
             }
@@ -58,13 +52,16 @@ internal sealed class HuntMonsterObstacles
         foreach (var unit in units)
         {
             if (unit.Position is not { } position) continue;
-            if (unit.IsElite || unit.Aggressive && playerLevel is > 0 && unit.Level is > 0 &&
-                unit.Level.Value - playerLevel.Value >= MinimumDangerLevelDifference)
+            var belongsToGroup = grouped.Contains(unit.Id);
+            var dangerous = includeDanger && (unit.IsElite || unit.Aggressive && playerLevel is > 0 && unit.Level is > 0 &&
+                unit.Level.Value - playerLevel.Value >= settings.DangerLevelDifference);
+            if (dangerous)
             {
                 grouped.Add(unit.Id);
-                circles.Add(new(position, DangerRadius));
+                circles.Add(new(position, settings.DangerRadius, settings.FloorTolerance, IsDanger: true));
             }
-            else if (grouped.Contains(unit.Id)) circles.Add(new(position, GroupRadius));
+            if (belongsToGroup && (!dangerous || settings.GroupRadius > settings.DangerRadius))
+                circles.Add(new(position, settings.GroupRadius, settings.FloorTolerance, IsDanger: false));
         }
         return circles.Count == 0 ? Empty : new(grouped, circles.ToArray());
     }
@@ -98,8 +95,8 @@ internal sealed class HuntMonsterObstacles
         {
             if (dangerOnly && !circle.IsDanger) continue;
             var center = circle.Center;
-            var low = center.Z - FloorTolerance;
-            var high = center.Z + FloorTolerance;
+            var low = center.Z - circle.HalfHeight;
+            var high = center.Z + circle.HalfHeight;
             if (Math.Max(start.Z, end.Z) < low || Math.Min(start.Z, end.Z) > high) continue;
 
             var x = start.X - center.X;

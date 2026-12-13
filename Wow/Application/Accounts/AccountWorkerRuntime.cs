@@ -75,10 +75,19 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     private async Task RecoverWorkerAsync(Guid id, RecoveryState state, long generation, CancellationToken token)
     {
         if (DateTimeOffset.UtcNow < state.RetryAt) return;
+        if (state.Budget.RetryAt(DateTimeOffset.UtcNow) is { } next)
+        {
+            state.RetryAt = next;
+            _statuses[id] = new("后台重启冷却中", Active: true);
+            logger.Warn("manager.worker_recovery_limited", new Dictionary<string, object?>
+                { ["workerId"] = id, ["retryAt"] = next });
+            return;
+        }
         try
         {
             var status = await workers.RestartAsync(id, () => MayRecover(state, generation), token).ConfigureAwait(false);
             if (status is null || !MayRecover(state, generation)) return;
+            state.Budget.Record(DateTimeOffset.UtcNow);
             state.RestartPending = false;
             state.UnresponsivePolls = 0;
             state.RestartFailures = 0;
@@ -188,6 +197,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         internal int UnresponsivePolls { get; set; }
         internal int RestartFailures { get; set; }
         internal DateTimeOffset RetryAt { get; set; }
+        internal WorkerRestartBudget Budget { get; private set; } = new();
         internal long Generation { get { lock (_intent) return _generation; } }
 
         internal long BeginLifecycleChange()
@@ -224,10 +234,25 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         {
             if (_observedGeneration == generation) return;
             _observedGeneration = generation;
+            Budget = new();
             RestartPending = false;
             UnresponsivePolls = 0;
             RestartFailures = 0;
             RetryAt = default;
         }
+    }
+}
+
+internal sealed class WorkerRestartBudget
+{
+    private static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
+    private readonly Queue<DateTimeOffset> _starts = new();
+
+    internal void Record(DateTimeOffset now) => _starts.Enqueue(now);
+
+    internal DateTimeOffset? RetryAt(DateTimeOffset now)
+    {
+        while (_starts.TryPeek(out var at) && at + Window <= now) _starts.Dequeue();
+        return _starts.Count >= 2 ? _starts.Peek() + Window : null;
     }
 }

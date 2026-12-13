@@ -25,13 +25,11 @@ internal static class StartupSkillConfiguration
             return automation;
         }
         token.ThrowIfCancellationRequested();
-        if (catalog.BindingReadIncomplete) return automation;
 
-        var bound = catalog.Slots.Where(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell && !slot.Keys.IsDefaultOrEmpty)
-            .Select(slot => slot.Id).ToHashSet();
+        var ranks = catalog.StartupRanks;
         var learned = catalog.Learned.Where(skill => !skill.Pet && !skill.Name.StartsWith("技能 #", StringComparison.Ordinal))
             .DistinctBy(skill => skill.SpellId).ToDictionary(skill => skill.SpellId);
-        var boundByName = learned.Values.Where(skill => bound.Contains(skill.SpellId)).ToLookup(skill => skill.Name, StringComparer.Ordinal);
+        var boundByName = ranks.Candidates.ToLookup(skill => skill.Name, StringComparer.Ordinal);
         var resolved = new Dictionary<ConfiguredSkill, ConfiguredSkill>();
         var settings = automation.Skills;
         var rankOwners = settings.Priority.Concat(settings.OpeningEnabled ? settings.Opening : [])
@@ -51,7 +49,7 @@ internal static class StartupSkillConfiguration
 
         ConfiguredSkill Resolve(ConfiguredSkill skill)
         {
-            if (bound.Contains(skill.SpellId)) return skill;
+            if (ranks.BoundSpells.Contains(skill.SpellId)) return skill;
             if (resolved.TryGetValue(skill, out var cached)) return cached;
 
             var name = learned.GetValueOrDefault(skill.SpellId)?.Name ?? skill.Name;

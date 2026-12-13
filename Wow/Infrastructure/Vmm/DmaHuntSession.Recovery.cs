@@ -37,7 +37,14 @@ internal sealed partial class DmaHuntSession
         var previous = _lastActionObservation;
         _lastActionObservation = publication;
         var movement = stall!.Movement;
-        if (previous?.Stamp.Generation != publication.Stamp.Generation) movement.Reset();
+        if (previous?.Stamp.Generation != publication.Stamp.Generation)
+        {
+            movement.Reset();
+            stall.Progress.Confirmed();
+        }
+        if (previous is null || publication.Stamp.IsAfter(previous.Stamp) ||
+            publication.Stamp.Generation != previous.Stamp.Generation)
+            stall.Progress.ObserveWorld(world);
         if (movement.ObserveWorld(world))
             logger?.Info("hunt.movement.resumed", new Dictionary<string, object?>
             {
@@ -191,20 +198,21 @@ internal sealed partial class DmaHuntSession
     {
         await ReleaseCameraAsync().ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (request.Action == MovementRecovery.Relogin)
+        if (request.Action == MovementRecovery.RestartWorker)
         {
-            RequestRelogin();
+            RequestRestart();
             return;
         }
 
+        if (stall!.Progress.ReloadSent) return;
         await snapshots.RecoverMovementAsync(request.World,
             (verifyChat, cancel) => ReloadGameUiAsync(verifyChat, cancel, stall!.Movement.ReloadDispatched),
-            RequestRelogin, token).ConfigureAwait(false);
+            RequestRestart, token).ConfigureAwait(false);
 
-        void RequestRelogin()
+        void RequestRestart()
         {
             token.ThrowIfCancellationRequested();
-            logger?.Warn("hunt.movement.relogin_requested", new Dictionary<string, object?>
+            logger?.Warn("hunt.movement.worker_restart_requested", new Dictionary<string, object?>
             {
                 ["processId"] = request.World.Session.ProcessId, ["life"] = request.World.Life.ToString(),
                 ["mapId"] = request.World.Position.MapId

@@ -17,8 +17,8 @@ internal interface IWowHearthstoneBindingSource
 internal sealed partial class WowSkillSnapshotProvider
 {
     internal const uint HearthstoneEntryId = 6948;
-    private const double HearthstoneArrivalRadius = 15;
-    private const decimal HearthstoneArrivalHeight = 2;
+    private const double HearthstoneArrivalRadius = 200;
+    private const decimal HearthstoneArrivalHeight = 100;
     private static readonly Channel<HearthstoneBinding> HearthstoneHome = new("inventory.hearthstone_binding",
         (source, session, _, token) => ((IWowHearthstoneBindingSource)source).ObserveHearthstoneBinding(session, token));
 

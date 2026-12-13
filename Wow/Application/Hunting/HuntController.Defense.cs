@@ -104,10 +104,11 @@ internal sealed partial class HuntController
     }
 
     private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default,
-        Guid candidate = default)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false)
     {
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
-        var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy, candidate).ConfigureAwait(false);
+        var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy, candidate,
+            selectionReach, requireAttacker).ConfigureAwait(false);
         if (travelPetEnemy != Guid.Empty)
             _petDefenseSelection = new(travelPetEnemy, sent ? _clock.GetUtcNow() : null);
         else if (sent && _nominatedDefense && frame.IsPetAttacking(_nominated))
@@ -141,7 +142,7 @@ internal sealed partial class HuntController
             ["stage"] = stage, ["reason"] = reason, ["result"] = result?.ToString(),
             ["distance"] = position is { } point ? Distance(frame, point) : null,
             ["targetAcquireDistance"] = settings.TargetAcquireDistance,
-            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = frame.SelectKey
+            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = HuntWorld.SelectEnemyKey
         });
     }
 

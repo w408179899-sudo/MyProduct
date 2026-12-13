@@ -2,6 +2,7 @@ using System.Drawing.Drawing2D;
 using System.Numerics;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
+using Wow.Core.Paths;
 using Wow.Core.Radar;
 
 namespace Wow.Desktop.Accounts;
@@ -50,6 +51,7 @@ internal sealed class NavigationRadarCanvas : Control
     public NearbyMonster[] Monsters { get; set; } = [];
     public HuntRoutePoint[] Route { get; set; } = [];
     public HuntRoutePoint? RouteStart { get; set; }
+    public RadarActiveRoute? ActiveRoute { get; set; }
     public bool Reached { get; set; }
     public decimal Floor { get; set; }
     public RadarWall? SelectedWall { get; set; }
@@ -99,6 +101,14 @@ internal sealed class NavigationRadarCanvas : Control
         var vertical = Math.Max(1, Height - 56) / Math.Max(1d, extent.Width);
         _scale = Math.Clamp(Math.Min(horizontal, vertical), MinimumScale, MaximumScale);
         ViewChanged();
+    }
+
+    public void FitActiveRoute(RadarActiveRoute route)
+    {
+        var points = route.Waypoints.Prepend(route.Start).ToArray();
+        if (points.All(point => ClientRectangle.Contains(Point.Round(Project(point))))) return;
+        FitTerrain(new((float)points.Min(point => point.X), (float)points.Min(point => point.Y),
+            (float)points.Max(point => point.X), (float)points.Max(point => point.Y)));
     }
 
     protected override void OnResize(EventArgs e)
@@ -157,6 +167,17 @@ internal sealed class NavigationRadarCanvas : Control
         }
         if (Route.Length > 0 && (RouteStart ?? Player) is { } routeStart)
             g.DrawLines(Reached ? preview : incomplete, Route.Prepend(routeStart).Select(Project).ToArray());
+        if (ActiveRoute is { Waypoints.Count: > 0 } active)
+        {
+            using var activePen = new Pen(Color.FromArgb(200, 159, 255), 3.5f) { LineJoin = LineJoin.Round };
+            using var walkedPen = new Pen(Color.FromArgb(125, 101, 161), 1.7f);
+            var next = Math.Clamp(active.NextWaypoint, 0, active.Waypoints.Count - 1);
+            if (next > 0)
+                g.DrawLines(walkedPen, active.Waypoints.Take(next).Prepend(active.Start).Select(Project).ToArray());
+            var from = Player ?? (next == 0 ? active.Start : active.Waypoints[next - 1]);
+            g.DrawLines(activePen, active.Waypoints.Skip(next).Prepend(from).Select(Project).ToArray());
+            Dot(activePen.Color, active.Waypoints[^1], 4);
+        }
         if (Player is { } player)
         {
             Dot(Color.FromArgb(110, 198, 255), player, 5);

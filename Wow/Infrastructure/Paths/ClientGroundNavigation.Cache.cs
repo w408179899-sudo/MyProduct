@@ -128,8 +128,8 @@ internal static partial class ClientGroundNavigation
                 vertices[i * 3 + 2] = (float)center.Y + radius * MathF.Sin(angle);
             }
 
-            input.AddConvexVolume(vertices, (float)(center.Z - HuntMonsterObstacles.FloorTolerance),
-                (float)(center.Z + HuntMonsterObstacles.FloorTolerance), new RcAreaModification(0));
+            input.AddConvexVolume(vertices, (float)(center.Z - circle.HalfHeight),
+                (float)(center.Z + circle.HalfHeight), new RcAreaModification(0));
         }
     }
 }

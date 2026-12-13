@@ -23,7 +23,7 @@ internal static class MonsterSnapshotTests
         throw new InvalidOperationException("实体暂时不活跃时须保留为读取未核实，不能生成删除记录。");
     }
 
-    private delegate NearbyMonster? ReadMonsterForTest(WowMonsterProbe.MonsterMemory memory, ulong module, ulong entity,
+    internal delegate NearbyMonster? ReadMonsterForTest(WowMonsterProbe.MonsterMemory memory, ulong module, ulong entity,
         ReadOnlySpan<byte> guid, Guid id, ulong guidHigh, WowMonsterLayout layout, WowMonsterPlayerFaction actor,
         WowMonsterFactionTable factions, bool hunting, WowUnitLevelLayout? levels, WowPetCombatLayout? petCombat,
         WowMonsterRankLayout? rankLayout, out bool targetObserved, out string? factionIssue);
@@ -137,6 +137,34 @@ internal static class MonsterSnapshotTests
 
     internal static void FactionAndAttackFlags() => CheckFactionData(missingTailPage: false);
 
+    internal static void ReputationOnlyReadsRequestedFaction() => WithFactionData((module, read) =>
+    {
+        const ulong rows = 0x101600, ids = 0x101700;
+        var reads = 0;
+        byte[] Read(ulong address, int count)
+        {
+            if (address >= rows && address < rows + 140)
+            {
+                Check(address == rows + 3 * 20 + 8 && count == 1);
+                reads++;
+            }
+            var bytes = read(address, count);
+            if (address == ids) bytes[4] = bytes[0]; // Duplicate unrelated faction 2.
+            return bytes;
+        }
+        var reputation = new WowMonsterReputation(module, Read);
+        Check(reputation.IsAtWar(21) == false && reputation.IsAtWar(21) == false && reads == 1);
+        reputation.Confirm();
+        Reject(2, Read, "重复");
+        Reject(21, (address, count) => address == rows + 3 * 20 + 8 ? [0xFE] : Read(address, count), "无效");
+        void Reject(uint faction, Func<ulong, int, byte[]> source, string reason)
+        {
+            try { new WowMonsterReputation(module, source).IsAtWar(faction); }
+            catch (InvalidDataException ex) when (ex.Message.Contains(reason)) { return; }
+            throw new Exception("不能猜测目标阵营的交战状态。");
+        }
+    });
+
     internal static void FactionIndexPageRecovery() => CheckFactionData(missingTailPage: true);
 
     internal static void FactionTemplateStorageChangesOnlyInRuntimeFields() =>
@@ -145,7 +173,11 @@ internal static class MonsterSnapshotTests
     internal static void FactionIndexPageRecoveryWithChangingStorage() =>
         CheckFactionData(missingTailPage: true, changingStorage: true);
 
-    private static void CheckFactionData(bool missingTailPage, bool changingStorage = false)
+    internal static void WithFactionData(Action<ulong, Func<ulong, int, byte[]>> test) =>
+        CheckFactionData(missingTailPage: false, test: test);
+
+    private static void CheckFactionData(bool missingTailPage, bool changingStorage = false,
+        Action<ulong, Func<ulong, int, byte[]>>? test = null)
     {
         const ulong module = 0x140000000;
         const ulong table = module + 0x7E52B40;
@@ -281,6 +313,11 @@ internal static class MonsterSnapshotTests
         var standing = Add(reputation, 32);
         WriteUInt32LittleEndian(standing[16..], 21);
         standing[28] = 1;
+        if (test is not null)
+        {
+            test(module, Read);
+            return;
+        }
         var player = new WowMonsterPlayerFaction(2, 0, 0, new byte[32 * 8]);
         if (missingTailPage)
         {

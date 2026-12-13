@@ -8,6 +8,80 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task FreeDefenseApproachesOutsideWalkableGroundAsync()
+    {
+        foreach (var distance in new[] { 8, 52 })
+        {
+            var pet = Guid.NewGuid();
+            var attacker = FreeMonster("正在攻击本方的怪", 15, distance) with { Target = distance == 8 ? pet : Scope.Player };
+            var game = FreeGame(attacker);
+            game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)] };
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation
+            {
+                Direct = (_, _) => false, Local = (_, _, _) => null, OutsideWalkableGround = true
+            };
+            var bot = FreeBot(game, clock, nav);
+
+            if (distance > 45)
+            {
+                game.FollowMovement = async (request, keepMoving, token) =>
+                {
+                    Check(request.Route.Points.SequenceEqual([attacker.Position!.Value]) &&
+                        await keepMoving(game.World, token), "锁怪距离外沿单个目标方向直行。");
+                    clock.Advance(750);
+                    game.World = game.World with { Position = Position(new(8, 0, 0)) };
+                    Check(!await keepMoving(game.World, token), "进入锁怪距离后停步。");
+                    return HuntMove.Interrupted;
+                };
+                await bot.TickAsync(default);
+                Check(game.Moves.Count == 1 && game.Inputs.Count == 0, "先接近，进入锁怪距离前不发 Tab。");
+            }
+
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.SequenceEqual([attacker.Position!.Value]) &&
+                game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Spells.Count == 0,
+                "转向并发 Tab，等待同一防守目标锁定。");
+            ConfirmTarget(game, attacker);
+            if (distance > 45)
+            {
+                game.FollowMovement = async (request, keepMoving, token) =>
+                {
+                    Check(request.Route.Points.SequenceEqual([attacker.Position!.Value]) &&
+                        await keepMoving(game.World, token), "锁怪后沿单个目标方向继续接近。");
+                    game.World = game.World with { Position = Position(new(21, 0, 0)) };
+                    Check(!await keepMoving(game.World, token), "进入射程后停步。");
+                    return HuntMove.Interrupted;
+                };
+                await bot.TickAsync(default);
+                Check(game.Moves.Count == 2 && game.Spells.Count == 0, "角色到达射程前没有施法。");
+            }
+            await bot.TickAsync(default);
+            Check(game.Spells.SequenceEqual([Opening.SpellId]), "锁到同一只怪才出手。");
+        }
+    }
+
+    internal static async Task FreeDefenseOutsideWalkableGroundKeepsSelectionGuardsAsync()
+    {
+        foreach (var blocked in new[] { "wall", "attacker_changed" })
+        {
+            var attacker = FreeMonster("防守目标", 15, 8) with { Target = Scope.Player };
+            var game = FreeGame(attacker);
+            var nav = new FakeHuntNavigation
+            {
+                Direct = (_, _) => false, Local = (_, _, _) => null, OutsideWalkableGround = true
+            };
+            if (blocked == "wall") game.DirectMovementClear = false;
+            else game.OnFace = () => game.Monsters = new(Scope, [attacker with { Target = Guid.NewGuid() }]);
+            var bot = FreeBot(game, new Clock(), nav);
+
+            await bot.TickAsync(default);
+            Check(game.Faces == (blocked == "wall" ? 0 : 1) && game.Inputs.Count == 0 &&
+                game.Moves.Count == 0 && game.Spells.Count == 0,
+                $"保留手画障碍和转向后威胁身份复核。场景 {blocked}");
+        }
+    }
+
     internal static async Task FreeDefenseSelectionLogsBlockedStageAsync()
     {
         foreach (var (stage, reason) in new[]
@@ -228,7 +302,7 @@ internal static partial class HuntTests
         var corpse = FreeMonster("待剥皮", 15, 1);
         var threat = FreeMonster("宝宝主动打的新怪", 15, 6) with { Tapped = true };
         var game = FreeGame(corpse);
-        game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)], InteractKey = "F" };
+        game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)] };
         var clock = new Clock();
         var bot = FreeBot(game, clock, new FakeHuntNavigation());
         await bot.TickAsync(default);

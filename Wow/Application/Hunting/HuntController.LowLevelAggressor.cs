@@ -6,7 +6,6 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
-    private const decimal LowAggressorRadius = 20;
     private Guid _nominatedClearsFor;
     private bool _engagedClearingAggressor;
     private Guid _clearedLowAggressor;
@@ -37,10 +36,10 @@ internal sealed partial class HuntController
         if (frame.PlayerLevel is not (> 0) || unit is not { Aggressive: true, Level: > 0, Position: { } position } ||
             unit.Id == _clearedLowAggressor || frame.Target.Id == unit.Id && frame.Target.Health == 0 ||
             frame.PlayerLevel.Value - unit.Level.Value <= settings.FreeHunt.LevelsBelow ||
-            Math.Abs(position.Z - original.Z) > HuntMonsterObstacles.FloorTolerance) return false;
+            Math.Abs(position.Z - original.Z) > _monsterAvoidance.FloorTolerance) return false;
         var dx = position.X - original.X;
         var dy = position.Y - original.Y;
-        return dx * dx + dy * dy <= LowAggressorRadius * LowAggressorRadius;
+        return dx * dx + dy * dy <= _monsterAvoidance.LowAggressorRadius * _monsterAvoidance.LowAggressorRadius;
     }
 
     private bool MatchesLowAggressorPriority(HuntWorld frame, NearbyMonster target, Guid clearsFor,

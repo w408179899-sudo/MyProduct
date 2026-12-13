@@ -160,7 +160,7 @@ internal static partial class HuntTests
         var reader = new FakeReader
         {
             World = FrameWorld() with { Target = new(enemy.Id, 100, true, false, enemy.Position, Defending: true) },
-            CombatRead = () => new(Frame(enemy.Id), true)
+            CombatRead = () => new(FrameWithOpening(enemy.Id), true)
         };
         var input = new RecordingInput { OnForwardDown = () => ObservePosition(1.1m) };
         int? forwardReleasesAtCast = null;
@@ -192,6 +192,49 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task FreeHuntLockedTargetTriesStraightFirstAsync(bool blockedDuringWalk)
+    {
+        var target = FreeMonster("锁定后可以直达的怪", 15, 43);
+        var aim = target.Position!.Value;
+        var detour = new HuntRoutePoint(10, 6, 0);
+        var afterBlocked = Position(new(3, 0, 0));
+        var game = FreeGame(target);
+        var navigation = new FakeHuntNavigation
+        {
+            Local = (start, goal, _) => GroundRoute(start, goal) with { Waypoints = [detour, goal] }
+        };
+        var bot = FreeBot(game, new Clock(), navigation);
+        await bot.TickAsync(default);
+        var directChecksBeforeLock = navigation.DirectCalls.Count;
+        ConfirmTarget(game, target);
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            if (blockedDuringWalk && request.Route.Points.SequenceEqual([aim]))
+            {
+                game.World = game.World with { Position = afterBlocked };
+                return HuntMove.Blocked;
+            }
+
+            Check(await keepMoving(game.World, token), "锁定的目标还在射程外时继续接近。");
+            game.World = game.World with { Position = Position(new(12, 0, 0)) };
+            Check(!await keepMoving(game.World, token), "达到出手距离时结束接近。");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+
+        Check(game.Moves.First().Route.Points.SequenceEqual([aim]) && navigation.DirectCalls.Count == directChecksBeforeLock + 1 &&
+            navigation.DirectCalls[^1].Destinations.SequenceEqual([aim]),
+            "锁定后重新确认地面直达，先朝原目标走单点路线。");
+        if (blockedDuringWalk)
+            Check(game.Moves.Count == 2 && game.Moves[1].Route.Points.SequenceEqual([detour, aim]) &&
+                navigation.LocalCalls.Single().Position == afterBlocked,
+                "获准直走但实际受阻时，从受阻后的最新位置规划 A* 绕路。");
+        else
+            Check(game.Moves.Count == 1 && navigation.LocalCalls.Count == 0, "直走已满足射程时无需计算 A*。");
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.World.Target.Id == target.Id,
+            "接近期间沿用已核实的原目标。");
+    }
+
     internal static async Task LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(bool blockedDuringWalk)
     {
         var original = FreeMonster("正在打的怪", 15, 28);
@@ -214,6 +257,7 @@ internal static partial class HuntTests
 
         game.World = game.World with { Target = game.World.Target with { Position = targetPoint, Health = 85 } };
         game.Monsters = new(Scope, [original with { Position = targetPoint }, other]);
+        navigation.Direct = (_, _) => false;
         game.FollowMovement = async (request, keepMoving, token) =>
         {
             if (request.Route.Points.Contains(detour)) return HuntMove.Blocked;
@@ -278,6 +322,7 @@ internal static partial class HuntTests
         var bot = FreeBot(game, clock, navigation);
         await bot.TickAsync(default);
         ConfirmTarget(game, enemy);
+        navigation.Direct = (_, _) => false;
 
         var drifts = new[] { 3m, 19.9m, 20m };
         var replacements = new List<CoordinateRoute?>();
@@ -340,6 +385,7 @@ internal static partial class HuntTests
         ConfirmTarget(game, original);
         await bot.TickAsync(default);
         game.World = game.World with { Target = game.World.Target with { Position = firstAim } };
+        navigation.Direct = (_, _) => false;
         game.FollowMovement = async (request, keepMoving, token) =>
         {
             if (request.RefreshRoute is { } replan)

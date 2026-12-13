@@ -12,15 +12,24 @@ internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]
     private const int FactionRowStride = 20;
     private const int ReputationIndexOffset = 8;
     private readonly Dictionary<(ulong Address, int Length), byte[]> _standing = [];
-    private Dictionary<uint, int>? _indices;
+    private Dictionary<uint, int>? _rows;
+    private readonly Dictionary<uint, int> _indices = [];
+    private ulong _records;
     private ulong _factionTable;
     private byte[]? _factionHeader;
 
     internal bool? IsAtWar(uint faction)
     {
         if (faction == 0) return null;
-        _indices ??= LoadIndices();
-        if (!_indices.TryGetValue(faction, out var index)) return FindSparseStanding(faction);
+        _rows ??= LoadRows();
+        if (!_rows.TryGetValue(faction, out var rowNumber)) return FindSparseStanding(faction);
+        if (rowNumber < 0) throw new InvalidDataException($"阵营声望编号重复（阵营 {faction}）。");
+        if (!_indices.TryGetValue(faction, out var index))
+        {
+            index = (sbyte)read(_records + (uint)(rowNumber * FactionRowStride + ReputationIndexOffset), 1)[0];
+            if (index < -1) throw new InvalidDataException($"阵营声望索引无效（阵营 {faction}，行 {rowNumber}，索引 {index}）。");
+            _indices.Add(faction, index);
+        }
         if (index == -1) return null;
         var row = ReadStanding(module + StandingRva + (uint)index * StandingStride, StandingStride);
         var id = ReadUInt32LittleEndian(row);
@@ -36,7 +45,7 @@ internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]
             Require(read(address, length).AsSpan().SequenceEqual(expected), "角色声望状态在读取期间变化。");
     }
 
-    private Dictionary<uint, int> LoadIndices()
+    private Dictionary<uint, int> LoadRows()
     {
         const string signature = "48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 8D 48 08 BA 02 00 00 00";
         var code = read(module + LookupRva, 26);
@@ -60,9 +69,9 @@ internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]
         Require(count > 0 && idCount >= count && first is > 0 and <= int.MaxValue && last >= first &&
             last - first <= ushort.MaxValue && ReadInt32LittleEndian(storage.AsSpan(0x38)) == FactionRowStride,
             "阵营声望记录布局无效。");
-        var records = read(Pointer(storage.AsSpan(8)), count * FactionRowStride);
+        _records = Pointer(storage.AsSpan(8));
         var ids = read(Pointer(storage.AsSpan(0xB0)), idCount * 4);
-        var indices = new Dictionary<uint, int>(count);
+        var rows = new Dictionary<uint, int>(count);
         for (var offset = 0; offset < ids.Length; offset += 4)
         {
             var entry = ids.AsSpan(offset);
@@ -70,12 +79,12 @@ internal sealed class WowMonsterReputation(ulong module, Func<ulong, int, byte[]
             Require(id <= last, "阵营声望编号超出范围。");
             var row = entry[2]; // The client uses a byte index for this storage and handles sparse entries separately.
             if (row >= count) continue;
-            var index = (sbyte)records[row * FactionRowStride + ReputationIndexOffset];
-            Require(index >= -1 && indices.TryAdd(id, index), "阵营声望索引无效或重复。");
+            // A duplicate makes only this faction ambiguous. Never choose either row.
+            if (!rows.TryAdd(id, row)) rows[id] = -1;
         }
         _factionTable = table;
         _factionHeader = header;
-        return indices;
+        return rows;
     }
 
     private bool? FindSparseStanding(uint faction)

@@ -45,7 +45,7 @@ internal static partial class HuntTests
             navigation, Position(start), end, 6m, 800, null, HuntMonsterObstacles.Empty, default, out _);
     }
 
-    internal static async Task MaintenanceTaxiRoundTripAsync(bool available)
+    internal static async Task MaintenanceTaxiRoundTripAsync(bool available, bool recoverAfterLanding = false)
     {
         var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
         var target = TaxiStation.Catalog.Single(point => point.EntryId == 3615);
@@ -67,7 +67,14 @@ internal static partial class HuntTests
         {
             Near = (start, goal, _) => new(start.MapId, start.Point, [goal], PathRecordingBuffer.Distance(start.Point, goal))
         };
-        var bot = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } }, game,
+        var lowVitals = CareFrame(inCombat: false);
+        var healthy = lowVitals with { Player = lowVitals.Player with { Health = new(100, 100), Mana = new(100, 100) } };
+        game.Care = healthy;
+        var bot = new HuntController(Settings with
+        {
+            Maintenance = new() { CleanupNpc = merchant },
+            Care = new() { Rest = new() { Enabled = recoverAfterLanding } }
+        }, game,
             NoOpAppLogger.Instance, [], [], clock, planner, service, taxi: taxi);
 
         await TickUntilAsync(bot, clock, () => available ? taxi.Tickets.Count == 1 : service.Work.Count == 1);
@@ -82,12 +89,22 @@ internal static partial class HuntTests
             SetDown(target);
             await TickUntilAsync(bot, clock, () => taxi.Tickets.Count == 2);
             Check(service.Work.Count == 1 && taxi.Tickets[^1] == (target.EntryId, origin.EntryId), "到达商人整备后应按反方向飞回。");
+            if (recoverAfterLanding) game.Care = lowVitals;
             await bot.TickAsync(default);
+            Check(game.CarePosture.Count == 0, "还在飞行时等待落地，不发坐地键。");
             SetDown(origin);
+            if (recoverAfterLanding)
+            {
+                await TickUntilAsync(bot, clock, () => game.CarePosture.Count > 0 || game.World.Position.Point == home);
+                Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == origin.Landing,
+                    "确认落地后，血蓝不足先在落脚处坐地恢复。");
+                game.Care = healthy;
+            }
         }
         await TickUntilAsync(bot, clock, () => game.World.Position.Point == home && service.Work.Count == 1);
         Check(taxi.Tickets.Count == (available ? 2 : 0), "确认每一程最多提交一次，航点不可用时完成地面往返。");
         Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "商人服务只执行一次。");
+        if (recoverAfterLanding) Check(game.CarePosture.SequenceEqual([true, false]), "恢复起身后继续走回原挂机点。");
 
         void SetDown(TaxiStation station) => game.World = game.World with { OnTaxi = false, Position = Position(station.Landing) };
     }
@@ -725,12 +742,13 @@ internal static partial class HuntTests
         if (scenario == "wrong_offer") Check(destinationReads == 1 && fixture.PurchaseChecks == 1, "航点已确认不符就退出。");
     }
 
-    internal static async Task PointTaxiReplansBlockedStationApproachAsync()
+    internal static async Task PointTaxiReplansBlockedStationApproachAsync(bool confirmedObstruction = false)
     {
         var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
         var crossroads = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
         var origin = new HuntRoutePoint(1686.421m, -4461.672m, 18.821m);
         var blockedAt = new HuntRoutePoint(1671.456m, -4337.424m, 60.508m);
+        var ahead = blockedAt with { Y = blockedAt.Y + 2 };
         var game = new Fake { World = FrameWorld() with { Position = Position(origin), OnTaxi = false } };
         var taxi = new TaxiFake(game, available: false);
         var plannedStarts = new List<HuntRoutePoint>();
@@ -747,7 +765,14 @@ internal static partial class HuntTests
             if (game.Moves.Count == 1)
             {
                 game.World = game.World with { Position = Position(blockedAt) };
-                throw new RouteWalkBlockedException("角色停在楼梯转角。");
+                throw new RouteWalkBlockedException("角色停在楼梯转角。") { BlockedWaypoint = confirmedObstruction ? ahead : null };
+            }
+            if (confirmedObstruction && game.Moves.Count == 2)
+            {
+                var side = game.Moves[^1].Route.Points.Single();
+                Check(side.X < blockedAt.X - 2 && side.Y < blockedAt.Y, "受阻后应先移到旁边核实可走的位置。");
+                game.World = game.World with { Position = Position(side) };
+                return Task.FromResult(HuntMove.Arrived);
             }
             game.World = game.World with { Position = Position(city.Master) };
             return Task.FromResult(HuntMove.Arrived);
@@ -755,14 +780,15 @@ internal static partial class HuntTests
 
         await DmaPointTaxi.BeforeGroundWalkAsync("test", game, taxi, navigation, game.World,
             crossroads.Landing, .85m, 800, null, NoOpAppLogger.Instance, default);
-        Check(game.Moves.Count == 2 && plannedStarts[^1] == blockedAt && taxi.Attempts == 1,
+        var retryStart = confirmedObstruction ? game.Moves[1].Route.Points.Single() : blockedAt;
+        Check(game.Moves.Count == (confirmedObstruction ? 3 : 2) && plannedStarts[^1] == retryStart && taxi.Attempts == 1,
             "走向飞行管理员受阻时，从最新发布的楼梯坐标重规划一次，抵达后再尝试登机。");
     }
 
     internal static async Task TaxiConfirmationRecoversAsync(string scenario)
     {
-        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
-        var to = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == (scenario == "long_route" ? 6726 : 12616));
+        var to = TaxiStation.Catalog.Single(station => station.EntryId == (scenario == "long_route" ? 3310 : 3615));
         var clock = new Clock();
         var game = new Fake { World = FrameWorld() with { Position = Position(from.Master), OnTaxi = false } };
         var taxi = new TaxiFake(game, available: true);
@@ -793,6 +819,14 @@ internal static partial class HuntTests
                 Check(Observe(true, from.Master, 100), "先确认起飞。");
                 Check(Observe(true, to.Landing, 361_000) && TimedOut("landing"), "飞行超过落地时限也要记录，仍在空中时等落地。");
                 Check(await TryTravelAsync() == HuntMove.Interrupted && taxi.Tickets.Count == 1, "空中不转为地面行动。");
+                goto case "landed";
+            case "long_route":
+                Check(taxi.Tickets.Single() == (from.EntryId, to.EntryId), "应购入葬影村至奥格瑞玛的已选航班。");
+                Check(Observe(true, from.Master, 100), "长航线先确认起飞。");
+                Check(Observe(true, to.Landing, 361_000) && !TimedOut("landing") && !travel.TakeRecoveryRequest(),
+                    "葬影村至奥格瑞玛仍在正常飞行时，六分钟不能触发恢复。");
+                Check(await TryTravelAsync() == HuntMove.Interrupted && taxi.Tickets.Count == 1,
+                    "等待长航线时不能重复购票。");
                 goto case "landed";
             case "stale_ground":
                 Check(Observe(true, from.Master, 100), "先确认起飞。");

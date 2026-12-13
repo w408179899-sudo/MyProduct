@@ -26,6 +26,19 @@ internal sealed record StartupBindingSnapshot(int MainPage,
         }
         return new(catalog.MainPage, confirmed.ToImmutable(), unresolved.ToImmutable());
     }
+
+    internal StartupSkillRanks ResolveRankCandidates(ImmutableArray<LearnedSkill> learned)
+    {
+        var bound = Confirmed.Where(entry => entry.Value.Any(slot => !slot.Keys.IsDefaultOrEmpty))
+            .Select(entry => entry.Key).ToImmutableHashSet();
+        var playerSpells = learned.Where(skill => !skill.Pet && !skill.Name.StartsWith("技能 #", StringComparison.Ordinal))
+            .DistinctBy(skill => skill.SpellId).ToArray();
+        var unresolvedNames = playerSpells.Where(skill => Unresolved.Contains(skill.SpellId))
+            .Select(skill => skill.Name).ToHashSet(StringComparer.Ordinal);
+        var candidates = playerSpells.Where(skill => bound.Contains(skill.SpellId) && !unresolvedNames.Contains(skill.Name))
+            .ToImmutableArray();
+        return new(bound, candidates);
+    }
 }
 
 internal sealed class WowCombatBindings

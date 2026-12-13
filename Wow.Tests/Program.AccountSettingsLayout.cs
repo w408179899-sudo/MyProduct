@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
+using Wow.Core.Inventory;
 using Wow.Core.Localization;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Shared;
@@ -11,6 +12,92 @@ namespace Wow.Tests;
 
 internal static partial class Program
 {
+    private static void MaintenanceInventoryShowsRuleColors()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var account = accounts.Load().Single();
+        account = account with
+        {
+            Automation = account.Automation with
+            {
+                Maintenance = new()
+                {
+                    BagFilter = new()
+                    {
+                        Keep = ["精制"], Sell = [" cloth ", "皮"], Discard = ["破损"], Auction = ["重皮"],
+                        AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["重皮"] = AuctionPriceMode.Manual }
+                    }
+                }
+            }
+        };
+        var inventory = new BagInventory([
+            Item(1, "精制重皮"), Item(2, "Soft CLOTH Roll"), Item(3, "破损重皮"), Item(4, "重皮"),
+            Item(5, "破旧手套"), Item(6, null)
+        ]);
+        using var form = new AccountSettingsForm(account, accounts, schemes, readInventory: _ => Task.FromResult(inventory));
+        DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+        {
+            Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
+            var refresh = Find<Button>(dialog, "maintenanceRefreshInventory");
+            var bag = Find<DataGridView>(dialog, "maintenanceInventory");
+            var colors = new[] { "Keep", "Sell", "Discard", "Auction" }
+                .Select(mode => Find<RadioButton>(dialog, $"maintenanceBag{mode}Mode").BackColor).ToArray();
+            refresh.PerformClick();
+            if (colors.Distinct().Count() != 4 || !Enumerable.Range(0, 4).All(index =>
+                    bag.Rows[index].DefaultCellStyle.BackColor == colors[index]))
+                throw new InvalidOperationException("刷新背包后，四种名单命中行应与对应选项同色。");
+            Require(bag.Rows.Cast<DataGridViewRow>().Take(4).Select(row => row.DefaultCellStyle.SelectionBackColor)
+                .Distinct().Count() == 4);
+            Require(bag.Rows[4].DefaultCellStyle.BackColor.IsEmpty && bag.Rows[5].DefaultCellStyle.BackColor.IsEmpty);
+
+            Find<RadioButton>(dialog, "maintenanceBagAuctionMode").PerformClick();
+            Find<DataGridView>(dialog, "maintenanceBagAuction").Rows.RemoveAt(0);
+            PumpUntil(() => bag.Rows[3].DefaultCellStyle.BackColor == colors[1]);
+            bag.Rows[4].Cells["checked"].Value = true;
+            Find<Button>(dialog, "maintenanceAddKeep").PerformClick();
+            PumpUntil(() => bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
+            refresh.PerformClick();
+            Require(bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
+        });
+
+        static BagItem Item(int slot, string? name) =>
+            new(Guid.NewGuid(), (uint)slot, name, 0, null, slot, 1) { Quality = ItemQuality.Poor };
+    }
+
+    private static void AccountMonsterAvoidanceCanBeEdited()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "TestHunter", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        using (var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes))
+        {
+            DriveDialog(() => form.ShowDialog(), window => window == form, dialog =>
+            {
+                Find<TabControl>(dialog, "huntSettingsTabs").SelectedTab = Find<TabPage>(dialog, "monsterAvoidancePage");
+                var danger = Find<NumericUpDown>(dialog, "monsterDangerRadius");
+                var group = Find<NumericUpDown>(dialog, "monsterGroupDistance");
+                Require(danger.Visible && group.Visible && danger.Value == 40 && group.Value == 30);
+                danger.Value = 31.5m;
+                group.Value = 22;
+                Find<TextBox>(dialog, "accountSchemeName").Text = "躲怪自定义";
+                Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                PumpUntil(() => form.HasSaved);
+            });
+        }
+
+        using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+        Require(Find<NumericUpDown>(reopened, "monsterDangerRadius").Value == 31.5m &&
+            Find<NumericUpDown>(reopened, "monsterGroupDistance").Value == 22);
+        var scheme = System.Text.Json.JsonSerializer.SerializeToElement(schemes.Load().Single().Settings, CloudPlanSettings.Json);
+        var avoidance = scheme.GetProperty("monsterAvoidance");
+        Require(avoidance.GetProperty("dangerRadius").GetDecimal() == 31.5m &&
+            avoidance.GetProperty("groupDistance").GetDecimal() == 22);
+    }
+
     private static void AccountPointMouseModeCanBeEdited()
     {
         using var fixture = new Fixture();
@@ -37,6 +124,67 @@ internal static partial class Program
                 PumpUntil(() => form.HasSaved);
             });
         }
+    }
+
+    private static void AccountMonsterAvoidanceDiagramsShowCurrentValues()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "TestHunter", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var account = accounts.Load().Single();
+        var previousLanguage = UiText.Language;
+        try
+        {
+            foreach (var language in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = language;
+                using var form = new AccountSettingsForm(account, accounts, schemes);
+                DriveDialog(() => form.ShowDialog(), window => window == form, dialog =>
+                {
+                    Find<TabControl>(dialog, "huntSettingsTabs").SelectTab("monsterAvoidancePage");
+                    VerifyDiagram("monsterDangerDiagram", "危险怪避让",
+                        ("monsterDangerRadius", 71.5m), ("monsterDangerLevelDifference", 8), ("monsterFloorTolerance", 4.5m));
+                    VerifyDiagram("monsterGroupDiagram", "主动怪抱团（自由打怪）",
+                        ("monsterGroupDistance", 31.5m), ("monsterGroupHeightTolerance", 12.5m),
+                        ("monsterGroupRadius", 21.5m), ("monsterFloorTolerance", 4.5m));
+                    VerifyDiagram("monsterLowAggressorDiagram", "低等级主动怪（自由打怪）",
+                        ("monsterLowAggressorRadius", 17.5m), ("monsterFloorTolerance", 4.5m));
+                    VerifyDiagram("reviveAvoidanceDiagram", "复活落点避让",
+                        ("reviveEliteRadius", 33.5m), ("reviveAggressiveRadius", 46.5m));
+
+                    Require(!form.HasSaved && accounts.Load().Single().Automation?.MonsterAvoidance is null);
+
+                    void VerifyDiagram(string buttonName, string title, params (string Editor, decimal Value)[] fields)
+                    {
+                        var button = Find<Button>(dialog, buttonName);
+                        var card = Find<NumericUpDown>(dialog, fields[0].Editor).Parent!.Parent!.Parent!;
+                        Require(button.Visible && button.Enabled && button.Text == UiText.Get("示意图") && card.Contains(button));
+                        Require(card.RectangleToScreen(card.ClientRectangle).Contains(button.RectangleToScreen(button.ClientRectangle)));
+                        foreach (var (editor, value) in fields)
+                            Find<NumericUpDown>(dialog, editor).Value = value;
+
+                        DriveDialog(button.PerformClick, popup => popup.Name == "monsterAvoidanceDiagramDialog", popup =>
+                        {
+                            Require(popup.Modal && popup.Owner == form);
+                            Require(popup.Text.Contains(UiText.Get(title), StringComparison.Ordinal));
+                            var diagram = Find<Control>(popup, "monsterAvoidanceDiagram");
+                            var description = diagram.AccessibleDescription ?? "";
+                            Require(diagram.Visible && !string.IsNullOrWhiteSpace(description));
+                            foreach (var (_, value) in fields)
+                                Require(description.Contains(value.ToString(), StringComparison.Ordinal));
+                            var close = Find<Button>(popup, "closeMonsterAvoidanceDiagram");
+                            Require(close.Visible && popup.CancelButton == close);
+                            close.PerformClick();
+                        });
+
+                        foreach (var (editor, value) in fields)
+                            Require(Find<NumericUpDown>(dialog, editor).Value == value);
+                    }
+                });
+            }
+        }
+        finally { UiText.Language = previousLanguage; }
     }
 
     private static void AccountDailyScheduleCanBeEdited()
@@ -166,7 +314,6 @@ internal static partial class Program
                     Aligned("saveNewMaintenanceScheme", "updateMaintenanceScheme");
                     Aligned("maintenanceBagKeyword", "maintenanceAddBagKeyword");
                     Aligned("maintenanceCleanupNpc", "maintenanceCleanupNpcBind");
-                    Aligned("maintenanceArrowThreshold", "maintenanceSellInventory");
                     Aligned("maintenanceRefreshInventory", "maintenanceAddKeep");
                     tabs.SelectTab("pathSettingsPage");
                     Aligned("pathPointSpacing", "openObstacleSettings");

@@ -61,7 +61,8 @@ internal sealed partial class AccountSettingsForm : Form
         Func<CancellationToken, Task<BagInventory>>? readInventory = null,
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
         bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
-        IMaintenanceSchemeStore? maintenanceSchemes = null, IFreeHuntPointStore? freeHuntPoints = null)
+        IMaintenanceSchemeStore? maintenanceSchemes = null, IFreeHuntPointStore? freeHuntPoints = null,
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
     {
         _account = account;
         _accounts = accounts;
@@ -211,7 +212,7 @@ internal sealed partial class AccountSettingsForm : Form
             PopulateSkillPage(_skillPage);
             ApplySkillSettings(_settings.Skills);
         });
-        BuildOnSelection(_tabs, _maintenancePage, () => PopulateMaintenancePage(readCleanupNpc, readInventory, sellInventory));
+        BuildOnSelection(_tabs, _maintenancePage, () => PopulateMaintenancePage(readCleanupNpc, readInventory, sellInventory, scanCampNpcs));
         _tabs.Selected += async (_, args) =>
         {
             if (args.TabPage == _maintenancePage) await RefreshMaintenanceSchemesAsync();
@@ -314,7 +315,8 @@ internal sealed partial class AccountSettingsForm : Form
         var page = Page(UiText.Get("挂机"), "huntSettingsPage");
         var tabs = new SkyTabs { Name = "huntSettingsTabs", Dock = DockStyle.Fill };
         var targets = Page(UiText.Get("打哪些怪"), "targetSettingsPage");
-        tabs.TabPages.AddRange([CreateBasicPage(), targets]);
+        var avoidance = CreateMonsterAvoidancePage();
+        tabs.TabPages.AddRange([CreateBasicPage(), targets, avoidance]);
         BuildOnSelection(tabs, targets, () =>
         {
             if (_cloudDraft is null) PopulateTargetsPage(targets);
@@ -322,7 +324,7 @@ internal sealed partial class AccountSettingsForm : Form
         });
         tabs.Selecting += (_, args) =>
         {
-            if (_cloudDraft is null && _cloudSource.Checked && args.TabPage == targets) args.Cancel = true;
+            if (_cloudDraft is null && _cloudSource.Checked && (args.TabPage == targets || args.TabPage == avoidance)) args.Cancel = true;
         };
         page.Controls.Add(tabs);
         return page;
@@ -418,6 +420,7 @@ internal sealed partial class AccountSettingsForm : Form
                 : null;
         }
         ApplyHuntSettings(normalized);
+        ApplyMonsterAvoidance(normalized.EffectiveMonsterAvoidance);
         ApplyMaintenanceSettings(normalized.Maintenance);
         ApplyCareSettings(normalized.Care);
         _pointSpacing.Value = normalized.PathPointSpacing;
@@ -434,6 +437,7 @@ internal sealed partial class AccountSettingsForm : Form
     private AccountAutomationSettings ReadAutomationSettings() => ReadHuntSettings() with
     {
         PathPointSpacing = _pointSpacing.Value,
+        MonsterAvoidance = ReadMonsterAvoidance().NormalizeOverride(),
         CameraCalibration = ReadCameraCalibration(),
         ReviveRoute = CurrentReviveRoute,
         HuntRoute = CurrentHuntRoute,

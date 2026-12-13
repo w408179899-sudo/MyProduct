@@ -116,7 +116,7 @@ internal static partial class HuntTests
             entry.EventName == "hunt.operation.deferred" && Equals(entry.Fields["channel"], "combat") &&
             Equals(entry.Fields["targetId"], target.Id)), "日志定位到战斗快照与当前锁定目标，期间先松键。");
 
-        reader.CombatRead = () => new(Frame(target.Id), true);
+        reader.CombatRead = () => new(FrameWithOpening(target.Id), true);
         await bot.TickAsync(stop.Token);
         Check(input.Keys.SequenceEqual(["D1"]) && bot.State == HuntState.Fight, "同一 Worker 用新战斗快照恢复原锁定。");
     }

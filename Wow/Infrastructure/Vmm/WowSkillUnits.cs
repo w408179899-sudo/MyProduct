@@ -13,6 +13,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
     private UnitRef? _player;
     private UnitRef? _target;
     private UnitRef? _lootCorpse;
+    private WowMonsterFactionTemplates? _summonFactions;
 
     internal (TargetReadings Target, uint Casting, uint CastStart, uint CastEnd, uint Channel, uint ChannelStart,
         uint ChannelEnd, float Distance, float Reach) Read(
@@ -40,10 +41,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         Require(kind < 14 && entry != 0 && entry == ((ReadUInt64LittleEndian(selector.AsSpan(8)) >> 6) & 0x7FFFFF),
             "选中怪物身份未通过校验。");
         var typeMask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
-        var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
         var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
-        var attackable = (typeMask & 0x60) == 0x20 && !owned && npc == 0 && hit && life &&
-            (hunt is null || CanAttack(unit.Object, hunt));
+        var attackable = (typeMask & 0x60) == 0x20 && npc == 0 && hit && life &&
+            (hunt is null || CanAttack(unit.Object, hunt)) && AllowsCombatOwnership(player.Object, unit.Object);
         var claimed = hunt is not null && (tag[(int)hunt.DynamicFlagsOffset] & hunt.TapDeniedMask) != 0;
         var pets = attackable && claimed && petCombat is not null
             ? ReadLocalPets(session, manager, petCombat, token, out _) : [];
@@ -64,7 +64,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach);
     }
 
-    internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout, WowActionBindings bindings,
+    internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout,
         bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null,
         bool checkPetSummon = false, bool readTargetLevel = true, WowTaxiLayout? taxi = null)
     {
@@ -94,9 +94,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var kind = memory.Read(unit.Object + 0x24, 1)[0];
             Require(kind < 14, "挂机目标类型下标无效。");
             var mask = ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + (uint)kind * 4, 4));
-            var owned = memory.Read(unit.Object + 0x1D68, 48).AsSpan().ContainsAnyExcept((byte)0);
             var npc = memory.UInt64(unit.Object + memory.Layout.World.NpcFlagsOffset);
-            var attackable = (mask & 0x60) == 0x20 && !owned && npc == 0 && CanAttack(unit.Object, layout);
+            var attackable = (mask & 0x60) == 0x20 && npc == 0 && CanAttack(unit.Object, layout) &&
+                AllowsCombatOwnership(player.Object, unit.Object);
             var targetOfTarget = hp.Alive && attackable && petCombat is not null
                 ? petCombat.ReadTarget(unit.Object, memory.Read) : Guid.Empty;
             targetReadings = new(id, attackable && hp.Alive, (flags & layout.TapDeniedMask) != 0, contest,
@@ -113,13 +113,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
-        var select = life == HuntLife.Alive ? bindings.ObserveCommandKey("TARGETNEARESTENEMY", "TAB", token) :
-            CommandKeyObservation.Unbound;
-        var interact = life == HuntLife.Alive && target.Lootable ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) :
-            CommandKeyObservation.Unbound;
         var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
-            select.Key, interact.Key, playerLevel)
+            playerLevel)
         {
             LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
             PlayerMana = readPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
@@ -127,14 +123,11 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
-        return new(result, nameObserved)
-        {
-            TargetReadings = targetReadings, SelectKeyObserved = select.Observed, InteractKeyObserved = interact.Observed
-        };
+        return new(result, nameObserved) { TargetReadings = targetReadings };
     }
 
     internal SkillObservation<HuntLoot> ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,
-        WowActionBindings bindings, CancellationToken token)
+        CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -160,17 +153,15 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
                 "拾取目标在读取期间变化。");
         }
         var position = new RoutePosition(session.Map, ToPoint(Position(player)), DateTimeOffset.UtcNow);
-        var key = life == HuntLife.Alive && corpse is { } candidate && (candidate.Lootable || candidate.Skinnable)
-            ? bindings.ObserveCommandKey("INTERACTTARGET", "F", token) : CommandKeyObservation.Unbound;
         Require(Valid(player) && (unit is null || Valid(unit)) && Life(player, hunt) == life &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
             memory.Relative(loot.SoftInteract, soft.Length).AsSpan().SequenceEqual(soft) &&
             Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager &&
             SpellAt(memory.Layout.CastSpellOffset) == cast && SpellAt(memory.Layout.ChannelSpellOffset) == channel,
             "拾取角色、目标或读条在读取期间变化。");
-        var result = new HuntLoot(session, position, life, id, selected, softId, corpse, key.Key, windowOpen, ownSource,
+        var result = new HuntLoot(session, position, life, id, selected, softId, corpse, windowOpen, ownSource,
             cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)) { TargetAlive = health.Alive };
-        return new(result, true) { InteractKeyObserved = key.Observed };
+        return new(result, true);
 
         uint SpellAt(uint offset) => ReadUInt32LittleEndian(memory.Read(player.Object + offset, 4));
         static bool IsSkinning(uint spell) => spell is 8613 or 1240952;
@@ -219,6 +210,34 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         const uint blocked = 0x02000102; // NotSelectable, ImmuneToPc, NonAttackable.
         var unitFlags = ReadUInt32LittleEndian(memory.Read(obj + layout.CombatFlagsOffset, 4));
         return (unitFlags & blocked) == 0;
+    }
+
+    private bool AllowsCombatOwnership(ulong player, ulong unit)
+    {
+        var ownership = WowMonsterOwnership.Read(unit, memory.ReadUncached);
+        if (!ownership.IsNpcSummon) return ownership.IsWild;
+
+        var address = unit + WowMonsterFactionTable.FactionTemplateOffset;
+        var state = memory.ReadUncached(address, 4 * sizeof(uint));
+        var dynamicFlags = memory.ReadUncached(unit + 0x94, 1)[0];
+        var flags3 = ReadUInt32LittleEndian(state.AsSpan(12));
+        var layout = memory.Layout.World;
+        if ((flags3 & layout.DeadMask) != 0 ||
+            WowMonsterProbe.Capture.HasAttackBlock(ReadUInt32LittleEndian(state.AsSpan(4)), flags3, dynamicFlags)) return false;
+
+        var actor = WowMonsterPlayerFaction.Read(player, memory.ReadUncached);
+        var module = memory.ModuleAddress(0);
+        var factions = new WowMonsterFactionTable(module, memory.ReadUncached,
+            _summonFactions ??= new(module, memory.ReadUncached));
+        var allowed = factions.AllowsNpcSummon(actor, ReadUInt32LittleEndian(state));
+        factions.Confirm();
+        Require(actor.Matches(WowMonsterPlayerFaction.Read(player, memory.ReadUncached)) &&
+            state.AsSpan().SequenceEqual(memory.ReadUncached(address, state.Length)) &&
+            memory.ReadUncached(unit + 0x94, 1)[0] == dynamicFlags &&
+            WowMonsterOwnership.Read(unit, memory.ReadUncached) == ownership,
+            "发键目标的召唤物归属或阵营在读取期间变化。");
+        return allowed && ReadInt64LittleEndian(memory.ReadUncached(unit + layout.HealthOffset, sizeof(long))) > 0 &&
+            ReadUInt64LittleEndian(memory.ReadUncached(unit + layout.NpcFlagsOffset, sizeof(ulong))) == 0;
     }
 
     private UnitRef Resolve(ref UnitRef? cached, ulong manager, uint tableOffset, Guid guid, CancellationToken token)

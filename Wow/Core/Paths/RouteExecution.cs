@@ -4,12 +4,14 @@ namespace Wow.Core.Paths;
 
 internal sealed record RouteCamera(double Yaw, double PitchDown, DateTimeOffset CapturedAt);
 internal sealed record RouteFollowPose(RoutePosition Position, RouteCamera Camera, bool IsDead);
+internal sealed record RadarActiveRoute(Guid Id, HuntRoutePoint Start, IReadOnlyList<HuntRoutePoint> Waypoints, int NextWaypoint);
 internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal ReachDistance, bool FromStart = false,
     bool PreciseNavigation = false, decimal? CornerReachDistance = null, CameraTurnCalibration? CameraCalibration = null)
 {
     // Null keeps the current route. A replacement with no waypoints ends movement.
     internal Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? RefreshRoute { get; init; }
     internal Action<IReadOnlyList<HuntRoutePoint>, int>? WaypointChanged { get; init; }
+    internal bool ShowOnRadar { get; init; }
     internal TimeSpan? PreciseProgressTimeout { get; init; }
     internal Func<int, decimal?>? CornerReachOverride { get; init; }
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];

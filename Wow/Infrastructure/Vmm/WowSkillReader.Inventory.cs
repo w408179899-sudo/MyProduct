@@ -25,6 +25,9 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
         return new(_units.ReadWallet(session, offset, ReadUncached, token), true);
     }
 
+    public SkillObservation<EquippedRangedWeapon> ObserveRangedWeapon(SkillGameSession session, CancellationToken token) =>
+        new(_units.ReadRangedWeapon(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token), true);
+
     public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
         new(_units.ReadCarriedArrows(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token), true);
 

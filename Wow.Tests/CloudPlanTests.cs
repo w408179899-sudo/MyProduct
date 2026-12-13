@@ -65,6 +65,22 @@ internal static class CloudPlanTests
         var baseInfo = new CloudPlanInfo(Guid.NewGuid(), "方案", 1, 1, DateTimeOffset.UtcNow, "A");
         var legacy = new CloudPlanDocument(baseInfo, JsonSerializer.SerializeToElement(new { automation = new { } }));
         Check(CloudPlanSettings.Read(legacy).Automation.PathPointSpacing == 5, "Missing optional properties were not defaulted.");
+        var legacyAvoidance = CloudPlanSettings.Read(legacy, forEditing: true);
+        Check(legacyAvoidance.Automation.EffectiveMonsterAvoidance == MonsterAvoidanceSettings.Default &&
+            !legacyAvoidance.ToJson().GetProperty("automation").TryGetProperty("monsterAvoidance", out _),
+            "旧云端方案继承避怪默认值，未改动的方案无需新增避怪字段。");
+        var customAvoidance = legacy with
+        {
+            Settings = JsonSerializer.SerializeToElement(new
+            {
+                automation = new { monsterAvoidance = new { dangerRadius = 26.5m, groupDistance = 19, groupHeightTolerance = -5 } }
+            })
+        };
+        var readAvoidance = CloudPlanSettings.Read(customAvoidance, forEditing: true);
+        var reopenedAvoidance = CloudPlanSettings.Read(legacy with { Settings = readAvoidance.ToJson() }, forEditing: true)
+            .ToLocalAutomation().EffectiveMonsterAvoidance;
+        Check(reopenedAvoidance is { DangerRadius: 26.5m, GroupDistance: 19, GroupHeightTolerance: 0, GroupRadius: 18 },
+            "云端方案的自定义距离可以保存和读取，缺项使用旧默认值，越界配置规范化。");
         var withTargetNames = legacy with
         {
             Settings = JsonSerializer.SerializeToElement(new { automation = new { targetNames = new[] { "旧名单里的怪" } } })

@@ -10,7 +10,7 @@ internal sealed partial class HuntController
     private async Task<bool> TickEquipmentAsync(HuntWorld world, CancellationToken token)
     {
         if (game is not IHuntEquipmentSession equipment || !settings.AutoEquip.Allows(world.PlayerLevel) ||
-            _maintenanceTrip is not null || _lootTarget != Guid.Empty || _selectedAt.HasValue ||
+            _maintenanceTrip is not null || _huntLoot.Active is not null || _selectedAt.HasValue ||
             _careRecovery is not null || world.Life != HuntLife.Alive || world.Target.Defending ||
             world.LocalPets.Any(pet => pet.InCombat) || _clock.GetUtcNow() < _nextAutoEquip)
             return false;

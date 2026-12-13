@@ -27,6 +27,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private WowCombatBindings _combatBindings = new();
     private HashSet<uint> _hunterMelee = [];
     private HashSet<uint> _hunterRanged = [];
+    private HashSet<uint> _huntOpening = [];
     private VmmProcess? _process;
     private SkillGameSession? _session;
     private WowSkillMemory _memory = null!;
@@ -39,6 +40,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     internal void ConfigureCombatSkills(AccountAutomationSettings automation)
     {
         var settings = automation.Skills.ForAttack();
+        _huntOpening = automation.AutoHuntEnabled && settings.OpeningEnabled
+            ? settings.Opening.Select(skill => skill.SpellId).ToHashSet() : [];
         _hunterMelee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToHashSet() : [];
         _hunterRanged = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().ToHashSet() : [];
         var ids = automation.UsesHunterMelee ? _hunterRanged.Concat(_hunterMelee) :
@@ -239,6 +242,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 token.ThrowIfCancellationRequested();
                 var slots = _combatBindings.Slots(id);
                 var melee = _hunterMelee.Contains(id);
+                var opening = _huntOpening.Contains(id);
                 var alsoRanged = melee && _hunterRanged.Contains(id);
                 WowSpellRange? range = null;
                 var rangeVerified = true;
@@ -250,10 +254,10 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                     catch (Exception error) when (IsReadIssue(error))
                     {
                         rangeVerified = false;
-                        if (!melee || alsoRanged) failures.Add((id, error));
+                        if (!melee || alsoRanged || opening) failures.Add((id, error));
                     }
                 }
-                actions.Add(new(id, melee, slots, range, rangeVerified, alsoRanged));
+                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged));
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)

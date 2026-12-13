@@ -29,7 +29,8 @@ internal sealed class WowServiceEnvironment
             Path.GetFullPath(Environment.ExpandEnvironmentVariables(value.Trim()), installRoot);
     }
 
-    public string? LicenseServer(ProductConfiguration product) => Text("LICENSE_SERVER_URL") ?? product.LicenseServerUrl;
+    public string LicenseServer(ProductConfiguration product) =>
+        Text("LICENSE_SERVER_URL") ?? product.LicenseServerUrl ?? "https://account-auth-server.w408179899.workers.dev/";
 
     public string? CloudUrl => Text("CLOUD_URL");
     public string? CloudToken => Text("CLOUD_TOKEN");

@@ -16,7 +16,9 @@ internal sealed partial class DmaHuntSession
 
     public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => snapshots.ReadCarriedArrowsAsync(token);
 
-    public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => snapshots.ReadCurrentWalletAsync(token);
+    public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) => snapshots.ReadRangedWeaponAsync(token);
+
+    public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) => snapshots.ReadCombatArrowsAsync(token);
 
     public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token) =>
         TryOpenMerchantAsync(expected, npc, retrySelection: false, token);

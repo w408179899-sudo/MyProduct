@@ -173,6 +173,22 @@ internal static partial class HuntTests
         }
     }
 
+    internal static void CombatAmmoUsesPublishedSnapshots()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查战斗读数边界。");
+        var adapter = Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", "DmaHuntSession.Maintenance.cs");
+        var hunt = Path.Combine(root.FullName, "Wow", "Application", "Hunting");
+        foreach (var path in Directory.EnumerateFiles(hunt, "HuntController*.cs").Append(adapter))
+        {
+            var code = File.ReadAllText(path);
+            Check(!new[] { "IWowCarriedArrowObservationSource", "ObserveRangedWeapon(", "ObserveCarriedArrows(",
+                "ReadRangedWeapon(", "ReadCarriedArrows(", "WowSkillUnits", "WowSkillReader", "SkillObservation<" }
+                .Any(value => code.Contains(value, StringComparison.Ordinal)), $"{path} 必须通过 Provider 获取远程装备与箭量。");
+        }
+    }
+
     internal static void TransactionReadsStayBehindSnapshotProvider()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

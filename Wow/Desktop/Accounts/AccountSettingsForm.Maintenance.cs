@@ -13,24 +13,23 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _maintenanceRepairNpc = MaintenanceNpcField("maintenanceRepairNpc");
     private readonly TextBox _maintenanceArrowNpc = MaintenanceNpcField("maintenanceArrowNpc");
     private readonly TextBox _maintenanceAuctionNpc = MaintenanceNpcField("maintenanceAuctionNpc");
-    private readonly NumericUpDown _maintenanceArrowThreshold = Number("maintenanceArrowThreshold", 0,
-        MaintenanceSettings.MaximumArrowRestockThreshold);
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
     private readonly CheckBox _sellGreenEquipment = Check(UiText.Get("自动出售绿色装备"), "maintenanceSellGreenEquipment");
     private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
     private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
     private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
     private readonly DataGridView _bagAuction = AuctionBagFilterList();
-    private readonly RadioButton _bagKeepMode = BagRuleMode("保留", "maintenanceBagKeepMode");
-    private readonly RadioButton _bagSellMode = BagRuleMode("出售", "maintenanceBagSellMode");
-    private readonly RadioButton _bagDiscardMode = BagRuleMode("丢弃", "maintenanceBagDiscardMode");
-    private readonly RadioButton _bagAuctionMode = BagRuleMode("拍卖行", "maintenanceBagAuctionMode");
+    private readonly RadioButton _bagKeepMode = BagRuleMode(BagRuleKind.Keep, "maintenanceBagKeepMode");
+    private readonly RadioButton _bagSellMode = BagRuleMode(BagRuleKind.Sell, "maintenanceBagSellMode");
+    private readonly RadioButton _bagDiscardMode = BagRuleMode(BagRuleKind.Discard, "maintenanceBagDiscardMode");
+    private readonly RadioButton _bagAuctionMode = BagRuleMode(BagRuleKind.Auction, "maintenanceBagAuctionMode");
     private MaintenanceSettings _maintenance = new();
     private CancellationTokenSource? _manualMaintenanceRequest;
 
     private void PopulateMaintenancePage(Func<CancellationToken, Task<CleanupNpcBinding?>>? readNpc,
         Func<CancellationToken, Task<BagInventory>>? readInventory,
-        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory)
+        Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory,
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs)
     {
         var cleanup = MaintenanceNpcRow("清包", _maintenanceCleanupNpc, readNpc,
             () => _maintenance.CleanupNpc, npc => _maintenance = _maintenance with { CleanupNpc = npc });
@@ -44,20 +43,20 @@ internal sealed partial class AccountSettingsForm
             npc => npc.CanAuction, "请在游戏中选中一位拍卖师，再点绑定。");
         var (inventory, displayInventory) = CreateInventorySection(readInventory);
         var sellNow = CreateManualMaintenanceButton(readInventory, sellInventory, displayInventory);
-        var thresholdCaption = Caption(UiText.Get("弓箭补给阈值"));
-        var threshold = Row(thresholdCaption, _maintenanceArrowThreshold, sellNow);
         UpdateHunterSettings();
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
         var guide = Caption(string.Join(Environment.NewLine,
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
-            UiText.Get("猎人挂机时，箭袋有空格且剩余箭量不超过阈值，就会安排补箭。"),
+            UiText.Get("猎人在清包或修理时顺便补箭。箭用完后使用已配置的近战技能。"),
             UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。")));
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");
         guide.Name = "maintenanceUsage";
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
-        var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), guide, auctioneer, cleanup, repair, arrows, threshold);
+        var controls = new List<Control> { guide, auctioneer, cleanup, repair, arrows, Row(sellNow) };
+        if (_cloudDraft is null && scanCampNpcs is not null) controls.Add(Row(CreateCampNpcScanButton(scanCampNpcs)));
+        var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), controls.ToArray());
         var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment), Row(_sellGreenEquipment));
         var bagRules = CreateBagRulesSection();
         if (_cloudDraft is not null)
@@ -84,9 +83,31 @@ internal sealed partial class AccountSettingsForm
             columns.Controls.Add(right, 1, 0);
             _maintenancePage.Controls.Add(columns);
         }
-        TrackChanges(_maintenanceArrowThreshold, _sellWhiteEquipment, _sellGreenEquipment);
+        TrackChanges(_sellWhiteEquipment, _sellGreenEquipment);
 
-        void UpdateHunterSettings() => arrows.Enabled = thresholdCaption.Enabled = _maintenanceArrowThreshold.Enabled = _hunter.Checked;
+        void UpdateHunterSettings() => arrows.Enabled = _hunter.Checked;
+    }
+
+    private Button CreateCampNpcScanButton(Func<CancellationToken, Task<CampNpcSaveResult>> scan)
+    {
+        var button = Button(UiText.Get("扫描附近 NPC"), "maintenanceScanCampNpcs");
+        button.Click += async (_, _) => await EditSettingsAsync(async () =>
+        {
+            using var request = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            _status.Text = UiText.Get("正在扫描附近 NPC…");
+            try
+            {
+                var result = await scan(request.Token);
+                UpdateSettingsUi(() => _status.Text = result.Found == 0
+                    ? UiText.Get("当前未发现已核实的 NPC。")
+                    : UiText.Format("已保存 {0} 个 NPC，新增 {1} 个，更新 {2} 个。", result.Found, result.Added, result.Updated));
+            }
+            catch (OperationCanceledException)
+            {
+                UpdateSettingsUi(() => _status.Text = UiText.Get("扫描已取消或超时，请重试。"));
+            }
+        });
+        return button;
     }
 
     private Control CreateBagRulesSection()
@@ -282,6 +303,17 @@ internal sealed partial class AccountSettingsForm
         {
             if (e.RowIndex >= 0 && e.ColumnIndex == selection.Index) UpdateActions();
         };
+        var ruleColorsPending = false;
+        foreach (var list in new[] { _bagKeep, _bagSell, _bagDiscard, _bagAuction })
+        {
+            var itemColumn = list.Columns["item"].Index;
+            list.RowsAdded += (_, _) => QueueRuleColors();
+            list.RowsRemoved += (_, _) => QueueRuleColors();
+            list.CellValueChanged += (_, e) =>
+            {
+                if (e.RowIndex >= 0 && e.ColumnIndex == itemColumn) QueueRuleColors();
+            };
+        }
         UpdateActions();
 
         refresh.Click += async (_, _) => await EditSettingsAsync(async () =>
@@ -337,8 +369,39 @@ internal sealed partial class AccountSettingsForm
                     row.Cells["bag"].ToolTipText = row.Cells["slot"].ToolTipText = locations;
                 }
             }
+            UpdateRuleColors();
             grid.ClearSelection();
             UpdateActions();
+        }
+
+        void QueueRuleColors()
+        {
+            if (ruleColorsPending || grid.Rows.Count == 0 || !IsHandleCreated || Disposing) return;
+            ruleColorsPending = true;
+            // A batch assignment can change several lists. Color the final draft once.
+            BeginInvoke((Action)(() =>
+            {
+                ruleColorsPending = false;
+                if (!grid.IsDisposed) UpdateRuleColors();
+            }));
+        }
+
+        void UpdateRuleColors()
+        {
+            var rules = new BagFilterSettings
+            {
+                Keep = BagEntries(_bagKeep).ToArray(), Sell = BagEntries(_bagSell).ToArray(),
+                Discard = BagEntries(_bagDiscard).ToArray(), Auction = BagEntries(_bagAuction).ToArray()
+            };
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                var name = row.Tag as string;
+                var rule = name is null ? null : rules.MatchListedRule(name);
+                var (background, selected) = BagRuleColors(rule);
+                row.DefaultCellStyle.BackColor = background;
+                row.DefaultCellStyle.SelectionBackColor = selected;
+                row.Cells["item"].ToolTipText = rule is { } match ? $"{name} · {BagRuleLabel(match)}" : "";
+            }
         }
 
         static string DisplayBag(BagItem item) => item.Bag == 0 ? UiText.Get("行囊") : item.BagName ?? UiText.Format("背包 {0}", item.Bag);
@@ -522,14 +585,13 @@ internal sealed partial class AccountSettingsForm
         _maintenanceRepairNpc.Text = FormatMaintenanceNpc(settings.RepairNpc);
         _maintenanceArrowNpc.Text = FormatMaintenanceNpc(settings.ArrowNpc);
         _maintenanceAuctionNpc.Text = FormatMaintenanceNpc(settings.AuctionNpc);
-        _maintenanceArrowThreshold.Value = settings.ArrowRestockThreshold;
         _maintenanceSchemeBaseline = MaintenanceNpcSettings.From(settings);
         if (refreshChoices) DisplayMaintenanceSchemeSelection();
     }
 
     private MaintenanceSettings ReadMaintenanceSettings()
     {
-        var draft = ReadMaintenanceNpcDraft();
+        var draft = _maintenance;
         var auction = ReadBagEntries(_bagAuction);
         var priceModes = new Dictionary<string, AuctionPriceMode>(StringComparer.OrdinalIgnoreCase);
         foreach (DataGridViewRow row in _bagAuction.Rows)
@@ -553,14 +615,14 @@ internal sealed partial class AccountSettingsForm
         };
     }
 
-    private MaintenanceSettings ReadMaintenanceNpcDraft() => _maintenance with
-        { ArrowRestockThreshold = (int)_maintenanceArrowThreshold.Value };
-
     private static string[] ReadBagEntries(DataGridView list)
     {
         list.EndEdit();
-        return list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>().ToArray();
+        return BagEntries(list).ToArray();
     }
+
+    private static IEnumerable<string> BagEntries(DataGridView list) =>
+        list.Rows.Cast<DataGridViewRow>().Select(row => row.Cells["item"].Value).OfType<string>();
 
     private static void SetBagEntries(DataGridView list, IEnumerable<string> entries)
     {
@@ -577,9 +639,25 @@ internal sealed partial class AccountSettingsForm
         Name = name, ReadOnly = true, BackColor = SettingsPalette.Input
     };
 
-    private static RadioButton BagRuleMode(string title, string name) => new()
+    private static RadioButton BagRuleMode(BagRuleKind rule, string name) => new()
     {
-        Name = name, Text = UiText.Get(title), AutoSize = true, Margin = new Padding(3, 6, 10, 3)
+        Name = name, Text = BagRuleLabel(rule), AutoSize = true, Margin = new Padding(3, 6, 10, 3),
+        BackColor = BagRuleColors(rule).Background, UseVisualStyleBackColor = false
+    };
+
+    private static string BagRuleLabel(BagRuleKind rule) => UiText.Get(rule switch
+    {
+        BagRuleKind.Keep => "保留", BagRuleKind.Sell => "出售", BagRuleKind.Discard => "丢弃",
+        BagRuleKind.Auction => "拍卖行", _ => throw new ArgumentOutOfRangeException(nameof(rule))
+    });
+
+    private static (Color Background, Color Selected) BagRuleColors(BagRuleKind? rule) => rule switch
+    {
+        BagRuleKind.Keep => (Color.FromArgb(220, 245, 221), Color.FromArgb(183, 226, 190)),
+        BagRuleKind.Sell => (Color.FromArgb(255, 239, 190), Color.FromArgb(248, 216, 137)),
+        BagRuleKind.Discard => (Color.FromArgb(255, 221, 218), Color.FromArgb(245, 185, 182)),
+        BagRuleKind.Auction => (Color.FromArgb(237, 224, 255), Color.FromArgb(214, 192, 244)),
+        _ => (Color.Empty, Color.Empty)
     };
 
     private static DataGridView AuctionBagFilterList()

@@ -27,7 +27,7 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         game.World = game.World with { Target = new(target.Id, 80, true, false, target.Position, target.Level) };
         await bot.TickAsync(default);
-        game.World = game.World with { Target = new(target.Id, 0, false, true, target.Position), InteractKey = "F" };
+        game.World = game.World with { Target = new(target.Id, 0, false, true, target.Position) };
         await TickUntilAsync(bot, clock, () => game.LootActions.Count == 1);
         Check(expansion.Checks == 0, "拾取发键后尚未核实入包时，不打开背包扩容。");
 

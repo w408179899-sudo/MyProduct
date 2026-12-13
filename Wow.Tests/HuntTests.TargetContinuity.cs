@@ -80,7 +80,7 @@ internal static partial class HuntTests
             ConfirmTarget(game, original);
             await controller.TickAsync(default);
 
-            game.World = game.World with { Target = NoTarget, InteractKey = "F" };
+            game.World = game.World with { Target = NoTarget };
             game.Monsters = new(Scope, [other]);
             game.Loot = LootFrame(original.Id, Start, dead ? new(original.Position!.Value, true, false) : null) with
             {

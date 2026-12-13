@@ -12,11 +12,12 @@ internal sealed partial class HuntController
 
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
-        bool useStairNavigation = false, bool preciseEnd = true)
+        bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false)
     {
         if (navigation is not { } planner) return HuntMove.Blocked;
-        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
+        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
+        var observedAt = _clock.GetTimestamp();
         var route = useStairNavigation
             ? planner.PlanTravelLeg(frame.Position, point, (double)reach, token, monsterObstacles)
             : planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
@@ -35,7 +36,8 @@ internal sealed partial class HuntController
         if (CreatePointWalk(route, point, reach, preciseEnd) is not { } request) return HuntMove.Blocked;
         LogPlannedPoint(route);
         var progress = new HuntRouteProgress();
-        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving, (next, observed) => !progress.Blocks(next, observed));
+        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
+            (next, observed) => !progress.Blocks(next, observed), observedAt, ignoreDanger);
         var moved = await MoveAsync(current, progress.Track(request), guard, token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return moved;
 
@@ -89,17 +91,26 @@ internal sealed partial class HuntController
         return true;
     }
 
-    private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token)
+    private async Task<HuntWorld?> ReadLockedApproachWorldAsync(HuntWorld expected, CancellationToken token)
     {
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (current.Session != frame.Session || current.Life != HuntLife.Alive || current.Target.Id != frame.Target.Id ||
-            current.Target is not { Eligible: true, Health: > 0, Position: { } aim } ||
-            !await keepApproaching(current, token).ConfigureAwait(false)) return null;
+        return current.Session == expected.Session && current.Life == HuntLife.Alive && current.Target.Id == expected.Target.Id &&
+            current.Target is { Eligible: true, Health: > 0, Position: not null } ? current : null;
+    }
+
+    private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token, bool requireDirectPath = false)
+    {
+        var current = await ReadLockedApproachWorldAsync(frame, token).ConfigureAwait(false);
+        if (current?.Target.Position is not { } aim) return null;
+        if (!requireDirectPath && !await keepApproaching(current, token).ConfigureAwait(false)) return null;
 
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(current, token).ConfigureAwait(false);
         if (monsterObstacles is null || monsterObstacles.Blocks(current.Position.Point, aim)) return null;
+        if (requireDirectPath && (monsterObstacles.CoversDanger(current.Position.Point) ||
+            FreeNavigation.FindDirect(current.Position, [aim], token) < 0)) return null;
 
+        SetState(HuntState.Approach);
         // Keep the single aim point and use the precise follower's obstruction guard.
         var request = SinglePoint(current, aim, .85m) with { PreciseNavigation = true };
         var guard = GuardMovementAgainstMonsterGroups(current, (next, cancellation) =>
@@ -110,15 +121,21 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntMove> TryRecoverNavigationAsync(HuntWorld frame, HuntRoutePoint? goal,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, HuntRoutePoint? blockedWaypoint = null,
+        bool ignoreDanger = false, bool recoverStart = false)
     {
         if (navigation is null || _clock.GetUtcNow() < _nextNavigationRecovery) return HuntMove.Blocked;
         _nextNavigationRecovery = _clock.GetUtcNow() + ExplorationRetry;
         var origin = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (origin.Session != frame.Session || origin.Life != frame.Life) return HuntMove.Interrupted;
-        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(origin, token).ConfigureAwait(false);
+        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(origin, token, ignoreDanger).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
-        var route = navigation.PlanRecovery(origin.Position, goal, _recentRecoverySteps, token, monsterObstacles);
+        var sideStep = blockedWaypoint is { } blocked
+            ? navigation.PlanBlockedSideStep(origin.Position, blocked, token, monsterObstacles) : null;
+        if (sideStep is { Waypoints.Count: 1 } && _recentRecoverySteps.Any(p =>
+                PathRecordingBuffer.Distance(p, sideStep.Waypoints[0]) < .5)) sideStep = null;
+        var startStep = recoverStart ? navigation.PlanStartRecovery(origin.Position, _recentRecoverySteps, token, monsterObstacles) : null;
+        var route = sideStep ?? startStep ?? navigation.PlanRecovery(origin.Position, goal, _recentRecoverySteps, token, monsterObstacles);
         if (route is null || route.MapId != origin.Position.MapId || route.Waypoints.Count != 1 || monsterObstacles.Blocks(route))
         {
             if (_recentRecoverySteps.Count > 0) _recentRecoverySteps.Dequeue();
@@ -132,8 +149,12 @@ internal sealed partial class HuntController
         _recentRecoverySteps.Enqueue(current.Position.Point);
         _recentRecoverySteps.Enqueue(anchor);
         while (_recentRecoverySteps.Count > 12) _recentRecoverySteps.Dequeue();
-        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving, (next, observed) => !observed.Blocks(next.Position.Point, anchor));
-        var moved = await MoveAsync(current, route.ToWalkRequest(), guard, token).ConfigureAwait(false);
+        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
+            (next, observed) => !observed.Blocks(next.Position.Point, anchor), ignoreDanger: ignoreDanger);
+        var request = route.ToWalkRequest();
+        var preciseStep = sideStep is not null || startStep is not null;
+        if (preciseStep) request = request with { ReachDistance = .30m };
+        var moved = await MoveAsync(current, request, guard, token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return moved;
 
         var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -141,37 +162,42 @@ internal sealed partial class HuntController
         var distance = PathRecordingBuffer.Distance(current.Position.Point, after.Position.Point);
         logger.Info("hunt.navigation.recovery_step", new Dictionary<string, object?>
         {
-            ["mapId"] = current.Position.MapId, ["state"] = State.ToString(), ["distance"] = distance
+            ["mapId"] = current.Position.MapId, ["state"] = State.ToString(), ["distance"] = distance,
+            ["sideStep"] = sideStep is not null, ["startProjection"] = startStep is not null
         });
         // The caller still needs to replan toward its original destination.
-        return distance >= 1 ? HuntMove.Interrupted : HuntMove.Blocked;
+        return distance >= (preciseStep ? .3 : 1) ? HuntMove.Interrupted : HuntMove.Blocked;
     }
 
-    private bool AvoidMonstersDuringMovement(HuntWorld frame) =>
-        frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense;
+    private bool AvoidMonstersDuringMovement(HuntWorld frame, bool ignoreDanger) =>
+        frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense && (!ignoreDanger || IsFreeHunt);
 
-    private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units) =>
-        HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt);
+    private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool includeDanger = true) =>
+        HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt, settings: _monsterAvoidance,
+            includeDanger: includeDanger);
 
-    private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token)
+    private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token,
+        bool ignoreDanger = false)
     {
-        if (!AvoidMonstersDuringMovement(frame)) return HuntMonsterObstacles.Empty;
+        if (!AvoidMonstersDuringMovement(frame, ignoreDanger)) return HuntMonsterObstacles.Empty;
         var survey = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        return survey.Session == frame.Session ? MonsterObstacles(frame, survey.Units) : null;
+        return survey.Session == frame.Session ? MonsterObstacles(frame, survey.Units, includeDanger: !ignoreDanger) : null;
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> GuardMovementAgainstMonsterGroups(HuntWorld frame,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, Func<HuntWorld, HuntMonsterObstacles, bool> routeClear)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, Func<HuntWorld, HuntMonsterObstacles, bool> routeClear,
+        long? observedAt = null, bool ignoreDanger = false)
     {
-        if (!AvoidMonstersDuringMovement(frame)) return keepMoving;
+        if (!AvoidMonstersDuringMovement(frame, ignoreDanger)) return keepMoving;
         var nextScan = _clock.GetUtcNow() + MovingScanInterval;
+        if (observedAt is { } stamp) nextScan -= _clock.GetElapsedTime(stamp);
         return async (next, token) =>
         {
             var now = _clock.GetUtcNow();
             if (now >= nextScan)
             {
                 nextScan = now + MovingScanInterval;
-                var obstacles = await ReadMovementMonsterObstaclesAsync(next, token).ConfigureAwait(false);
+                var obstacles = await ReadMovementMonsterObstaclesAsync(next, token, ignoreDanger).ConfigureAwait(false);
                 if (obstacles is null || !routeClear(next, obstacles)) return false;
             }
             return await keepMoving(next, token).ConfigureAwait(false);
@@ -183,6 +209,8 @@ internal sealed partial class HuntController
         private IReadOnlyList<HuntRoutePoint> _points = [];
         private int _nextPoint;
 
+        internal bool PassedFirstWaypoint => _nextPoint > 0;
+
         internal RouteExecutionRequest Track(RouteExecutionRequest request)
         {
             SetWaypoint(request.Route.Points, 0);
@@ -191,6 +219,41 @@ internal sealed partial class HuntController
 
         internal bool Blocks(HuntWorld frame, HuntMonsterObstacles obstacles) =>
             obstacles.Blocks(frame.Position.Point, _points, _nextPoint);
+
+        internal bool BlocksWithin(HuntWorld frame, HuntMonsterObstacles obstacles, double distance)
+        {
+            if (obstacles.Circles.Count == 0) return false;
+            var start = frame.Position.Point;
+            for (var index = _nextPoint; index < _points.Count && distance > 0; index++)
+            {
+                var end = _points[index];
+                var length = RouteFollower.Distance(start, end);
+                if (length <= 0) continue;
+                if (length > distance)
+                {
+                    var fraction = (decimal)(distance / length);
+                    end = new(start.X + (end.X - start.X) * fraction,
+                        start.Y + (end.Y - start.Y) * fraction, start.Z + (end.Z - start.Z) * fraction);
+                }
+                if (obstacles.Blocks(start, end)) return true;
+                distance -= length;
+                start = end;
+            }
+            return false;
+        }
+
+        internal double DistanceRemaining(HuntRoutePoint start)
+        {
+            var previous = _nextPoint == 0 ? start : _points[_nextPoint - 1];
+            var remaining = 0d;
+            for (var index = _nextPoint; index < _points.Count; index++)
+            {
+                var next = _points[index];
+                remaining += RouteFollower.Distance(previous, next);
+                previous = next;
+            }
+            return remaining;
+        }
 
         private void SetWaypoint(IReadOnlyList<HuntRoutePoint> points, int nextPoint)
         {

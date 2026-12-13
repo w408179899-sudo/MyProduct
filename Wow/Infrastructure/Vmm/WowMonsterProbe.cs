@@ -7,6 +7,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowMonsterFactionTable;
 using NativeVmm = Vmmsharp.Vmm;
 
 namespace Wow.Infrastructure.Vmm;
@@ -44,11 +45,7 @@ internal static class WowMonsterProbe
     internal sealed class Capture(NativeVmm vmm, bool hunting = false, bool freeHunt = false)
     {
         private const string Image = "Wow.exe";
-        private const uint FactionTemplateOffset = 0x1E54;
-        private const uint PlayerFlagsOffset = 0x26D8;
         private const string InactiveMonsterMessage = "怪物实体尚未激活。";
-        private const uint ForcedReactionsOffset = 0x5EB0;
-        private const int ForcedReactionsLength = 32 * 8;
         private static readonly UTF8Encoding Names = new(false, true);
         private static readonly WowOffsetSection World = WowClientOffsets.Current.FindSection("world")!;
         private static readonly WowOffsetSection Entities = WowClientOffsets.Current.FindSection("entities")!;
@@ -175,12 +172,10 @@ internal static class WowMonsterProbe
                     issue ??= slotReadIssue is null ? "怪物部分槽位在读取期间变化。" : "怪物对象表部分槽位未读完整。";
                 }
                 revivalCoverage = revivalCoverage && inactiveFlags.All(address => ConfirmInactive(memory, address));
-                var actorNow = ReadPlayerFactionFields(memory, actor.Object, fresh: true);
+                var actorNow = WowMonsterPlayerFaction.Read(actor.Object, ReadFaction);
                 Require(ReadPointer(memory, actor.Slot, aligned: false, fresh: true) == actor.Object &&
                     new Guid(memory.Read(actor.Object + Offset(World, "ObjectGuidOffset"), 16, fresh: true)) == initial.Actor &&
-                    actorNow.TemplateId == actor.Faction.TemplateId && actorNow.PlayerFlags == actor.Faction.PlayerFlags &&
-                    actorNow.UnitFlags2 == actor.Faction.UnitFlags2 &&
-                    actorNow.Overrides.AsSpan().SequenceEqual(actor.Faction.Overrides), "角色阵营状态在读取期间变化。");
+                    actorNow.Matches(actor.Faction), "角色阵营状态在读取期间变化。");
                 factions.Confirm();
                 var observed = results.Values.Where(result =>
                     slots.At(result.Index).SequenceEqual(confirmedSlots.At(result.Index)))
@@ -265,18 +260,32 @@ internal static class WowMonsterProbe
             if (hp == 0 || (flags3 & layout.DeadMask) != 0 ||
                 HasAttackBlock(ReadUInt32LittleEndian(state.AsSpan(4)), flags3, objData[0x94])) return Confirm(null);
 
-            const uint charmerGuidOffset = 0x1D68;
             if (ReadUInt64LittleEndian(memory.Read(obj + layout.NpcFlagsOffset, sizeof(ulong))) != 0 ||
-                memory.Read(obj + charmerGuidOffset, 3 * 16).AsSpan().ContainsAnyExcept((byte)0) ||
                 (memory.Read(obj + 0x1ABE, 1)[0] & 0x80) != 0)
                 return Confirm(null);
+            var ownership = WowMonsterOwnership.Read(obj, (address, size) => memory.Read(address, size));
+            var npcSummon = ownership.IsNpcSummon;
+            if (!ownership.IsWild)
+            {
+                Require(ownership == WowMonsterOwnership.Read(obj, (address, size) => memory.Read(address, size, fresh: true)),
+                    "怪物归属在读取期间变化。");
+                if (!npcSummon) return Confirm(null);
+            }
 
             var aggressive = false;
             var factionId = ReadUInt32LittleEndian(state);
             try
             {
-                if (!factions.AllowsTarget(actor, factionId)) return Confirm(null);
-                aggressive = hunting && factions.IsHostileToPlayer(actor, factionId);
+                if (npcSummon)
+                {
+                    if (!factions.AllowsNpcSummon(actor, factionId)) return Confirm(null);
+                    aggressive = hunting;
+                }
+                else
+                {
+                    if (!factions.AllowsTarget(actor, factionId)) return Confirm(null);
+                    aggressive = hunting && factions.IsHostileToPlayer(actor, factionId);
+                }
             }
             catch (FactionTemplateUnavailableException error) when (hunting)
             {
@@ -357,21 +366,13 @@ internal static class WowMonsterProbe
             Require(descriptor != -1, "角色对象组件尚未初始化。");
             var slot = ObjectSlot(memory, entity, archetype, descriptor);
             var obj = ReadPointer(memory, slot, aligned: false);
-            var faction = ReadPlayerFactionFields(memory, obj);
+            var faction = WowMonsterPlayerFaction.Read(obj, (address, size) => memory.Read(address, size));
             var identity = memory.Read(obj + Offset(World, "ObjectEntityTaggedPointerOffset"), 24, fresh: true);
             Require((ReadUInt64LittleEndian(identity) & ~Offset(World, "ObjectEntityPointerTagMask")) == entity &&
                 new Guid(identity.AsSpan(8, 16)) == session.Actor &&
                 memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header) &&
                 memory.Read(rowsAddress + (uint)match, stride, fresh: true).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
             return (faction, obj, slot);
-        }
-
-        private static WowMonsterPlayerFaction ReadPlayerFactionFields(MonsterMemory memory, ulong obj, bool fresh = false)
-        {
-            var state = memory.Read(obj + FactionTemplateOffset, 3 * sizeof(uint), fresh);
-            return new(ReadUInt32LittleEndian(state), ReadUInt32LittleEndian(state.AsSpan(8)),
-                ReadUInt32LittleEndian(memory.Read(obj + PlayerFlagsOffset, sizeof(uint), fresh)),
-                memory.Read(obj + ForcedReactionsOffset, ForcedReactionsLength, fresh));
         }
 
         private static ulong ObjectSlot(MonsterMemory memory, ulong entity, ulong archetype, int descriptor)

@@ -112,7 +112,7 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.Spells.SequenceEqual([Opening.SpellId, First.SpellId, Second.SpellId]), "普通根技能本轮让位");
 
-        game.World = game.World with { Target = new(preferred.Id, 0, false, true, preferred.Position), InteractKey = "F" };
+        game.World = game.World with { Target = new(preferred.Id, 0, false, true, preferred.Position) };
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
@@ -177,20 +177,23 @@ internal static partial class HuntTests
         game.World = game.World with { Target = new(unit.Id, 80, true, false, point, unit.Level) };
         await bot.TickAsync(default);
 
-        nav.Local = (position, target, _) => target == point ? null : GroundRoute(position, target);
+        var localCalls = nav.LocalCalls.Count;
+        var directCalls = nav.DirectCalls.Count;
+        var startCalls = nav.StartCalls;
         nav.Near = (position, target, reach) =>
             target == point && reach == 3 ? GroundRoute(position, landing) : null;
+        nav.Direct = (_, _) => false;
         game.World = game.World with
         {
-            Position = Position(new(4.99m, 0, 0)),
-            Target = game.World.Target with { Health = 0, Lootable = true },
-            InteractKey = "F"
+            Position = Position(new(5.2m, 0, 1.2m)),
+            Target = game.World.Target with { Health = 0, Lootable = true }
         };
         game.Monsters = new(Scope, [next]);
         game.MoveOutcome = HuntMove.Blocked;
         await bot.TickAsync(default);
-        Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Single() == landing && game.LootActions.Count == 0,
-            "超出 3 米时寻路去尸体旁的落脚点，尚未发出交互。");
+        Check(game.Moves.Count == 1 && game.Moves[0] is { PreciseNavigation: true, RefreshRoute: null } walk &&
+            walk.Route.Points.SequenceEqual([point]) && walk.JumpWaypoints.Count == 0 && game.LootActions.Count == 0,
+            "超出三维 3 米时朝尸体本身直走，尚未发出交互。");
 
         await bot.TickAsync(default);
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.LootActions.Count == 0,
@@ -198,6 +201,7 @@ internal static partial class HuntTests
         clock.Advance(1000);
         game.FollowMovement = async (_, keepMoving, token) =>
         {
+            Check(await keepMoving(game.World, token), "水平距离已进 3 米且三维距离仍在范围外时继续接近。");
             game.World = game.World with { Position = Position(new(5, 0, 0)) };
             Check(!await keepMoving(game.World, token), "走进 3 米后立即停止本次接近。");
             return HuntMove.Interrupted;
@@ -206,6 +210,8 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.Moves.Count == 2 && game.LootActions.SequenceEqual([HuntLootAction.Loot]),
             "保留原尸体并在进入 3 米后拾取。");
+        Check(nav.StartCalls == startCalls && nav.NearObstacles.Count == 0 && nav.LocalCalls.Count == localCalls &&
+            nav.DirectCalls.Count == directCalls && nav.RecoveryCalls == 0, "拾取接近和受阻重试均不查导航。");
     }
 
     internal static async Task LootInputChecksThreeDimensionalDistanceAsync()
@@ -250,7 +256,7 @@ internal static partial class HuntTests
             game.Monsters = new(Scope, [next]);
             game.Loot = LootFrame(monster.Id, Start, new(monster.Position!.Value, isLoot, true)) with
             {
-                InteractKey = canDispatch ? "F" : null,
+                Busy = !canDispatch,
                 SoftInteract = monster.Id
             };
             await bot.TickAsync(default);
@@ -285,10 +291,10 @@ internal static partial class HuntTests
         game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
         await bot.TickAsync(default);
 
-        game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position), InteractKey = "F" };
+        game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position) };
         await bot.TickAsync(default);
-        Check(game.Moves.Single().Route.Points.Single() == Point2 && game.LootActions.Count == 0 &&
-            game.Moves.Single().PreciseNavigation == (mode == HuntMode.Free), "先走到尸体旁，自由打怪沿 A* 航点前往");
+        Check(game.Moves.Single() is { PreciseNavigation: true, RefreshRoute: null } walk &&
+            walk.Route.Points.SequenceEqual([Point2]) && game.LootActions.Count == 0, "对准尸体直走，进入范围后再拾取");
         await bot.TickAsync(default);
         Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "进入交互距离，先按一次 F 拾取");
 
@@ -561,9 +567,9 @@ internal static partial class HuntTests
         var alive = await game.ReadWorldAsync(default);
         Check(!await game.TryInputAsync(alive, HuntInput.ReleaseSpirit, default) && input.Keys.Count == 0,
             "角色活着时不可释放灵魂");
-        reader.World = alive with { SelectKey = "F3" };
+        reader.World = alive with { Target = new(Guid.NewGuid(), 100, true, false) };
         Check(!await game.TryInputAsync(alive, HuntInput.SelectEnemy, default) && input.Keys.Count == 0,
-            "选怪键已变化时拦截原请求");
+            "当前锁定目标已变化时拦截原请求");
 
         reader.World = alive with { Life = HuntLife.Dead };
         var dead = await game.ReadWorldAsync(default);
@@ -708,11 +714,11 @@ internal static partial class HuntTests
         {
             loot with { Position = Position(Point3) }, loot with { SoftInteract = otherId },
             loot with { Selected = otherId }, loot with { WindowOpen = true, OwnWindow = true },
-            loot with { Busy = true }, loot with { InteractKey = "G" }
+            loot with { Busy = true }
         })
         {
             reader.Loot = new(blocked, true);
-            Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, default), "交互前复核键位、窗口、距离及目标");
+            Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, default), "交互前复核窗口、忙碌状态、距离及目标");
         }
         reader.Loot = new(loot, true);
         Check(!await game.TryLootAsync(loot, HuntLootAction.Skin, default), "普通尸体还有掉落时拦截剥皮");
@@ -750,8 +756,8 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MaintenanceSupplies", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RecoveryEquipment",
+                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "Merchant", "MerchantCursor",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RangedWeapon", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -762,9 +768,10 @@ internal static partial class HuntTests
             Check(field.IsInitOnly && type.IsNestedPrivate && type.IsSealed &&
                 type.GetProperty("Name")?.GetValue(channel) is string name && name.Length > 0 && names.Add(name),
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
-            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! == (field.Name is "AuctionBag" or "Loot" or "RepairResult" or "TransactionItem"),
+            Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! ==
+                (field.Name is "AuctionBag" or "CampNpcs" or "Loot" or "RepairResult" or "TransactionItem"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "Care", "Catalog", "Character", "Combat", "Inventory", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
+            var partialChannels = new[] { "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
             Check((type.GetProperty("UiReloadFailure")!.GetValue(channel) is not null) == (field.Name == "TaxiMap"),
@@ -783,9 +790,10 @@ internal static partial class HuntTests
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
             "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
-            "WowSkillSnapshotProvider.Hearthstone.cs",
+            "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs",
+            "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
-            "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs", "WowSkillSnapshotProvider.Transactions.cs",
+            "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
         };
         var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "DmaScheduledGame.cs", "DmaCoordinateNavigator.cs",
@@ -800,12 +808,14 @@ internal static partial class HuntTests
             var content = File.ReadAllText(file);
             var name = Path.GetFileName(file);
             var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
+            if (!providerDirectory || name != "DmaHuntSession.UiRecovery.cs")
+                Check(!content.Contains("\"/reload\"", StringComparison.Ordinal), $"重载命令必须共用会话输入入口 · {path}");
             if (!providerDirectory || !rawReaders.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|CarriedItem|RepairResult|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|CampNpcs|Mail(?:boxes|boxTarget|boxWindow)|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|RangedWeapon|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -815,8 +825,10 @@ internal static partial class HuntTests
                     name != "DmaMerchantSale.cs" && name.StartsWith("DmaMerchantSale.", StringComparison.Ordinal)))
                 Check(!new[] { "Vmmsharp", "WowSkillReader", "ObservationSource", "RequireFresh", "requireCurrent", "SkillObservation<",
                         "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
+                        "BindingReadIncomplete", "UnobservedSkillKeys",
                         "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(", "UnverifiedIds",
-                        "RevivalCoverageComplete", "LastReadAt", "SessionAvailable" }
+                        "RevivalCoverageComplete", "LastReadAt", "SessionAvailable", "TrackInputRead(", "TryRecoverUiAsync(",
+                        "ReadRecoveryChannel(", "CaptureAndPublish(" }
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");
         }
     }
@@ -933,17 +945,22 @@ internal static partial class HuntTests
 
     private static HuntController NewBot(Fake game, Clock clock, AccountAutomationSettings settings) =>
         new(settings, game, NoOpAppLogger.Instance, [], [], clock);
-    private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null, "Tab", null)
+    private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null)
     {
         PlayerMana = new(500, 500)
     };
     private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
     private static HuntLoot LootFrame(Guid id, HuntRoutePoint player, HuntLootCorpse? corpse) =>
-        new(Scope, Position(player), HuntLife.Alive, id, id, Guid.Empty, corpse, "F", false, false, false, false);
+        new(Scope, Position(player), HuntLife.Alive, id, id, Guid.Empty, corpse, false, false, false, false);
     private static SkillCombatFrame Frame(Guid target, uint time = 100, uint spell = 0) =>
         new(Scope, target, true, time, 0, 0, 0, 0, 0, 0, false,
             spell == 0 ? [] : [new(spell, 0, 0, 0, 0, 0, 133, time, 1500)],
             ImmutableDictionary<uint, string?>.Empty.Add(Opening.SpellId, "D1").Add(First.SpellId, "D2").Add(Second.SpellId, "D3"));
+
+    private static SkillCombatFrame FrameWithOpening(Guid target) => Frame(target) with
+    {
+        OpeningSkills = ImmutableDictionary<uint, OpeningSkillStatus>.Empty.Add(Opening.SpellId, new("D1", SkillReadiness.Ready))
+    };
 
     private static void Check(bool result, string detail)
     {
@@ -1053,7 +1070,7 @@ internal static partial class HuntTests
                 ? new HuntLootCorpse(point, World.Target.Lootable, false) : null);
             return Task.FromResult(LootFrame(id, World.Position.Point, corpse) with
             {
-                Session = World.Session, Life = World.Life, Selected = World.Target.Id, InteractKey = World.InteractKey,
+                Session = World.Session, Life = World.Life, Selected = World.Target.Id,
                 SoftInteract = Corpses.ContainsKey(id) && World.Target.Id == Guid.Empty ? id : Guid.Empty
             });
         }
@@ -1064,7 +1081,8 @@ internal static partial class HuntTests
             return Task.FromResult(true);
         }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
-        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
+            bool opening = false, bool melee = false)
         {
             Spells.Add(spellId);
             OnCast?.Invoke(spellId);
@@ -1072,9 +1090,10 @@ internal static partial class HuntTests
         }
         internal Func<Guid, CancellationToken, Task<bool>>? AuthorizeCandidate;
         public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-            Guid candidate = default)
+            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false)
         {
             if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return false;
+            if (requireAttacker && !Monsters.Units.Any(unit => unit.Id == candidate && World.IsDefenseTarget(unit))) return false;
             if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&
                 !await authorize(candidate, token).ConfigureAwait(false)) return false;
             Inputs.Add(action);
@@ -1135,6 +1154,7 @@ internal static partial class HuntTests
         internal SkillGameSession Scope = HuntTests.Scope;
         internal HuntWorld World = FrameWorld();
         internal SkillObservation<HuntLoot> Loot = null!;
+        internal Func<Guid, CancellationToken, SkillObservation<HuntLoot>>? LootRead;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
         internal Func<SkillObservation<HuntPoseObservation>>? PoseRead;
@@ -1165,7 +1185,8 @@ internal static partial class HuntTests
             CombatInputRead is { } read ? Observe(read(spellId)) : ObserveCombat(session, token);
         public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) =>
             Observe(WorldRead?.Invoke() ?? new SkillObservation<HuntWorld>(World, WorldComplete));
-        public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
+        public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) =>
+            Observe(LootRead?.Invoke(id, token) ?? Loot);
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
             Observe(MonsterRead?.Invoke() ?? Monsters);
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) =>

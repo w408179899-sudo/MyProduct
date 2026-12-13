@@ -154,6 +154,39 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
     internal static async Task<HuntWorld> ApproachAuctioneerAsync(CleanupNpcBinding auctioneer, IHuntSession game,
         IHuntNavigation navigation, HuntWorld start, int taxiThreshold, IAppLogger logger, CancellationToken token)
     {
+        if (game is IAuctionMailboxSession mailbox)
+        {
+            try
+            {
+                var area = await ApproachNpcAsync(auctioneer, game, navigation, start, token, taxiThreshold, logger,
+                    auctioneerDestination: true, reachOverride: (double)IAuctionMailboxSession.AreaReach).ConfigureAwait(false);
+                await mailbox.VisitMailboxAsync(area, auctioneer, navigation, async cancellation =>
+                {
+                    var now = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                    return now.Session == start.Session && now.Life == HuntLife.Alive && now.OnTaxi == false &&
+                        now.Target is not { Defending: true, Health: > 0 };
+                }, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!token.IsCancellationRequested &&
+                error is InvalidOperationException or IOException or InvalidDataException or TimeoutException)
+            {
+                logger.Warn("mailbox.detour_failed", new Dictionary<string, object?>
+                {
+                    ["entryId"] = auctioneer.EntryId, ["processId"] = start.Session.ProcessId, ["reason"] = error.Message
+                });
+            }
+            var afterMail = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (afterMail.Session != start.Session || afterMail.Life != HuntLife.Alive || afterMail.OnTaxi != false)
+                throw new InvalidOperationException("邮箱操作后角色状态或会话已变化。");
+            start = afterMail;
+        }
+        return await ApproachAuctioneerAfterMailboxAsync(auctioneer, game, navigation, start, taxiThreshold, logger, token)
+            .ConfigureAwait(false);
+    }
+
+    internal static async Task<HuntWorld> ApproachAuctioneerAfterMailboxAsync(CleanupNpcBinding auctioneer, IHuntSession game,
+        IHuntNavigation navigation, HuntWorld start, int taxiThreshold, IAppLogger logger, CancellationToken token)
+    {
         var arrived = await ApproachNpcAsync(auctioneer, game, navigation, start, token, taxiThreshold, logger,
             auctioneerDestination: true).ConfigureAwait(false);
         await FaceAuctioneerAsync(auctioneer, arrived, game, token).ConfigureAwait(false);
@@ -167,15 +200,15 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
     private static async Task<HuntWorld> ApproachNpcAsync(CleanupNpcBinding npc, IHuntSession game,
         IHuntNavigation navigation, HuntWorld start, CancellationToken token, int taxiThreshold, IAppLogger? logger,
-        bool auctioneerDestination)
+        bool auctioneerDestination, double? reachOverride = null)
     {
         var destination = npc.Position ?? throw new InvalidOperationException("请先绑定清包商人。");
         if (start.Position.MapId != npc.MapId)
             throw new InvalidOperationException("清包商人不在当前地图。");
         if (start.Life != HuntLife.Alive)
             throw new InvalidOperationException("角色死亡，地面寻路已停止。");
-        var reach = auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : ManualMerchantReach;
-        var arrivalReach = auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : MerchantInteraction.Reach;
+        var reach = reachOverride ?? (auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : ManualMerchantReach);
+        var arrivalReach = auctioneerDestination ? reach : MerchantInteraction.Reach;
         if (AtDestination(start.Position.Point, reach)) return start;
 
         var route = navigation.PlanTravelLeg(start.Position, destination, reach, token);
@@ -202,20 +235,43 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
             var retry = auctioneerDestination && attempt == 0;
             HuntMove moved;
+            HuntRoutePoint? blockedWaypoint = null;
             try
             {
                 moved = await game.MoveAsync(current, route.ToWalkRequest(),
                     (world, _) => Task.FromResult(SameLivingSession(world)), token).ConfigureAwait(false);
             }
-            catch (RouteWalkBlockedException) when (retry && !token.IsCancellationRequested)
+            catch (RouteWalkBlockedException error) when (retry && !token.IsCancellationRequested)
             {
                 moved = HuntMove.Blocked;
+                blockedWaypoint = error.BlockedWaypoint;
             }
             if (moved == HuntMove.Blocked && retry)
             {
                 departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
                 if (!SameLivingSession(departure)) throw new InvalidOperationException("角色状态或会话已变化。");
                 if (AtDestination(departure.Position.Point, reach)) return departure;
+                if (blockedWaypoint is { } blocked &&
+                    navigation.PlanBlockedSideStep(departure.Position, blocked, token) is { Waypoints.Count: 1 } step)
+                {
+                    try
+                    {
+                        await game.MoveAsync(departure, step.ToWalkRequest() with { ReachDistance = .30m },
+                            (world, _) => Task.FromResult(SameLivingSession(world)), token).ConfigureAwait(false);
+                        departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
+                        if (!SameLivingSession(departure)) throw new InvalidOperationException("角色状态或会话已变化。");
+                        logger?.Info("maintenance.auction.approach_side_step", new Dictionary<string, object?>
+                        {
+                            ["entryId"] = npc.EntryId, ["from"] = step.Start, ["position"] = departure.Position.Point
+                        });
+                    }
+                    catch (RouteWalkBlockedException error) when (!token.IsCancellationRequested)
+                    {
+                        logger?.Warn("maintenance.auction.approach_side_step_blocked",
+                            new Dictionary<string, object?> { ["entryId"] = npc.EntryId, ["reason"] = error.Message });
+                        departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
+                    }
+                }
                 route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
                 continue;
             }

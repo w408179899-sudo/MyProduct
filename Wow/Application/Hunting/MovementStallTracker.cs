@@ -3,7 +3,7 @@ using Wow.Core.Paths;
 
 namespace Wow.Application.Hunting;
 
-internal enum MovementRecovery { None, Reload, Relogin }
+internal enum MovementRecovery { None, Reload, RestartWorker }
 
 // A turn can span many mouse packets. Count only acknowledged attempts that
 // finished without a response, across route retries but not across idle periods.
@@ -60,7 +60,7 @@ internal sealed class MovementStallTracker(TimeProvider clock)
         _previous = now;
         if (_elapsed < TimeSpan.FromSeconds(_reloaded ? 60 : 30)) return MovementRecovery.None;
         ClearTurns();
-        return _reloaded ? MovementRecovery.Relogin : MovementRecovery.Reload;
+        return _reloaded ? MovementRecovery.RestartWorker : MovementRecovery.Reload;
     }
 
     internal void ReloadDispatched()

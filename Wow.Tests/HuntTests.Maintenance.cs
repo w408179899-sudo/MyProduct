@@ -89,6 +89,629 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task MaintenanceOutboundRestoresVitalsAsync(bool toAuction)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 40);
+        var auctioneer = Merchant(8673, 110) with { CanAuction = true, SellsGoods = false, CanRepair = false };
+        var destination = (toAuction ? auctioneer : merchant).Position!.Value;
+        var halfway = new HuntRoutePoint(20, 0, 0);
+        var restPoint = toAuction ? merchant.Position!.Value : halfway;
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, CareSkill, BelowPercent: 75);
+        var healthy = CareFrame(inCombat: false);
+        healthy = healthy with
+        {
+            Player = healthy.Player with { Health = new(100, 100), Mana = new(100, 100) },
+            Pet = healthy.Pet! with { Health = new(100, 100) }
+        };
+        game.Care = healthy;
+        var depleted = healthy with
+        {
+            Player = healthy.Player with { Mana = new(35, 100) },
+            Pet = healthy.Pet! with { Health = new(60, 100) }
+        };
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            if (toAuction) game.Care = depleted;
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        service.OnAuction = (_, _, _) => new AuctionListingResult(1, 1, 1) { WindowClosed = true };
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (!toAuction && goal == destination && game.World.Position.Point == Start)
+            {
+                Check(await keepMoving(game.World, token), "满血满蓝时可开始整备去程。");
+                game.World = game.World with { Position = Position(halfway) };
+                game.Care = depleted;
+                clock.Advance(31000);
+                Check(!await keepMoving(game.World, token) && game.CareActions.Count == 0,
+                    "去商人途中血蓝跌破阈值，先停步，再由主循环维护。");
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        var bot = new HuntController(Settings with
+        {
+            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null },
+            Care = new() { Rules = [heal], Rest = new() { Enabled = true } }
+        }, game, log, [], [], clock, new FakeHuntNavigation(), service);
+
+        await TickUntilAsync(bot, clock, () => game.CareActions.Count > 0 || game.World.Position.Point == destination);
+        Check(game.CareActions.SequenceEqual([heal]) && game.World.Position.Point == restPoint && !service.WindowOpen,
+            "去交易下一站前，在无交易窗口时先治疗低血量的宝宝。");
+        game.Care = depleted with { Pet = healthy.Pet };
+        await bot.TickAsync(default);
+        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restPoint,
+            "宝宝回血后，角色蓝量不足时在同一位置坐下恢复。");
+        game.Care = healthy;
+        await TickUntilAsync(bot, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        string[] merchantEvents = ["open:3488", "service:3488", "close:3488"];
+        Check(game.CarePosture.SequenceEqual([true, false]) && game.World.Position.Point == Start &&
+            service.Events.SequenceEqual(toAuction ? [.. merchantEvents, "auction:8673"] : merchantEvents) &&
+            !log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_stalled"),
+            "恢复后继续同一趟整备，交易只执行一次并回到原挂机点。");
+    }
+
+    internal static async Task MaintenanceReturnRestoresVitalsAsync(bool duringWalk)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 40);
+        var halfway = new HuntRoutePoint(36, 0, 0);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var heal = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, CarePotion);
+        var buff = new CareRule(CareSubject.PlayerAura, CareTiming.Always, CareSkill, AuraId: 123);
+        var initialCare = CareFrame(inCombat: false);
+        SetVitals(100, 100);
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            if (!duringWalk) SetVitals(39, 35);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var plans = new List<HuntRoutePoint>();
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) =>
+            {
+                if (to == Start) plans.Add(from.Point);
+                return GroundRoute(from, to);
+            }
+        };
+        var interrupted = false;
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (duringWalk && goal == Start && !interrupted && game.World.Position.Point == merchant.Position)
+            {
+                Check(await keepMoving(game.World, token), "血蓝充足时继续返程。");
+                game.World = game.World with { Position = Position(halfway) };
+                clock.Advance(31000);
+                SetVitals(39, 35);
+                interrupted = !await keepMoving(game.World, token);
+                Check(interrupted && game.CareActions.Count == 0, "途中跌破阈值先停止移动，移动中不发维护键。");
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        var bot = new HuntController(Settings with
+        {
+            Maintenance = new() { CleanupNpc = merchant },
+            Care = new() { Rules = [buff, heal], Rest = new() { Enabled = true } }
+        }, game, log, [], [], clock, navigation, service);
+        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
+        await TickUntilAsync(bot, clock, () => game.CareActions.Count > 0 || game.World.Position.Point == Start);
+        var restingAt = duringWalk ? halfway : merchant.Position!.Value;
+        Check(game.CareActions.SequenceEqual([heal]) && game.World.Position.Point == restingAt && !service.WindowOpen,
+            "关闭交易窗口后，返程时血量不足先使用回血药。");
+
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        Check(game.CareActions.SequenceEqual([heal]) && game.CarePosture.Count == 0 && game.World.Position.Point == restingAt,
+            "血量恢复尚未确认时，等原动作结果，不重复使用药水或重新走路。");
+
+        SetVitals(90, 35);
+        await bot.TickAsync(default);
+        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restingAt,
+            "回血确认后，蓝量不足仍需坐地恢复。");
+        for (var mana = 40; mana <= 75; mana += 5)
+        {
+            clock.Advance(5000);
+            SetVitals(90, mana);
+            await bot.TickAsync(default);
+        }
+        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restingAt &&
+            !log.Entries.Any(entry => entry.EventName == "hunt.maintenance.return_blocked"),
+            "蓝量逐步恢复时保持坐地，恢复用时不计为返程卡点。");
+
+        SetVitals(90, 86);
+        await TickUntilAsync(bot, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(game.World.Position.Point == Start && game.CarePosture.SequenceEqual([true, false]) &&
+            game.CareActions.SequenceEqual([heal]) && service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]) &&
+            plans.SequenceEqual(duringWalk ? [merchant.Position!.Value, halfway] : [merchant.Position!.Value]),
+            "达标起身后，从实际恢复的位置继续回原挂机点且不重开整备。");
+
+        void SetVitals(long health, long mana) => game.Care = initialCare with
+        {
+            Player = initialCare.Player with { Health = new(health, 100), Mana = new(mana, 100) }
+        };
+    }
+
+    internal static async Task MaintenanceReturnStopsRepeatingRecoveryStepsAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 40);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var returning = false;
+        var routeAvailable = false;
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => returning && to == Start && !routeAvailable ? null : GroundRoute(from, to),
+            Recover = (from, _, _) => GroundRoute(from, from.Point with { X = from.Point.X + 2 })
+        };
+        service.OnService = (_, _, _) =>
+        {
+            returning = true;
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+        for (var i = 0; i < 20; i++)
+        {
+            clock.Advance(5000);
+            await hunt.TickAsync(default);
+        }
+        Check(returning && navigation.RecoveryCalls is > 0 and <= 3 &&
+            log.Entries.Any(entry => entry.EventName == "hunt.maintenance.return_blocked"),
+            "挪了几步但仍无整段返程路线时，必须收手并报告当前卡点。");
+
+        routeAvailable = true;
+        clock.Advance(31000);
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(game.World.Position.Point == Start, "后续出现可信返程路线时继续回原挂机点。");
+    }
+
+    internal static async Task MaintenanceTravelDefersAfterNoProgressAsync(bool onlyRecoverySteps = false)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 120);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var openingBlocked = true;
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => onlyRecoverySteps && openingBlocked ? null : GroundRoute(from, to),
+            Recover = onlyRecoverySteps ? (from, _, _) => GroundRoute(from, from.Point with { X = from.Point.X + 2 }) : null
+        };
+        game.FollowMovement = (request, _, _) =>
+        {
+            if (openingBlocked && !onlyRecoverySteps) return Task.FromResult(HuntMove.Interrupted);
+            game.World = game.World with { Position = Position(request.Route.Points[^1]) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_deferred"));
+        if (onlyRecoverySteps)
+            Check(navigation.RecoveryCalls == 3, "反复挪动短步也要在有限次数内结束脱困。");
+        else
+            Check(log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_stalled" &&
+                Equals(entry.Fields["reason"], "no_progress")), "反复走路无进展时记录原因。");
+        Check(service.Events.Count == 0, "没有到达商人时不得开始交易。");
+        var moves = game.Moves.Count;
+        await hunt.TickAsync(default);
+        Check(game.Moves.Count == moves, "延后重算期间不得重复原地出发。");
+
+        openingBlocked = false;
+        clock.Advance(31000);
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "安全路线恢复后只服务一次并继续挂机。");
+    }
+
+    internal static async Task MaintenanceReplansFromVerifiedSideStepAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 40);
+        var blocked = new HuntRoutePoint(21, 0, 0);
+        var stuck = new HuntRoutePoint(20, 0, 0);
+        var side = new HuntRoutePoint(20, -.75m, 0);
+        var movedAside = false;
+        var observedRecovery = new List<RoutePosition>();
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => to == merchant.Position && !movedAside
+                ? new(from.MapId, from.Point, [blocked, to], 40) : GroundRoute(from, to),
+            RecoverSide = (from, waypoint, obstacles) =>
+            {
+                Check(from.Point == stuck && waypoint == blocked && obstacles is not null,
+                    "整备侧移使用同会话的受阻停点、实际卡点及危险范围。");
+                observedRecovery.Add(from);
+                return GroundRoute(from, side);
+            }
+        };
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        game.FollowMovement = (request, _, _) =>
+        {
+            var destination = request.Route.Points[^1];
+            if (destination == merchant.Position && !movedAside)
+            {
+                game.World = game.World with { Position = Position(stuck) };
+                throw new RouteWalkBlockedException("模拟去商人途中受阻。") { BlockedWaypoint = blocked };
+            }
+            if (destination == side)
+            {
+                Check(request.ReachDistance <= .30m, "位移不足一米时，到点半径必须能确认真的走开。");
+                movedAside = true;
+            }
+            game.World = game.World with { Position = Position(destination) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(observedRecovery.Count == 1 && navigation.RecoveryCalls == 0 && movedAside && game.World.Position.Point == Start &&
+            service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "整备受阻后只做一次已核实的侧移，完成同一趟服务并返回挂机点。");
+    }
+
+    internal static async Task MaintenanceLongWalkKeepsVerifiedProgressAsync(bool turnsAway = false)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 120);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var firstLegInterrupted = false;
+        var detour = new HuntRoutePoint(-30, 0, 0);
+        game.FollowMovement = (request, _, _) =>
+        {
+            if (firstLegInterrupted)
+            {
+                game.World = game.World with { Position = Position(request.Route.Points[^1]) };
+                return Task.FromResult(HuntMove.Arrived);
+            }
+
+            firstLegInterrupted = true;
+            clock.Advance(35000);
+            game.World = game.World with { Position = Position(turnsAway ? detour : new HuntRoutePoint(70, 0, 0)) };
+            if (turnsAway) request.WaypointChanged?.Invoke(request.Route.Points, 1);
+            return Task.FromResult(HuntMove.Interrupted);
+        };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => turnsAway && !firstLegInterrupted
+                ? new(from.MapId, from.Point, [detour, to], 180)
+                : GroundRoute(from, to)
+        };
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(firstLegInterrupted && log.Entries.Count(entry => entry.EventName == "hunt.maintenance.started") == 1 &&
+            log.Entries.All(entry => entry.EventName != "hunt.maintenance.route_deferred"),
+            "长距离行走已经接近商人或到达绕路航点时，虽然途中中断，仍应继续同一趟整备。");
+    }
+
+    internal static async Task MaintenanceChecksMonsterChangesAfterSlowPlanningAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var merchant = Merchant(3488, 120);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) =>
+            {
+                clock.Advance(1500);
+                game.Monsters = new(Scope, [GroupMonster("主动怪", new(25, 0, 0)), GroupMonster("同群主动怪", new(30, 0, 0))]);
+                return GroundRoute(from, to);
+            }
+        };
+        var hunt = new HuntController(Settings with { Mode = HuntMode.Free, Maintenance = new() { CleanupNpc = merchant } },
+            game, new InMemoryAppLogger(), [], [], clock, navigation, service);
+
+        await hunt.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.World.Position.Point == Start && service.Events.Count == 0,
+            "算路期间新出现的主动怪抱团须在第一个移动动作前拦住该路线。");
+    }
+
+    internal static async Task MaintenanceWalksSafeSegmentsBeforeReplanningAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 150);
+        var nearDanger = new HuntRoutePoint(74, 0, 0);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var stoppedForDanger = false;
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) =>
+            {
+                if (from.Point == Start && !stoppedForDanger)
+                {
+                    clock.Advance(1500);
+                    game.Monsters = new(Scope, [GroupMonster("巡逻主动怪", new(100, 0, 0)), GroupMonster("同群主动怪", new(107, 0, 0))]);
+                    return new(from.MapId, from.Point, [new(60, 0, 0), to], 150);
+                }
+                return GroundRoute(from, to);
+            }
+        };
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            if (!stoppedForDanger)
+            {
+                Check(await keepMoving(game.World, token), "远处巡逻怪出现时，应先走仍然安全的前半段。");
+                game.World = game.World with { Position = Position(nearDanger) };
+                request.WaypointChanged?.Invoke(request.Route.Points, 1);
+                clock.Advance(1500);
+                Check(!await keepMoving(game.World, token), "接近新的抱团障碍时必须在进圈前停下。");
+                stoppedForDanger = true;
+                game.Monsters = new(Scope, []);
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(request.Route.Points[^1]) };
+            return HuntMove.Arrived;
+        };
+        var hunt = new HuntController(Settings with { Mode = HuntMode.Free, Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(stoppedForDanger && log.Entries.Count(entry => entry.EventName == "hunt.maintenance.started") == 1 &&
+            service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "危险解除后从实际停点接着走，同一趟只交易一次。");
+    }
+
+    internal static async Task MaintenanceFindsLocalDetourBeforeGivingUpAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 150);
+        var stop = new HuntRoutePoint(0, 30, 0);
+        var next = new HuntRoutePoint(40, 55, 0);
+        game.Monsters = new(Scope, [GroupMonster("主动怪", new(50, 0, 0)), GroupMonster("同群主动怪", new(55, 0, 0))]);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            game.Monsters = new(Scope, []);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var atDetour = false;
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) => to != merchant.Position ? GroundRoute(from, to) : from.Point == stop
+                ? new(from.MapId, from.Point, [next, new(105, 55, 0), to], 200) : null,
+            Local = (from, candidate, projected) => projected && from.Point == Start
+                ? GroundRoute(from, candidate.Y > 15 ? stop : new(37, 0, 0)) : null
+        };
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (!atDetour)
+            {
+                Check(goal == stop && await keepMoving(game.World, token),
+                    "整段无路时只走已核实的安全旁路，排除进入抱团障碍的候选。");
+                atDetour = true;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        var hunt = new HuntController(Settings with { Mode = HuntMode.Free, Maintenance = new() { CleanupNpc = merchant } },
+            game, log, [], [], clock, navigation, service);
+
+        await hunt.TickAsync(default);
+        Check(atDetour && service.Events.Count == 0, "到临时落脚点后仍须接着找商人。");
+        await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
+            "从正式落脚点重新规划，到达原商人后执行同一趟整备。");
+    }
+
+    internal static async Task MaintenanceOutboundIgnoresDangerAsync(string scenario)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var toAuction = scenario == "auction";
+        var merchant = Merchant(3488, toAuction ? 0 : 150);
+        var auctioneer = Merchant(8673, 150) with { CanAuction = true, SellsGoods = false, CanRepair = false };
+        var destination = (toAuction ? auctioneer : merchant).Position!.Value;
+        var patrol = new NearbyMonster(Guid.NewGuid(), 25, "高等级主动怪", new(65, 0, 0), Level: 25, Aggressive: true);
+        var elite = EliteAt(new(105, 0, 0));
+        var recoveryPoint = new HuntRoutePoint(6, 0, 0);
+        game.Monsters = new(Scope, scenario switch
+        {
+            "multiple" => [patrol, elite],
+            "recovery" => [patrol with { Position = new(43, 0, 0) }],
+            _ => []
+        });
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            if (toAuction) game.Monsters = new(Scope, [patrol, elite]);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var navigation = new FakeHuntNavigation
+        {
+            Local = (_, _, _) => null,
+            Recover = (from, _, _) => scenario == "recovery" && from.Point == Start ? GroundRoute(from, recoveryPoint) : null
+        };
+        navigation.Near = (from, to, _) =>
+        {
+            if (scenario == "recovery" && from.Point == Start) return null;
+            var route = GroundRoute(from, to);
+            return navigation.NearObstacles[^1]?.Blocks(route) == true ? null : route;
+        };
+        var stopped = false;
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (goal == destination && scenario is "new_blocker" or "attacked")
+            {
+                Check(await keepMoving(game.World, token), "去程开始时可以正常走路。");
+                game.World = game.World with { Position = Position(new(54, 0, 0)) };
+                game.Monsters = scenario == "new_blocker"
+                    ? new(Scope, [patrol, elite])
+                    : new(Scope, [patrol with { Target = game.World.Session.Player }]);
+                clock.Advance(1000);
+            }
+            if (!await keepMoving(game.World, token))
+            {
+                stopped = true;
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        var hunt = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free,
+            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null }
+        }, game, log, [], [], clock, navigation, service);
+
+        await TickUntilAsync(hunt, clock, () => stopped || game.World.Position.Point == destination);
+        if (scenario == "attacked")
+        {
+            Check(stopped && service.Events.Count == 0, "去程受击后停步，尚未交易。");
+            await hunt.TickAsync(default);
+            Check(game.Inputs.Contains(HuntInput.SelectEnemy), "已攻击的危险怪仍可被选中反击。");
+            return;
+        }
+        Check(!stopped && game.World.Position.Point == destination, "危险圈不能阻止走到整备地点。");
+        if (scenario == "recovery")
+            Check(game.Moves.Any(move => move.Route.Points[^1] == recoveryPoint), "地形无路时可短步脱困续走。");
+        if (toAuction)
+            Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "商人关窗后继续去拍卖师。");
+    }
+
+    internal static async Task MaintenanceReturnIgnoresDangerAsync(string scenario)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var merchant = Merchant(3488, 150);
+        var merchantPoint = merchant.Position!.Value;
+        var recoveryPoint = new HuntRoutePoint(143, 0, 0);
+        var highLevel = new NearbyMonster(Guid.NewGuid(), 25, "高等级主动怪", new(105, 0, 0), Level: 25, Aggressive: true);
+        var elite = new NearbyMonster(Guid.NewGuid(), 26, "精英", new(60, 0, 0), Level: 15) { Rank = MonsterRank.Elite };
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            game.Monsters = new(Scope, scenario switch
+            {
+                "multiple" => [highLevel, elite],
+                "recovery" => [highLevel],
+                _ => []
+            });
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var navigation = new FakeHuntNavigation
+        {
+            Recover = (from, _, _) => GroundRoute(from, recoveryPoint)
+        };
+        navigation.Near = (from, to, _) =>
+        {
+            if (scenario == "recovery" && to == Start && from.Point == merchantPoint) return null;
+            var route = GroundRoute(from, to);
+            return navigation.NearObstacles[^1]?.Blocks(route) == true ? null : route;
+        };
+        var stopped = false;
+        var pausedInDanger = false;
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (goal == Start && scenario == "resume_inside" && !pausedInDanger)
+            {
+                Check(await keepMoving(game.World, token), "应先离开商人位置。");
+                game.World = game.World with { Position = Position(new(115, 0, 0)) };
+                game.Monsters = new(Scope, [highLevel]);
+                pausedInDanger = true;
+                return HuntMove.Interrupted;
+            }
+            if (goal == Start && scenario is "new_blocker" or "attacked" or "group")
+            {
+                Check(await keepMoving(game.World, token), "返程开始时可以正常走路。");
+                game.World = game.World with { Position = Position(new(115, 0, 0)) };
+                game.Monsters = new(Scope, scenario switch
+                {
+                    "attacked" => [highLevel with { Target = game.World.Session.Player }],
+                    "group" =>
+                    [
+                        highLevel with { Level = 15 },
+                        highLevel with { Id = elite.Id, Level = 15, Position = new(95, 0, 0) }
+                    ],
+                    _ => [highLevel, elite]
+                });
+                clock.Advance(1000);
+            }
+            if (!await keepMoving(game.World, token))
+            {
+                stopped = true;
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        var settings = Settings with { Maintenance = new() { CleanupNpc = merchant } };
+        if (scenario is "multiple" or "group") settings = settings with { Mode = HuntMode.Free };
+        var hunt = new HuntController(settings, game, log, [], [], clock, navigation, service);
+
+        await TickUntilAsync(hunt, clock, () => stopped || log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
+        if (scenario is "attacked" or "group")
+        {
+            Check(stopped && game.World.Position.Point != Start, "受击或遇主动怪抱团时仍需停步。");
+            if (scenario == "attacked")
+            {
+                await hunt.TickAsync(default);
+                Check(game.Inputs.Contains(HuntInput.SelectEnemy), "危险怪实际攻击时可被选中反击。");
+            }
+        }
+        else
+        {
+            Check(!stopped && game.World.Position.Point == Start, "危险圈不能阻止回到原挂机点。");
+            if (scenario == "recovery")
+                Check(game.Moves.Any(move => move.Route.Points[^1] == recoveryPoint), "地形无路时仍可执行脱困短步。");
+        }
+        Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "返程期间不重复交易。");
+    }
+
     internal static async Task ManualAuctionTravelAsync(string scenario)
     {
         var game = new Fake { World = FrameWorld() with { OnTaxi = false } };
@@ -315,29 +938,76 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task MaintenanceAmmoAloneDoesNotStartTripAsync(long arrows)
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        var vendor = Merchant(3488, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, arrows) };
+        var bot = new HuntController(Settings with
+        {
+            HunterEnabled = true,
+            Maintenance = new() { CleanupNpc = vendor, ArrowRestockThreshold = 200 }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0 && service.Events.Count == 0,
+            "Ammo alone cannot start an automatic merchant trip.");
+    }
+
+    internal static async Task MaintenanceWithEmptyAmmoReturnsAsync(bool purchaseSucceeds)
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        var vendor = Merchant(3488, 55);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(0, 0) };
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free) with
+        {
+            Maintenance = new() { CleanupNpc = vendor }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(4, purchaseSucceeds ? 2000 : 0);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null)
+                { Arrows = purchaseSucceeds ? ArrowSupplyOutcome.Full : ArrowSupplyOutcome.NoOffer });
+        };
+
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start && service.Work.Count == 1);
+        Check(service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows]) &&
+            !service.WindowOpen, "An independently triggered visit must still attempt to replenish arrows.");
+
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(20, 0, 0));
+        await bot.TickAsync(default);
+        Check(purchaseSucceeds ? game.Spells.SequenceEqual([Opening.SpellId]) :
+            game.Spells.Count == 0 && bot.State == HuntState.Approach,
+            "After the trip, replenished ammo permits ranged attacks and empty ammo closes for melee.");
+    }
+
     internal static async Task MaintenanceResumesArrowSupplyAtLevelSevenAsync()
     {
         var clock = new Clock();
         var game = MaintenanceGame();
-        game.World = game.World with { PlayerLevel = 6 };
+        game.World = game.World with { PlayerLevel = 6, HasActivePet = true };
         var vendor = Merchant(3158, 55);
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: 600) };
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 600) };
+        service.OnService = (_, flags, _) =>
+        {
+            service.Supplies = Supplies(4, flags.HasFlag(MerchantServices.Arrows) ? 2000 : 600);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
         var bot = new HuntController(Settings with
         {
-            HunterEnabled = true,
-            Maintenance = new() { ArrowNpc = vendor, ArrowRestockThreshold = 600 }
+            HunterEnabled = true, Maintenance = new() { CleanupNpc = vendor }
         }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
 
-        await bot.TickAsync(default);
-        Check(game.Moves.Count == 0 && service.Events.Count == 0, "6 级已带 600 支箭，不为补箭回商人。");
+        await TickUntilAsync(bot, clock, () => service.Work.Count == 1 && game.World.Position.Point == Start);
+        Check(!service.Work[0].HasFlag(MerchantServices.Arrows), "At level six, 600 carried arrows already meet the starter limit.");
 
         clock.Advance(2100);
         game.World = game.World with { PlayerLevel = 7 };
-        await bot.TickAsync(default);
-        Check(game.Moves.Count == 1 && game.World.Position.Point == vendor.Position,
-            "同一个挂机会话升到 7 级时，箭袋有余位且达到补箭阈值即可出发。");
-        await TickUntilAsync(bot, clock, () => service.Work.Count == 1);
-        Check(service.Work.Single().HasFlag(MerchantServices.Arrows), "升到 7 级后，整备服务包含补箭。");
+        service.Supplies = Supplies(0, 600);
+        await TickUntilAsync(bot, clock, () => service.Work.Count == 2);
+        Check(service.Work[1].HasFlag(MerchantServices.Arrows), "The next full-bag visit can replenish above 600 at level seven.");
     }
 
     internal static async Task MaintenanceRoundTripAsync(bool full)
@@ -360,7 +1030,7 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.World.Position.Point == start && nav.StartCalls == 1, "原始挂机入口先用 A* 到配置的起点。");
         game.World = game.World with { Position = Position(workPoint) };
-        service.Supplies = Supplies(free: full ? 0 : 4, arrows: full ? 1400 : 200);
+        service.Supplies = Supplies(free: full ? 0 : 4, arrows: full ? 1400 : 200) with { NeedsRepair = !full };
         service.OnService = (_, _, _) =>
         {
             service.Supplies = Supplies(free: 4, arrows: full ? 1900 : 2000, quiverFreeSlots: 0);
@@ -445,7 +1115,7 @@ internal static partial class HuntTests
             "先到出售和补箭商人，再到修理商人，最后返回挂机点。");
     }
 
-    internal static async Task MaintenanceVisitsRepairAndArrowVendorsAsync(bool lowDurability)
+    internal static async Task MaintenanceVisitsRepairAndArrowVendorsAsync()
     {
         var clock = new Clock();
         var game = FreeGame();
@@ -454,7 +1124,7 @@ internal static partial class HuntTests
         var arrow = Merchant(3489, 90) with { CanRepair = false };
         var service = new MaintenanceFake(game)
         {
-            Supplies = Supplies(free: 4, arrows: lowDurability ? 1400 : 200) with { NeedsRepair = lowDurability }
+            Supplies = Supplies(free: 4, arrows: 1400) with { NeedsRepair = true }
         };
         var bot = new HuntController(Settings with
         {
@@ -467,13 +1137,10 @@ internal static partial class HuntTests
                 service.Supplies = service.Supplies with { Arrows = new(2000, 10) };
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
-        if (lowDurability)
-        {
-            await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
-            Check(game.World.Position.Point == arrow.Position && service.Work.Count == 2,
-                "未确认低耐久解除时暂不返回，也不重复提交交易。");
-            service.Supplies = service.Supplies with { NeedsRepair = false };
-        }
+        await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
+        Check(game.World.Position.Point == arrow.Position && service.Work.Count == 2,
+            "未确认低耐久解除时暂不返回，也不重复提交交易。");
+        service.Supplies = service.Supplies with { NeedsRepair = false };
         await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start && service.Events.Contains("close:3489"));
         Check(service.Events.SequenceEqual(["open:3490", "service:3490", "close:3490", "open:3489", "service:3489", "close:3489"]) &&
             service.Work.SequenceEqual([MerchantServices.Repair, MerchantServices.Arrows]) &&
@@ -548,29 +1215,26 @@ internal static partial class HuntTests
         var game = FreeGame();
         game.World = game.World with { HasActivePet = true };
         var merchant = Merchant(3158, 55);
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: hasArrows ? 200 : 0) };
-        service.OnService = (_, _, _) => Task.FromResult(new MerchantSaleResult(0, [], [], null)
-            { Arrows = ArrowSupplyOutcome.InsufficientFunds });
-        var bot = new HuntController(Settings with
+        var arrows = hasArrows ? 200 : 0;
+        var service = new MaintenanceFake(game) { Supplies = Supplies(0, arrows) };
+        service.OnService = (_, _, _) =>
         {
-            Mode = HuntMode.Free, HunterEnabled = true, FreeHunt = new() { Start = new(1, Start) },
-            Maintenance = new() { ArrowNpc = merchant, ArrowRestockThreshold = 200 }
+            service.Supplies = Supplies(4, arrows);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null)
+                { Arrows = ArrowSupplyOutcome.InsufficientFunds });
+        };
+        var bot = new HuntController(HunterMeleeSettings(HuntMode.Free) with
+        {
+            FreeHunt = new() { Start = new(1, Start) },
+            Maintenance = new() { CleanupNpc = merchant, ArrowNpc = merchant }
         }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
 
-        if (hasArrows)
-        {
-            await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3158") && bot.State == HuntState.Acquire &&
-                game.World.Position.Point == Start);
-            game.Monsters = new(Scope, [FreeMonster("返程后可选怪", 15, Start.X + 5)]);
-            await bot.TickAsync(default);
-            Check(game.Inputs.Contains(HuntInput.SelectEnemy), "价格超过余额但还有箭时，回打怪点继续选怪。");
-        }
-        else
-        {
-            await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceBlocked);
-            Check(game.World.Position.Point == merchant.Position, "箭袋已经清空时走现有的关键补给等待流程。");
-        }
-        Check(service.Events.SequenceEqual(["open:3158", "service:3158", "close:3158"]), "本次到访只尝试整备一次。");
+        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3158") &&
+            game.World.Position.Point == Start);
+        clock.Advance(31_000);
+        await bot.TickAsync(default);
+        Check(service.Events.SequenceEqual(["open:3158", "service:3158", "close:3158"]) && game.Moves.Count == 2,
+            "An unaffordable refill cannot block the return or start another trip after cooldown.");
     }
 
     internal static async Task MaintenanceRetriesArrowsAfterReopeningAsync(bool reopenFails)
@@ -627,39 +1291,6 @@ internal static partial class HuntTests
             (reopenFails || logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.serviced" &&
                 Equals(entry.Fields.GetValueOrDefault("arrowRetry"), true) && Equals(entry.Fields.GetValueOrDefault("purchases"), 3))),
             "日志须记录从安排到确认关窗和重开结果，重试完成后可查本次购买组数。");
-    }
-
-    internal static async Task ArrowRestockWaitsForQuotedPriceAsync()
-    {
-        var clock = new Clock();
-        var game = FreeGame();
-        game.World = game.World with { HasActivePet = true };
-        var merchant = Merchant(3158, 55);
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 4, arrows: 200), WalletCopper = 0 };
-        service.OnService = (_, _, _) => Task.FromResult(new MerchantSaleResult(0, [], [], null)
-            { Arrows = ArrowSupplyOutcome.InsufficientFunds, LowestArrowPriceCopper = 10 });
-        var bot = new HuntController(Settings with
-        {
-            Mode = HuntMode.Free, HunterEnabled = true, FreeHunt = new() { Start = new(1, Start) },
-            Maintenance = new() { CleanupNpc = merchant, ArrowNpc = merchant, ArrowRestockThreshold = 200 }
-        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
-
-        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3158") && bot.State == HuntState.Acquire &&
-            game.World.Position.Point == Start);
-
-        clock.Advance(31_000);
-        await bot.TickAsync(default);
-        Check(game.Moves.Count == 2 && service.Work.Count == 1, "已知一组 10 铜，0 铜时没有第二趟纯补箭回程。");
-
-        service.WalletCopper = 9;
-        clock.Advance(3_000);
-        await bot.TickAsync(default);
-        Check(game.Moves.Count == 2 && service.Work.Count == 1, "余额 9 铜、箭量 200 支时仍在打怪区域。");
-
-        service.WalletCopper = 10;
-        clock.Advance(3_000);
-        await bot.TickAsync(default);
-        Check(game.Moves.Count == 3 && game.World.Position.Point == merchant.Position, "钱包恰好达到本次已知报价即可再去补箭。");
     }
 
     internal static async Task MaintenanceTradeDeadlineAsync(bool expire)
@@ -863,48 +1494,37 @@ internal static partial class HuntTests
         Check(service.Work.Count == 1 && !service.WindowOpen, "窗口恢复后自动返程，已经执行的整备不能重发。");
     }
 
-    internal static async Task MaintenanceDefersUnreadableMerchantServicesAsync(bool critical)
+    internal static async Task MaintenanceDefersUnreadableMerchantServicesAsync(bool noArrows)
     {
         var game = FreeGame();
         game.World = game.World with { HasActivePet = true };
         var clock = new Clock();
         var logger = new InMemoryAppLogger();
         var merchant = Merchant(3488, 55);
-        var arrows = critical ? 0 : 150;
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: arrows) with { NeedsRepair = !critical } };
+        var arrows = noArrows ? 0 : 150;
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: arrows) with { NeedsRepair = !noArrows } };
         var bot = new HuntController(Settings with { HunterEnabled = true, Maintenance = new() { CleanupNpc = merchant } },
             game, logger, [], [], clock, new FakeHuntNavigation(), service);
         service.OnService = (_, work, _) =>
         {
-            service.Supplies = Supplies(free: 7, arrows: arrows) with { NeedsRepair = !critical };
+            service.Supplies = Supplies(free: 7, arrows: arrows) with { NeedsRepair = !noArrows };
             return Task.FromResult(new MerchantSaleResult(7, [], [], null)
                 { Repair = work.HasFlag(MerchantServices.Repair) ? RepairOutcome.Unavailable : RepairOutcome.Skipped,
                     Arrows = ArrowSupplyOutcome.Unavailable });
         };
 
-        var expectedEvent = critical ? "hunt.maintenance.supplies_deferred" : "hunt.maintenance.resumed";
-        await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == expectedEvent) &&
-            bot.State == (critical ? HuntState.MaintenanceBlocked : HuntState.Acquire));
+        await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed") &&
+            game.World.Position.Point == Start);
         Check(!service.WindowOpen && service.Events.SequenceEqual(
                 ["open:3488", "service:3488", "close:3488", "open:3488", "service:3488", "close:3488"]) &&
             service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows, MerchantServices.Arrows]),
             "补箭持续短读时只重开一次，随后关窗并结束本次访问。");
-        if (!critical)
-            Check(game.World.Position.Point == Start, "还有弹药、装备仍可用时，整备部分失败后应实际返程。");
-
         for (var tick = 0; tick < 5; tick++)
         {
             clock.Advance(1000);
             await bot.TickAsync(default);
         }
         Check(service.Work.Count == 2 && !service.WindowOpen, "补给恢复等待期间不应立即重进商人窗口。");
-        if (critical)
-        {
-            service.Supplies = Supplies(free: 7, arrows: 2000);
-            clock.Advance(30_000);
-            await TickUntilAsync(bot, clock, () => bot.State == HuntState.Acquire);
-            Check(service.Work.Count == 2, "补给恢复后应续接挂机，无需重发本次交易。");
-        }
     }
 
     internal static async Task MaintenanceDefenseAndSessionAsync()
@@ -931,6 +1551,175 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(service.Work.Count == 0 && service.Events.SequenceEqual(["open:3488", "close:3488"]) && game.Moves.Count == 1,
             "进程、角色与地图切换后丢弃旧行程。");
+    }
+
+    internal static async Task MaintenanceFullBagLootAsync(string outcome)
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        var log = new InMemoryAppLogger();
+        var vendor = Merchant(3488, 80);
+        var stoppedAt = outcome == "departure" ? Start : new HuntRoutePoint(45, 0, 0);
+        var corpse = stoppedAt with { X = stoppedAt.X + 1 };
+        var attacker = new NearbyMonster(Guid.NewGuid(), 111, "威胁", corpse, Target: Scope.Player);
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        var bot = new HuntController(Settings with { Maintenance = new() { CleanupNpc = vendor } },
+            game, log, [], [], clock, new FakeHuntNavigation(), service);
+        if (outcome != "departure")
+        {
+            game.FollowMovement = (request, _, _) =>
+            {
+                Check(request.Route.Points[^1] == vendor.Position, "满包后从挂机点出发去商人。");
+                game.World = game.World with { Position = Position(stoppedAt) };
+                return Task.FromResult(HuntMove.Interrupted);
+            };
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.TravelToMerchant && game.World.Position.Point == stoppedAt, "已在清包去程中。");
+            game.FollowMovement = null;
+        }
+
+        game.World = game.World with { Target = new(attacker.Id, 40, true, false, corpse, Defending: true) };
+        game.Monsters = new(Scope, [attacker]);
+        game.Combat = Frame(attacker.Id);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight, "先应对攻击。");
+        game.World = game.World with { Target = new(attacker.Id, 0, false, true, corpse) };
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+        Check(service.Supplies.BagsFull && game.World.Position.Point == stoppedAt &&
+            game.LootTargets.SequenceEqual([attacker.Id]), "背包零空格也先对刚击杀的尸体尝试普通拾取。");
+
+        if (outcome == "full")
+        {
+            game.Loot = LootFrame(attacker.Id, stoppedAt, new(corpse, true, false)) with { WindowOpen = true, OwnWindow = true };
+            await bot.TickAsync(default);
+            clock.Advance(1500);
+            await bot.TickAsync(default);
+        }
+        else
+        {
+            game.Corpses[attacker.Id] = new(corpse, false, true);
+            game.World = game.World with { Target = game.World.Target with { Lootable = false } };
+            await bot.TickAsync(default);
+        }
+
+        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]) && service.Work.Count == 1 &&
+            game.World.Position.Point == vendor.Position, "同一具尸体只请求一次，随后继续去原商人完成清包。");
+        var expected = outcome == "full" ? "hunt.loot.window_skipped" : "hunt.loot.confirmed";
+        Check(log.Entries.Any(entry => entry.EventName == expected), "依同一具尸体的窗口和掉落状态记录结果。");
+    }
+
+    internal static async Task MaintenanceReturnLootAsync(string outcome)
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        var log = new InMemoryAppLogger();
+        var vendor = Merchant(3488, 80);
+        var stoppedAt = new HuntRoutePoint(45, 0, 0);
+        var corpse = stoppedAt with { X = outcome == "blocked" ? 51 : 46 };
+        var attacker = new NearbyMonster(Guid.NewGuid(), 111, "威胁", corpse, Target: Scope.Player);
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = outcome == "picked"
+                ? Supplies(free: 5, arrows: 2000) with { NeedsRepair = true }
+                : Supplies(free: 0, arrows: 2000)
+        };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        var bot = new HuntController(Settings with { EnableLoot = outcome != "disabled", Maintenance = new() { CleanupNpc = vendor } },
+            game, log, [], [], clock, new FakeHuntNavigation(), service);
+        if (outcome == "picked")
+        {
+            var previous = new NearbyMonster(Guid.NewGuid(), 112, "去程前的怪", Point1, Target: Scope.Player);
+            game.World = game.World with { Target = new(previous.Id, 40, true, false, Point1, Defending: true) };
+            game.Monsters = new(Scope, [previous]);
+            game.Combat = Frame(previous.Id);
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight, "清包前先应对攻击。");
+            game.World = game.World with { Target = new(previous.Id, 0, false, true, Point1) };
+            game.Monsters = new(Scope, []);
+            game.Corpses[previous.Id] = new(Point1, true, false);
+        }
+        await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
+
+        var interrupted = false;
+        var approaches = 0;
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            if (goal == corpse)
+            {
+                approaches++;
+                return HuntMove.Blocked;
+            }
+            if (!interrupted)
+            {
+                Check(goal == Start, "商人关窗后正往原挂机点返程。");
+                interrupted = true;
+                game.World = game.World with
+                {
+                    Position = Position(stoppedAt), Target = new(attacker.Id, 40, true, false, corpse, Defending: true)
+                };
+                game.Monsters = new(Scope, [attacker]);
+                game.Combat = Frame(attacker.Id);
+                Check(!await keepMoving(game.World, token), "返程中遇到攻击须停下自卫。");
+                return HuntMove.Interrupted;
+            }
+            game.World = game.World with { Position = Position(goal) };
+            return HuntMove.Arrived;
+        };
+        await TickUntilAsync(bot, clock, () => interrupted);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight, "停在返程途中反击。");
+        game.World = game.World with { Target = new(attacker.Id, 0, false, true, corpse) };
+        game.Monsters = new(Scope, []);
+        var lootReads = 0;
+        if (outcome == "timeout")
+        {
+            game.LootRead = (id, _) =>
+            {
+                lootReads++;
+                throw new HuntSnapshotTimeoutException("hunt.loot", id);
+            };
+        }
+
+        await bot.TickAsync(default);
+        if (outcome is "picked" or "unconfirmed")
+        {
+            Check(game.World.Position.Point == stoppedAt && game.LootTargets.SequenceEqual([attacker.Id]),
+                "返程自卫击杀后，在停步处先对同一具尸体尝试拾取。");
+            if (outcome == "picked")
+            {
+                game.Corpses[attacker.Id] = new(corpse, false, true);
+                game.World = game.World with { Target = game.World.Target with { Lootable = false } };
+                clock.Advance(500);
+            }
+            else clock.Advance(2100);
+        }
+        else if (outcome == "blocked")
+        {
+            Check(approaches == 1 && game.LootActions.Count == 0, "拾取范围外先尝试接近，接近失败时不发交互键。");
+        }
+
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.World.Position.Point == Start && log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"),
+            "拾取完成、失败或关闭拾取后，在同一次整备里继续走回原挂机点。");
+        Check(game.LootActions.SequenceEqual(outcome is "picked" or "unconfirmed" ? [HuntLootAction.Loot] : []) &&
+            approaches == (outcome == "blocked" ? 1 : 0) && service.Work.Count == 1,
+            "返程只尝试普通拾取，失败后不重发、不折返，也不重复清包。");
+        if (outcome == "timeout") Check(lootReads == 1, "拾取快照等待到时限后放下该尸体，避免下一轮继续等。");
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") == (outcome == "picked"),
+            "只用原尸体的拾取结果确认成功。");
     }
 
     internal static async Task MaintenanceResumesAfterSafeTradePauseAsync()
@@ -1053,7 +1842,8 @@ internal static partial class HuntTests
         internal bool CanClose = true;
         internal bool WindowOpen;
         internal bool CloseBlockedByPopup;
-        internal ulong? WalletCopper;
+        internal long BackpackArrows;
+        internal bool GunEquipped;
         internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task>? DuringService;
         internal Func<CleanupNpcBinding, MerchantServices, CancellationToken, Task<MerchantSaleResult>>? OnService;
         internal Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, AuctionListingResult>? OnAuction;
@@ -1065,10 +1855,12 @@ internal static partial class HuntTests
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
         public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
             Task.FromResult(HearthstoneUseResult.Unavailable);
+        public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
+            GunEquipped ? throw new InvalidOperationException("持枪不应查战斗箭量。") : ReadCarriedArrowsAsync(token);
+        public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) =>
+            Task.FromResult(new EquippedRangedWeapon(Supplies.Session, 1, 2, GunEquipped ? 3u : 2u));
         public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => Task.FromResult(new CarriedArrowStock(
-            Supplies.Session, Supplies.Arrows, 0));
-        public Task<MerchantWallet?> ReadCurrentWalletAsync(CancellationToken token) => Task.FromResult(
-            WalletCopper is { } copper ? new MerchantWallet(Supplies.Session, copper) : null);
+            Supplies.Session, Supplies.Arrows, BackpackArrows));
         public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
         {
             Check(expected.Session == game.World.Session && !WindowOpen && game.World.Position.Point == npc.Position,

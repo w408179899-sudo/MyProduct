@@ -160,6 +160,17 @@ internal static class FileLogCompactionTests
             Require(skillWarnings.Select(row => row.GetProperty("spellId").GetInt32()).SequenceEqual([14283, 20900]),
                 "the first warning for each spell must be written immediately");
 
+            var status = new Dictionary<string, object?>(fields)
+            {
+                ["channel"] = "skill.status", ["spellId"] = 13165, ["actionPage"] = 1, ["readAddress"] = "0x10030"
+            };
+            foreach (var slot in new[] { 6, 6, 8 })
+                logger.Warn(eventName, new Dictionary<string, object?>(status) { ["slot"] = slot });
+            var bindingWarnings = Read(root).Select(row => row.GetProperty("Fields"))
+                .Where(row => row.TryGetProperty("slot", out _) && !row.TryGetProperty("suppressedCount", out _));
+            Require(bindingWarnings.Select(row => row.GetProperty("slot").GetInt32()).SequenceEqual([6, 8]),
+                "record changed status binding evidence immediately and summarize duplicate warnings");
+
             var taxi = new Dictionary<string, object?>(fields)
             {
                 ["channel"] = "maintenance.taxi_map", ["taxiReadStep"] = "blocking_panels",

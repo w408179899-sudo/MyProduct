@@ -119,7 +119,8 @@ internal sealed partial class NavigationRadarForm : Form
         _walk.Visible = navigate is not null;
         root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _walk), 0, 1);
         root.Controls.Add(_canvas, 0, 2);
-        root.Controls.Add(Caption(UiText.Get("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线")), 0, 3);
+        root.Controls.Add(Caption(UiText.Get("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线") +
+            (watchPosition is null && navigate is null ? "" : "  ·  " + UiText.Get("紫线 正在行走"))), 0, 3);
         if (watchPosition is null) root.Controls.Add(_status, 0, 4);
         else
         {
@@ -150,13 +151,13 @@ internal sealed partial class NavigationRadarForm : Form
         };
         _reload.Click += async (_, _) =>
         {
-            if (RecentLivePosition() is { } position)
+            if (PublishedLivePosition() is { } position)
                 await RunAsync(_ => { ApplyLocatedPosition(position, center: true); return Task.CompletedTask; });
             else await RunAsync(token => LocateAsync(true, token), pauseLive: true);
         };
         _record.Click += async (_, _) =>
         {
-            var livePosition = RecentLivePosition();
+            var livePosition = PublishedLivePosition();
             await RunAsync(async token =>
             {
                 if (livePosition is null) await LocateAsync(false, token);

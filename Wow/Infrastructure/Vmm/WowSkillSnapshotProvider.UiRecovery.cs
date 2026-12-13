@@ -13,6 +13,70 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, scope, _, token) => ((IWowUiReloadObservationSource)source).ObserveUiReload(scope, token));
     private readonly Dictionary<string, UiReadFailure> _uiReadFailures = [];
     private volatile bool _uiReloadInProgress;
+    private readonly HashSet<(object Channel, Guid Partition)> _readReloadAttempts = [];
+    private readonly AsyncLocal<HuntStep?> _huntStep = new();
+    private readonly record struct BlockedRead(Guid Generation, Guid Partition, InputSubject? Input = null);
+    private readonly Dictionary<object, (InputSubject Subject, Guid Partition, long Since, long Last, bool Attempted)> _blockedInputs = [];
+    private sealed class PublicationWait
+    {
+        internal SkillGameSession? Session;
+        internal Guid Generation;
+    }
+    private sealed class HuntStep(Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch)
+    {
+        internal Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> Dispatch => dispatch;
+        internal Func<CancellationToken, Task>? Recover;
+    }
+
+    // Only the owning hunt flow may request input. Finish the step and unwind any movement first.
+    internal async Task RunHuntStepAsync(Func<CancellationToken, Task> step,
+        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
+        Func<bool> reloadSent, CancellationToken token)
+    {
+        var owner = new HuntStep(dispatch);
+        _huntStep.Value = owner;
+        try { await step(token).ConfigureAwait(false); }
+        finally { _huntStep.Value = null; }
+        if (owner.Recover is not { } recover || token.IsCancellationRequested || reloadSent()) return;
+        try { await recover(token).ConfigureAwait(false); }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+        {
+            logger.Warn("game.ui_reload.failed", new Dictionary<string, object?>
+                { ["reason"] = "recovery_error", ["error"] = error.Message });
+        }
+    }
+
+    // A confirmed missing target or unavailable action is a valid decision, even when other units failed.
+    private static bool InputReadable<T>(PublishedWowSnapshot<T>? publication, InputSubject subject, InputFields fields)
+        where T : class => publication is not null && (subject.MonsterId == Guid.Empty || fields.Monster ||
+            publication.Value is HuntMonsters roster && !roster.Units.Any(unit => unit.Id == subject.MonsterId));
+
+    private void TrackInputRead<T>(HuntStep step, Channel<T> channel, SkillGameSession session, Guid partition,
+        InputSubject subject, bool readable) where T : class
+    {
+        if (readable || HasPendingTrade())
+        {
+            _blockedInputs.Remove(channel);
+            return;
+        }
+        var now = Environment.TickCount64;
+        if (!_blockedInputs.TryGetValue(channel, out var last) || last.Subject != subject ||
+            last.Partition != partition || !last.Attempted && now - last.Last > 5000)
+        {
+            _blockedInputs[channel] = (subject, partition, now, now, false);
+            return;
+        }
+        _blockedInputs[channel] = last with { Last = now };
+        if (last.Attempted || now - last.Since < HuntReadTimeout.TotalMilliseconds) return;
+        var request = new BlockedRead(_publicationGeneration, partition, subject);
+        step.Recover ??= cancel => TryRecoverUiAsync(channel, session, null, step.Dispatch, cancel, blocked: request);
+    }
+
+    // Supervisor must not wait on the same capture gate as a potentially blocked operation.
+    internal bool HasPendingTrade() => Volatile.Read(ref _pendingSale) is not null ||
+        Volatile.Read(ref _pendingRepair) is not null || Volatile.Read(ref _pendingArrowPurchase) is not null ||
+        Volatile.Read(ref _pendingAuction) is not null;
 
     private void TrackUiReadFailure<T>(Channel<T> channel, Exception error) where T : class
     {
@@ -34,11 +98,17 @@ internal sealed partial class WowSkillSnapshotProvider
         Action onTimeout, CancellationToken token) =>
         TryRecoverUiAsync(Pose, movement.Session, null, dispatch, token, movement, onTimeout);
 
+    internal Task RecoverIdleAsync(HuntWorld expected,
+        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch, CancellationToken token) =>
+        TryRecoverUiAsync(World, expected.Session, null, dispatch, token, expected);
+
     private async Task<T?> TryRecoverUiAsync<T>(Channel<T> channel, SkillGameSession expected,
         Func<CancellationToken, Task<bool>>? canRecover, Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
-        CancellationToken token, HuntWorld? movement = null, Action? onTimeout = null) where T : class
+        CancellationToken token, HuntWorld? movement = null, Action? onTimeout = null, BlockedRead? blocked = null) where T : class
     {
         GameUiReloadState? before = null;
+        var idle = blocked is null && ReferenceEquals(channel, World);
+        var partition = blocked?.Partition ?? Guid.Empty;
         ulong editor = 0;
         var sent = false;
         var ownsRecovery = false;
@@ -63,9 +133,23 @@ internal sealed partial class WowSkillSnapshotProvider
                 try
                 {
                     if (_uiReloadInProgress || _session != expected || reader is not IWowUiReloadObservationSource) return null;
-                    var step = "route_turn";
+                    var step = idle ? "hunt_progress" : "route_turn";
                     UiReadFailure failure = default;
-                    if (movement is null)
+                    if (blocked is { } request)
+                    {
+                        if (_publicationGeneration != request.Generation) return null;
+                        if (request.Input is { } subject)
+                        {
+                            if (!_blockedInputs.TryGetValue(channel, out var last) || last.Subject != subject ||
+                                last.Partition != partition || last.Attempted) return null;
+                        }
+                        else if (_readReloadAttempts.Contains((channel, partition)) ||
+                            GetPublication(channel, partition) is not null) return null;
+                        step = request.Input is null ? "publication_timeout" : "input_verification";
+                        if (!HasPendingTrade() && (ReadRecoveryChannel(input.Token) is not null ||
+                            _publicationGeneration != request.Generation)) return null;
+                    }
+                    else if (movement is null)
                     {
                         if (!HasRepeatedFault(out _)) return null;
                         if (CapturePublication(channel, input.Token) is { } available)
@@ -81,7 +165,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
                     var world = CapturePublication(World, input.Token)?.Value;
                     before = CapturePublication(UiReload, input.Token)?.Value;
-                    if (!SafeWorld(world) ||
+                    if (blocked is { } fault && fault.Generation != _publicationGeneration || !SafeWorld(world) ||
                         before is not { Foreground: true, Blocked: false, ChatEditor: 0 } ||
                         before.Session != expected || _session != expected)
                     {
@@ -89,22 +173,26 @@ internal sealed partial class WowSkillSnapshotProvider
                         return null;
                     }
 
-                    if (movement is null) _uiReadFailures[channel.Name] = failure with { ReloadAttempted = true };
+                    if (blocked?.Input is not null) _blockedInputs[channel] = _blockedInputs[channel] with { Attempted = true };
+                    else if (blocked is not null) _readReloadAttempts.Add((channel, partition));
+                    else if (movement is null) _uiReadFailures[channel.Name] = failure with { ReloadAttempted = true };
                     _uiReloadInProgress = ownsRecovery = true;
-                    Log("game.ui_reload.requested", movement is null ? "persistent_ui_read" : "movement_stalled", step);
+                    Log("game.ui_reload.requested", blocked is not null ? "snapshot_timeout" : idle ? "hunt_stalled" :
+                        movement is null ? "persistent_ui_read" : "movement_stalled", step);
                     sent = await dispatch(WaitForChatAsync, input.Token).ConfigureAwait(false);
                     if (!sent)
                     {
                         Log("game.ui_reload.failed", "chat_input");
                         return null;
                     }
-                    if (movement is null) _published.Remove((channel, Guid.Empty));
+                    if (movement is null && blocked is null) _published.Remove((channel, Guid.Empty));
                 }
                 finally { _gate.Release(); }
             }
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wait.CancelAfter(movement is null ? ReloadWindowTimeout : TimeSpan.FromSeconds(60));
+            wait.CancelAfter(idle ? TimeSpan.FromMinutes(2) :
+                movement is null ? ReloadWindowTimeout : TimeSpan.FromSeconds(60));
             try
             {
                 while (true)
@@ -113,16 +201,17 @@ internal sealed partial class WowSkillSnapshotProvider
                     try
                     {
                         var current = CapturePublication(UiReload, wait.Token)?.Value;
-                        if (_session != expected)
+                        if (_session != expected || blocked is { } fault && fault.Generation != _publicationGeneration)
                         {
                             Log("game.ui_reload.failed", "session_changed");
                             return null;
                         }
                         if (current is { Foreground: true, ChatEditor: 0 } && current.Identity != before.Identity &&
-                            CapturePublication(channel, wait.Token, requireComplete: movement is not null) is { } restored &&
+                            ReadRecoveryChannel(wait.Token) is { } restored &&
                             _session == expected && MovementRestored(restored.Value, wait.Token))
                         {
-                            Log("game.ui_reload.completed", movement is null ? "window_published" : "movement_published");
+                            Log("game.ui_reload.completed", blocked is not null ? "snapshot_published" : idle ? "world_published" :
+                                movement is null ? "window_published" : "movement_published");
                             return restored.Value;
                         }
                     }
@@ -144,6 +233,16 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         finally { if (ownsRecovery) _uiReloadInProgress = false; }
 
+        PublishedWowSnapshot<T>? ReadRecoveryChannel(CancellationToken cancellation)
+        {
+            if (blocked?.Input is not { } subject)
+                return CapturePublication(channel, cancellation, partition, requireComplete: movement is not null && !idle);
+            var result = CaptureAndPublish(channel, cancellation, partition, false, subject, out var fields);
+            if (!InputReadable(result, subject, fields)) return null;
+            _blockedInputs.Remove(channel);
+            return result;
+        }
+
         bool SafeWorld(HuntWorld? world) =>
             world is { OnTaxi: false, PlayerCastingOrChanneling: false } && world.Session == expected &&
             (movement is null ? world.Life == HuntLife.Alive :
@@ -152,7 +251,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
         bool MovementRestored(T value, CancellationToken cancellation)
         {
-            if (movement is null) return true;
+            if (movement is null || idle) return true;
             var world = CapturePublication(World, cancellation)?.Value;
             return world?.Session == expected && value is HuntPoseObservation pose &&
                 PathRecordingBuffer.Distance(world.Position.Point, pose.Fields.Position.Point) <= 1.5;
@@ -161,18 +260,16 @@ internal sealed partial class WowSkillSnapshotProvider
         bool HasRepeatedFault(out UiReadFailure failure) =>
             _uiReadFailures.TryGetValue(channel.Name, out failure) && failure is { Count: >= 2, ReloadAttempted: false };
 
-        bool HasPendingTrade() => _pendingSale is not null || _pendingRepair is not null ||
-            _pendingArrowPurchase is not null || _pendingAuction is not null;
-
         async Task<bool> WaitForChatAsync(CancellationToken cancellation)
         {
             while (true)
             {
                 var ui = CapturePublication(UiReload, cancellation)?.Value;
-                if (_session != expected || ui is { Blocked: true } or { Foreground: false } ||
+                if (_session != expected || blocked is { } fault && fault.Generation != _publicationGeneration ||
+                    ui is { Blocked: true } or { Foreground: false } ||
                     ui is not null && ui.Identity != before!.Identity) return false;
                 if (editor != 0) return ui?.ChatEditor == editor &&
-                    (movement is null || SafeWorld(CapturePublication(World, cancellation)?.Value));
+                    (movement is null && blocked is null || SafeWorld(CapturePublication(World, cancellation)?.Value));
                 if (ui is { ChatEditor: not 0 } active)
                 {
                     editor = active.ChatEditor;

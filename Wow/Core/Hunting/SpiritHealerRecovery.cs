@@ -5,7 +5,7 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal sealed record HuntSpiritHealer(SkillGameSession Session, Guid Id, uint EntryId, string Name, HuntRoutePoint Position,
-    string? InteractKey = null)
+    bool IsInteractionTarget = false)
 {
     internal const double InteractReach = 4.5;
 

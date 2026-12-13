@@ -5,6 +5,7 @@ TestResults/
 *.user
 *.suo
 artifacts/
+/.artifacts/
 Wow/Native/MemProcFS/
 Wow/Native/Casc/
 **/license-private.pem

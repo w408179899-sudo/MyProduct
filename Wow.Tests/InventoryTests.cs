@@ -354,13 +354,17 @@ internal static class InventoryTests
         var ignoredReads = new HashSet<ulong>();
         ulong shortReadAddress = 0;
         ulong shortIndexAddress = 0;
+        ulong shortCurrentReadAddress = 0;
         var changeSparseIndexRow = false;
         var firstSparseRowReads = 0;
         var scope = new SkillGameSession(123, module, 0x18000, Guid.NewGuid(), 1);
         var layout = new WowInventoryLayout(0x2000, 0x3000, 0x4000);
         var skill = new WowSkillLayout(new(8, 0x20, 0, 0, 0, 0, 0),
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        var units = new WowSkillUnits(new WowSkillMemory(module, skill, (address, count) =>
+        var units = new WowSkillUnits(new WowSkillMemory(module, skill, Read, (address, count) =>
+            address == shortCurrentReadAddress ? throw new WowDmaShortReadException("arrow quantity unavailable", address,
+                count, 0, null) : Read(address, count)));
+        byte[] Read(ulong address, int count)
         {
             Check(!ignoredReads.Contains(address), "另一类背包的槽位不应被访问。");
             var shortRead = address == shortReadAddress || address == shortIndexAddress && count > 16;
@@ -368,7 +372,7 @@ internal static class InventoryTests
             if (changeSparseIndexRow && address == 0x19200 && count == 16 && ++firstSparseRowReads == 2)
                 WriteUInt64LittleEndian(data.AsSpan(8), 0x19500);
             return data;
-        }));
+        }
         U64(module + 8, manager);
         U32(module + 0x24, 0x02);
         U32(module + 0x28, 0x06);
@@ -403,7 +407,8 @@ internal static class InventoryTests
         U32(0x16044, 20000);
         U32(0x16048, 1);
         (uint Id, uint Class, byte Subclass)[] kinds =
-            [(4496, 1, 0), (11362, 11, 2), (2512, 6, 2), (2515, 6, 2), (5123, 15, 0), (2318, 7, 0), (2589, 7, 0)];
+            [(4496, 1, 0), (11362, 11, 2), (2512, 6, 2), (2515, 6, 2), (5123, 15, 0), (2318, 7, 0), (2589, 7, 0),
+             (19001, 2, 3), (19002, 2, 2), (19003, 2, 18)];
         U64(0x160D0, 0x17200);
         U64(0x160D8, (ulong)kinds.Length);
         for (var i = 0; i < kinds.Length; i++)
@@ -436,6 +441,33 @@ internal static class InventoryTests
         At(0x48000 + 0x320, 1)[0] = 4;
         U32(0x48000 + 0x324, 0x02000000);
 
+        const ulong ranged = 0x38000 + 17 * 16;
+        var weaponIds = Enumerable.Range(8, 3).Select(i => new Guid(i, 0, 0, [0, 0, 0, 0, 0, 0, 0, 12])).ToArray();
+        for (uint i = 0; i < weaponIds.Length; i++)
+            AddObject(8 + i, weaponIds[i], 0x212E0 + i * 32, 0x50000 + i * 0x1000, 1, 19001 + i, 1);
+        U64(manager + 0x1A0, (ulong)(ids.Length + weaponIds.Length));
+        ignoredReads.UnionWith([module + layout.EquippedBags, player + 0x7D04, normalBag + 0xAC0, quiver + 0xAC0]);
+        Check(units.ReadRangedWeapon(scope, layout, default) is { EntryId: 0, IsGun: false }, "空远程槽不能当成枪。");
+        weaponIds[0].TryWriteBytes(At(ranged, 16));
+        Check(units.ReadRangedWeapon(scope, layout, default) is { EntryId: 19001, IsGun: true },
+            "按远程槽的物品类型确认枪，不读取背包、箭袋或物品名称。");
+        ignoredReads.Add(module + layout.ItemTable);
+        Check(units.ReadRangedWeapon(scope, layout, default).IsGun, "同一装备编号不重复遍历物品表。");
+        ignoredReads.Remove(module + layout.ItemTable);
+        shortCurrentReadAddress = ranged;
+        var rejectedSlot = false;
+        try { units.ReadRangedWeapon(scope, layout, default); }
+        catch (WowDmaShortReadException) { rejectedSlot = true; }
+        Check(rejectedSlot, "远程槽复核短读不能发布新武器。");
+        shortCurrentReadAddress = 0;
+        foreach (var other in weaponIds.Skip(1))
+        {
+            other.TryWriteBytes(At(ranged, 16));
+            Check(!units.ReadRangedWeapon(scope, layout, default).IsGun, "弓弩不能跳过缺箭判断。");
+        }
+        U64(manager + 0x1A0, (ulong)ids.Length);
+        At(ranged, 16).Clear();
+        ignoredReads.Clear();
         ignoredReads.Add(quiver + 0xAC0);
         var ordinary = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items;
         Check(ordinary.Select(item => (item.Name, item.BagName, item.Slot, item.Quantity))
@@ -491,8 +523,46 @@ internal static class InventoryTests
             stock.SpaceFor(2512) == 0 && stock.SpaceFor(2515) == 188,
             "补给读取真实箭袋格数，异种或非弓箭物品占用的格位不会算成空格。");
         At(0x3B000 + 2 * 16, 16).Clear();
+        ignoredReads.UnionWith([normalBag + 0x24, normalBag + 0x90]);
         Check(units.ReadInventory(scope, layout, arrowsOnly: true, default).Arrows is { FreeSlots: 1, Quantity: 212 },
-            "箭袋空格独立于弓箭数量。");
+            "同一会话的装备包 GUID 未变化时，普通背包对象短读不会影响箭袋空格和数量发布。");
+        At(module + layout.EquippedBags + 16, 16).CopyTo(At(module + layout.EquippedBags + 32, 16));
+        At(module + layout.EquippedBags + 16, 16).Clear();
+        ignoredReads.Remove(normalBag + 0x24);
+        ignoredReads.Remove(normalBag + 0x90);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: true, default).Arrows.Stacks.All(stack => stack.Bag == 3),
+            "装备包 GUID 列表发生变化时重新识别箭袋所在槽位。");
+        ids[2].TryWriteBytes(At(module + layout.EquippedBags + 16, 16));
+        At(module + layout.EquippedBags + 32, 16).Clear();
+
+        shortCurrentReadAddress = 0x47000 + 0x190;
+        var currentQuantityRejected = false;
+        try { units.ReadInventory(scope, layout, arrowsOnly: true, default); }
+        catch (WowDmaShortReadException error) when (error.Operation == "arrow_stack_quantity") { currentQuantityRejected = true; }
+        Check(currentQuantityRejected, "当前箭数短读时不得用缓存作为新交易的到账证据，日志要指出堆叠数量读取失败。");
+        shortCurrentReadAddress = 0;
+
+        ignoredReads.Clear();
+        ignoredReads.UnionWith([0x43000 + 0x24, 0x43000 + 0x19C, 0x47000 + 0x90, 0x46000 + 0x108]);
+        Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item is { Bag: 1, Slot: 2, Quantity: 4 },
+            "交易回执只读取提交的实例，其他物品和品质字段短读不应影响确认。");
+        At(0x3A000 + 16, 16).Clear();
+        ids[3].TryWriteBytes(At(0x38000, 16));
+        ignoredReads.UnionWith([normalBag + 0x24, quiver + 0x24]);
+        Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item?.Id == ids[3],
+            "同一实例移到身上仍属于随身物品，不能误判已卖出。");
+        U32(0x46000 + 0x19C, 21);
+        U32(0x46000 + 0x1A0, 40);
+        Check(units.ReadRepairResult(scope, layout, new HashSet<Guid> { ids[3] }, default).Damaged.SequenceEqual([new(ids[3], 21, 40)]),
+            "已经从穿戴槽核验全部待修物品时，无须再解析普通包或箭袋对象。");
+        ignoredReads.Remove(normalBag + 0x24);
+        ignoredReads.Remove(quiver + 0x24);
+        At(0x38000, 16).Clear();
+        Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item is null,
+            "完整核对随身槽位后才能发布已离开库存。");
+        ids[3].TryWriteBytes(At(0x3A000 + 16, 16));
+        Check(units.ReadRepairResult(scope, layout, new HashSet<Guid> { ids[3] }, default).Damaged.SequenceEqual([new(ids[3], 21, 40)]),
+            "修理回执只读已提交的受损实例，其他物品的耐久短读不相关。");
 
         ignoredReads.Clear();
         ids[5].TryWriteBytes(At(0x3A000, 16));
@@ -711,7 +781,7 @@ internal static class InventoryTests
         source.SupplyArrowsObserved = true;
         source.Arrows = new(0, 4, 4);
         var low = await worker.ReadSuppliesAsync(token);
-        Check(low is { FreeBagSlots: 4, Arrows.Quantity: 0, Arrows.FreeSlots: 4 } && low.NeedsArrows(200),
+        Check(low is { FreeBagSlots: 4, Arrows.Quantity: 0, Arrows.FreeSlots: 4 } && low.CanRefillArrows,
             "读准的零箭量和箭袋空格立即发布，同时保留普通包空格。");
         source.FreeSlots = 0;
         source.SupplyArrowsObserved = false;

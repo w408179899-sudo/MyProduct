@@ -85,10 +85,11 @@ internal static class RouteRecordingTests
             return observations.TryDequeue(out var observation) ? observation : new(process, null, Invalidated: true);
         });
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        Check(await provider.ReadAsync(deadline.Token) == first);
+        Check(await provider.ReadCurrentAsync(deadline.Token) == first);
         briefFailure = true;
-        Check(await provider.ReadAsync(deadline.Token) == first);
+        Check(await provider.ReadCurrentAsync(deadline.Token) == first);
         briefFailure = false;
+        Check(await provider.ReadCurrentAsync(deadline.Token) is null);
         Check(await provider.ReadAsync(deadline.Token) == next && observations.Count == 0);
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(180));
         try { await provider.ReadAsync(cancel.Token); }

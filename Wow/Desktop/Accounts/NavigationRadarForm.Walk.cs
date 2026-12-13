@@ -46,6 +46,7 @@ internal sealed partial class NavigationRadarForm
             WalkDistanceLimit = _walkDistanceLimit.Value
         };
         RouteExecutionProgress? stoppedAt = null;
+        RadarActiveRoute? walkingRoute = null;
         var progress = new CoordinateNavigationUiProgress(this, update =>
         {
             if (IsDisposed || _operation?.Token != token || token.IsCancellationRequested) return;
@@ -56,13 +57,19 @@ internal sealed partial class NavigationRadarForm
                 _canvas.Route = route.Waypoints.ToArray();
                 _canvas.Reached = true;
                 _canvas.Invalidate();
+                walkingRoute = _canvas.Route.Length == 0 ? null : new(Guid.NewGuid(), route.Start, _canvas.Route, 0);
             }
+            if (update.Movement is { } movement && walkingRoute is { } active)
+                walkingRoute = active with { NextWaypoint = movement.PointNumber };
             var current = update.Movement?.Position ?? (_live.Checked ? update.CurrentPosition : null) ?? update.PlanningStart;
             if (current is { } position && position.MapId == map.MapId)
-                ApplyLivePosition(position);
-            if (update.Movement is { } movement && movement.PointNumber == movement.PointCount) stoppedAt = movement;
+                ApplyLivePosition(position with { ActiveRoute = walkingRoute });
+            else
+                UpdateActiveRoute(walkingRoute);
+            if (update.Movement is { } final && final.PointNumber == final.PointCount) stoppedAt = final;
         });
-        await _navigate!(request, progress, token);
+        try { await _navigate!(request, progress, token); }
+        finally { if (!IsDisposed) UpdateActiveRoute(null); }
         token.ThrowIfCancellationRequested();
         if (!IsDisposed)
             _status.Text = stoppedAt is { } stop ? UiText.Format("已停稳 · 距规划终点 {0:F2} 码", stop.Distance)

@@ -27,7 +27,7 @@ internal sealed partial class WowSkillReader : IWowSpiritHealerObservationSource
         var soft = (_loot ??= WowLootLayout.Resolve(_memory.Relative)).SoftInteract;
         return new(new(session, null), true)
         {
-            SpiritHealers = _units.ReadSpiritHealers(session, hunt, soft, _bindings, token)
+            SpiritHealers = _units.ReadSpiritHealers(session, hunt, soft, token)
         };
     }
 

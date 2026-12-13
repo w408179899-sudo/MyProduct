@@ -22,11 +22,13 @@ internal sealed class RoutePoseStream : IAsyncDisposable
         _diagnostics = _process.StandardError.ReadToEndAsync();
     }
 
-    public Task<RouteFollowPose> ReadAsync(CancellationToken token) => ReadAsync<RouteFollowPose>("pose", token);
+    public async Task<RouteFollowPose> ReadAsync(CancellationToken token) =>
+        await ReadAsync<RouteFollowPose>("pose", token).ConfigureAwait(false)
+            ?? throw new InvalidDataException("路径坐标读取进程没有返回角色姿态。");
 
-    public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync<RoutePosition>("position", token);
+    public Task<RoutePosition?> ReadPositionAsync(CancellationToken token) => ReadAsync<RoutePosition>("position", token);
 
-    private async Task<T> ReadAsync<T>(string command, CancellationToken token) where T : class
+    private async Task<T?> ReadAsync<T>(string command, CancellationToken token) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(_receivedSample ? 850 : 8000));
@@ -36,8 +38,7 @@ internal sealed class RoutePoseStream : IAsyncDisposable
             await _process.StandardInput.FlushAsync(deadline.Token).ConfigureAwait(false);
             var response = await _process.StandardOutput.ReadLineAsync(deadline.Token).ConfigureAwait(false);
             if (response is null) throw new IOException("坐标读取进程已退出。");
-            var pose = JsonSerializer.Deserialize<T>(response)
-                ?? throw new InvalidDataException("路径坐标读取进程没有返回角色数据。");
+            var pose = JsonSerializer.Deserialize<T>(response);
             _receivedSample = true;
             return pose;
         }

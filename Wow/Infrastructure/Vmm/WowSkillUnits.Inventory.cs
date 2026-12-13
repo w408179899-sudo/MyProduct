@@ -20,6 +20,8 @@ internal sealed record RepairInventory(ItemDurability[] Items)
 internal sealed partial class WowSkillUnits
 {
     private QuiverContainers? _quiverContainers;
+    private UnitRef? _rangedItem;
+    private EquippedRangedWeapon? _rangedKind;
     private sealed record QuiverContainers(SkillGameSession Session, ulong Manager, byte[] EquippedBags, int Mask);
 
     internal MerchantWallet ReadWallet(SkillGameSession session, uint offset, Func<ulong, int, byte[]> readCurrent,
@@ -84,6 +86,43 @@ internal sealed partial class WowSkillUnits
 
     internal BagExpansionInventory ReadBagExpansionContents(SkillGameSession session, WowInventoryLayout layout,
         CancellationToken token) => ReadCarriedItems(session, layout, InventoryRead.BagExpansion, token).Expansion!;
+
+    internal EquippedRangedWeapon ReadRangedWeapon(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
+    {
+        const int slot = (int)HunterGearSlot.Ranged - 1;
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var header = memory.Read(player.Object + 0x9460, 16);
+        Require(ReadInt32LittleEndian(header) > slot, "远程装备槽超出范围。");
+        var address = Pointer(header.AsSpan(8)) + slot * 16;
+        var id = new Guid(memory.Read(address, 16));
+        EquippedRangedWeapon weapon = new(session, 0, 0, 0);
+        if (id != Guid.Empty)
+        {
+            var item = Resolve(ref _rangedItem, manager, 0x1A0, id, token);
+            var type = memory.Read(item.Object + 0x24, 1)[0];
+            Require(type < 14 && (ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + type * 4U, 4)) & 2) != 0,
+                "远程装备对象类型不匹配。");
+            var entry = ReadUInt32LittleEndian(memory.Read(item.Object + 0x90, 4));
+            Require(entry != 0, "远程装备编号无效。");
+            // Item class is fixed per entry. Always recheck the equipped instance, even when its kind is known.
+            if (_rangedKind is { } known && known.Session == session && known.EntryId == entry)
+                weapon = known;
+            else
+            {
+                var catalog = new WowInventoryCatalog(memory, layout);
+                var kind = catalog.Kind(entry);
+                catalog.Validate();
+                weapon = new(session, entry, kind.Class, kind.Subclass);
+            }
+            Require(Valid(item) && ReadUInt32LittleEndian(memory.Read(item.Object + 0x90, 4)) == entry, "远程装备实例已变化。");
+        }
+        Require(new Guid(memory.ReadUncached(address, 16)) == id &&
+            memory.ReadUncached(player.Object + 0x9460, 16).AsSpan().SequenceEqual(header) &&
+            Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "远程装备槽已变化。");
+        _rangedKind = weapon;
+        return weapon;
+    }
 
     internal CarriedArrowStock ReadCarriedArrows(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {

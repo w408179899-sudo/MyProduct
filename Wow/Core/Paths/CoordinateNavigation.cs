@@ -4,7 +4,10 @@ using Wow.Core.Radar;
 
 namespace Wow.Core.Paths;
 
-internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message);
+internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message)
+{
+    internal HuntRoutePoint? BlockedWaypoint { get; init; }
+}
 
 internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk,
     CameraTurnCalibration? CameraCalibration = null)
@@ -33,6 +36,7 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
 {
     internal HuntRoutePoint? ProjectedGoal { get; init; }
     internal bool DetailedGround { get; init; }
+    internal IReadOnlyCollection<HuntRoutePoint> CenteredCorners { get; init; } = [];
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
     internal int RecordedPassages { get; init; }
 
@@ -40,16 +44,27 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
         new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, .85m,
             FromStart: true, PreciseNavigation: true, CornerReachDistance: DetailedGround ? .45m : ThroughDoor ? .6m : null)
         {
-            CornerReachOverride = DetailedGround && MapId == 1 ? FlightStairCornerReach : null,
-            JumpWaypoints = JumpWaypoints
+            CornerReachOverride = CenteredCorners.Count > 0 || DetailedGround && MapId == 1 ? TurnReach : null,
+            JumpWaypoints = JumpWaypoints,
+            ShowOnRadar = true
         };
+
+    private decimal? TurnReach(int index) =>
+        DetailedGround && MapId == 1 && FlightStairCornerReach(index) is { } stairReach ? stairReach :
+        CenteredCorners.Contains(Waypoints[index]) ? .35m : null;
 
     private decimal? FlightStairCornerReach(int index)
     {
         if (JumpWaypoints.Contains(index)) return null;
 
+        var waypoint = Waypoints[index];
+        // Reach the outside of the Orgrimmar stair turn before aiming up the next flight.
+        if (waypoint is { X: >= 1676m and <= 1676.65m, Y: >= -4334.75m and <= -4334.10m, Z: >= 55.9m and <= 56.4m } &&
+            index + 1 < Waypoints.Count && Waypoints[index + 1].Z > waypoint.Z)
+            return .38m;
+
         // Orgrimmar flight tower and Thunder Bluff totem tower stair bounds, from verified routes.
-        return Waypoints[index] is
+        return waypoint is
             { X: >= 1669.8m and <= 1677.4m, Y: >= -4339.5m and <= -4332m, Z: >= 33m and <= 61.3m } or
             { X: >= -1198.5m and <= -1190.3m, Y: >= 22m and <= 37.25m, Z: > 165m and < 176.5m }
             ? .90m : null;

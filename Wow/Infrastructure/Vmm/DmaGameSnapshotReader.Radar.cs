@@ -50,7 +50,6 @@ internal sealed partial class DmaGameSnapshotReader
                         error is OperationCanceledException or InvalidOperationException or IOException or InvalidDataException
                             or TimeoutException or ArgumentException or System.ComponentModel.Win32Exception)
                     {
-                        updates.Writer.TryWrite(null);
                         await Task.Delay(RadarRetry, cancellation).ConfigureAwait(false);
                     }
                 } while (await ticks.WaitForNextTickAsync(cancellation).ConfigureAwait(false));

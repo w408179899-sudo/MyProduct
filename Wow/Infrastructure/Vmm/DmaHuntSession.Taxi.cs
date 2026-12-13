@@ -90,7 +90,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 }
 
                 var reloadDispatched = false;
-                if (reloaded || committed || input is not ITextInput ||
+                if (reloaded || committed || stall?.Progress.ReloadSent == true || input is not ITextInput ||
                     await snapshots.RecoverTaxiWindowAsync(expected.Session, IsSafeAsync,
                         async (verifyChat, cancel) => reloadDispatched = await ReloadGameUiAsync(verifyChat, cancel)
                             .ConfigureAwait(false), token)

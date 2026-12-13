@@ -64,7 +64,7 @@ internal sealed partial class HuntController
 
         if (_interactedSpiritHealer?.Id != healer.Id &&
             await AdvanceSpiritHealerAsync(recovery, frame, healer, token).ConfigureAwait(false)) return true;
-        if (healer.InteractKey is null)
+        if (!healer.IsInteractionTarget)
         {
             if (_facedSpiritHealer != healer.Id &&
                 await game.FaceAsync(frame, healer.Position, (world, _) => Task.FromResult(healer.InReach(world)), token)

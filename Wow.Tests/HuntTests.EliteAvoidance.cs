@@ -190,7 +190,7 @@ internal static partial class HuntTests
         Check(gone.Units.Count == 0, "完整快照确认消失后解除障碍。");
     }
 
-    internal static async Task EliteBlocksMandatoryTripUntilClearAsync()
+    internal static async Task MaintenanceUsesMandatoryRouteThroughEliteCircleAsync()
     {
         foreach (var terrainTurns in new[] { false, true })
         {
@@ -204,18 +204,12 @@ internal static partial class HuntTests
                 ? null : terrainTurns ? new(origin.MapId, origin.Point, [elite.Position!.Value, goal], 170) : GroundRoute(origin, goal);
             var bot = new HuntController(Settings with { Mode = HuntMode.Path, Maintenance = new() { CleanupNpc = vendor } },
                 game, NoOpAppLogger.Instance, [], [], clock, nav, service);
-            for (var retry = 0; retry < 5; retry++)
-            {
-                await bot.TickAsync(default);
-                clock.Advance(2200);
-            }
-            Check(game.Moves.Count == 0 && service.Events.Count == 0 &&
-                nav.NearObstacles.Any(obstacles => obstacles?.CoversDanger(elite.Position!.Value) == true),
-                "精英堵住实际地形路线时停在安全位置等候，即使精英不在直线上。");
-            game.Monsters = new(Scope, []);
             await bot.TickAsync(default);
-            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Last() == vendor.Position,
-                "精英离开后继续前往原商人。");
+            Check(nav.NearObstacles.Count > 0 && nav.NearObstacles.All(obstacles => obstacles?.Circles.Any(circle => circle.IsDanger) != true),
+                "精英的危险圈不参与整备去程的地形规划。");
+            var expected = terrainTurns ? new[] { elite.Position!.Value, vendor.Position!.Value } : [vendor.Position!.Value];
+            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.SequenceEqual(expected),
+                "地形需要转弯时沿完整航点通过精英圈。");
         }
     }
 

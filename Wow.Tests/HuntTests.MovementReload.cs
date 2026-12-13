@@ -37,7 +37,7 @@ internal static partial class HuntTests
         tracker.ReloadDispatched();
         Check(Turn(true) == MovementRecovery.None, "转向恢复后无位移仍应保留本次重载记录。");
         WaitTurns(59);
-        Check(Turn() == MovementRecovery.Relogin, "同一故障重载后持续六十秒应交给重登。");
+        Check(Turn() == MovementRecovery.RestartWorker, "同一故障重载后持续六十秒应交给重启后台。");
         Check(tracker.ObserveWorld(world with { Position = Position(Point1) }), "重载后应单独记录真实位移。");
         WaitTurns(29);
         Check(Turn() == MovementRecovery.Reload, "真实位移后新故障可以重载。");
@@ -54,9 +54,9 @@ internal static partial class HuntTests
         using var provider = new WowSkillSnapshotProvider(reader, new InMemoryAppLogger());
         await provider.ReadHuntWorldPublicationAsync(default);
         var sent = 0;
-        var relogins = 0;
+        var restarts = 0;
         Task Recover(CancellationToken token = default) => provider.RecoverMovementAsync(expected,
-            (_, _) => { sent++; return Task.FromResult(false); }, () => relogins++, token);
+            (_, _) => { sent++; return Task.FromResult(false); }, () => restarts++, token);
         foreach (var current in new[] { expected with { OnTaxi = true }, expected with { OnTaxi = null },
             expected with { PlayerCastingOrChanneling = true }, expected with { Position = Position(Point2) },
             expected with { Corpse = Position(Point1) }, expected with { Life = HuntLife.Alive } })
@@ -74,9 +74,9 @@ internal static partial class HuntTests
         await Recover();
         reader.UiReloadRead = () => new(Scope, (1, 2), true, false, 0);
         await Cancelled(() => Recover(new CancellationToken(true)));
-        Check(sent == 0 && relogins == 0, "不安全的窗口、角色变化或手动停止均不得发送命令或要求重登。");
+        Check(sent == 0 && restarts == 0, "不安全的窗口、角色变化或手动停止均不得发送命令或要求重启后台。");
         await Recover();
-        Check(sent == 1 && relogins == 0, "同会话、同尸体且窗口安全时才可尝试重载。");
+        Check(sent == 1 && restarts == 0, "同会话、同尸体且窗口安全时才可尝试重载。");
     }
 
     internal static async Task MovementReloadConfirmationAsync()
@@ -98,7 +98,7 @@ internal static partial class HuntTests
             return new(new(Scope, new(Position(poses == 2 ? Point3 : Start), new(0, 10, Now), false)), poses != 3);
         };
         await provider.RecoverMovementAsync(world, (_, _) => Task.FromResult(dispatched = true),
-            () => throw new InvalidOperationException("不应重登"), limit.Token);
+            () => throw new InvalidOperationException("不应重启后台"), limit.Token);
         Check(poses == 4 && logger.Entries.Count(e => e.EventName == "game.ui_reload.completed") == 1,
             "须等新界面、同会话新位置和完整姿态一致后再继续。");
         using var stop = new CancellationTokenSource();
@@ -107,12 +107,12 @@ internal static partial class HuntTests
         {
             stop.Cancel();
             return Task.FromResult(true);
-        }, () => throw new InvalidOperationException("停止后不可重登"), stop.Token));
+        }, () => throw new InvalidOperationException("停止后不可重启后台"), stop.Token));
         await provider.RecoverMovementAsync(world, (_, _) =>
         {
             reader.Scope = Scope with { Player = Guid.NewGuid() };
             return Task.FromResult(true);
-        }, () => throw new InvalidOperationException("换角色后不可重登"), limit.Token);
+        }, () => throw new InvalidOperationException("换角色后不可重启后台"), limit.Token);
         Check(logger.Entries.Any(e => e.EventName == "game.ui_reload.failed" &&
             Equals(e.Fields.GetValueOrDefault("reason"), "session_changed")), "换角色不得继续原移动。");
     }
@@ -168,7 +168,7 @@ internal static partial class HuntTests
         SimulateTurns(59);
         clock.Advance(1000);
         Check(await Walk() == HuntMove.Interrupted && requests == 1 && input.SubmittedText.Count == 1,
-            "重载后同一故障持续六十秒，须交给重登且不再发命令。");
+            "重载后同一故障持续六十秒，须交给重启后台且不再发命令。");
 
         Task<HuntMove> Walk() => game.MoveAsync(world, walk, (_, _) => Task.FromResult(true), limit.Token);
         void SimulateTurns(int seconds)

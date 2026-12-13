@@ -21,31 +21,42 @@ internal sealed class RoutePositionSnapshotProvider(Func<RoutePositionObservatio
         {
             while (true)
             {
-                token.ThrowIfCancellationRequested();
-                RoutePositionObservation observation;
-                try { observation = capture(); }
-                catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (_published is not null) return _published;
-                    await Task.Delay(100, token).ConfigureAwait(false);
-                    continue;
-                }
-                token.ThrowIfCancellationRequested();
-                if (observation.Invalidated || observation.Process != _process ||
-                    observation.Actor is { } actor && actor != _actor)
-                {
-                    _process = observation.Process;
-                    _actor = observation.Actor;
-                    _published = null;
-                }
-                if (!observation.Invalidated && observation.Position is { } position &&
-                    observation.Actor is { } owner && owner.Process == _process && owner.Map == position.MapId)
-                    _published = position;
-                if (_published is not null) return _published;
+                if (CapturePublication(token) is { } position) return position;
                 await Task.Delay(100, token).ConfigureAwait(false);
             }
         }
         finally { _gate.Release(); }
+    }
+
+    internal async Task<RoutePosition?> ReadCurrentAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { return CapturePublication(token); }
+        finally { _gate.Release(); }
+    }
+
+    private RoutePosition? CapturePublication(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        RoutePositionObservation observation;
+        try { observation = capture(); }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+        {
+            token.ThrowIfCancellationRequested();
+            return _published;
+        }
+
+        token.ThrowIfCancellationRequested();
+        if (observation.Invalidated || observation.Process != _process ||
+            observation.Actor is { } actor && actor != _actor)
+        {
+            _process = observation.Process;
+            _actor = observation.Actor;
+            _published = null;
+        }
+        if (!observation.Invalidated && observation.Position is { } position &&
+            observation.Actor is { } owner && owner.Process == _process && owner.Map == position.MapId)
+            _published = position;
+        return _published;
     }
 }

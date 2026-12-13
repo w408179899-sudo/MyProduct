@@ -162,6 +162,7 @@ internal sealed partial class HuntController
     {
         if (attempt.HealingObserved || snapshot.LivePetHealth is not { } health || health.Current <= attempt.BeforeHealth)
             return attempt;
+        progressMonitor?.Confirmed();
         LogMendPet("confirmed", snapshot, attempt.Rule, "pet_health_increased", attempt);
         return attempt with { HealingObserved = true };
     }

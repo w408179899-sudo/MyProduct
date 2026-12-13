@@ -5,7 +5,7 @@ using Wow.Core.Skills;
 namespace Wow.Application.Skills;
 
 internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatSession session, IAppLogger logger,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null, bool huntOpening = false)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(8);
@@ -67,8 +67,9 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         await TickAsync(await session.ReadAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
     }
 
-    internal async Task TickAsync(SkillCombatFrame frame, CancellationToken token, bool melee = false,
-        Func<CancellationToken, Task<bool>>? beforeInput = null, IReadOnlySet<uint>? allowedSpells = null)
+    internal async Task<bool> TickAsync(SkillCombatFrame frame, CancellationToken token, bool melee = false,
+        Func<CancellationToken, Task<bool>>? beforeInput = null, IReadOnlySet<uint>? allowedSpells = null,
+        Func<CancellationToken, Task<bool>>? beforeOpeningInput = null, bool allowPriority = true, bool allowOpening = true)
     {
         var engagement = (frame.Session, frame.Target);
         if (_engagement != engagement || !frame.CanFight)
@@ -80,7 +81,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             _openingComplete = !_attack.OpeningEnabled;
             _nextOpening = 0;
         }
-        if (!frame.CanFight) return;
+        if (!frame.CanFight) return false;
+        beforeOpeningInput ??= beforeInput;
         if (_attempts.Active is { } active)
         {
             var attempt = ObserveAttempt(frame, active.Evidence);
@@ -89,7 +91,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             {
                 if (melee) LogMeleeDecision(frame, SkillReadiness.WaitingForConfirmation, pendingSpellId: attempt.SpellId);
                 else LogRangedWait(frame, frame.BusyReason ?? SkillReadiness.WaitingForConfirmation, attempt.SpellId);
-                return;
+                return true;
             }
             var completedCast = attempt.EndTick is not { } end || unchecked((int)(frame.GameTick - end)) >= 0;
             var confirmed = attempt.SpellCooldown || completedCast && attempt.GlobalCooldown;
@@ -97,11 +99,16 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             var rangedPriority = !attempt.Opening && !attempt.Melee;
             var maximumPresses = rangedPriority ? MaximumRangedPriorityPresses : MaximumPresses;
             var retryLimitReached = rangedPriority && attempt.Presses >= maximumPresses;
-            var key = frame.ReadyKey(attempt.SpellId);
-            var originalKey = attempt.Baseline.ReadyKey(attempt.SpellId);
+            var keepsOpening = attempt.Opening && huntOpening;
+            var key = ReadyKey(frame, attempt.SpellId, attempt.Opening);
+            var originalKey = ReadyKey(attempt.Baseline, attempt.SpellId, attempt.Opening);
+            var inputGuard = keepsOpening ? beforeOpeningInput : beforeInput;
+            var openingStatus = keepsOpening ? frame.OpeningSkills?.GetValueOrDefault(attempt.SpellId) : null;
             var yieldRanged = rangedPriority && outcome == SkillConfirmation.Pending && !retryLimitReached &&
                 !frame.Busy && key != originalKey;
-            if (outcome == SkillConfirmation.Pending && attempt.Melee != melee && !frame.Busy)
+            if (outcome == SkillConfirmation.Pending && !frame.Busy &&
+                (keepsOpening ? !allowOpening || openingStatus is { Reason: SkillReadiness.OutsideSkillRange, ApproachRange: null } :
+                    attempt.Melee != melee))
             {
                 LogRangedCancellation("combat_mode_changed");
                 _attempts.ClearActive();
@@ -110,18 +117,19 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             {
                 if (melee) LogMeleeDecision(frame, SkillReadiness.WaitingForConfirmation, pendingSpellId: attempt.SpellId);
                 else LogRangedWait(frame, frame.BusyReason ?? SkillReadiness.WaitingForConfirmation, attempt.SpellId);
-                if (attempt.Melee == melee && attempt.EndTick is null && !attempt.GlobalCooldown &&
+                if ((keepsOpening || allowPriority && attempt.Melee == melee) && attempt.EndTick is null && !attempt.GlobalCooldown &&
                     allowedSpells?.Contains(attempt.SpellId) != false &&
                     attempt.Presses < maximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
                     key is not null && key == originalKey &&
-                    (beforeInput is null || await beforeInput(token).ConfigureAwait(false)))
+                    (inputGuard is null || await inputGuard(token).ConfigureAwait(false)))
                 {
                     active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
-                    var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token, melee: attempt.Melee).ConfigureAwait(false);
+                    var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token, opening: keepsOpening,
+                        melee: attempt.Melee).ConfigureAwait(false);
                     if (rangedPriority && dispatched is null)
                         active.Evidence = active.Evidence with { Presses = attempt.Presses };
                 }
-                return;
+                return keepsOpening ? openingStatus?.ApproachRange is null : allowPriority;
             }
             else
             {
@@ -135,7 +143,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 if (rangedPriority) fields["gameTick"] = frame.GameTick;
                 if (confirmed)
                 {
-                    if (attempt.Opening && !_attack.ReleaseAllOpening) _openingComplete = true;
+                    if (attempt.Opening && !huntOpening && !_attack.ReleaseAllOpening) _openingComplete = true;
                     if (!attempt.Opening && !HunterHawkSummon.IsSpell(attempt.SpellId))
                         ReleasedThisRound(attempt.Melee).Add(attempt.SpellId);
                     if (rangedPriority)
@@ -154,35 +162,43 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                     }
                     logger.Warn("skill.cast.unconfirmed", fields);
                 }
-                if (!yieldRanged) return;
+                if (!yieldRanged) return keepsOpening || allowPriority;
             }
         }
         if (frame.BusyReason is { } busy)
         {
             if (melee) LogMeleeDecision(frame, busy);
             else LogRangedWait(frame, busy);
-            return;
+            return allowPriority;
         }
 
-        if (!melee && !_openingComplete)
+        if (allowOpening && (!melee || huntOpening) && !_openingComplete)
         {
             for (; _nextOpening < _attack.Opening.Count; _nextOpening++)
             {
                 var skill = _attack.Opening[_nextOpening];
-                if (allowedSpells?.Contains(skill.SpellId) == false) return;
-                if (frame.ReadyKey(skill.SpellId) is null)
+                if (allowedSpells?.Contains(skill.SpellId) == false) return true;
+                if (huntOpening && frame.OpeningSkills is { } opening)
                 {
-                    if (allowedSpells is not null && frame.RangedUnavailableReason(skill.SpellId) is not
-                        (SkillReadiness.PlayerOutOfCombat or SkillReadiness.SummonLimitReached)) return;
+                    if (!opening.TryGetValue(skill.SpellId, out var status)) return true;
+                    if (status.ApproachRange is > 0) return false;
+                    if (status.Reason == SkillReadiness.Cooldown) return true;
+                }
+                if (ReadyKey(frame, skill.SpellId, opening: true) is null)
+                {
+                    if (allowedSpells is not null && (!huntOpening ||
+                        frame.OpeningSkills?.GetValueOrDefault(skill.SpellId).Reason is not
+                            (SkillReadiness.OutsideSkillRange or SkillReadiness.PlayerOutOfCombat or SkillReadiness.SummonLimitReached))) return true;
                     continue;
                 }
-                if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeInput, allowedSpells, token).ConfigureAwait(false) is not null)
+                if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeOpeningInput, allowedSpells, token).ConfigureAwait(false) is not null)
                     _nextOpening++;
-                return;
+                return true;
             }
             _openingComplete = true;
         }
 
+        if (!allowPriority) return false;
         // Ordinary skills yield for the round. Hawk replenishment follows the current combat snapshot.
         var priority = melee ? _attack.Melee : _attack.Priority;
         var released = ReleasedThisRound(melee);
@@ -199,13 +215,37 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         }
         else if (!melee) LogRangedUnavailable(frame, allowedSpells, released);
         await ChooseAsync(frame, priority, opening: false, melee, beforeInput, allowedSpells, token).ConfigureAwait(false);
+        return true;
     }
+
+    internal bool HasReadyOpening(SkillCombatFrame frame) => _attack.Opening.Skip(OpeningIndex(frame))
+        .Any(skill => ReadyKey(frame, skill.SpellId, opening: true) is not null);
+
+    internal float? OpeningApproachRange(SkillCombatFrame frame)
+    {
+        if (frame.OpeningSkills is not { } opening) return null;
+        if (_engagement == (frame.Session, frame.Target) && _attempts.Active?.Evidence is { Opening: true } attempt)
+            return opening.GetValueOrDefault(attempt.SpellId).ApproachRange;
+        var next = OpeningIndex(frame);
+        return next < _attack.Opening.Count
+            ? opening.GetValueOrDefault(_attack.Opening[next].SpellId).ApproachRange : null;
+    }
+
+    private int OpeningIndex(SkillCombatFrame frame)
+    {
+        if (!_attack.OpeningEnabled) return _attack.Opening.Count;
+        if (_engagement != (frame.Session, frame.Target)) return 0;
+        return _openingComplete ? _attack.Opening.Count : _nextOpening;
+    }
+
+    private string? ReadyKey(SkillCombatFrame frame, uint spellId, bool opening) =>
+        opening && huntOpening ? frame.OpeningKey(spellId) : frame.ReadyKey(spellId);
 
     private Task<SkillCandidate<uint>?> ChooseAsync(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> skills,
         bool opening, bool melee, Func<CancellationToken, Task<bool>>? beforeInput, IReadOnlySet<uint>? allowedSpells,
         CancellationToken token) =>
         SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId, order,
-            allowedSpells?.Contains(skill.SpellId) != false && IsReady(frame, skill) &&
+            allowedSpells?.Contains(skill.SpellId) != false && IsReady(frame, skill, opening) &&
                 (opening || !ReleasedThisRound(melee).Contains(skill.SpellId)),
             async cancellation =>
             {
@@ -217,7 +257,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                         LogRangedDecision(frame, skill.SpellId, SkillReadiness.TargetOrFacingRecheck);
                     return false;
                 }
-                var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation, melee: melee).ConfigureAwait(false);
+                var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation, opening: huntOpening && opening,
+                    melee: melee).ConfigureAwait(false);
                 if (dispatched is null) return false;
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();
@@ -316,8 +357,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
 
     private HashSet<uint> ReleasedThisRound(bool melee) => melee ? _meleeReleasedThisRound : _releasedThisRound;
 
-    private bool IsReady(SkillCombatFrame frame, ConfiguredSkill skill) =>
-        frame.ReadyKey(skill.SpellId) is not null &&
+    private bool IsReady(SkillCombatFrame frame, ConfiguredSkill skill, bool opening = false) =>
+        ReadyKey(frame, skill.SpellId, opening) is not null &&
         (!_retryAfter.TryGetValue(skill.SpellId, out var since) || _clock.GetElapsedTime(since) >= RetryDelay);
 
     private static Attempt ObserveAttempt(SkillCombatFrame frame, Attempt attempt)

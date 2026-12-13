@@ -30,6 +30,8 @@ internal sealed record MaintenanceSettings
 [JsonConverter(typeof(JsonStringEnumConverter<AuctionPriceMode>))]
 internal enum AuctionPriceMode { LowestAuction = 1, Manual, SearchThenEnter }
 
+internal enum BagRuleKind { Keep, Sell, Discard, Auction }
+
 internal sealed record BagFilterSettings
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
@@ -77,15 +79,25 @@ internal sealed record BagFilterSettings
     internal bool CanSell(BagItem item) => item.HasNoVendorValue != true && MatchesSaleRule(item);
 
     internal bool MatchesSaleRule(BagItem item) => item.Name is { } name &&
-        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) && !MatchesKeyword(name, Auction) &&
+        MatchSaleExclusion(name) is null &&
         (item.Quality == ItemQuality.Poor || SellWhiteEquipment && item is { Quality: ItemQuality.Common, IsEquipment: true } ||
             SellGreenEquipment && item is { Quality: ItemQuality.Uncommon, IsEquipment: true } ||
             MatchesKeyword(name, Sell));
 
     internal bool CanAuctionAtLowestPrice(BagItem item) => item.Name is { } name &&
-        !MatchesKeyword(name, Keep) && !MatchesKeyword(name, Discard) &&
-        MatchesKeyword(name, Auction) && (AuctionPriceModes is null || !AuctionPriceModes.Any(mode =>
+        MatchSaleExclusion(name) == BagRuleKind.Auction && (AuctionPriceModes is null || !AuctionPriceModes.Any(mode =>
             mode.Value != AuctionPriceMode.LowestAuction && name.Contains(mode.Key, StringComparison.OrdinalIgnoreCase)));
+
+    internal BagRuleKind? MatchListedRule(string name) => MatchSaleExclusion(name) ??
+        (MatchesKeyword(name, Sell) ? BagRuleKind.Sell : null);
+
+    private BagRuleKind? MatchSaleExclusion(string name)
+    {
+        if (MatchesKeyword(name, Keep)) return BagRuleKind.Keep;
+        if (MatchesKeyword(name, Discard)) return BagRuleKind.Discard;
+        if (MatchesKeyword(name, Auction)) return BagRuleKind.Auction;
+        return null;
+    }
 
     private static bool MatchesKeyword(string name, IEnumerable<string>? keywords) =>
         NonemptyNames(keywords).Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));

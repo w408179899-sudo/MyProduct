@@ -21,10 +21,10 @@ internal sealed partial class HuntController
 
     private bool ShouldFinishCorpseBeforeBagExpansion()
     {
-        if (bagExpansion is null || _lootTarget == Guid.Empty) return false;
-        if (_lootPhase is LootPhase.CheckSkin or LootPhase.WaitSkin)
+        if (bagExpansion is null || _huntLoot.Active is not { } attempt || ReturnLoot is not null) return false;
+        if (attempt.Phase is LootPhase.CheckSkin or LootPhase.WaitSkin)
             return _bagExpansionPending && _maintenanceTrip is null;
-        if (_lootPhase != LootPhase.WaitLoot) return false;
+        if (attempt.Phase != LootPhase.WaitLoot) return false;
         var now = _clock.GetUtcNow();
         _bagExpansionLootDeadline ??= now + BagExpansionRetryWindow;
         return now < _bagExpansionLootDeadline;
@@ -33,7 +33,7 @@ internal sealed partial class HuntController
     private async Task<bool> TickBagExpansionAsync(HuntWorld world, CancellationToken token)
     {
         if (!_bagExpansionPending || bagExpansion is null || _maintenanceTrip is not null ||
-            _lootTarget != Guid.Empty ||
+            _huntLoot.Active is not null ||
             _selectedAt.HasValue || _careRecovery is not null || world.Life != HuntLife.Alive ||
             world.Target.Defending || world.LocalPets.Any(pet => pet.InCombat))
             return false;

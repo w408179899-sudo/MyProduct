@@ -1,13 +1,67 @@
+using System.Collections.Immutable;
 using Wow.Core.Diagnostics;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
+using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task OpeningRangeUsesPublishedActionFactsAsync()
+    {
+        var reader = new FakeReader();
+        var target = Guid.NewGuid();
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var token = stop.Token;
+        var first = new CombatSpellReadings(Opening.SpellId, false,
+            [new(1, false, SkillBarActionKind.Spell, Opening.SpellId, ["D1"])], new(8, 30, 0), true, Opening: true);
+        var second = new CombatSpellReadings(First.SpellId, false,
+            [new(2, false, SkillBarActionKind.Spell, First.SpellId, ["D2"])], new(0, 30, 0), true, Opening: true);
+        reader.CombatRead = () => Combat(10, first, second);
+        var ready = await provider.ReadAsync(token);
+        Check(ready.OpeningKey(first.SpellId) == "D1" && ready.ReadyKey(first.SpellId) is null,
+            "起手可以在 11 码内按真实射程就绪，同 ID 的普通远程仍走近战切换线。");
+        Check(await provider.TryCastAsync(ready, first.SpellId, token) is null && input.Keys.Count == 0,
+            "普通远程入口不能沿用起手许可。");
+
+        reader.CombatRead = () => Combat(2, first, second);
+        Check(await provider.TryCastAsync(ready, first.SpellId, token, opening: true) is null && input.Keys.Count == 0,
+            "怪在发键前贴脸时，应按重新发布的实际射程拦下第一项。");
+        var close = await provider.ReadAsync(token);
+        Check(close.OpeningSkills?[first.SpellId] == new OpeningSkillStatus(null, SkillReadiness.OutsideSkillRange) &&
+            close.OpeningKey(second.SpellId) == "D2", "同样的贴脸距离只拦射程不符的一项。");
+
+        reader.CombatRead = () => Combat(10, first, second);
+        ready = await provider.ReadAsync(token);
+        reader.CombatRead = () => Combat(10, first with { Range = null, RangeVerified = false }, second);
+        Check((await provider.ReadAsync(token)).OpeningKey(first.SpellId) == "D1",
+            "同目标局部读数失败时保留之前发布的起手状态。");
+        Check(await provider.TryCastAsync(ready, first.SpellId, token, opening: true) is null && input.Keys.Count == 0,
+            "保留的旧起手键位不能通过当前动作复核。");
+        Check(await provider.TryCastAsync(ready, second.SpellId, token, opening: true) is not null && input.Keys.SequenceEqual(["D2"]),
+            "第一项射程未核实时，第二项自身字段通过复核即可发键。");
+
+        var previous = target;
+        target = Guid.NewGuid();
+        var changed = await provider.ReadAsync(token);
+        Check(changed.Target != previous && changed.OpeningKey(first.SpellId) is null &&
+            await provider.TryCastAsync(ready, second.SpellId, token, opening: true) is null && input.Keys.Count == 1,
+            "换目标后旧起手键位和发键许可作废。");
+
+        SkillObservation<SkillCombatFrame> Combat(float distance, CombatSpellReadings a, CombatSpellReadings b) =>
+            new(Frame(target, 100), true)
+            {
+                TargetReadings = new(target, true, false, true, Guid.Empty, []),
+                CombatActions = new(100, [], distance, 0, true, true, 1, false, 1, [1, 1], [0, 0], [a, b])
+            };
+    }
+
     internal static async Task UnconfirmedSessionLookupRetainsPublicationsAsync()
     {
         var reader = new FakeReader();
@@ -87,6 +141,18 @@ internal static partial class HuntTests
             };
     }
 
+    internal static void FixedInteractionDoesNotResolveBindings()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        Check(root is not null, "Source tree required for the interaction audit.");
+        var vmm = Path.Combine(root!.FullName, "Wow", "Infrastructure", "Vmm");
+        var offenders = Directory.EnumerateFiles(vmm, "*.cs")
+            .Where(file => File.ReadAllText(file).Contains("\"INTERACTTARGET\"", StringComparison.Ordinal))
+            .Select(Path.GetFileName).ToArray();
+        Check(offenders.Length == 0, "固定 F 无需查找交互键绑定：" + string.Join(", ", offenders));
+    }
+
     internal static void CollectorsDoNotOwnBusinessDecisions()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -94,15 +160,19 @@ internal static partial class HuntTests
         Check(root is not null, "Source tree required for the snapshot boundary audit.");
         var prohibited = new Dictionary<string, string[]>
         {
-            ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,"],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
+            ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<", "HawkSummonReadings", "ReadHawkSummons("],
+            ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.cs"] = ["ConfirmDefenseLock(", "contest ||", "HuntPetCombat.Priority(", "PetMinimumLevel"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Pets.cs"] = ["_defenseLock"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Hawks.cs"] = ["SummonLimitReached", "PlayerOutOfCombat"],
-            ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "HawkSummonReadings", "ReadHawkSummons("],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Inventory.cs"] = ["CanEquipFromInventory("],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.SpiritHealer.cs"] = ["FindNearest("],
             ["Wow/Infrastructure/Vmm/WowSkillReader.Status.cs"] = [".Allows(inCombat)", ".MatchBound(", ".Blocks(now,"],
             ["Wow/Infrastructure/Vmm/WowSkillReader.Care.cs"] = ["IsCareOnCooldown("],
+            ["Wow/Infrastructure/Vmm/WowRecoveryUi.Exit.cs"] = ["GameExitAction."],
+            ["Wow/Infrastructure/Vmm/WowRecoveryUi.Login.cs"] = ["LoginAction.", "GameAutoLogin.Matches("],
+            ["Wow/Desktop/Accounts/NavigationRadarForm.Live.cs"] = ["LivePositionExpiry"],
             ["Wow/Application/Hunting/HuntController.Free.cs"] = ["UnverifiedIds", "VerifiedUnits"],
             ["Wow/Core/Hunting/HuntReviveArea.cs"] = ["RevivalCoverageComplete", "UnverifiedIds"]
         };
@@ -119,18 +189,18 @@ internal static partial class HuntTests
     {
         var near = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6491, "Near", new(2, 0, 0));
         var far = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6492, "Far", new(9, 0, 0));
-        var candidates = new SpiritHealerReadings(default, Guid.Empty, Guid.Empty, null, [far, near]);
+        var candidates = new SpiritHealerReadings(default, Guid.Empty, Guid.Empty, [far, near]);
         var reader = new FakeReader { HealerCandidates = candidates };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == near,
             "The nearest published healer is the fallback when neither a soft nor a selected target matches.");
-        reader.HealerCandidates = candidates with { SoftTarget = far.Id, Selected = near.Id, InteractKey = "F" };
-        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { InteractKey = "F" },
-            "The published soft target takes priority and owns the interaction key.");
+        reader.HealerCandidates = candidates with { SoftTarget = far.Id, Selected = near.Id };
+        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { IsInteractionTarget = true },
+            "The published soft target takes priority for interaction.");
         reader.Fail = true;
         reader.HealerCandidates = candidates;
-        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { InteractKey = "F" },
+        Check((await provider.TryReadSpiritHealerAsync(Scope, stop.Token))?.Healer == far with { IsInteractionTarget = true },
             "A failed scan cannot replace the published choice.");
     }
 
@@ -152,6 +222,31 @@ internal static partial class HuntTests
         }, default, current => current.Target.Name == target.Name);
 
         Check(result && sent, "发键判断和发键回调都应收到同一份已合并的正式快照。");
+    }
+
+    internal static async Task OffMeshDefenseTabVerifiesAttackerAndRangeAsync()
+    {
+        var attacker = FreeMonster("脱离网格后的防守目标", 15, 8) with { Target = Scope.Player };
+        var reader = new FakeReader { Monsters = new(new(Scope, [attacker]), true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var world = await provider.ReadWorldAsync(default);
+        var sent = 0;
+        Check(await TrySelect() && sent == 1, "Provider 确认范围内的防守目标后发键。");
+
+        reader.Monsters = reader.Monsters with { Complete = false, UnobservedMonsterTargets = ImmutableHashSet.Create(attacker.Id) };
+        Check(!await TrySelect() && sent == 1, "这次未核实攻击关系时保留已发布怪物并拦截 Tab。");
+
+        reader.Monsters = new(new(Scope, [attacker with { Target = Guid.NewGuid() }]), true);
+        Check(!await TrySelect() && sent == 1, "确认怪已改打别的目标时拦截 Tab。");
+
+        reader.Monsters = new(new(Scope, [attacker with { Position = new(46, 0, 0) }]), true);
+        Check(!await TrySelect() && sent == 1, "确认怪已离开锁怪范围时拦截 Tab。");
+
+        Task<bool> TrySelect() => provider.TryHuntInputAsync(world, (_, _) =>
+        {
+            sent++;
+            return Task.FromResult(true);
+        }, default, action: HuntInput.SelectEnemy, selection: attacker.Id, selectionReach: 45, requireAttacker: true);
     }
 
     internal static async Task RadarReusesPublishedPoseWithoutWaitingForCombatAsync()
@@ -191,6 +286,61 @@ internal static partial class HuntTests
         reader.World = world with { Position = world.Position with { Point = Point2, CapturedAt = DateTimeOffset.UtcNow } };
         Check(await provider.TryReadRadarPositionAsync(token) == reader.World.Position && reader.PositionReads == 1,
             "空闲且没有新坐标时，仅补读一次已验证的位置。");
+    }
+
+    internal static async Task RadarPublishesOnlyActiveNavigationRouteAsync()
+    {
+        var position = Position(Start) with { CapturedAt = DateTimeOffset.UtcNow };
+        var world = FrameWorld() with { Position = position };
+        var reader = new FakeReader { World = world, Pose = new(new(Scope, new(position, new(0, 10, Now), false)), true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var input = new RecordingInput();
+        var movement = new DmaHuntSession(provider, input, input);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var walk = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var firstReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shouldReplan = 0;
+        var firstGoal = new HuntRoutePoint(60, 0, 0);
+        var nextGoal = new HuntRoutePoint(70, 0, 0);
+        var request = new CoordinateRoute(position.MapId, Start, [firstGoal], 60).ToWalkRequest() with
+        {
+            RefreshRoute = (current, _, _) => Interlocked.Exchange(ref shouldReplan, 0) == 1
+                ? new(current.MapId, current.Point, [new(20, 0, 0), nextGoal], 70) : null,
+            WaypointChanged = (points, _) =>
+            {
+                if (points[^1] == firstGoal) firstReady.TrySetResult();
+                if (points[^1] == nextGoal) secondReady.TrySetResult();
+            }
+        };
+        var moving = movement.MoveAsync(world, request, (_, _) => Task.FromResult(true), walk.Token);
+        try
+        {
+            await firstReady.Task.WaitAsync(deadline.Token);
+            var first = await ReadRouteAsync();
+            Check(first is { } route && route.Waypoints.SequenceEqual([firstGoal]),
+                "后台雷达回复应附上正在执行的第一个导航路线。");
+            var initialRouteId = first!.Id;
+            Interlocked.Exchange(ref shouldReplan, 1);
+            await secondReady.Task.WaitAsync(deadline.Token);
+            var replaced = await ReadRouteAsync();
+            Check(replaced is { } replacement && replacement.Id != initialRouteId &&
+                replacement.Waypoints.SequenceEqual([new(20, 0, 0), nextGoal]),
+                "实际移动重算时立即替换路线，且原有航点回调仍收到通知。");
+            Check((await provider.ReadPositionAsync(deadline.Token)).ActiveRoute is null,
+                "普通位置读取只返回角色位置。");
+            await provider.ResetGameSessionAsync(deadline.Token);
+            Check(await ReadRouteAsync() is null, "会话重置不能把上一份路线附到后来发布的位置。");
+        }
+        finally
+        {
+            await walk.CancelAsync();
+            try { await moving; }
+            catch (OperationCanceledException) when (walk.IsCancellationRequested) { }
+        }
+        Check(await ReadRouteAsync() is null, "停止移动后雷达不保留旧路线。");
+
+        async Task<RadarActiveRoute?> ReadRouteAsync() => (await provider.TryReadRadarPositionAsync(deadline.Token))?.ActiveRoute;
     }
 
     internal static async Task CountsPlayerDeathsFromPublishedSnapshotsAsync()
@@ -288,27 +438,49 @@ internal static partial class HuntTests
         Check(await provider.ReadWorldAsync(token) == nextWorld, "读失败后先让旧会话失效并等新角色的正式数据。");
     }
 
-    internal static async Task StableCommandKeysAsync()
+    internal static async Task SelectionInputDiagnosticsAsync()
     {
-        var first = FrameWorld();
-        var next = first with { Position = Position(Point2), SelectKey = null, InteractKey = null };
-        var reader = new FakeReader { World = first };
-        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var token = deadline.Token;
-        Check(await provider.ReadWorldAsync(token) == first, "确认初始选怪键。");
+        var directory = Directory.CreateTempSubdirectory("wow-select-input-log-");
+        try
+        {
+            using var logger = new FileAppLogger(directory.FullName);
+            var reader = new FakeReader();
+            var input = new RecordingInput();
+            using var provider = new WowSkillSnapshotProvider(reader, logger, input);
+            var game = new DmaHuntSession(provider, input, input, logger: logger);
+            var first = await game.ReadWorldAsync(default);
+            var absent = Guid.NewGuid();
+            for (var attempt = 0; attempt < 3; attempt++)
+                Check(!await game.TryInputAsync(first, HuntInput.SelectEnemy, default, candidate: absent),
+                    "缺少候选须在发键前停止。");
 
-        reader.WorldRead = () => new(next, true) { SelectKeyObserved = false };
-        var updated = await provider.ReadWorldAsync(token);
-        Check(updated.Position.Point == Point2 && updated.SelectKey == first.SelectKey,
-            "键位读取失败时保留旧键位并立即发布已核实的新坐标。");
-        Check(!await provider.TryHuntInputAsync(updated,
-            (_, _) => throw new InvalidOperationException("未核实的键位不能发出输入"), token, action: HuntInput.SelectEnemy),
-            "发键前重新核实本轮绑定。");
+            reader.World = first with { Target = new(Guid.NewGuid(), 100, true, false) };
+            Check(!await game.TryInputAsync(first, HuntInput.SelectEnemy, default) && input.Keys.Count == 0,
+                "当前锁定目标已经改变时拦截旧请求。");
 
-        reader.WorldRead = () => new(next, true);
-        Check((await provider.ReadWorldAsync(token)).SelectKey is null, "确认没有绑定时清除旧键。");
-        reader.WorldRead = () => new(next with { SelectKey = "F7" }, true);
-        Check((await provider.ReadWorldAsync(token)).SelectKey == "F7", "重新绑定后立刻发布新键。");
+            reader.World = first;
+            input.FailKeyPress = true;
+            Check(!await game.TryInputAsync(first, HuntInput.SelectEnemy, default), "键鼠盒失败保持原有返回语义。");
+            input.FailKeyPress = false;
+            Check(await game.TryInputAsync(first, HuntInput.SelectEnemy, default) && input.Keys.SequenceEqual(["Tab", "Tab"]),
+                "只在两次放行时调用键鼠，并在成功回执后返回成功。");
+
+            var entries = File.ReadLines(Path.Combine(directory.FullName, "latest.log")).Select(FileLogCodec.Parse)
+                .Where(entry => entry.EventName == "hunt.select.input").ToArray();
+            Check(entries.Any(entry => Field(entry, "stage") == "preflight" && Field(entry, "reason") == "candidate_missing" &&
+                    Field(entry, "targetId") == absent.ToString()) &&
+                entries.Count(entry => Field(entry, "reason") == "candidate_missing") == 2 &&
+                entries.Any(entry => Field(entry, "reason") == "candidate_missing" && Field(entry, "suppressedCount") == "2") &&
+                entries.Any(entry => Field(entry, "stage") == "preflight" && Field(entry, "reason") == "selected_target_changed"),
+                "R1 应区分发键前的原因，并汇总重复拦截。");
+            Check(entries.Where(entry => Field(entry, "stage") == "keyboard").Select(entry => Field(entry, "result"))
+                .SequenceEqual(["failed", "acknowledged"]) &&
+                entries.Any(entry => Field(entry, "result") == "failed" && Field(entry, "key") == "Tab" &&
+                    Field(entry, "error") == "Simulated lost key acknowledgement."),
+                "R1 应保留实际调用后收到的错误，并单独记录恢复后的回执。");
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static string? Field(FileLogEntry entry, string name) => entry.Fields.GetValueOrDefault(name)?.ToString();
     }
 }

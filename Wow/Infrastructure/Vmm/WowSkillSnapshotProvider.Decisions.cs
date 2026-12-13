@@ -12,7 +12,7 @@ internal sealed record TargetReadings(Guid Id, bool Attackable, bool Claimed, bo
 }
 
 internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableArray<SkillBarEntry>? Slots,
-    WowSpellRange? Range, bool RangeVerified, bool AlsoRanged = false)
+    WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false)
 {
     internal bool Ranged => !Melee || AlsoRanged;
 }
@@ -31,14 +31,18 @@ internal sealed record CareActionReadings(uint Tick, ImmutableArray<SkillCooldow
 internal sealed record StatusBindingReadings(string Key, byte Requirements, byte Resources);
 
 internal sealed record StatusActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, bool InCombat, IReadOnlyList<StatusSkill> Skills,
-    ImmutableDictionary<uint, string> Names, ImmutableDictionary<uint, StatusBindingReadings> Bindings);
+    ImmutableDictionary<uint, string> Names, ImmutableDictionary<uint, StatusBindingReadings> Bindings)
+{
+    internal ImmutableArray<StatusBindingReadException> BindingIssues { get; init; } = [];
+    internal Exception? NamesIssue { get; init; }
+    internal ImmutableHashSet<uint> UnverifiedBindings { get; init; } = [];
+}
 
 internal sealed partial class WowSkillSnapshotProvider
 {
     private sealed record DefenseTarget(Guid Id);
     private sealed record CooldownCategories(ImmutableDictionary<uint, uint> BySpell);
     private sealed record CareActivity(bool InCombat, Guid SelectedLivingTarget);
-
     private sealed record HawkActivity(ImmutableDictionary<Guid, uint> FirstObserved, int ActiveCount);
     // Effect 1293248 summons a hawk for 18 seconds. Its scene object can outlast the effect.
     private const int HawkDurationMs = 18_000;
@@ -122,7 +126,16 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         if (observation is SkillObservation<StatusSkillFrame> status && status.StatusActions is { } statusActions)
         {
-            var facts = Publish(StatusFacts, Guid.Empty, statusActions);
+            foreach (var issue in statusActions.BindingIssues)
+                LogReadIssue(Status.Name, "observe", issue.Message, issue);
+            if (statusActions.NamesIssue is { } namesIssue)
+                LogReadIssue(Status.Name, "status_names", namesIssue.Message, namesIssue);
+            var facts = Publish(StatusFacts, Guid.Empty, statusActions with
+            {
+                UnverifiedBindings = statusActions.BindingIssues.Select(issue => issue.SpellId).ToImmutableHashSet(),
+                BindingIssues = [],
+                NamesIssue = null
+            });
             var categories = PublishCooldownCategories(facts.Value.Cooldowns);
             return (SkillObservation<T>)(object)(status with { Value = EvaluateStatus(status.Value, facts, categories) });
         }
@@ -195,6 +208,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
         var melee = ImmutableDictionary.CreateBuilder<uint, SkillReadiness>();
         var ranged = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
+        var opening = ImmutableDictionary.CreateBuilder<uint, OpeningSkillStatus>();
         var approach = 0f;
         complete = true;
         if (frame.CanFight)
@@ -207,11 +221,13 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (facts.LimitReach && facts.Distance >= HuntWorld.SkillReach)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
+                    if (spell.Opening) opening[id] = new(null, SkillReadiness.OutsideSkillRange);
                     continue;
                 }
                 if (pageBlock is { } blocked)
                 {
                     Record(spell, blocked);
+                    if (spell.Opening) opening[id] = new(null, blocked);
                     continue;
                 }
                 var rangedAllowed = spell.Ranged && (!facts.Hunter || HunterCombatDistance.AllowsInput(melee: false, facts.Distance));
@@ -219,10 +235,11 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (spell.Ranged && !rangedAllowed) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
                 if (spell.Melee && !meleeAllowed && facts.Distance <= HunterCombatDistance.ReturnToRanged)
                     melee[id] = SkillReadiness.OutsideMeleeReach;
-                if (!rangedAllowed && !meleeAllowed)
+                var priorityAllowed = rangedAllowed || meleeAllowed;
+                if (!priorityAllowed)
                 {
                     keys[id] = null;
-                    continue;
+                    if (!spell.Opening) continue;
                 }
                 if (HunterHawkSummon.IsSpell(id) && spell.Range is not null)
                 {
@@ -237,24 +254,25 @@ internal sealed partial class WowSkillSnapshotProvider
                         keys[id] = null;
                         if (rangedAllowed) ranged[id] = new(hawk, facts.Distance);
                         if (meleeAllowed) melee[id] = hawk;
+                        if (spell.Opening) opening[id] = new(null, hawk);
                         continue;
                     }
                 }
                 // 71346 lists the Arcane Shot ranks in category 1173 before any rank has fired.
                 var category = categories.Value.BySpell.GetValueOrDefault(id, id is 3044 or >= 14281 and <= 14287 ? 1173u : 0u);
                 var cooldown = facts.Cooldowns.FirstOrDefault(row => row.Blocks(facts.Tick, id, category));
-                if (cooldown != default)
+                if (cooldown != default && priorityAllowed)
                 {
                     keys[id] = null;
                     if (rangedAllowed) ranged[id] = new(SkillReadiness.Cooldown, facts.Distance, cooldown);
                     if (meleeAllowed) melee[id] = SkillReadiness.Cooldown;
-                    continue;
+                    if (!spell.Opening) continue;
                 }
                 var (key, readiness, action) = WowCombatBindings.Resolve(spell.Slots, facts.Requirements, facts.Resources);
                 if (key is not null && !spell.RangeVerified)
                 {
-                    complete = false;
-                    if (meleeAllowed) melee[id] = SkillReadiness.ReadIncomplete;
+                    if (spell.Opening || cooldown == default) complete = false;
+                    if (meleeAllowed && cooldown == default) melee[id] = SkillReadiness.ReadIncomplete;
                     continue;
                 }
                 var range = spell.Range;
@@ -262,6 +280,14 @@ internal sealed partial class WowSkillSnapshotProvider
                 var approachRange = range?.ApproachRange(facts.Distance, facts.Reach);
                 var reason = key is null ? readiness : range is null ? SkillReadiness.RangeUnavailable :
                     withinRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange;
+                if (spell.Opening)
+                {
+                    var openingReason = reason == SkillReadiness.Ready && cooldown != default
+                        ? SkillReadiness.Cooldown : reason;
+                    opening[id] = new(openingReason == SkillReadiness.Ready ? key : null, openingReason,
+                        key is not null ? approachRange : null);
+                }
+                if (!priorityAllowed || cooldown != default) continue;
                 if (rangedAllowed)
                 {
                     approach = Math.Max(approach, approachRange ?? 0);
@@ -275,6 +301,7 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             GlobalCooldown = HasGlobalCooldown(facts.Tick, facts.Cooldowns),
             Keys = keys.ToImmutable(), MeleeReadiness = melee.ToImmutable(), RangedReadiness = ranged.ToImmutable(),
+            OpeningSkills = opening.ToImmutable(),
             MeleeDistance = facts.Hunter && frame.CanFight ? facts.Distance : null,
             ApproachRange = approach > 0 ? approach : null
         };
@@ -336,11 +363,13 @@ internal sealed partial class WowSkillSnapshotProvider
             if (!facts.Bindings.TryGetValue(id, out var binding))
             {
                 var name = facts.Names.GetValueOrDefault(id) ?? skill.Name;
+                if (facts.UnverifiedBindings.Contains(id) ||
+                    facts.Bindings.Keys.Any(candidate => !facts.Names.ContainsKey(candidate)) ||
+                    facts.UnverifiedBindings.Any(candidate => !facts.Names.TryGetValue(candidate, out var candidateName) ||
+                        candidateName == name)) continue;
                 var alternatives = facts.Bindings.Keys.Where(candidate => facts.Names.GetValueOrDefault(candidate) == name);
                 if (skill.MatchBound(alternatives, facts.Names) is not { } match ||
                     !facts.Bindings.TryGetValue(match, out binding)) continue;
-                WowSkillMemory.Require(!facts.Bindings.Keys.Any(candidate => !facts.Names.ContainsKey(candidate)),
-                    "快捷栏中仍有未确认名称的绑定技能，暂不能匹配状态技能等级。");
                 id = match;
             }
             var ready = skill.Allows(facts.InCombat) && !gcd && binding.Requirements != 0 && binding.Resources == 0 &&

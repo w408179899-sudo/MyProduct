@@ -20,14 +20,21 @@ internal sealed partial class HuntController
     private double _closestEngagedDistance;
     private bool _retriedEngagement;
 
-    internal async Task TickAsync(CancellationToken token)
+    internal Task TickAsync(CancellationToken token) => game.RunStepAsync(TickWithRecoveryAsync, token);
+
+    private async Task TickWithRecoveryAsync(CancellationToken token)
     {
         var now = _clock.GetUtcNow();
         if (now < _nextTickRecovery) return;
-        if (_inputReleasePending && !await ConfirmInputReleaseAsync(token).ConfigureAwait(false)) return;
+        if (_inputReleasePending)
+        {
+            TrackStartup("input_release");
+            if (!await ConfirmInputReleaseAsync(token).ConfigureAwait(false)) return;
+        }
         try
         {
             await TickCoreAsync(token).ConfigureAwait(false);
+            ReportStartupWait();
             if (_failedOperation is { } recovered)
             {
                 logger.Info("hunt.snapshot.resumed", new Dictionary<string, object?> { ["operation"] = recovered });
@@ -44,6 +51,7 @@ internal sealed partial class HuntController
                 logger.Warn("hunt.operation.deferred", new Dictionary<string, object?>
                 {
                     ["state"] = State, ["operation"] = operation, ["channel"] = read?.Channel,
+                    ["startupStage"] = _startupStage,
                     ["targetId"] = read is { Subject: var id } && id != Guid.Empty ? id : _engaged,
                     ["processId"] = _scope?.ProcessId,
                     ["elapsedMs"] = (_clock.GetUtcNow() - now).TotalMilliseconds, ["reason"] = error.Message

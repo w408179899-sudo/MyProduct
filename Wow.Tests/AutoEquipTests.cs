@@ -140,7 +140,7 @@ internal static class AutoEquipTests
         var input = new HuntTests.RecordingInput { OnRightUp = () => source.Ui = ui with { Blocked = true } };
         var session = new DmaHuntSession(provider, input, input);
         var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, null, null, 21);
+            new(Guid.Empty, 0, false, false), null, 21);
         var settings = new AutoEquipSettings { Enabled = true };
 
         Check(await session.TryUpgradeEquipmentAsync(world, settings, default) &&
@@ -221,7 +221,7 @@ internal static class AutoEquipTests
         var log = new InMemoryAppLogger();
         var session = new DmaHuntSession(provider, input, input, logger: log);
         var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, null, null, 21);
+            new(Guid.Empty, 0, false, false), null, 21);
         var settings = new AutoEquipSettings { Enabled = true };
 
         var submitted = await session.TryUpgradeEquipmentAsync(world, settings, default);
@@ -258,7 +258,7 @@ internal static class AutoEquipTests
         var log = new InMemoryAppLogger();
         var session = new DmaHuntSession(provider, input, input, logger: log);
         var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, null, null, 2);
+            new(Guid.Empty, 0, false, false), null, 2);
         var settings = new AutoEquipSettings { Enabled = true };
         Check(await session.TryUpgradeEquipmentAsync(world, settings, default), "空槽先发一次穿装指令。");
         Check(!await session.TryUpgradeEquipmentAsync(world, settings, default), "弹窗出现后应停止。");

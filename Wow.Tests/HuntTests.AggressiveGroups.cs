@@ -31,7 +31,7 @@ internal static partial class HuntTests
 
             Check(grouped ? game.Inputs.Count == 0 && nav.DirectCalls.Count == 0 :
                 game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
-                nav.LocalCalls.Single().Destinations.SequenceEqual([first.Position!.Value, second.Position!.Value]) &&
+                nav.LocalCalls.Single().Destinations.SequenceEqual([first.Position!.Value]) &&
                 game.FacedPoints.Single() == second.Position,
                 $"相距 {distance} 米时，只有严格小于 30 米才同时过滤两只主动怪。");
         }
@@ -272,50 +272,56 @@ internal static partial class HuntTests
         });
     }
 
-    internal static async Task AggressiveGroupExplorationAndLootDetourAsync(bool looting)
+    internal static async Task AggressiveGroupExplorationDetoursAsync()
     {
         var first = GroupMonster("途中主动一", new(34, 0, 0));
         var second = GroupMonster("途中主动二", new(50, 0, 0));
-        var target = FreeMonster("同一具尸体", 15, 90);
-        var game = looting ? FreeGame(target) : FreeGame(first, second);
-        var goal = target.Position!.Value;
-        var nav = new FakeHuntNavigation();
-        var bot = FreeBot(game, new Clock(), nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 });
-
-        if (looting)
+        var game = FreeGame(first, second);
+        var nav = new FakeHuntNavigation
         {
-            game.World = game.World with { Position = Position(new(70, 0, 0)) };
-            await bot.TickAsync(default);
-            ConfirmTarget(game, target);
-            await bot.TickAsync(default);
-            Check(bot.State == HuntState.Fight, "先进入与该目标的战斗。");
-            game.World = game.World with
-            {
-                Position = Position(Start), Target = game.World.Target with { Health = 0, Lootable = true }, InteractKey = "F"
-            };
-            game.Monsters = new(Scope, [first, second]);
-            nav.Near = (position, destination, _) => Detour(position, destination);
-        }
-        else
-        {
-            nav.Local = (position, destination, _) => destination == new HuntRoutePoint(36, 12, 0)
+            Local = (position, destination, _) => destination == new HuntRoutePoint(36, 12, 0)
                 ? GroundRoute(position, destination, 38)
-                : destination == new HuntRoutePoint(84, 12, 0) ? Detour(position, destination) : null;
-        }
+                : destination == new HuntRoutePoint(84, 12, 0)
+                    ? new(position.MapId, position.Point, [new(17, 26, 0), new(74, 26, 0), destination], 120) : null
+        };
+        var bot = FreeBot(game, new Clock(), nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 });
 
         await bot.TickAsync(default);
 
-        Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Count > 1, "探索或接近尸体时选择圆外路线。");
+        Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Count > 1, "探索时选择圆外路线。");
         CheckGroupRoute(Start, game.Moves[0].Route.Points, [first.Position!.Value, second.Position!.Value]);
-        if (looting)
-        {
-            Check(game.World.Position.Point == goal, "绕圈后到达本次击杀的尸体。");
-            await bot.TickAsync(default);
-            Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "到达后继续拾取。");
-        }
+    }
 
-        static CoordinateRoute Detour(RoutePosition position, HuntRoutePoint destination) =>
+    internal static async Task AggressiveGroupLootWaitsForStraightApproachAsync()
+    {
+        var target = FreeMonster("同一具尸体", 15, 90);
+        var game = FreeGame(target);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation();
+        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 });
+        game.World = game.World with { Position = Position(new(70, 0, 0)) };
+        await bot.TickAsync(default);
+        ConfirmTarget(game, target);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight, "先进入与该目标的战斗。");
+
+        game.World = game.World with
+        {
+            Position = Position(Start), Target = game.World.Target with { Health = 0, Lootable = true }
+        };
+        game.Monsters = new(Scope, [GroupMonster("途中主动一", new(34, 0, 0)), GroupMonster("途中主动二", new(50, 0, 0))]);
+        nav.Near = (position, destination, _) =>
             new(position.MapId, position.Point, [new(17, 26, 0), new(74, 26, 0), destination], 120);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Loot && game.Moves.Count == 0 && nav.NearObstacles.Count == 0,
+            "怪群挡住直线时保留待拾取尸体，等待直线可以通过。");
+
+        game.Monsters = new(Scope, []);
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Single().Route.Points.SequenceEqual([target.Position!.Value]) && game.LootTargets.SequenceEqual([target.Id]),
+            "道路清空后直走接近并拾取原尸体。");
     }
 
     internal static async Task AggressiveGroupMaintenanceDetoursRoundTripAsync()

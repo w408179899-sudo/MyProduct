@@ -5,7 +5,7 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record SpiritHealerReadings(HuntRoutePoint Position, Guid SoftTarget, Guid Selected, string? InteractKey,
+internal sealed record SpiritHealerReadings(HuntRoutePoint Position, Guid SoftTarget, Guid Selected,
     IReadOnlyList<HuntSpiritHealer> Candidates);
 
 internal sealed partial class WowSkillSnapshotProvider
@@ -25,7 +25,7 @@ internal sealed partial class WowSkillSnapshotProvider
             facts.Candidates.FirstOrDefault(candidate => candidate.Id == facts.Selected) ??
             facts.Candidates.Reverse().MinBy(candidate => PathRecordingBuffer.Distance(facts.Position, candidate.Position));
         var interact = facts.SoftTarget != Guid.Empty ? facts.SoftTarget : facts.Selected;
-        return selected is { } healer && healer.Id == interact ? healer with { InteractKey = facts.InteractKey } : selected;
+        return selected is { } healer ? healer with { IsInteractionTarget = healer.Id == interact } : null;
     }
 
     internal Task<RecoveryEquipmentObservation?> TryReadRecoveryEquipmentAsync(SkillGameSession session, CancellationToken token) =>
@@ -38,16 +38,16 @@ internal sealed partial class WowSkillSnapshotProvider
         ReadInSessionAsync(SpiritHealerUi, session, token);
 
     internal async Task<bool> TryInteractSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer,
-        Func<string, CancellationToken, Task> dispatch, CancellationToken token)
+        Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (Capture(World, token) is not { } world || world.Session != expected.Session ||
-                !TryVerifySpiritHealer(world, healer, token, out var current) || current.InteractKey is not { } key ||
+                !TryVerifySpiritHealer(world, healer, token, out var current) || !current.IsInteractionTarget ||
                 Capture(SpiritHealerUi, token) is not { GossipOpen: false, PopupOpen: false } ui ||
                 ui.Session != expected.Session) return false;
-            await dispatch(key, token).ConfigureAwait(false);
+            await dispatch(token).ConfigureAwait(false);
             return true;
         }
         finally { _gate.Release(); }

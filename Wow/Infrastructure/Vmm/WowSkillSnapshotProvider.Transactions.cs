@@ -22,6 +22,7 @@ internal sealed partial class WowSkillSnapshotProvider
     private const int TradeConfirmationIntervalMs = 80;
     private const int TradeProgressIntervalMs = 3_000;
     private const int TradeNoChangeMs = 5_000;
+    internal event Action? TradeConfirmed;
     private PendingSale? _pendingSale;
     private PendingRepair? _pendingRepair;
     private PendingAuction? _pendingAuction;
@@ -132,6 +133,7 @@ internal sealed partial class WowSkillSnapshotProvider
                     T? Finish(string outcome, T? result = null)
                     {
                         if (isPending()) clear();
+                        if (result is not null) TradeConfirmed?.Invoke();
                         _published.Remove((trace.Channel, trace.Stamp.Partition));
                         logger.Info(trace.Operation + ".confirmation_finished", Details(outcome));
                         return result;

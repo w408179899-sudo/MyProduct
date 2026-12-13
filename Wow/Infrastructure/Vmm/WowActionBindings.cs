@@ -19,6 +19,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
     internal IReadOnlySet<string> ConfirmedNonButtonKeys { get; private set; } = new HashSet<string>();
     private long? _lastScan;
     private bool _reverseComplete;
+    private Exception? _reverseReadError;
     private WowRecoveryUi? _actionBar;
 
     internal CommandKeyObservation ObserveCommandKey(string command, string defaultKey, CancellationToken token)
@@ -47,10 +48,13 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
     }
 
     internal (ImmutableArray<string> Keys, bool Complete) ObserveKeys(int slot, int mainPage, bool pet,
-        CancellationToken token, Dictionary<string, string?>? confirmedCommands = null)
+        CancellationToken token, Dictionary<string, string?>? confirmedCommands = null,
+        Action<string, Exception?>? reportIncomplete = null)
     {
         var keys = ImmutableArray.CreateBuilder<string>();
         var complete = true;
+        string? failedStep = null;
+        Exception? readError = null;
         foreach (var command in ButtonCommands(slot, mainPage, pet))
         {
             token.ThrowIfCancellationRequested();
@@ -63,6 +67,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
                 forwardComplete = false;
+                RecordReadError("forward_key_table", error);
             }
             if (confirmedCommands is not null || !forwardComplete || keys.Count == countBefore)
             {
@@ -82,7 +87,16 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                 break;
             }
         }
+        if (keys.Count == 0 && !complete)
+            reportIncomplete?.Invoke(failedStep ?? "reverse_key_table", readError ?? _reverseReadError);
         return (keys.ToImmutable(), complete);
+
+        void RecordReadError(string step, Exception error)
+        {
+            if (reportIncomplete is null || readError is not null) return;
+            failedStep = step;
+            readError = error;
+        }
 
         bool ConfirmKeys(string command, IEnumerable<string> candidates)
         {
@@ -99,7 +113,11 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                     }
                     if (effective == command) keys.Add(normalized);
                 }
-                catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { readable = false; }
+                catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+                {
+                    readable = false;
+                    RecordReadError("effective_key_command", error);
+                }
             }
             return readable;
         }
@@ -186,13 +204,18 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
         var found = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var nonButtonKeys = new HashSet<string>(StringComparer.Ordinal);
         var useBaseForUnbind = false;
+        _reverseReadError = null;
         _reverseComplete = CaptureReverseHints(null);
         try
         {
             if (HasAlternateKeys()) _reverseComplete &= CaptureReverseHints(memory.Layout.AlternateKeys);
             else useBaseForUnbind = true;
         }
-        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { _reverseComplete = false; }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+        {
+            _reverseComplete = false;
+            _reverseReadError ??= error;
+        }
         if (_reverseComplete) _reverseHints = found;
         else
         {
@@ -229,12 +252,16 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                                 : batch.AsSpan(offset * bucketSize, bucketSize);
                             complete &= ReadHints(bucket, start + offset, count, table is null);
                         }
-                        catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { complete = false; }
+                        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+                        {
+                            complete = false;
+                            _reverseReadError ??= error;
+                        }
                     }
                 }
                 if (ReverseTable(table) == (rows, count)) return complete;
             }
-            catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { }
+            catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { _reverseReadError ??= error; }
             if (table is null) nonButtonKeys.Clear();
             return false;
         }
@@ -254,14 +281,18 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
                         "按键哈希项与所属位置不一致。");
                     var command = Command(node);
                     if (command?.Contains("BUTTON", StringComparison.OrdinalIgnoreCase) == true ||
-                        command is "TARGETNEARESTENEMY" or "TARGETNEARESTFRIEND" or "INTERACTTARGET")
+                        command is "TARGETNEARESTENEMY" or "TARGETNEARESTFRIEND")
                     {
                         if (!found.TryGetValue(command, out var list)) found.Add(command, list = []);
                         if (!list.Contains(key)) list.Add(key);
                     }
                     else if (baseTable && TryNormalize(key, out var normalized)) nonButtonKeys.Add(normalized);
                 }
-                catch (Exception error) when (WowSkillMemory.IsReadIssue(error)) { complete = false; }
+                catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+                {
+                    complete = false;
+                    _reverseReadError ??= error;
+                }
             }
             return complete;
         }

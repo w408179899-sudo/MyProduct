@@ -10,7 +10,6 @@ internal sealed record HawkSummonReadings(bool InCombat, ImmutableArray<Guid>? L
 internal sealed partial class WowSkillUnits
 {
     private const uint HawkEntry = 264850;
-    private const uint OwnerOffset = 0x1D88;
 
     internal HawkSummonReadings ReadHawkSummons(SkillGameSession session, CancellationToken token)
     {
@@ -47,7 +46,7 @@ internal sealed partial class WowSkillUnits
             return living.ToImmutable();
         }
 
-        Guid ReadOwner(UnitRef unit) => new(memory.ReadUncached(unit.Object + OwnerOffset, 16));
+        Guid ReadOwner(UnitRef unit) => new(memory.ReadUncached(unit.Object + WowMonsterOwnership.OwnerOffset, 16));
     }
 
     private List<(Guid Id, ulong Entity)> ReadHawkRows(ulong table, CancellationToken token)

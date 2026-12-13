@@ -21,6 +21,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Func<AccountProfile, CancellationToken, Task<SkillCatalog>>? _readSkills;
     private readonly Func<HardwareProfile, CancellationToken, Task<string>>? _readCharacter;
     private readonly Func<AccountProfile, CancellationToken, Task<CleanupNpcBinding?>>? _readCleanupNpc;
+    private readonly Func<AccountProfile, CancellationToken, Task<CampNpcSaveResult>>? _scanCampNpcs;
     private readonly Func<AccountProfile, CancellationToken, Task<BagInventory>>? _readInventory;
     private readonly Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? _sellInventory;
     private readonly Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? _navigate;
@@ -85,7 +86,8 @@ internal sealed partial class AccountManagerForm : Form
         ValidateRadarDoor? validateRadarDoor = null, Func<AccountProfile, CancellationToken, Task<BagInventory>>? readInventory = null,
         Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
         Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null,
-        Func<AccountProfile, CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null)
+        Func<AccountProfile, CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
+        Func<AccountProfile, CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -102,6 +104,7 @@ internal sealed partial class AccountManagerForm : Form
         _readMonsters = readMonsters;
         _readSkills = readSkills;
         _readCleanupNpc = readCleanupNpc;
+        _scanCampNpcs = scanCampNpcs;
         _readInventory = readInventory;
         _sellInventory = sellInventory;
         _readCharacter = readCharacter;
@@ -353,7 +356,8 @@ internal sealed partial class AccountManagerForm : Form
             _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
             readInventory: _readInventory is null ? null : token => _readInventory(account, token),
             sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token),
-            watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token))
+            watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token),
+            scanCampNpcs: _scanCampNpcs is null ? null : token => _scanCampNpcs(account, token))
         {
             StartPosition = FormStartPosition.CenterScreen,
             ShowInTaskbar = true,

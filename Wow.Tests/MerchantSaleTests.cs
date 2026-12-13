@@ -168,10 +168,16 @@ internal static class MerchantSaleTests
 
     internal static async Task HearthstoneUsesBindingPositionAsync(string scenario)
     {
-        var point = new HuntRoutePoint(-1594.476m, 3146.21m, 46.49511m);
         var bind = new HuntRoutePoint(-1594m, 3149m, 46.49m);
-        if (scenario is "far" or "rebound") point = point with { Y = point.Y + 60 };
-        if (scenario == "other-floor") point = point with { Z = point.Z + 4 };
+        var point = scenario switch
+        {
+            "distance-edge" => bind with { Y = bind.Y + 192, Z = bind.Z + 56 },
+            "height-edge" => bind with { Z = bind.Z + 100 },
+            "far" => bind with { Y = bind.Y + 193, Z = bind.Z + 56 },
+            "rebound" => bind with { Y = bind.Y + 201 },
+            "other-floor" => bind with { Z = bind.Z - 101 },
+            _ => new HuntRoutePoint(-1594.476m, 3146.21m, 46.49511m)
+        };
         var vendor = new CleanupNpcBinding(3160, "修理商人", 1)
             { Position = new(-1677m, 3073m, 34.53744m), CanRepair = true };
         var hearthstone = new BagItem(Guid.NewGuid(), 6948, "炉石", 0, null, 7, 1);
@@ -199,7 +205,7 @@ internal static class MerchantSaleTests
             source.BindingShortRead = false;
         }
 
-        if (scenario is "near" or "short-read")
+        if (scenario is "near" or "short-read" or "distance-edge" or "height-edge")
         {
             var destinations = new List<HuntRoutePoint>();
             var navigation = new HuntTests.FakeHuntNavigation
@@ -288,7 +294,7 @@ internal static class MerchantSaleTests
         internal HearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint field) : base(npc, bags)
         {
             World = new(Session, new(Session.Map, field, DateTimeOffset.UnixEpoch), HuntLife.Alive,
-                new(Guid.Empty, 0, false, false), null, "Tab", "F", 15);
+                new(Guid.Empty, 0, false, false), null, 15);
             Interaction = new(Session, true, npc.Position!.Value, Vendor(npc.EntryId), npc, null);
         }
 
@@ -1001,7 +1007,7 @@ internal static class MerchantSaleTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var token = deadline.Token;
         var expected = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, "Tab", "F");
+            new(Guid.Empty, 0, false, false), null);
         source.Interaction = new(source.Session, true, point, Vendor(77), npc with { EntryId = 77 }, "Ctrl+Tab");
         Check(!await game.TryOpenMerchantAsync(expected, npc, token) && input.Keys.SequenceEqual(["Ctrl+Tab"]) && source.Merchant == Guid.Empty,
             "错误的交互候选只允许找附近友方，不能按交互键。");
@@ -1369,7 +1375,7 @@ internal static class MerchantSaleTests
             var game = new DmaHuntSession(snapshots, input, input);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var frame = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
-                new(Guid.Empty, 0, false, false), null, "Tab", "F", level);
+                new(Guid.Empty, 0, false, false), null, level);
             Check(await game.TryOpenMerchantAsync(frame, npc, deadline.Token), "确认当前商人窗口。");
             var result = await game.ServiceMerchantAsync(frame, npc, new(), MerchantServices.Arrows,
                 _ => Task.FromResult(true), deadline.Token);
@@ -1393,7 +1399,7 @@ internal static class MerchantSaleTests
             ArrowOffers = [(1, new(2512, 9, -1))]
         };
         var expected = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
-            new(Guid.Empty, 0, false, false), null, "Tab", "F");
+            new(Guid.Empty, 0, false, false), null);
         source.Interaction = new(source.Session, true, point, Vendor(npc.EntryId), npc, null);
         var input = new Input(source);
         using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
@@ -1473,6 +1479,61 @@ internal static class MerchantSaleTests
         if (!result) throw new InvalidOperationException(message);
     }
 
+    internal static async Task RangedWeaponPublicationAsync()
+    {
+        var (_, source, _) = ServiceFixture();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = limit.Token;
+        source.FailCarriedArrows = source.FailRangedWeapon = true;
+        var pending = provider.ReadRangedWeaponAsync(token);
+        Check(!pending.IsCompleted, "远程槽首次短读等待正式发布。");
+        source.FailRangedWeapon = false;
+        var gun = await pending;
+        Check(gun.IsGun, "箭袋持续短读不影响远程槽发布。");
+        source.FailRangedWeapon = true;
+        await Task.Delay(550, token);
+        Check(ReferenceEquals(gun, await provider.ReadRangedWeaponAsync(token)), "同会话短读保留已发布的远程装备。");
+        source.FailRangedWeapon = false;
+        source.RangedSubclass = 2;
+        Check(!(await provider.ReadRangedWeaponAsync(token)).IsGun, "切回弓后恢复箭量判断。");
+        source.Session = source.Session with { Player = Guid.NewGuid() };
+        await provider.ReadQuiverArrowStockAsync(token);
+        source.FailRangedWeapon = true;
+        var next = provider.ReadRangedWeaponAsync(token);
+        Check(!next.IsCompleted, "新角色等待自己的武器发布。");
+        source.FailRangedWeapon = false;
+        source.RangedSubclass = 3;
+        var current = await next;
+        Check(current.Session == source.Session && current.IsGun, "新角色读取自己的远程槽。");
+    }
+
+    internal static async Task CombatAmmoKeepsPublishedStockAsync()
+    {
+        var (_, source, _) = ServiceFixture();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token = limit.Token;
+        source.Quiver = new(1, 1);
+        var stocked = await provider.ReadCombatArrowsAsync(token);
+        Check(stocked.HasArrows, "Publish the carried arrow count before using it in combat.");
+
+        source.Quiver = new(0, 1, 1);
+        source.FailCarriedArrows = true;
+        Check(ReferenceEquals(stocked, await provider.ReadCarriedArrowsAsync(token)),
+            "A short read retains the published count in the same session.");
+
+        source.FailCarriedArrows = false;
+        var empty = await provider.ReadCarriedArrowsAsync(token);
+        Check(!empty.HasArrows && !(await provider.ReadCombatArrowsAsync(token)).HasArrows,
+            "A verified zero replaces the old count, including for combat.");
+        source.Session = source.Session with { Player = Guid.NewGuid() };
+        source.Quiver = new(1, 1);
+        await provider.ReadQuiverArrowStockAsync(token);
+        var next = await provider.ReadCombatArrowsAsync(token);
+        Check(next.Session == source.Session && next.HasArrows, "A session change invalidates the previous combat count.");
+    }
+
     private class Source(CleanupNpcBinding npc, BagItem[] bags) : IWowSkillObservationSource,
         IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMerchantObservationSource, IWowMerchantInteractionSource,
         IWowTransactionObservationSource,
@@ -1487,6 +1548,7 @@ internal static class MerchantSaleTests
         internal Func<bool>? FailUnrelatedDurabilityAfterRepair;
         internal Func<bool>? FailMerchantRead;
         internal bool FailServices;
+        internal bool FailCarriedArrows;
         internal bool FailQuiver;
         internal bool FailWallet;
         internal bool FailRepair;
@@ -1530,8 +1592,14 @@ internal static class MerchantSaleTests
             !FailQuiver && FailQuiverConfirmation?.Invoke() != true ? new(Quiver, true) : throw new IOException("箭袋短读");
         public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
             !FailWallet ? new(new(session, WalletCopper), true) : throw new IOException("钱包短读");
+        internal bool FailRangedWeapon;
+        internal uint RangedSubclass = 3;
+        public SkillObservation<EquippedRangedWeapon> ObserveRangedWeapon(SkillGameSession session, CancellationToken token) =>
+            !FailRangedWeapon ? new(new(session, 1, 2, RangedSubclass), true) : throw new IOException("远程槽短读");
         public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
-            new(new(session, Quiver, Bags.Where(item => item.EntryId is 2512 or 2515).Sum(item => (long)item.Quantity)), true);
+            !FailCarriedArrows
+                ? new(new(session, Quiver, Bags.Where(item => item.EntryId is 2512 or 2515).Sum(item => (long)item.Quantity)), true)
+                : throw new IOException("Carried arrows could not be read.");
         public SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token) =>
             !FailRepair && FailRepairConfirmation?.Invoke() != true && FailUnrelatedDurabilityAfterRepair?.Invoke() != true
                 ? new(new(Gear), true) : throw new IOException("耐久短读");

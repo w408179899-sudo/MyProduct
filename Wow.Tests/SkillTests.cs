@@ -230,29 +230,63 @@ internal static class SkillTests
     internal static async Task StartupPublishesConfirmedKeysBeforeFullCatalogAsync()
     {
         const uint aimed = 20900;
+        const uint otherAimed = 20901;
         var arcane = ArcaneShot.SpellId;
         var source = new StartupBindingReader(aimed, arcane);
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var catalog = new SkillCatalog(1, [new(aimed, "瞄准射击", false), new(arcane, ArcaneShot.Name, false)],
-            [new(6, false, SkillBarActionKind.Spell, aimed, []), new(2, false, SkillBarActionKind.Spell, arcane, ["D2"])]);
+        var catalog = new SkillCatalog(1, [new(aimed, "瞄准射击", false), new(arcane, ArcaneShot.Name, false), new(otherAimed, "瞄准射击", false)],
+            [new(6, false, SkillBarActionKind.Spell, aimed, []), new(2, false, SkillBarActionKind.Spell, arcane, ["D2"]),
+                new(7, false, SkillBarActionKind.Spell, otherAimed, ["D7"])]);
         source.CatalogRead = () => new(catalog, false) { UnobservedSkillKeys = [(6, false)] };
 
         var published = await provider.ReadStartupCatalogAsync(deadline.Token);
-        Check(published.Session == source.Scope && published.BindingReadIncomplete && published.Slots[0].Keys.IsEmpty &&
+        Check(published.Session == source.Scope && published.Slots[0].Keys.IsEmpty &&
             published.Slots[1].Keys.SequenceEqual(["D2"]), "一个格的键位短读时，启动仍能读取已确认键位的技能目录。");
+        var configuredAimed = new ConfiguredSkill(19434, "瞄准射击");
         var saved = new AccountAutomationSettings
         {
-            Skills = new() { Enabled = true, Priority = [ArcaneShot with { SpellId = 14281 }] }
+            Skills = new() { Enabled = true, Priority = [configuredAimed] }
         };
         var resolved = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync,
             NoOpAppLogger.Instance, deadline.Token);
-        Check(ReferenceEquals(saved, resolved), "目录有未核实键位时，启动保留账号配置的技能等级。");
+        Check(resolved.Skills.Priority.SequenceEqual([configuredAimed]), "一个同名等级的键位未核实时，不能用另一个等级替换。");
 
         source.CatalogRead = () => new(catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["D6"] }) }, true);
         var recovered = await provider.ReadAsync(deadline.Token);
         Check(recovered.ReadyKey(aimed) == "D6" && recovered.ReadyKey(arcane) == "D2",
             "先发布的技能目录不能阻止继续确认其他已配置技能的键位。");
+    }
+
+    internal static async Task WorkerStartupMatchesRaptorWhenOtherBindingsAreIncompleteAsync()
+    {
+        var raptor = new ConfiguredSkill(2973, "猛禽一击");
+        var higherRaptor = raptor with { SpellId = 14263 };
+        var saved = new AccountAutomationSettings
+        {
+            AutoHuntEnabled = true, HunterEnabled = true,
+            Skills = new() { Enabled = true, Melee = [raptor] }
+        };
+        var catalog = new SkillCatalog(1,
+            [new(raptor.SpellId, raptor.Name, false), new(higherRaptor.SpellId, higherRaptor.Name, false),
+                new(ArcaneShot.SpellId, ArcaneShot.Name, false)],
+            [new(4, false, SkillBarActionKind.Spell, higherRaptor.SpellId, ["D4"]),
+                new(2, false, SkillBarActionKind.Spell, ArcaneShot.SpellId, []),
+                new(200, false, SkillBarActionKind.Spell, raptor.SpellId, [])]);
+        var source = new StartupBindingReader(raptor.SpellId, higherRaptor.SpellId)
+        {
+            Melee = true, Distance = 2,
+            CatalogRead = () => new(catalog, false) { UnobservedSkillKeys = [(2, false), (4, false)] }
+        };
+        var keyboard = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, keyboard);
+
+        var effective = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync,
+            NoOpAppLogger.Instance, default);
+        Check(effective.Skills.Melee.SequenceEqual([higherRaptor]), "其他快捷键未读全时，启动仍应匹配已确认按键 4 的猛禽一击。");
+        var combat = await provider.ReadAsync(default);
+        await new SkillRotation(effective.Skills, provider, NoOpAppLogger.Instance).TickAsync(combat, default, melee: true);
+        Check(keyboard.Keys.SequenceEqual(["D4"]), "近战轮转按下启动时核实的按键 4。");
     }
 
     internal static async Task WorkerStartupPreservesConfiguredEntriesAsync()
@@ -842,17 +876,17 @@ internal static class SkillTests
             MeleeReadiness = ready.MeleeReadiness.SetItem(raptor, SkillReadiness.InsufficientResources),
             MeleeDistance = 2.2f
         }, true);
-        Check(await provider.TryCastAsync(expected, raptor, default) is null);
-        Check(await provider.TryCastAsync(expected, raptor, default) is null);
+        Check(await provider.TryCastAsync(expected, raptor, default, melee: true) is null);
+        Check(await provider.TryCastAsync(expected, raptor, default, melee: true) is null);
         reader.Combat = new(ready with { Keys = ready.Keys.SetItem(raptor, "D5") }, true);
-        Check(await provider.TryCastAsync(expected, raptor, default) is null && input.Keys.Count == 0);
+        Check(await provider.TryCastAsync(expected, raptor, default, melee: true) is null && input.Keys.Count == 0);
 
         var blocked = log.Entries.Where(entry => entry.EventName == "skill.melee.input_blocked").ToArray();
         Check(blocked.Length == 2 && blocked.All(entry => Equals(entry.Fields["targetId"], ready.Target) &&
             Equals(entry.Fields["spellId"], raptor)) && Equals(blocked[0].Fields["distance"], 2.2f) &&
             Equals(blocked[0].Fields["reason"], "InsufficientResources") && Equals(blocked[1].Fields["reason"], "BindingChanged"));
         reader.Combat = new(ready, true);
-        Check(await provider.TryCastAsync(expected, raptor, default) is not null && input.Keys.SequenceEqual(["D4"]));
+        Check(await provider.TryCastAsync(expected, raptor, default, melee: true) is not null && input.Keys.SequenceEqual(["D4"]));
     }
 
     internal static async Task ProviderAndGuardAsync()
@@ -984,7 +1018,8 @@ internal static class SkillTests
         public SkillCombatFrame Frame = frame;
         public List<uint> Sent { get; } = [];
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Frame);
-        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
+        public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
+            bool opening = false, bool melee = false)
         {
             Check(expected.ReadyKey(spellId) is not null);
             Sent.Add(spellId);
@@ -1015,6 +1050,7 @@ internal static class SkillTests
         public int Page = 1;
         public bool Special;
         public float Distance = 30;
+        public bool Melee;
         private static readonly WowSpellRange Range = new(8, 35, 0);
         public SkillCooldown? Cooldown;
         public byte[] Requirements { get; } = Enumerable.Repeat((byte)1, 408).ToArray();
@@ -1046,17 +1082,24 @@ internal static class SkillTests
             var frame = Frame(100) with { Target = Target, Session = session };
             var keys = ImmutableDictionary.CreateBuilder<uint, string?>();
             var readiness = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
+            var meleeReadiness = ImmutableDictionary.CreateBuilder<uint, SkillReadiness>();
+            var range = Melee ? new WowSpellRange(0, 5, 0) : Range;
             foreach (var spell in spells)
             {
                 var (key, reason, action) = WowCombatBindings.Resolve(_bindings.Slots(spell), Requirements, Resources);
                 reason = _bindings.PageBlock(Page, Special) ?? reason;
                 if (reason == SkillReadiness.Ready && Cooldown is { } cooldown && cooldown.Blocks(frame.GameTick, spell, 0))
                     reason = SkillReadiness.Cooldown;
-                if (reason == SkillReadiness.Ready && !Range.Contains(Distance, 0)) reason = SkillReadiness.OutsideSkillRange;
+                if (reason == SkillReadiness.Ready && !range.Contains(Distance, 0)) reason = SkillReadiness.OutsideSkillRange;
                 keys[spell] = reason == SkillReadiness.Ready ? key : null;
-                readiness[spell] = new(reason, Distance, Action: action);
+                if (Melee) meleeReadiness[spell] = reason;
+                else readiness[spell] = new(reason, Distance, Action: action);
             }
-            return new(frame with { Keys = keys.ToImmutable(), RangedReadiness = readiness.ToImmutable() }, true);
+            return new(frame with
+            {
+                Keys = keys.ToImmutable(), RangedReadiness = readiness.ToImmutable(),
+                MeleeReadiness = meleeReadiness.ToImmutable(), MeleeDistance = Melee ? Distance : null
+            }, true);
         }
     }
 

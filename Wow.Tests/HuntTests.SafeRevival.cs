@@ -160,6 +160,28 @@ internal static partial class HuntTests
         Check(scene.Clicks.SequenceEqual([Start]), "主动怪离开安全距离后，可在仍显示按钮的当前位置直接复活。");
     }
 
+    internal static async Task SafeRevivalUsesCustomDistancesAsync()
+    {
+        var settings = ReadAvoidance(Settings, """{"reviveEliteRadius":20,"reviveAggressiveRadius":32}""");
+        using var scene = new SafeRevivalScene(Start, buttonVisible: false, settings);
+        var elite = EliteAt(new(30, 0, 0));
+        var hostile = GroupMonster("复活落点旁的主动怪", new(33, 0, 0)) with { Rank = MonsterRank.Normal };
+        scene.ObserveMonsters([elite, hostile]);
+        await scene.TickAsync();
+        var reads = 0;
+        scene.Reader.RecoveryUiRead = () =>
+        {
+            if (++reads == 2) scene.ObserveMonsters([elite, hostile with { Position = new(31, 0, 0) }]);
+            return RecoveryUiWithAccept();
+        };
+        await scene.TickAsync(650);
+        Check(reads >= 2 && scene.Clicks.Count == 0, "复活发键前主动怪进入自定义安全距离时拦截。");
+
+        scene.ObserveMonsters([elite, hostile]);
+        await scene.TickAsync(650);
+        Check(scene.Clicks.SequenceEqual([Start]), "按自定义距离判定两只怪都在安全范围之外时可以复活。");
+    }
+
     internal static async Task SafeRevivalUsesVerifiedThreatCoverageAsync(bool previouslyObservedThreat)
     {
         using var scene = new SafeRevivalScene(Start, buttonVisible: true);
@@ -198,7 +220,7 @@ internal static partial class HuntTests
         internal Queue<(HuntRoutePoint Point, bool ButtonVisible)> WalkingSamples { get; } = new();
         internal int RevivalConfirmations => _logger.Entries.Count(entry => entry.EventName == "hunt.revive.confirmed");
 
-        internal SafeRevivalScene(HuntRoutePoint point, bool buttonVisible)
+        internal SafeRevivalScene(HuntRoutePoint point, bool buttonVisible, AccountAutomationSettings? settings = null)
         {
             Reader.World = GhostAtCorpse() with { Corpse = Position(Start) };
             SetPosition(point);
@@ -215,7 +237,9 @@ internal static partial class HuntTests
                 return new(Reader.World, true);
             };
             _provider = new(Reader, _logger, Input);
-            Bot = new(Settings, new DmaHuntSession(_provider, Input, Input), _logger, [], [], _clock, Navigation);
+            var automation = settings ?? Settings;
+            var game = new DmaHuntSession(_provider, Input, Input, monsterAvoidance: automation.EffectiveMonsterAvoidance);
+            Bot = new(automation, game, _logger, [], [], _clock, Navigation);
         }
 
         private void SetPosition(HuntRoutePoint point)

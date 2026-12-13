@@ -8,7 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillSnapshotProvider
 {
     private readonly record struct InputSubject(uint SpellId = 0, CareAction? CareAction = null, Guid ItemId = default,
-        Guid MonsterId = default, bool MendPet = false);
+        Guid MonsterId = default, bool OpeningSkill = false, bool MendPet = false);
 
     private readonly record struct CareFields(bool Health, bool Mana, bool Auras);
 
@@ -16,7 +16,6 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         internal bool Complete { get; init; }
         internal bool SelectKey { get; init; }
-        internal bool InteractKey { get; init; }
         internal bool SkillKey { get; init; }
         internal bool PlayerLevel { get; init; }
         internal bool PlayerMana { get; init; }
@@ -36,11 +35,15 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         var fields = new InputFields
         {
-            Complete = sample.Complete, SelectKey = sample.SelectKeyObserved, InteractKey = sample.InteractKeyObserved
+            Complete = sample.Complete, SelectKey = sample.SelectKeyObserved
         };
         return sample.Value switch
         {
-            SkillCombatFrame combat => fields with { SkillKey = combat.Keys.ContainsKey(subject.SpellId) },
+            SkillCombatFrame combat => fields with
+            {
+                SkillKey = subject.OpeningSkill ? combat.OpeningSkills?.ContainsKey(subject.SpellId) == true :
+                    combat.Keys.ContainsKey(subject.SpellId)
+            },
             HuntWorld world => fields with { PlayerLevel = world.PlayerLevel.HasValue, PlayerMana = world.PlayerMana.HasValue },
             HuntMonsters roster => fields with
             {

@@ -7,6 +7,8 @@ using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Radar;
+using Wow.Infrastructure.Paths;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -51,8 +53,9 @@ internal static partial class HuntTests
         var nav = new FakeHuntNavigation { Direct = (_, point) => point != low.Position };
         var controller = FreeBot(game, new Clock(), nav);
         await controller.TickAsync(default);
-        Check(nav.LocalCalls.Single().Destinations.SequenceEqual([low.Position!.Value, high.Position!.Value]) &&
-            controller.State == HuntState.Approach && game.Moves.Count == 1, "先过滤等级，再比较可达距离");
+        Check(nav.DirectCalls.SelectMany(call => call.Destinations).ToHashSet().SetEquals([low.Position!.Value, high.Position!.Value]) &&
+            nav.LocalCalls.Single().Destinations.SequenceEqual([low.Position.Value]) && controller.State == HuntState.Approach &&
+            game.Moves.Single().Route.Points[^1] == low.Position, "先过滤等级，再比较合格候选的直达和绕行距离");
 
         game = FreeGame(low, high);
         game.World = game.World with { PlayerLevel = 16 };
@@ -319,8 +322,8 @@ internal static partial class HuntTests
             excluded: [excluded.Name]);
         await controller.TickAsync(default);
         Check(game.FacedPoints.SequenceEqual([active.Position!.Value]) &&
-            nav.LocalCalls.Single().Destinations.SequenceEqual([pathLong.Position!.Value, active.Position.Value]),
-            "主动优先，同组按可达路径距离选择，排除名单和归属仍有效");
+            nav.LocalCalls.Single().Destinations.SequenceEqual([pathLong.Position!.Value]),
+            "主动优先，同组选实际路线最短的怪，排除名单和归属仍有效");
 
         game = FreeGame(passive, active);
         var clock = new Clock();
@@ -336,7 +339,7 @@ internal static partial class HuntTests
         reachable = true;
         clock.Advance(380);
         await controller.TickAsync(default);
-        Check(nav.LocalCalls.Count == 1 && nav.LocalCalls[0].Destinations.SequenceEqual([active.Position.Value]) &&
+        Check(nav.LocalCalls.Count == 1 && nav.LocalCalls[0].Destinations.SequenceEqual([active.Position!.Value]) &&
             nav.DirectCalls[^1].Destinations.SequenceEqual([passive.Position.Value]), "不可达目标在排除时段内不反复计算");
         clock.Advance(60_000);
         await controller.TickAsync(default);
@@ -400,7 +403,7 @@ internal static partial class HuntTests
         var centerPlans = nav.StartCalls;
         await controller.TickAsync(default);
         Check(nav.StartCalls == centerPlans && controller.State == HuntState.Approach &&
-            game.World.Position.Point.X > Start.X && game.World.Position.Point.X < start.Point.X &&
+            game.Moves[^1].Route.Points.SequenceEqual([unit.Position!.Value]) &&
             game.Inputs.Count == 1, "新会话发布可达远怪后先接近该怪。");
         game.Monsters = new(nextCharacter, []);
         await controller.TickAsync(default);
@@ -596,6 +599,49 @@ internal static partial class HuntTests
             "离开中心打怪后，没怪时仍回同一个配置中心。");
     }
 
+    internal static void FreeHuntReturnsFromNarrowGround()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(2, 40, 0, 40, 7), (0, 2, 19.5f, 20.5f, 7)], (directory, cache) =>
+        {
+            var scope = Scope with { Map = 34 };
+            var center = new HuntRoutePoint(-20, -20, 7);
+            var stopped = new HuntRoutePoint(-.95m, -20, 7);
+            var game = FreeGame();
+            game.World = game.World with { Session = scope, Position = new(scope.Map, center, DateTimeOffset.UnixEpoch) };
+            game.Monsters = new(scope, []);
+            var clock = new Clock();
+            using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var bot = FreeBot(game, clock, navigation, Settings with
+            {
+                Mode = HuntMode.Free, FreeHunt = new() { Start = new(scope.Map, center) }
+            });
+            bot.TickAsync(default).GetAwaiter().GetResult();
+
+            var position = game.World.Position with { Point = stopped };
+            game.World = game.World with { Position = position };
+            Check(navigation.PlanStart(position, center, default) is null, "窄地上的角色起点必须超出默认起点容差。");
+            clock.Advance(3500);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Count == 1 && game.Moves[0].ReachDistance == .30m &&
+                PathRecordingBuffer.Distance(stopped, game.World.Position.Point) is > 1.2 and <= 2,
+                "空闲回中心应先精确走到两码内有地面支撑的细网格落脚点。");
+
+            clock.Advance(3500);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            Check(game.Moves.Count == 2 && PathRecordingBuffer.Distance(game.World.Position.Point, center) <= 2.25,
+                "按短步后的正式坐标重新规划并回到中心。");
+
+            Check(navigation.PlanStartRecovery(position with { Point = new(-.2m, -20, 7) }, [], default) is null,
+                "窄地仍有支撑，但落脚点超过两码时维持原地。");
+            Check(navigation.PlanStartRecovery(position with { Point = new(-.95m, -19, 7) }, [], default) is null,
+                "即使细网格落脚点在两码内，脚下或途中缺少地面支撑也不可通行。");
+            var wall = new RadarWall(new(-1.8m, -22, 7), new(-1.8m, -18, 7));
+            var radar = new CloudNavigationRadarStore(71139, [new(scope.Map, 71139, [wall], [])]);
+            using var blocked = new DmaHuntNavigation(() => directory, radar, new() { Enabled = true }, cache, NoOpAppLogger.Instance);
+            Check(blocked.PlanStartRecovery(position, [], default) is null, "手绘障碍截断落脚短步时不可通行。");
+        });
+    }
+
     internal static async Task FreeHuntExplorationAsync()
     {
         var clock = new Clock();
@@ -749,7 +795,7 @@ internal static partial class HuntTests
             "目标明显移动后停止走旧坐标");
         game.OnMove = null;
         await bot.TickAsync(default);
-        Check(nav.LocalCalls.Count == 1 && nav.DirectCalls[^1].Destinations.SequenceEqual([target.Position!.Value]) &&
+        Check(nav.LocalCalls.Count == 0 && nav.DirectCalls[^1].Destinations.SequenceEqual([target.Position!.Value]) &&
             game.FacedPoints.Single() == target.Position && game.Inputs.Count == 1,
             "用同一 GUID 的新坐标锁怪，途中出现更近的同类怪不打断");
 
@@ -775,7 +821,7 @@ internal static partial class HuntTests
         var original = target.Position!.Value;
         var clock = new Clock();
         var game = FreeGame(target);
-        var nav = new FakeHuntNavigation();
+        var nav = new FakeHuntNavigation { Direct = (_, _) => false };
         var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 15 };
         var bot = FreeBot(game, clock, nav, settings);
         var movementDecisions = new List<bool>();
@@ -802,6 +848,27 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(nav.LocalCalls.Count == 2 && nav.LocalCalls[1].Destinations.SequenceEqual([target.Position!.Value]) &&
             game.Moves.Count == 2 && game.Inputs.Count == 0, "下一轮按同一候选怪的最新位置重新规划接近路线。");
+    }
+
+    internal static async Task FreeHuntSkipsPassiveRabbitAsync()
+    {
+        var rabbit = FreeMonster("兔子", 15, 4);
+        var wolf = FreeMonster("蓬毛幼狼", 15, 16);
+        var game = FreeGame(rabbit, wolf);
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.SequenceEqual([wolf.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "被动兔子不应抢走正常打怪目标。");
+        ConfirmTarget(game, wolf);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "确认同一只狼后正常开打。");
+
+        foreach (var other in new[] { rabbit with { Name = "洞穴兔子" }, rabbit with { Aggressive = true } })
+        {
+            game = FreeGame(other, wolf);
+            await FreeBot(game, new Clock(), new FakeHuntNavigation()).TickAsync(default);
+            Check(game.FacedPoints.SequenceEqual([other.Position!.Value]), "不按子串或主动怪名称误过滤。");
+        }
     }
 
     internal static async Task FreeHuntSelectionRetriesAsync()
@@ -873,7 +940,7 @@ internal static partial class HuntTests
             Check(game.World.Position.Point == Start && game.Inputs.Count == 0, "目标消失或接近无进展时，停止走旧路线");
             game.OnMove = null;
             await bot.TickAsync(default);
-            Check(game.Moves.Count == 1 && nav.LocalCalls.Count == 1 && game.FacedPoints.Single() == fallback.Position &&
+            Check(game.Moves.Count == 1 && nav.LocalCalls.Count == (stalled ? 1 : 0) && game.FacedPoints.Single() == fallback.Position &&
                 game.Inputs.Count == 1, "丢失或卡住的目标让位给其他合格怪");
         }
     }
@@ -1083,6 +1150,7 @@ internal static partial class HuntTests
         var bot = FreeBot(game, new Clock(), nav, settings);
         await bot.TickAsync(default);
         game.World = game.World with { Target = new(monster.Id, 100, true, false, monster.Position, monster.Level) };
+        nav.Direct = (_, _) => false;
         game.Combat = Frame(monster.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
         game.OnMove = () =>
         {
@@ -1131,6 +1199,7 @@ internal static partial class HuntTests
         game.OnCast = _ => input.Events.Add(input.Walking ? "cast-while-walking" : "cast-standing");
         var player = Start;
         var target = monster.Position!.Value;
+        nav.Direct = (_, _) => false;
         nav.Local = (start, destination, _) => GroundRoute(start, destination) with
         {
             // Simulate an A* endpoint projected a few units nearer than the actual target.
@@ -1193,7 +1262,10 @@ internal static partial class HuntTests
         internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? Near;
         internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? MaintenanceLeg;
         internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
+        internal Func<RoutePosition, HuntRoutePoint, HuntMonsterObstacles?, CoordinateRoute?>? RecoverSide;
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
+        internal bool OutsideWalkableGround;
+        public bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token) => OutsideWalkableGround;
         internal Func<RoutePosition, HuntRoutePoint, bool, CoordinateRoute?> Local =
             (position, target, _) => GroundRoute(position, target);
         internal readonly List<(RoutePosition Position, IReadOnlyList<HuntRoutePoint> Destinations, bool ProjectGround)> LocalCalls = [];
@@ -1231,6 +1303,13 @@ internal static partial class HuntTests
             token.ThrowIfCancellationRequested();
             RecoveryCalls++;
             return Recover?.Invoke(start, goal, tried);
+        }
+
+        public CoordinateRoute? PlanBlockedSideStep(RoutePosition start, HuntRoutePoint blocked, CancellationToken token,
+            HuntMonsterObstacles? monsterObstacles = null)
+        {
+            token.ThrowIfCancellationRequested();
+            return RecoverSide?.Invoke(start, blocked, monsterObstacles);
         }
 
         public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,

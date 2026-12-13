@@ -11,7 +11,8 @@ internal sealed partial class HuntController
     private readonly HashSet<uint>? _hunterRangedSpells = settings.UsesHunterMelee
         ? settings.Skills.HunterRangedSpellIds().ToHashSet() : null;
     private bool _hunterMeleeCombat;
-    private (SkillGameSession Session, Guid Target, HuntMove Result, string Movement, string Reason)? _lastMeleeApproach;
+    private (EquippedRangedWeapon Weapon, bool OutOfArrows)? _lastLoggedAmmo;
+    private (SkillGameSession Session, Guid Target, HuntMove Result, string Movement, string Reason, bool OutOfArrows)? _lastMeleeApproach;
     private long _lastMeleeApproachAt;
 
     private SkillCombatFrame RangedCombatFrame(SkillCombatFrame combat) => _hunterRangedSpells is { } ranged
@@ -21,51 +22,100 @@ internal sealed partial class HuntController
     private bool EnteredHunterMeleeRange(HuntWorld frame) => _hunterRangedSpells is not null &&
         frame.Target.Position is { } point && PathRecordingBuffer.Distance(frame.Position.Point, point) < HunterCombatDistance.EnterMelee;
 
-    private async Task ContinueHunterMeleeAsync(HuntWorld frame, SkillCombatFrame combat, HuntRoutePoint position,
-        double distance, CancellationToken token)
+    private async Task<bool> HunterHasNoArrowsAsync(HuntWorld frame, CancellationToken token)
     {
-        if (HunterCombatDistance.AllowsInput(melee: true, distance) || combat.CastingSpell != 0 || combat.ChannelSpell != 0)
+        if (_hunterRangedSpells is null || maintenance is null) return false;
+        var weapon = await maintenance.ReadRangedWeaponAsync(token).ConfigureAwait(false);
+        if (weapon.Session != frame.Session) return false;
+        var stock = weapon.IsGun ? null : await maintenance.ReadCombatArrowsAsync(token).ConfigureAwait(false);
+        if (stock is not null && stock.Session != frame.Session) return false;
+        var outOfArrows = stock is { HasArrows: false };
+        if (_lastLoggedAmmo != (weapon, outOfArrows))
+        {
+            _lastLoggedAmmo = (weapon, outOfArrows);
+            logger.Info("hunt.hunter.ammo", new Dictionary<string, object?>
+            {
+                ["weaponEntryId"] = weapon.EntryId, ["itemClass"] = weapon.ItemClass, ["subclass"] = weapon.Subclass,
+                ["isGun"] = weapon.IsGun, ["quiver"] = stock?.Quiver.Quantity, ["backpack"] = stock?.BackpackQuantity,
+                ["outOfArrows"] = outOfArrows
+            });
+        }
+        return outOfArrows;
+    }
+
+    private async Task ContinueHunterMeleeAsync(HuntWorld frame, SkillCombatFrame combat, HuntRoutePoint position,
+        double distance, bool outOfArrows, CancellationToken token)
+    {
+        var meleeReach = HunterCombatDistance.AllowsInput(melee: true, distance);
+        var casting = combat.CastingSpell != 0 || combat.ChannelSpell != 0;
+        Task<bool>? facing = null;
+        var handled = await _skills.TickAsync(combat, token, melee: true,
+            beforeInput: cancellation => facing ??= ConfirmHunterFacingAsync(combat, melee: true, cancellation),
+            beforeOpeningInput: cancellation => ConfirmHunterFacingAsync(combat, melee: true, cancellation, opening: true),
+            allowPriority: meleeReach || casting, allowOpening: !outOfArrows).ConfigureAwait(false);
+        var openingRange = outOfArrows ? null : _skills.OpeningApproachRange(combat);
+        if (handled || casting || meleeReach && openingRange is null)
         {
             SetState(HuntState.Fight);
-            Task<bool>? facing = null;
-            await _skills.TickAsync(combat, token, melee: true, beforeInput: cancellation =>
-                facing ??= ConfirmHunterFacingAsync(combat, melee: true, cancellation)).ConfigureAwait(false);
             return;
         }
 
-        if (_skills.HasPendingAction)
-            await _skills.TickAsync(combat with { Keys = combat.Keys.Clear() }, token, melee: true).ConfigureAwait(false);
         if (!_engagedDefense && !InsideHuntArea(frame, position)) return;
         SetState(HuntState.Approach);
         var lastObserved = frame;
+        var stopDistance = openingRange ?? HunterCombatDistance.MeleeReach;
+        var straight = IsFreeHunt
+            ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: true).ConfigureAwait(false)
+            : null;
+        if (straight is { } directResult && directResult != HuntMove.Blocked)
+        {
+            LogMeleeApproach(combat, lastObserved, distance, directResult, "straight", stopDistance, outOfArrows);
+            return;
+        }
+        if (straight == HuntMove.Blocked)
+        {
+            var current = await ReadLockedApproachWorldAsync(frame, token).ConfigureAwait(false);
+            if (current is null)
+            {
+                LogMeleeApproach(combat, lastObserved, distance, HuntMove.Blocked, "straight", stopDistance, outOfArrows);
+                return;
+            }
+            frame = current;
+            lastObserved = current;
+            position = current.Target.Position!.Value;
+        }
+
         var movement = "planned";
-        var moved = await MoveToPlannedPointAsync(frame, position, (decimal)HunterCombatDistance.MeleeReach,
+        var moved = await MoveToPlannedPointAsync(frame, position, (decimal)stopDistance,
             KeepApproachingAsync, token, observed => lastObserved = observed).ConfigureAwait(false);
-        if (moved == HuntMove.Blocked &&
+        if (straight is null && moved == HuntMove.Blocked &&
             await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false) is { } direct)
         {
             moved = direct;
             movement = "straight";
         }
-        LogMeleeApproach(combat, lastObserved, distance, moved, movement);
+        LogMeleeApproach(combat, lastObserved, distance, moved, movement, stopDistance, outOfArrows);
 
-        Task<bool> KeepApproachingAsync(HuntWorld next, CancellationToken _)
+        async Task<bool> KeepApproachingAsync(HuntWorld next, CancellationToken cancellation)
         {
             lastObserved = next;
-            if (!TryGetCombatTarget(next, combat, out var moving)) return Task.FromResult(false);
+            if (!TryGetCombatTarget(next, combat, out var moving) ||
+                PathRecordingBuffer.Distance(position, moving) >= 1) return false;
             var remaining = PathRecordingBuffer.Distance(next.Position.Point, moving);
-            return Task.FromResult(remaining > HunterCombatDistance.MeleeReach &&
-                remaining <= HunterCombatDistance.ReturnToRanged && PathRecordingBuffer.Distance(position, moving) < 1);
+            return remaining > stopDistance && (remaining <= HunterCombatDistance.ReturnToRanged ||
+                outOfArrows && await HunterHasNoArrowsAsync(next, cancellation).ConfigureAwait(false));
         }
     }
 
-    private void LogMeleeApproach(SkillCombatFrame combat, HuntWorld observed, double initialDistance, HuntMove result, string movement)
+    private void LogMeleeApproach(SkillCombatFrame combat, HuntWorld observed, double initialDistance, HuntMove result, string movement,
+        double stopDistance, bool outOfArrows)
     {
         var sameTarget = TryGetCombatTarget(observed, combat, out var target);
         double? distance = sameTarget ? PathRecordingBuffer.Distance(observed.Position.Point, target) : null;
-        var reason = !sameTarget ? "target_unavailable" : distance <= HunterCombatDistance.MeleeReach ? "inside_melee_range" :
-            result == HuntMove.Arrived ? "arrival_outside_melee_range" : "outside_melee_range";
-        var approach = (combat.Session, combat.Target, result, movement, reason);
+        var reason = !sameTarget ? "target_unavailable" : stopDistance != HunterCombatDistance.MeleeReach ? "opening_approach" :
+            distance <= HunterCombatDistance.MeleeReach ? "inside_melee_range" :
+                result == HuntMove.Arrived ? "arrival_outside_melee_range" : "outside_melee_range";
+        var approach = (combat.Session, combat.Target, result, movement, reason, outOfArrows);
         if (_lastMeleeApproach == approach && _clock.GetElapsedTime(_lastMeleeApproachAt) < TimeSpan.FromSeconds(5)) return;
         _lastMeleeApproach = approach;
         _lastMeleeApproachAt = _clock.GetTimestamp();
@@ -74,16 +124,16 @@ internal sealed partial class HuntController
             ["targetId"] = combat.Target, ["initialDistance"] = initialDistance, ["distance"] = distance,
             ["horizontalDistance"] = sameTarget ? RouteFollower.Distance(observed.Position.Point, target) : null,
             ["heightDifference"] = sameTarget ? Math.Abs(observed.Position.Point.Z - target.Z) : null,
-            ["stopDistance"] = HunterCombatDistance.MeleeReach, ["result"] = result.ToString(),
-            ["movement"] = movement, ["reason"] = reason
+            ["stopDistance"] = stopDistance, ["result"] = result.ToString(),
+            ["movement"] = movement, ["reason"] = reason, ["outOfArrows"] = outOfArrows
         });
     }
 
-    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token)
+    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool opening = false)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!TryGetCombatTarget(frame, combat, out var aim) || !frame.TargetWithinSkillReach ||
-            !HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(frame.Position.Point, aim))) return false;
+            !AllowsRange(frame, aim)) return false;
 
         var faced = await game.FaceAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
             .ConfigureAwait(false);
@@ -94,9 +144,12 @@ internal sealed partial class HuntController
 
         bool StillFacingTarget(HuntWorld next) => TryGetCombatTarget(next, combat, out var target) &&
             next.TargetWithinSkillReach &&
-            HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(next.Position.Point, target)) &&
+            AllowsRange(next, target) &&
             PathRecordingBuffer.Distance(aim, target) < (melee ? .5 : 3) &&
             (!melee || BearingStillValid(next.Position.Point, aim, target));
+
+        bool AllowsRange(HuntWorld current, HuntRoutePoint target) => opening ||
+            HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(current.Position.Point, target));
     }
 
     private static bool BearingStillValid(HuntRoutePoint player, HuntRoutePoint aim, HuntRoutePoint target)

@@ -2,6 +2,7 @@ using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -19,7 +20,7 @@ internal static partial class HuntTests
             World = FrameWorld() with { Life = alreadyGhost ? HuntLife.Ghost : HuntLife.Dead,
                 Position = alreadyGhost ? Position(graveyard) : corpse, Corpse = alreadyGhost ? corpse : null },
             RecoveryEquipmentBroken = broken,
-            Healer = new(Scope, Guid.NewGuid(), 6491, "灵魂医者", healerPoint, "F")
+            Healer = new(Scope, Guid.NewGuid(), 6491, "灵魂医者", healerPoint, IsInteractionTarget: true)
         };
         var nav = new FakeHuntNavigation();
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, nav);
@@ -88,7 +89,7 @@ internal static partial class HuntTests
             if (action == HuntInput.ReleaseSpirit)
                 game.World = game.World with { Life = HuntLife.Ghost, Position = Position(new(0, 0, 0)), Corpse = corpse };
         };
-        game.OnFace = () => game.Healer = healer with { InteractKey = "F" };
+        game.OnFace = () => game.Healer = healer with { IsInteractionTarget = true };
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
 
         await bot.TickAsync(default);
@@ -111,7 +112,7 @@ internal static partial class HuntTests
         {
             World = GhostAtCorpse() with { Position = Position(Start), Corpse = null },
             RecoveryEquipmentBroken = true,
-            Healer = new(Scope, Guid.NewGuid(), 6491, "灵魂医者", new(3, 0, 0), "F")
+            Healer = new(Scope, Guid.NewGuid(), 6491, "灵魂医者", new(3, 0, 0), IsInteractionTarget: true)
         };
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], new Clock());
         var next = SpiritHealerProgress.WarningAccepted;
@@ -139,7 +140,7 @@ internal static partial class HuntTests
 
     internal static async Task SpiritHealerVerifiesInteractionGossipAndPopupAsync()
     {
-        var healer = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6491, "灵魂医者", new(3, 0, 0), "F");
+        var healer = new HuntSpiritHealer(Scope, Guid.NewGuid(), 6491, "灵魂医者", new(3, 0, 0), IsInteractionTarget: true);
         var world = GhostAtCorpse() with { Position = Position(Start), Corpse = null };
         var reader = new FakeReader { World = world, Healer = healer with { Id = Guid.NewGuid() } };
         var input = new RecordingInput();
@@ -149,9 +150,12 @@ internal static partial class HuntTests
 
         Check(!await game.TryInteractWithSpiritHealerAsync(world, healer, limit.Token) && input.Keys.Count == 0,
             "当前可交互 NPC 与计划的灵魂医者不同时不发送 F。");
+        reader.Healer = healer with { IsInteractionTarget = false };
+        Check(!await game.TryInteractWithSpiritHealerAsync(world, healer, limit.Token) && input.Keys.Count == 0,
+            "同一医者没有成为当前交互目标时不发送 F。");
         reader.Healer = healer;
         Check(await game.TryInteractWithSpiritHealerAsync(world, healer, limit.Token) && input.Keys.SequenceEqual(["F"]),
-            "核实灵魂医者、交互距离和绑定后用 F 打开对话。");
+            "核实灵魂医者、交互距离及当前交互目标后用 F 打开对话。");
         var ready = RecoveryUiWithAccept();
         reader.RecoveryUi = ready;
         Check(await game.TryAdvanceSpiritHealerAsync(world, healer, SpiritHealerProgress.None, limit.Token) == SpiritHealerProgress.None &&
@@ -178,6 +182,28 @@ internal static partial class HuntTests
         reader.RecoveryUi = final;
         Check(await game.TryAdvanceSpiritHealerAsync(world, healer, SpiritHealerProgress.WarningAccepted, limit.Token) == SpiritHealerProgress.ResurrectionRequested &&
             input.LeftButtons.SequenceEqual(["down", "up", "down", "up", "down", "up"]), "同一按钮切换到最终确认后重新复核并点击。");
+    }
+
+    internal static void CorpseSearchWidensToReachableGround()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(0, 62, 0, 26, 7)], (directory, cache) =>
+        {
+            var start = new RoutePosition(34, new(-6, -13, 7), DateTimeOffset.UnixEpoch);
+            var corpse = new RoutePosition(34, new(-67, -13, -1), DateTimeOffset.UnixEpoch);
+            var game = new Fake { World = GhostAtCorpse() with { Position = start, Corpse = corpse } };
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var clock = new Clock();
+            var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, nav);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points[^1] is { X: < -59m, Z: > 6m } &&
+                PathRecordingBuffer.Distance(game.Moves[0].Route.Points[^1], corpse.Point) < 12 && game.Inputs.Count == 0,
+                "跑尸应扩搜到高于尸体的可达地面，按钮未出现时不发送复活。");
+            clock.Advance(4100);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            Check(game.Moves.Count == 2 && PathRecordingBuffer.Distance(game.Moves[0].Route.Points[^1],
+                game.Moves[1].Route.Points[^1]) > 1.5 && game.Inputs.Count == 0,
+                "落脚点没有按钮时，下一轮换一个可行点。");
+        });
     }
 
     internal static async Task CorpseRouteRespectsMapAndHeightAsync()
