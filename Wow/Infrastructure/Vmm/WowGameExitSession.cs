@@ -9,11 +9,20 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
     IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement) : IGameExitSession
 {
     public Task<GameExitSnapshot> ReadAsync(CancellationToken token) => snapshots.ReadAsync(token);
+    public Task<GameExitSnapshot> ReadCloseAsync(CancellationToken token) => snapshots.ReadCloseAsync(token);
 
-    public async Task<bool> TryPerformAsync(GameExitSnapshot expected, CancellationToken token)
+    public async Task<bool> TryPerformAsync(GameExitSnapshot expected, CancellationToken token, Action? onExitDispatched = null)
     {
         CheckAuthorization(token);
         if (expected.Action == GameExitAction.None || !await snapshots.VerifyAsync(expected, token).ConfigureAwait(false)) return false;
+        if (expected.Action == GameExitAction.CloseWindow)
+        {
+            CheckAuthorization(token);
+            onExitDispatched?.Invoke();
+            var result = await input.PressKeyAsync("Alt+F4", TimeSpan.FromMilliseconds(75), token).ConfigureAwait(false);
+            if (!result.Success) throw new InvalidOperationException("未确认 Alt+F4，等待人工核对游戏窗口。");
+            return true;
+        }
         if (expected.Action == GameExitAction.OpenMenu)
         {
             CheckAuthorization(token);
@@ -33,6 +42,7 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
         catch (Exception error) when (error is IOException or MouseMovementTimeoutException) { return false; }
 
         CheckAuthorization(token);
+        onExitDispatched?.Invoke();
         try
         {
             var down = await input.MouseDownAsync(InputMouseButton.Left, token).ConfigureAwait(false);

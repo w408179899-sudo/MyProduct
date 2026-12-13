@@ -63,6 +63,7 @@ internal interface IWowSkillObservationSource
         return GetSession();
     }
     void PrepareSession(SkillGameSession session) { }
+    void ResetSession() { }
     SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token);
     SkillObservation<SkillCatalog> ObserveStartupCatalog(SkillGameSession session, CancellationToken token) => ObserveCatalog(session, token);
     bool NeedsCombatBindings => false;
@@ -162,13 +163,28 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     public Task<SkillCatalog> ReadCatalogAsync(CancellationToken token) => ReadAsync(Catalog, token);
     internal Task<SkillCatalog> ReadStartupCatalogAsync(CancellationToken token) => ReadAsync(StartupCatalog, token);
+    internal async Task ResetGameSessionAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            reader.ResetSession();
+            ChangeSession(null);
+        }
+        finally { _gate.Release(); }
+    }
+
     public Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
     internal Task<CharacterIdentity?> ReadCharacterInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Character, session, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
     internal Task<SkillCombatFrame> ReadHuntCombatAsync(CancellationToken token) => ReadForHuntAsync(Combat, token);
+    internal async Task<PublishedWowSnapshot<SkillCombatFrame>> ReadHuntCombatPublicationAsync(CancellationToken token) =>
+        (await ReadForHuntPublicationAsync(Combat, token, Guid.Empty).ConfigureAwait(false))!;
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(World, token) : ReadAsync(World, token);
+    internal async Task<PublishedWowSnapshot<HuntWorld>> ReadHuntWorldPublicationAsync(CancellationToken token) =>
+        (await ReadForHuntPublicationAsync(World, token, Guid.Empty).ConfigureAwait(false))!;
     internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(RecoveryUi, token) : ReadAsync(RecoveryUi, token);
     internal Task<HuntRecoveryUi?> ReadRecoveryUiInSessionAsync(SkillGameSession session, CancellationToken token) =>
@@ -215,8 +231,20 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     internal async Task<(SkillGameSession Session, RouteFollowPose Pose)> ReadPoseAsync(CancellationToken token, bool forHunt = false)
     {
         var value = await (forHunt ? ReadForHuntAsync(Pose, token) : ReadAsync(Pose, token)).ConfigureAwait(false);
+        return (value.Session, ToRoutePose(value));
+    }
+
+    internal async Task<(SkillGameSession Session, RouteFollowPose Pose, WowSnapshotStamp Stamp)> ReadHuntPosePublicationAsync(
+        CancellationToken token)
+    {
+        var publication = (await ReadForHuntPublicationAsync(Pose, token, Guid.Empty).ConfigureAwait(false))!;
+        return (publication.Value.Session, ToRoutePose(publication.Value), publication.Stamp);
+    }
+
+    private static RouteFollowPose ToRoutePose(HuntPoseObservation value)
+    {
         var fields = value.Fields;
-        return (value.Session, new(fields.Position, fields.Camera!, fields.IsDead!.Value));
+        return new(fields.Position, fields.Camera!, fields.IsDead!.Value);
     }
 
     private async Task<T> ReadForHuntAsync<T>(Channel<T> channel, CancellationToken token, Guid partition = default) where T : class =>
@@ -283,13 +311,18 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
     }
 
-    public async Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
+    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null) =>
+        TryCastWithFeedbackAsync(expected, spellId, onAcknowledged: null, token, melee);
+
+    internal async Task<SkillCombatFrame?> TryCastWithFeedbackAsync(SkillCombatFrame expected, uint spellId,
+        Action<PublishedWowSnapshot<SkillCombatFrame>>? onAcknowledged, CancellationToken token, bool? melee = null)
     {
         if (keyboard is null) throw new InvalidOperationException("技能预览会话无法发键。");
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var observed = CaptureInputPublication(Combat, token, new(SpellId: spellId), out var fields)?.Value;
+            var publication = CaptureInputPublication(Combat, token, new(SpellId: spellId), out var fields);
+            var observed = publication?.Value;
             var meleeMode = melee ?? expected.IsMeleeReady(spellId);
             if (!fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
                 observed.IsMeleeReady(spellId) != meleeMode || expected.IsMeleeReady(spellId) != meleeMode ||
@@ -300,7 +333,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             }
             token.ThrowIfCancellationRequested();
             var input = await keyboard.PressKeyAsync(key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
-            if (!input.Success)
+            if (input.Success) onAcknowledged?.Invoke(publication!);
+            else
                 logger.Warn("skill.input.unacknowledged", new Dictionary<string, object?>
                 {
                     ["spellId"] = spellId, ["targetId"] = observed.Target, ["key"] = key, ["gameTick"] = observed.GameTick
@@ -356,7 +390,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     internal async Task<bool> TryHuntInputAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> dispatch,
         CancellationToken token, Func<HuntWorld, bool>? canDispatch = null, HuntInput? action = null,
-        bool verifyPetLevel = false, bool verifyPetMana = false, Guid selection = default)
+        bool verifyPetLevel = false, bool verifyPetMana = false, Guid selection = default,
+        Action<PublishedWowSnapshot<HuntWorld>>? onDispatched = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -367,12 +402,15 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (!verification.Monster || roster?.Value.Session != expected.Session ||
                     !roster.Value.Units.Any(unit => unit.Id == selection)) return false;
             }
-            var observed = CaptureInputPublication(World, token, default, out var fields)?.Value;
+            var publication = CaptureInputPublication(World, token, default, out var fields);
+            var observed = publication?.Value;
             if (observed is null || observed.Session != expected.Session || observed.Life != expected.Life ||
                 (action == HuntInput.SelectEnemy && !fields.SelectKey) || verifyPetLevel && !fields.PlayerLevel ||
                 verifyPetMana && !fields.PlayerMana || canDispatch?.Invoke(observed) == false) return false;
             token.ThrowIfCancellationRequested();
-            return await dispatch(observed, token).ConfigureAwait(false);
+            var dispatched = await dispatch(observed, token).ConfigureAwait(false);
+            if (dispatched && action == HuntInput.SelectEnemy) onDispatched?.Invoke(publication!);
+            return dispatched;
         }
         finally { _gate.Release(); }
     }

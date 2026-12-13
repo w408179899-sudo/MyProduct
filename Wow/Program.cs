@@ -271,6 +271,7 @@ internal static class Program
             var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, radarBuild);
             var snapshotAccess = new WorkerSnapshotAccess();
             long killCount = 0;
+            var recoveryRequested = 0;
             var deaths = new Core.Hunting.HuntDeathCounter();
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
@@ -293,7 +294,7 @@ internal static class Program
                         readCache.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
-                        account.CharacterName, account.PointMouseMovement);
+                        account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));
                     if (!automation.HasSkillWork) await Task.Delay(Timeout.InfiniteTimeSpan, token);
                     return;
 
@@ -316,7 +317,8 @@ internal static class Program
                 TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe,
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
-                readKillCount: () => Interlocked.Read(ref killCount), readDeathCount: () => deaths.Count).GetAwaiter().GetResult();
+                readKillCount: () => Interlocked.Read(ref killCount), readDeathCount: () => deaths.Count,
+                recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0).GetAwaiter().GetResult();
 
             bool Authorized() => !product.RequireAuthorization || WorkerAuthorization.CanRun(paths.Root);
         }

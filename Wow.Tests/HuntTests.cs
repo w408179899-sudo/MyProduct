@@ -1137,6 +1137,7 @@ internal static partial class HuntTests
         internal SkillObservation<HuntLoot> Loot = null!;
         internal SkillObservation<HuntMonsters> Monsters = new(new(HuntTests.Scope, []), true);
         internal SkillObservation<HuntPoseObservation> Pose = null!;
+        internal Func<SkillObservation<HuntPoseObservation>>? PoseRead;
         internal HuntRecoveryUi RecoveryUi = new(HuntTests.Scope, new(new(0, 0), new(0, 0, 1280, 720)));
         internal bool RecoveryUiComplete = true;
         internal Func<HuntRecoveryUi>? RecoveryUiRead;
@@ -1167,7 +1168,8 @@ internal static partial class HuntTests
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) => Observe(Loot);
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
             Observe(MonsterRead?.Invoke() ?? Monsters);
-        public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) => Observe(Pose);
+        public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) =>
+            Observe(PoseRead?.Invoke() ?? Pose);
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, RecoveryUiComplete));
         public SkillObservation<RecoveryEquipmentObservation> ObserveRecoveryEquipment(SkillGameSession session, CancellationToken token) =>

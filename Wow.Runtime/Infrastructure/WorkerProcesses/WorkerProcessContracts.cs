@@ -8,6 +8,7 @@ public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt
 {
     public long? KillCount { get; init; }
     public long? DeathCount { get; init; }
+    public bool RecoveryRequested { get; init; }
 }
 
 internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,

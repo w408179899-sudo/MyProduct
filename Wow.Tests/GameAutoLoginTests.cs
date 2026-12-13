@@ -28,10 +28,10 @@ internal static class GameAutoLoginTests
                     failValidation = true;
                     observedPosition = 1;
                 }
-                var frame = new GameLoginSnapshot(LoginStage.CharacterSelection) { SessionGeneration = generation };
-                var scroll = new WowLoginSnapshotProvider.CharacterListScroll(area, observedPosition, progress.ScannedDown(generation));
-                return Task.FromResult(new WowLoginSnapshotProvider.LoginFrame(frame, scroll));
-            }, NoOpAppLogger.Instance, progress.OnPublish);
+                var selection = new CharacterSelectionView("charselect", ScrollArea: area, ScrollPosition: observedPosition);
+                return Task.FromResult(new WowLoginSnapshotProvider.LoginFrame(generation, default, Selection: selection,
+                    InForeground: true, PreviouslyScannedDown: progress.ScannedDown(generation)));
+            }, NoOpAppLogger.Instance, frame => progress.OnPublish(frame, "路"));
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == -1 && captures == 2);
         position = 1;

@@ -11,21 +11,97 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     bool requireAuthorization, IAppLogger logger) : IAccountRuntime
 {
     private readonly ConcurrentDictionary<Guid, AccountWorkerView> _statuses = new();
+    private readonly ConcurrentDictionary<Guid, RecoveryState> _recovery = new();
+    private readonly object _lifecycle = new();
 
     public AccountWorkerView Get(Guid accountId) => _statuses.TryGetValue(accountId, out var view) ? view : new("未运行");
 
     public async Task RefreshAsync(Guid accountId, CancellationToken token)
     {
-        if (await workers.StatusAsync(accountId, token).ConfigureAwait(false) is { } status)
+        var state = GetRecovery(accountId);
+        await state.Gate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
+            var generation = state.Generation;
+            state.ResetFor(generation);
+            if (state.RestartPending && MayRecover(state, generation))
+            {
+                await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
+                return;
+            }
+
+            WorkerProcessStatus? status;
+            try { status = await workers.StatusAsync(accountId, token).ConfigureAwait(false); }
+            catch (Exception error) when (!token.IsCancellationRequested && MayRecover(state, generation) &&
+                error is IOException or TimeoutException or WorkerRpcException)
+            {
+                if (++state.UnresponsivePolls >= 3)
+                {
+                    RequestRecovery(accountId, state, "ipc_unresponsive");
+                    await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
+                }
+                return;
+            }
+
+            if (state.Generation != generation) return;
+            state.UnresponsivePolls = 0;
+            if (status is null)
+            {
+                state.Disarm(generation);
+                _statuses.TryRemove(accountId, out _);
+                return;
+            }
+            if (status.RecoveryRequested && MayRecover(state, generation))
+            {
+                RequestRecovery(accountId, state, "worker_requested");
+                await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
+                return;
+            }
             var view = ToView(status);
-            _statuses[accountId] = view;
             if (await TryReadCharacterAsync(accountId, token).ConfigureAwait(false) is { } character)
-                _statuses.TryUpdate(accountId, view with { Character = character }, view);
+                view = view with { Character = character };
+            if (state.Generation == generation) _statuses[accountId] = view;
         }
-        else
-            _statuses.TryRemove(accountId, out _);
+        finally { state.Gate.Release(); }
     }
+
+    private void RequestRecovery(Guid id, RecoveryState state, string reason)
+    {
+        state.RestartPending = true;
+        _statuses[id] = new("后台自动恢复中", Active: true);
+        logger.Warn("manager.worker_recovery_requested", new Dictionary<string, object?> { ["workerId"] = id, ["reason"] = reason });
+    }
+
+    private async Task RecoverWorkerAsync(Guid id, RecoveryState state, long generation, CancellationToken token)
+    {
+        if (DateTimeOffset.UtcNow < state.RetryAt) return;
+        try
+        {
+            var status = await workers.RestartAsync(id, () => MayRecover(state, generation), token).ConfigureAwait(false);
+            if (status is null || !MayRecover(state, generation)) return;
+            state.RestartPending = false;
+            state.UnresponsivePolls = 0;
+            state.RestartFailures = 0;
+            state.RetryAt = default;
+            _statuses[id] = ToView(status);
+            logger.Info("manager.worker_recovered", new Dictionary<string, object?> { ["workerId"] = id, ["processId"] = status.ProcessId });
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !MayRecover(state, generation)) { }
+        catch (Exception error) when (!token.IsCancellationRequested && MayRecover(state, generation) &&
+            error is IOException or TimeoutException or WorkerRpcException or InvalidOperationException or
+                System.ComponentModel.Win32Exception or OperationCanceledException)
+        {
+            var seconds = ++state.RestartFailures switch { 1 => 3, 2 => 10, _ => 30 };
+            state.RetryAt = DateTimeOffset.UtcNow.AddSeconds(seconds);
+            logger.Error("manager.worker_recovery_retry", error, new Dictionary<string, object?>
+                { ["workerId"] = id, ["retryAfterMs"] = seconds * 1000 });
+        }
+    }
+
+    private bool MayRecover(RecoveryState state, long generation) =>
+        state.IsWanted(generation) && (!requireAuthorization || license.IsAuthorized);
+
+    private RecoveryState GetRecovery(Guid id) => _recovery.GetOrAdd(id, static _ => new());
 
     private async Task<CharacterIdentity?> TryReadCharacterAsync(Guid accountId, CancellationToken token)
     {
@@ -49,28 +125,109 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
 
     public async Task StartAsync(Guid accountId, CancellationToken token)
     {
-        if (requireAuthorization && !license.IsAuthorized &&
-            !(await license.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized)
-            throw new InvalidOperationException("请在全局设置中激活许可证后启动后台任务。");
-        var status = await workers.StartAsync(accountId, token).ConfigureAwait(false);
-        if (requireAuthorization && !license.IsAuthorized)
+        RecoveryState state;
+        long generation;
+        lock (_lifecycle)
         {
-            await workers.StopAsync(accountId, CancellationToken.None).ConfigureAwait(false);
-            throw new InvalidOperationException("授权状态已变化，后台进程已退出。");
+            state = GetRecovery(accountId);
+            generation = state.BeginLifecycleChange();
         }
-        _statuses[accountId] = ToView(status);
-        logger.Info("manager.worker_started", new Dictionary<string, object?> { ["workerId"] = accountId });
+        await state.Gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (state.Generation != generation) return;
+            if (requireAuthorization && !license.IsAuthorized &&
+                !(await license.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized)
+                throw new InvalidOperationException("请在全局设置中激活许可证后启动后台任务。");
+            if (state.Generation != generation) return;
+            var status = await workers.StartIfAsync(accountId, () => state.Generation == generation, token).ConfigureAwait(false);
+            if (status is null) return;
+            if (requireAuthorization && !license.IsAuthorized)
+            {
+                await workers.StopAsync(accountId, CancellationToken.None).ConfigureAwait(false);
+                throw new InvalidOperationException("授权状态已变化，后台进程已退出。");
+            }
+            if (!state.Arm(generation)) return;
+            _statuses[accountId] = ToView(status);
+            logger.Info("manager.worker_started", new Dictionary<string, object?> { ["workerId"] = accountId });
+        }
+        finally { state.Gate.Release(); }
     }
 
     public async Task StopAsync(Guid accountId, CancellationToken token)
     {
-        await workers.StopAsync(accountId, token).ConfigureAwait(false);
-        _statuses.TryRemove(accountId, out _);
+        var state = GetRecovery(accountId);
+        var generation = state.BeginLifecycleChange();
+        await state.Gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (state.Generation != generation) return;
+            await workers.StopAsync(accountId, token).ConfigureAwait(false);
+            _statuses.TryRemove(accountId, out _);
+        }
+        finally { state.Gate.Release(); }
     }
 
     public async Task StopAllAsync(CancellationToken token)
     {
+        lock (_lifecycle)
+            foreach (var state in _recovery.Values) state.BeginLifecycleChange();
         await workers.StopAllAsync(token).ConfigureAwait(false);
         _statuses.Clear();
+    }
+
+    private sealed class RecoveryState
+    {
+        private readonly object _intent = new();
+        private long _generation;
+        private bool _wanted;
+        private long _observedGeneration = -1;
+
+        internal SemaphoreSlim Gate { get; } = new(1);
+        internal bool RestartPending { get; set; }
+        internal int UnresponsivePolls { get; set; }
+        internal int RestartFailures { get; set; }
+        internal DateTimeOffset RetryAt { get; set; }
+        internal long Generation { get { lock (_intent) return _generation; } }
+
+        internal long BeginLifecycleChange()
+        {
+            lock (_intent)
+            {
+                _wanted = false;
+                return ++_generation;
+            }
+        }
+
+        internal bool Arm(long generation)
+        {
+            lock (_intent)
+            {
+                if (_generation != generation) return false;
+                _wanted = true;
+                return true;
+            }
+        }
+
+        internal void Disarm(long generation)
+        {
+            lock (_intent)
+                if (_generation == generation) _wanted = false;
+        }
+
+        internal bool IsWanted(long generation)
+        {
+            lock (_intent) return _generation == generation && _wanted;
+        }
+
+        internal void ResetFor(long generation)
+        {
+            if (_observedGeneration == generation) return;
+            _observedGeneration = generation;
+            RestartPending = false;
+            UnresponsivePolls = 0;
+            RestartFailures = 0;
+            RetryAt = default;
+        }
     }
 }

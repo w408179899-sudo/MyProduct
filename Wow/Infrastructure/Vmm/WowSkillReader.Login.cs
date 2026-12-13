@@ -1,4 +1,5 @@
 using Vmmsharp;
+using Wow.Application.Accounts;
 using NativeVmm = Vmmsharp.Vmm;
 
 namespace Wow.Infrastructure.Vmm;
@@ -7,10 +8,10 @@ internal sealed partial class WowSkillReader
 {
     private (DesktopProcessIdentity Process, ulong Module, WowRecoveryUi Ui)? _loginUi;
 
-    internal CharacterSelectionView ObserveCharacterSelection(VmmProcess process, string characterName, CancellationToken token)
+    internal CharacterSelectionView ObserveCharacterSelection(VmmProcess process, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return GetGameUi(process).ReadCharacterSelection(characterName, token);
+        return GetGameUi(process).ReadCharacterSelection(token);
     }
 
     internal GameExitView ObserveGameExit(VmmProcess process, CancellationToken token)
@@ -18,6 +19,9 @@ internal sealed partial class WowSkillReader
         token.ThrowIfCancellationRequested();
         return GetGameUi(process).ReadGameExit(token);
     }
+
+    internal LoginStage ObserveLoginScreen(VmmProcess process, CancellationToken token) =>
+        GetGameUi(process).ReadLoginScreen(token);
 
     private WowRecoveryUi GetGameUi(VmmProcess process)
     {

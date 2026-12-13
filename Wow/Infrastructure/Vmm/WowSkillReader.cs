@@ -345,9 +345,11 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private SkillGameSession? Reset(out SkillSessionReadIssue? issue, string reason, uint? processId = null, ulong? module = null)
     {
         issue = new(reason, processId, module);
-        _session = null;
+        ResetSession();
         return null;
     }
+
+    public void ResetSession() => _session = null;
 
     private byte[] Read(ulong address, int size)
     {

@@ -1,9 +1,10 @@
 using System.Drawing;
 using Wow.Core.Diagnostics;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Accounts;
 
-internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked }
+internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked, Disconnected, GameClosed }
 internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, ScrollCharacterList }
 
 internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = LoginAction.None,
@@ -12,6 +13,7 @@ internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = 
 {
     internal Guid SessionGeneration { get; init; }
     internal ulong ForegroundProcessIdentity { get; init; }
+    internal SkillGameSession? Actor { get; init; }
 }
 
 internal interface IGameLoginSession
@@ -27,7 +29,7 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
     internal const string CharacterNameRequired = "请在账号设置中填写角色名，再启动游戏登录。";
 
-    internal async Task RunAsync(string configuredCharacter, CancellationToken token)
+    internal async Task<GameLoginSnapshot> RunAsync(string configuredCharacter, CancellationToken token)
     {
         var name = configuredCharacter.Trim();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -55,7 +57,7 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
                     if (name.Length != 0 && !Matches(current.CharacterName, name))
                         throw new InvalidOperationException($"当前在线角色是「{current.CharacterName}」，配置角色是「{name}」。");
                     logger.Info("login.confirmed", Fields(current));
-                    return;
+                    return current;
                 }
 
                 if (name.Length == 0 && current.Stage != LoginStage.Waiting)

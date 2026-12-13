@@ -13,7 +13,7 @@ internal sealed partial class RouteFollower(
     TimeProvider? clock = null,
     RouteDragOptions? dragOptions = null,
     RouteCameraInputState? cameraInput = null,
-    IAppLogger? logger = null)
+    IAppLogger? logger = null, Action? onCameraInput = null, Action<bool>? onRouteTurn = null)
 {
     private TimeSpan PollInterval => TimeSpan.FromMilliseconds(_drag.PathPollMs);
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);

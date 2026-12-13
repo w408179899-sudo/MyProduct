@@ -33,6 +33,8 @@ internal static partial class Program
         Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (args is ["--stream-route-pose", "fpga://devindex=12"])
             return WorkerSnapshotTests.RunRadarPositionProbeFixture();
+        if (args is ["--worker", var recoveryLaunch, var recoveryPipe])
+            return WorkerRecoveryTests.RunFixture(recoveryLaunch, recoveryPipe);
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
         if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
@@ -188,6 +190,11 @@ internal static partial class Program
             ("整备飞行先按F 再等待窗口发布", () => HuntTests.TaxiPressesBeforeReadingInteractionWindowsAsync(false).GetAwaiter().GetResult()),
             ("整备飞行先按F 遇阻挡停止点击", () => HuntTests.TaxiPressesBeforeReadingInteractionWindowsAsync(true).GetAwaiter().GetResult()),
             ("整备飞行先按F 持续短读可取消等待", () => HuntTests.TaxiOpeningSnapshotWaitCanBeCancelledAsync().GetAwaiter().GetResult()),
+            ("移动重载 计时、真实位移、转向反馈与重登", HuntTests.MovementReloadTiming),
+            ("移动重载 前台、弹窗、位移、尸体和停止保护", () => HuntTests.MovementReloadGuardsAsync().GetAwaiter().GetResult()),
+            ("移动重载 等待新界面与完整一致的路径姿态", () => HuntTests.MovementReloadConfirmationAsync().GetAwaiter().GetResult()),
+            ("移动重载 跑尸位置停更跨寻路重试恢复", () => HuntTests.MovementReloadAsync(true).GetAwaiter().GetResult()),
+            ("移动重载 存活角色转向持续无反馈", () => HuntTests.MovementReloadAsync(false).GetAwaiter().GetResult()),
             ("界面重载 飞行持续短读后重载并续跑", () => HuntTests.TaxiRecoversPersistentUiReadAsync("recovers").GetAwaiter().GetResult()),
             ("界面重载 后续飞行开窗首次超时再试", () => HuntTests.TaxiRetriesAfterUiReloadAsync("reopens").GetAwaiter().GetResult()),
             ("界面重载 后续飞行开窗未选中可再试", () => HuntTests.TaxiRetriesAfterUiReloadAsync("no_target").GetAwaiter().GetResult()),
@@ -500,6 +507,25 @@ internal static partial class Program
             ("定时计划 按窗口与重启时间进退游戏", () => DailyScheduleRunnerTests.ScheduleRunsGameLifecycleAsync().GetAwaiter().GetResult()),
             ("定时计划 优先立即退出并等待进程确认", () => GameAutoExitTests.PrioritizesImmediateExitAndAwaitsProcessAsync().GetAwaiter().GetResult()),
             ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 游戏状态和恢复顺序", () => GameRecoveryTests.RecoversOnlyConfirmedLossAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 退出超时只关闭一次并确认", () => GameRecoveryTests.RecoveryAltF4IsSentOnceAndAwaitsExitAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 只累计六分钟已确认的动作失败", GameRecoveryTests.RequiresSixMinutesOfConfirmedActionFailure),
+            ("掉线恢复 后台只通过正式快照判断", GameRecoveryTests.RecoveryUsesPublishedState),
+            ("掉线恢复 手动停止取消后续登录", () => GameRecoveryTests.StopCancelsRecoveryBeforeLoginAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 窗口改变时复核且进程未退出超时", () => GameRecoveryTests.CloseWaitsForVerifiedForegroundAndStopsOnTimeoutAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 短读或窗口切换拦住关闭输入", () => GameRecoveryTests.HeldDesktopPublicationCannotAuthorizeCloseAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 只识别已核对断线提示", GameRecoveryTests.OnlyRecognizesTheKnownDisconnectCode),
+            ("掉线恢复 短暂角色页后原角色恢复", () => GameRecoveryTests.BriefCharacterScreenDoesNotRestartWorkerAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 角色页须有两次独立发布", () => GameRecoveryTests.CharacterSelectionRequiresSeparatePublicationsAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 登录超时退避重试且退出不重放", () => GameRecoveryTests.RetriesLoginWithoutRepeatingExitAsync().GetAwaiter().GetResult()),
+            ("卡点回归 退出发出前失败允许恢复重试", () => GameRecoveryTests.ExitFailureRespectsDispatchBoundaryAsync(false).GetAwaiter().GetResult()),
+            ("卡点回归 退出已发出未确认时等待而不重发", () => GameRecoveryTests.ExitFailureRespectsDispatchBoundaryAsync(true).GetAwaiter().GetResult()),
+            ("掉线恢复 手动停止取消退避中的登录重试", () => GameRecoveryTests.StopCancelsLoginBackoffAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 原任务无法停止时交给账号管理器", () => GameRecoveryTests.RequestsWorkerRestartWhenOldWorkCannotStopAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 后台 IPC 失联只重启当前账号且尊重手动停止", () => WorkerRecoveryTests.ReplacesUnresponsiveWorkerAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 已报告卡死由管理器接管且可取消后续启动", () => WorkerRecoveryTests.WorkerRequestReplacesProcessAndStopCancelsNextReplacementAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 游戏身份或角色页变化后回到登录判断", () => GameRecoveryTests.ChangedGameReturnsToLoginWithoutClosingAsync().GetAwaiter().GetResult()),
+            ("掉线恢复 技能未获设备确认时不累计", () => HuntTests.StallSpellFeedbackRequiresDeviceAcknowledgementAsync().GetAwaiter().GetResult()),
             ("自动登录 战网主窗口与版本不符时不提交", GameAutoLoginTests.OnlyTargetsTheKnownBattleNetWindow),
             ("自动登录 其他窗口短读时仍能识别前台战网", GameAutoLoginTests.ActiveBattleNetWindowIsIndependentOfUnreadableSiblings),
             ("自动登录 从桌面到确认指定角色且每步仅提交一次", () => GameAutoLoginTests.StartsThroughLauncherAndConfirmsCharacterAsync().GetAwaiter().GetResult()),

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Drawing;
+using Wow.Application.Hunting;
 using Wow.Application.Input;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -16,7 +18,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     IInputStateReset reset,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
     CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null,
-    PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard) :
+    PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
@@ -29,13 +31,18 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
 
     public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
+        => await ReadWorldAsync(token, moving: false).ConfigureAwait(false);
+
+    private async Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool moving)
     {
-        var world = await snapshots.ReadWorldAsync(token, forHunt: true).ConfigureAwait(false);
+        var publication = await snapshots.ReadHuntWorldPublicationAsync(token).ConfigureAwait(false);
+        var world = publication.Value;
         if (_cameraSession != world.Session)
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
             _cameraSession = world.Session;
         }
+        if (stall is not null) ObserveActionFeedback(publication, moving);
         return world;
     }
     public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
@@ -50,13 +57,25 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token) =>
         snapshots.ReadRevivalSurveyAsync(session, token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
-    public Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
-        _lootSubmitted is { } submitted && submitted.Partition == id
-            ? snapshots.ReadLootAfterAsync(id, submitted, token)
-            : Task.FromResult<HuntLoot?>(null);
-    public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => snapshots.ReadHuntCombatAsync(token);
-    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token, bool? melee = null)
-        => snapshots.TryCastAsync(expected, spellId, token, melee);
+    public async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token)
+    {
+        if (_lootSubmitted is not { } submitted || submitted.Partition != id) return null;
+        var current = await snapshots.ReadLootAfterAsync(id, submitted, token).ConfigureAwait(false);
+        if (stall is not null) ObserveLootFeedback(current);
+        return current;
+    }
+    public async Task<SkillCombatFrame> ReadAsync(CancellationToken token)
+    {
+        if (stall is null) return await snapshots.ReadHuntCombatAsync(token).ConfigureAwait(false);
+        var publication = await snapshots.ReadHuntCombatPublicationAsync(token).ConfigureAwait(false);
+        ObserveSkillFeedback(publication);
+        return publication.Value;
+    }
+
+    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
+        bool? melee = null)
+        => snapshots.TryCastWithFeedbackAsync(expected, spellId,
+            stall is null ? null : publication => RecordSkillInput(publication, spellId), token, melee);
 
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
 
@@ -81,7 +100,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 (petEnemy == Guid.Empty || now.IsPetAttacking(petEnemy)) =>
                 (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success,
             _ => false
-        }, token, action: action, selection: candidate);
+        }, token, action: action, selection: candidate,
+            onDispatched: stall is null ? null : RecordSelection);
 
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
         snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>
@@ -94,7 +114,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
             // The interaction can reach the game even if the device acknowledgement is lost.
             _lootSubmitted = submitted;
-            await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            var result = await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            if (stall is not null)
+                _lootFeedback = result.Success ? new(now.Session, now.Id, action, Stopwatch.GetTimestamp()) : null;
             return true;
         }, token);
 
@@ -184,11 +206,21 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
     {
         RouteFollower? follower = null;
+        ResetMovementFeedback();
         try
         {
             follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
-                cameraInput: _cameraInput, logger: logger);
+                cameraInput: _cameraInput, logger: logger, onCameraInput: stall is null ? null : () =>
+                {
+                    RecordCameraInput();
+                    if (!follower!.HasForwardInput) stall.Movement.CameraSent();
+                }, onRouteTurn: stall is null ? null : ObserveRouteTurn);
             return await move(follower, token).ConfigureAwait(false);
+        }
+        catch (MovementRecoveryNeeded recovery)
+        {
+            await RecoverMovementAsync(recovery, token).ConfigureAwait(false);
+            return HuntMove.Interrupted;
         }
         catch (MoveStopped stop)
         {
@@ -203,22 +235,25 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 throw new HuntInputReleaseException("转向中断，且未能确认鼠标右键已释放。",
                     new AggregateException(error, releaseError));
             }
+            if (error is RouteWalkBlockedException && _movementEvidence > TimeSpan.Zero)
+                ObserveStall(_movementEvidence, progressed: false);
             throw;
         }
+        finally { ResetMovementFeedback(); }
 
         async Task<RouteFollowPose> ReadMovementPoseAsync(CancellationToken cancellation)
         {
-            var world = await ReadWorldAsync(cancellation).ConfigureAwait(false);
+            var walking = follower is { HasForwardInput: true };
+            var world = await ReadWorldAsync(cancellation, walking).ConfigureAwait(false);
             if (world.Session.Player == expected.Session.Player &&
                 world.Session.ProcessId == expected.Session.ProcessId && world.Session.Module == expected.Session.Module &&
                 expected.Life == HuntLife.Alive && world.Life != HuntLife.Alive)
                 throw new MoveStopped(HuntMove.Died);
             if (world.Session != expected.Session) throw new MoveStopped(HuntMove.Interrupted);
-            var walking = follower is { HasForwardInput: true };
             if (world.Life != expected.Life || !walking && !await keepMoving(world, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
 
-            var (scope, pose) = await snapshots.ReadPoseAsync(cancellation, forHunt: true).ConfigureAwait(false);
+            var (scope, pose, stamp) = await snapshots.ReadHuntPosePublicationAsync(cancellation).ConfigureAwait(false);
             if (scope != expected.Session)
             {
                 await ReleaseCameraAsync().ConfigureAwait(false);
@@ -227,6 +262,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (pose.IsDead && expected.Life == HuntLife.Alive) throw new MoveStopped(HuntMove.Died);
             if (walking && !await keepMoving(world with { ForwardYaw = pose.Camera.Yaw }, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
+            if (stall is not null) ObserveCameraFeedback(world, pose.Camera, stamp, walking);
             // Ghost movement is allowed only while the official world state matches the original ghost.
             return expected.Life == HuntLife.Ghost ? pose with { IsDead = false } : pose;
         }

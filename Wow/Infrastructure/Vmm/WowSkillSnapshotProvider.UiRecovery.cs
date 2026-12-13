@@ -1,4 +1,5 @@
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
@@ -28,9 +29,14 @@ internal sealed partial class WowSkillSnapshotProvider
         else _uiReadFailures[channel.Name] = new(failure, 1, false);
     }
 
+    internal Task RecoverMovementAsync(HuntWorld movement,
+        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
+        Action onTimeout, CancellationToken token) =>
+        TryRecoverUiAsync(Pose, movement.Session, null, dispatch, token, movement, onTimeout);
+
     private async Task<T?> TryRecoverUiAsync<T>(Channel<T> channel, SkillGameSession expected,
-        Func<CancellationToken, Task<bool>> canRecover, Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
-        CancellationToken token) where T : class
+        Func<CancellationToken, Task<bool>>? canRecover, Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
+        CancellationToken token, HuntWorld? movement = null, Action? onTimeout = null) where T : class
     {
         GameUiReloadState? before = null;
         ulong editor = 0;
@@ -41,55 +47,64 @@ internal sealed partial class WowSkillSnapshotProvider
             using (var input = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 input.CancelAfter(ReloadChatTimeout);
-                await _gate.WaitAsync(input.Token).ConfigureAwait(false);
-                try
+                if (canRecover is not null)
                 {
-                    if (_uiReloadInProgress || _session != expected || reader is not IWowUiReloadObservationSource ||
-                        !HasRepeatedFault(out _)) return null;
+                    await _gate.WaitAsync(input.Token).ConfigureAwait(false);
+                    try
+                    {
+                        if (_uiReloadInProgress || _session != expected || reader is not IWowUiReloadObservationSource ||
+                            !HasRepeatedFault(out _)) return null;
+                    }
+                    finally { _gate.Release(); }
+                    if (!await canRecover(input.Token).ConfigureAwait(false)) return null;
                 }
-                finally { _gate.Release(); }
-                if (!await canRecover(input.Token).ConfigureAwait(false)) return null;
 
                 await _gate.WaitAsync(input.Token).ConfigureAwait(false);
                 try
                 {
-                    if (_uiReloadInProgress || _session != expected || !HasRepeatedFault(out _)) return null;
-                    if (CapturePublication(channel, input.Token) is { } available)
-                        return _session == expected ? available.Value : null;
-                    if (!HasRepeatedFault(out var failure)) return null;
+                    if (_uiReloadInProgress || _session != expected || reader is not IWowUiReloadObservationSource) return null;
+                    var step = "route_turn";
+                    UiReadFailure failure = default;
+                    if (movement is null)
+                    {
+                        if (!HasRepeatedFault(out _)) return null;
+                        if (CapturePublication(channel, input.Token) is { } available)
+                            return _session == expected ? available.Value : null;
+                        if (!HasRepeatedFault(out failure)) return null;
+                        step = failure.Key.Step;
+                    }
                     if (HasPendingTrade())
                     {
-                        Log("game.ui_reload.skipped", "trade_pending", failure.Key.Step);
+                        Log("game.ui_reload.skipped", "trade_pending", step);
                         return null;
                     }
 
                     var world = CapturePublication(World, input.Token)?.Value;
                     before = CapturePublication(UiReload, input.Token)?.Value;
-                    if (world is not { Life: HuntLife.Alive, OnTaxi: false, PlayerCastingOrChanneling: false } ||
-                        world.Session != expected ||
+                    if (!SafeWorld(world) ||
                         before is not { Foreground: true, Blocked: false, ChatEditor: 0 } ||
                         before.Session != expected || _session != expected)
                     {
-                        Log("game.ui_reload.skipped", "unsafe_game_or_ui", failure.Key.Step);
+                        Log("game.ui_reload.skipped", "unsafe_game_or_ui", step);
                         return null;
                     }
 
-                    _uiReadFailures[channel.Name] = failure with { ReloadAttempted = true };
+                    if (movement is null) _uiReadFailures[channel.Name] = failure with { ReloadAttempted = true };
                     _uiReloadInProgress = ownsRecovery = true;
-                    Log("game.ui_reload.requested", "persistent_ui_read", failure.Key.Step);
+                    Log("game.ui_reload.requested", movement is null ? "persistent_ui_read" : "movement_stalled", step);
                     sent = await dispatch(WaitForChatAsync, input.Token).ConfigureAwait(false);
                     if (!sent)
                     {
                         Log("game.ui_reload.failed", "chat_input");
                         return null;
                     }
-                    _published.Remove((channel, Guid.Empty));
+                    if (movement is null) _published.Remove((channel, Guid.Empty));
                 }
                 finally { _gate.Release(); }
             }
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wait.CancelAfter(ReloadWindowTimeout);
+            wait.CancelAfter(movement is null ? ReloadWindowTimeout : TimeSpan.FromSeconds(60));
             try
             {
                 while (true)
@@ -104,9 +119,10 @@ internal sealed partial class WowSkillSnapshotProvider
                             return null;
                         }
                         if (current is { Foreground: true, ChatEditor: 0 } && current.Identity != before.Identity &&
-                            CapturePublication(channel, wait.Token) is { } restored && _session == expected)
+                            CapturePublication(channel, wait.Token, requireComplete: movement is not null) is { } restored &&
+                            _session == expected && MovementRestored(restored.Value, wait.Token))
                         {
-                            Log("game.ui_reload.completed", "window_published");
+                            Log("game.ui_reload.completed", movement is null ? "window_published" : "movement_published");
                             return restored.Value;
                         }
                     }
@@ -117,6 +133,7 @@ internal sealed partial class WowSkillSnapshotProvider
             catch (OperationCanceledException) when (!token.IsCancellationRequested && wait.IsCancellationRequested)
             {
                 Log("game.ui_reload.failed", "confirmation_timeout");
+                onTimeout?.Invoke();
                 return null;
             }
         }
@@ -126,6 +143,20 @@ internal sealed partial class WowSkillSnapshotProvider
             return null;
         }
         finally { if (ownsRecovery) _uiReloadInProgress = false; }
+
+        bool SafeWorld(HuntWorld? world) =>
+            world is { OnTaxi: false, PlayerCastingOrChanneling: false } && world.Session == expected &&
+            (movement is null ? world.Life == HuntLife.Alive :
+                (world.Life == HuntLife.Alive && movement.Life == HuntLife.Alive || world.MatchesGhostCorpse(movement)) &&
+                PathRecordingBuffer.Distance(world.Position.Point, movement.Position.Point) < .5);
+
+        bool MovementRestored(T value, CancellationToken cancellation)
+        {
+            if (movement is null) return true;
+            var world = CapturePublication(World, cancellation)?.Value;
+            return world?.Session == expected && value is HuntPoseObservation pose &&
+                PathRecordingBuffer.Distance(world.Position.Point, pose.Fields.Position.Point) <= 1.5;
+        }
 
         bool HasRepeatedFault(out UiReadFailure failure) =>
             _uiReadFailures.TryGetValue(channel.Name, out failure) && failure is { Count: >= 2, ReloadAttempted: false };
@@ -140,7 +171,8 @@ internal sealed partial class WowSkillSnapshotProvider
                 var ui = CapturePublication(UiReload, cancellation)?.Value;
                 if (_session != expected || ui is { Blocked: true } or { Foreground: false } ||
                     ui is not null && ui.Identity != before!.Identity) return false;
-                if (editor != 0) return ui?.ChatEditor == editor;
+                if (editor != 0) return ui?.ChatEditor == editor &&
+                    (movement is null || SafeWorld(CapturePublication(World, cancellation)?.Value));
                 if (ui is { ChatEditor: not 0 } active)
                 {
                     editor = active.ChatEditor;

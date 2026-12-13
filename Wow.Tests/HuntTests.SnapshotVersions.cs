@@ -221,6 +221,10 @@ internal static partial class HuntTests
         var empty = await provider.ReadMonsterPublicationAsync(stop.Token);
         Check(empty.Value.Units.Count == 0 && empty.Stamp.Version > partial.Stamp.Version &&
               !empty.Stamp.IsAfter(partial.Stamp), "重新进场后合法空列表有新版本，旧会话的确认条件已失效。");
+        await provider.ResetGameSessionAsync(stop.Token);
+        var rejoined = await provider.ReadMonsterPublicationAsync(stop.Token);
+        Check(rejoined.Value.Session == empty.Value.Session && rejoined.Stamp.Generation != empty.Stamp.Generation,
+            "显式重连后，即使重新识别到相同的角色和世界身份也必须换快照代次。");
     }
 
     internal static async Task LootConfirmationWaitsForNewPublicationAsync()
@@ -244,5 +248,21 @@ internal static partial class HuntTests
         reader.Loot = new(loot with { Corpse = loot.Corpse! with { Lootable = false } }, true);
         Check((await game.ReadLootConfirmationAsync(id, stop.Token))?.Corpse is { Lootable: false } && input.Keys.Count == 1,
             "同一具尸体的新读数恢复后可以确认，原交互未重复发送。");
+    }
+
+    internal static async Task StallSpellFeedbackRequiresDeviceAcknowledgementAsync()
+    {
+        var frame = Frame(Guid.NewGuid());
+        var reader = new FakeReader { CombatRead = () => new(frame, true) };
+        var input = new RecordingInput { FailKeyPress = true };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var recorded = new List<PublishedWowSnapshot<SkillCombatFrame>>();
+        Task<SkillCombatFrame?> Cast() => provider.TryCastWithFeedbackAsync(frame, First.SpellId, recorded.Add, limit.Token);
+
+        Check(await Cast() is not null && recorded.Count == 0, "设备未确认时继续原有技能结果确认，卡死流程不累计这次输入。");
+        input.FailKeyPress = false;
+        Check(await Cast() is not null && recorded.Count == 1 && recorded[0].Value.Target == frame.Target,
+            "设备确认后只向卡死流程提供本次已发布的发键依据。");
     }
 }

@@ -19,7 +19,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
         WorkerSnapshotAccess snapshotAccess, Action onKillConfirmed, HuntDeathCounter deaths, string loginCharacter,
-        PointMouseMovementMode pointMouseMovement) =>
+        PointMouseMovementMode pointMouseMovement, Action requestWorkerRestart) =>
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async exclusive =>
             {
@@ -47,29 +47,90 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     {
                         var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);
                         if (!connected.Success) throw new InvalidOperationException("游戏后台无法连接账号绑定的 KMBox。");
-                        using (var login = new WowLoginSnapshotProvider(vmm, reader, session, loginCharacter, logger))
-                            await new GameAutoLogin(new WowGameLoginSession(login, keyboard, authorized, pointMouseMovement), logger)
-                                .RunAsync(loginCharacter, exclusive).ConfigureAwait(false);
-                        if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
-                            throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
-                        if (!automation.HasSkillWork) return true;
-                        reader.ConfigureCombatSkills(automation);
-                        var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
-                            logger, exclusive).ConfigureAwait(false);
-                        reader.ConfigureCombatSkills(runAutomation);
-                        if (runAutomation.AutoHuntEnabled)
+                        // A replaced worker may have left keys held on the device.
+                        await ReleaseForTransitionAsync(exclusive).ConfigureAwait(false);
+                        // Desktop capture has its own reader state while the active automation publishes game data.
+                        var desktopReader = new WowSkillReader(vmm);
+                        using var login = new WowLoginSnapshotProvider(vmm, desktopReader, session, loginCharacter, logger);
+                        var recoveryCharacter = loginCharacter.Trim();
+                        var hasEntered = false;
+                        if (automation.HasSkillWork)
+                            await new GameRecovery(logger, requestWorkerRestart: requestWorkerRestart)
+                                .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunWorkAsync, ExitAsync, exclusive)
+                                .ConfigureAwait(false);
+                        else
+                            await LoginAsync(exclusive).ConfigureAwait(false);
+                        return true;
+
+                        async Task<GameLoginSnapshot> LoginAsync(CancellationToken cancellationToken)
                         {
-                            using var huntNavigation = createHuntNavigation?.Invoke();
+                            if (hasEntered)
+                            {
+                                await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
+                                await session.ResetGameSessionAsync(cancellationToken).ConfigureAwait(false);
+                            }
+                            using var pinnedLogin = recoveryCharacter == loginCharacter.Trim() ? null :
+                                new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
+                            var loginSession = new WowGameLoginSession(pinnedLogin ?? login, keyboard, authorized, pointMouseMovement);
+                            var current = await new GameAutoLogin(loginSession, logger).RunAsync(recoveryCharacter, cancellationToken)
+                                .ConfigureAwait(false);
+                            hasEntered = true;
+                            recoveryCharacter = current.CharacterName!;
+                            if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
+                                throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                            return current;
+                        }
+
+                        async Task ExitAsync(GameLoginSnapshot target, Action onExitDispatched, CancellationToken cancellationToken)
+                        {
+                            await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
+                            using var exit = new WowExitSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger,
+                                target, login.ReadRecoveryAsync);
+                            await new GameAutoExit(new WowGameExitSession(exit, keyboard, authorized, pointMouseMovement), logger)
+                                .RunRecoveryAsync(cancellationToken, onExitDispatched: onExitDispatched).ConfigureAwait(false);
+                        }
+
+                        async Task ReleaseForTransitionAsync(CancellationToken cancellationToken)
+                        {
+                            using var release = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            release.CancelAfter(TimeSpan.FromSeconds(2));
+                            try
+                            {
+                                if (!(await keyboard.ReleaseAllAsync(release.Token).ConfigureAwait(false)).Success)
+                                    throw new InvalidOperationException("切换游戏状态前无法确认键鼠已释放。");
+                            }
+                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && release.IsCancellationRequested)
+                            {
+                                throw new TimeoutException("切换游戏状态前等待键鼠释放超时。");
+                            }
+                        }
+
+                        async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
+                        {
+                            reader.ConfigureCombatSkills(automation);
+                            var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
+                                logger, cancellationToken).ConfigureAwait(false);
+                            reader.ConfigureCombatSkills(runAutomation);
+                            var stall = new HuntStallTracker(requestRecovery);
                             var game = new DmaHuntSession(session, keyboard, keyboard,
-                                radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration, pointMouseMovement: pointMouseMovement);
+                                radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
+                                pointMouseMovement: pointMouseMovement, stall: stall);
+                            if (!runAutomation.AutoHuntEnabled)
+                            {
+                                await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken)
+                                    .ConfigureAwait(false);
+                                return;
+                            }
+                            using var huntNavigation = createHuntNavigation?.Invoke();
                             await new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                     navigation: huntNavigation, maintenance: game, bagExpansion: game,
-                                    onKillConfirmed: onKillConfirmed, taxi: game)
-                                .RunAsync(authorized, exclusive).ConfigureAwait(false);
+                                    onKillConfirmed: () =>
+                                    {
+                                        stall.Observe(TimeSpan.Zero, progressed: true);
+                                        onKillConfirmed();
+                                    }, taxi: game)
+                                .RunAsync(authorized, cancellationToken).ConfigureAwait(false);
                         }
-                        else
-                            await new SkillRotation(runAutomation.Skills, session, logger).RunAsync(authorized, exclusive).ConfigureAwait(false);
-                        return true;
                     }
                     finally
                     {

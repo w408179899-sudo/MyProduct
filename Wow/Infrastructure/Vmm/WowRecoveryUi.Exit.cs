@@ -1,12 +1,12 @@
 using System.Drawing;
-using Wow.Application.Accounts;
 using Wow.Application.Input;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record GameExitView(GameExitStage Stage, CursorSnapshot Cursor, GameExitAction Action = GameExitAction.None,
-    ulong Frame = 0, Rectangle Bounds = default, string? Detail = null);
+internal enum ExitPanel { World, Menu, Confirmation, OtherPopup }
+
+internal sealed record GameExitView(ExitPanel Panel, CursorSnapshot Cursor, ulong Frame = 0, Rectangle Bounds = default);
 
 internal sealed partial class WowRecoveryUi
 {
@@ -16,12 +16,7 @@ internal sealed partial class WowRecoveryUi
 
     internal GameExitView ReadGameExit(CancellationToken token)
     {
-        if (!_exitVisibilityVerified)
-        {
-            Require(memory.Relative(FrameVisibilityCode + 4, FrameVisibilitySignature.Length).AsSpan().SequenceEqual(FrameVisibilitySignature),
-                "当前客户端未匹配退出界面可见性特征。");
-            _exitVisibilityVerified = true;
-        }
+        VerifyFrameVisibility();
 
         var (_, globals, viewport) = ReadViewport();
         var cursor = viewport.Cursor;
@@ -36,7 +31,7 @@ internal sealed partial class WowRecoveryUi
         if (popups.Count != 0)
         {
             if (popups.Count != 1 || Get(popups[0].Frame, "which") is not (String, var kind) || Text((String, kind)) != "QUIT")
-                return new(GameExitStage.Waiting, cursor, Detail: "有其他游戏弹窗，等待退出界面。");
+                return new(ExitPanel.OtherPopup, cursor);
             var (slot, popup) = popups[0];
             if (Get(globals, $"StaticPopup{slot}Button1") is (TableType, var button))
             {
@@ -44,14 +39,14 @@ internal sealed partial class WowRecoveryUi
                 var label = Text(Get(globals, "QUIT_NOW"));
                 if (label is ("立刻退出" or "立即退出" or "Quit Now") && !bounds.IsEmpty &&
                     ExitBounds(viewport, popup).Contains(bounds) && ExitButtonMatches(button, label))
-                    return new(GameExitStage.Confirmation, cursor, GameExitAction.QuitNow, button, bounds);
+                    return new(ExitPanel.Confirmation, cursor, button, bounds);
             }
-            return new(GameExitStage.Confirmation, cursor, Detail: "等待识别立刻退出按钮。");
+            return new(ExitPanel.Confirmation, cursor);
         }
 
         var menu = Table(Get(globals, "GameMenuFrame"));
         var panel = ExitBounds(viewport, menu);
-        if (panel.IsEmpty) return new(GameExitStage.World, cursor, GameExitAction.OpenMenu);
+        if (panel.IsEmpty) return new(ExitPanel.World, cursor);
 
         var buttons = ReadShownDialogArray(memory, Table(Get(menu, "buttons")))
             .Select(frame => (Frame: frame, Bounds: ExitBounds(viewport, frame)))
@@ -62,9 +57,17 @@ internal sealed partial class WowRecoveryUi
             var (button, bounds) = buttons[^2];
             var label = Text(Get(globals, "EXIT_GAME"));
             if (label is ("退出游戏" or "Exit Game") && ExitButtonMatches(button, label))
-                return new(GameExitStage.Menu, cursor, GameExitAction.ExitGame, button, bounds);
+                return new(ExitPanel.Menu, cursor, button, bounds);
         }
-        return new(GameExitStage.Menu, cursor, Detail: "等待识别退出游戏按钮。");
+        return new(ExitPanel.Menu, cursor);
+    }
+
+    private void VerifyFrameVisibility()
+    {
+        if (_exitVisibilityVerified) return;
+        Require(memory.Relative(FrameVisibilityCode + 4, FrameVisibilitySignature.Length).AsSpan().SequenceEqual(FrameVisibilitySignature),
+            "当前客户端未匹配界面可见性特征。");
+        _exitVisibilityVerified = true;
     }
 
     private bool ExitFrameVisible(ulong table) => (memory.Read(Native(table) + 0x11C, 1)[0] & 2) != 0;

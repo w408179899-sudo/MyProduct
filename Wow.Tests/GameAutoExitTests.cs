@@ -47,9 +47,10 @@ internal static class GameAutoExitTests
 
         public Task<GameExitSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(states[Reads++]);
 
-        public Task<bool> TryPerformAsync(GameExitSnapshot expected, CancellationToken token)
+        public Task<bool> TryPerformAsync(GameExitSnapshot expected, CancellationToken token, Action? onExitDispatched = null)
         {
             Actions.Add(expected.Action);
+            onExitDispatched?.Invoke();
             return Task.FromResult(true);
         }
     }

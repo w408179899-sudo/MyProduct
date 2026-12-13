@@ -93,13 +93,27 @@ internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
         return module == 0 ? null : Read(foreground.Process, module, 0x400);
     }
 
-    internal LoginWindow? ReadLauncherForegroundWindow(LoginForeground foreground, CancellationToken token)
+    internal (DesktopProcessIdentity Game, DesktopProcessIdentity Explorer, int GameCount) ReadGameProcesses()
+    {
+        var active = vmm.Processes.Select(process => process.GetInfo()).Where(info => info.fValid && info.dwState == 0).ToArray();
+        var games = active.Where(info => info.sName.Equals("Wow.exe", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var explorer = DesktopProcessIdentity.From(active.FirstOrDefault(info =>
+            info.sName.Equals("explorer.exe", StringComparison.OrdinalIgnoreCase)));
+        if (games.Length == 0 && (explorer.Pid == 0 || vmm.Process("Wow.exe") is not null))
+            throw new IOException("尚未核实目标 Windows 的活动进程。");
+        return (DesktopProcessIdentity.From(games.Length == 1 ? games[0] : null), explorer, games.Length);
+    }
+
+    internal LoginWindow? ReadLauncherForegroundWindow(LoginForeground foreground, CancellationToken token) =>
+        ReadVerifiedForegroundWindow(foreground, token, readTitles: true);
+
+    internal LoginWindow? ReadVerifiedForegroundWindow(LoginForeground foreground, CancellationToken token, bool readTitles = false)
     {
         token.ThrowIfCancellationRequested();
         if (ReadActiveWindow(foreground) is not { } active) return null;
-        var window = ReadWindows(foreground, token, expectedHandle: active.Handle).SingleOrDefault();
+        var window = ReadWindows(foreground, token, readTitles, expectedHandle: active.Handle).SingleOrDefault();
         if (ReadActiveWindow(foreground) != active)
-            throw new IOException("战网的前台窗口在读取期间发生变化。");
+            throw new IOException("前台窗口在读取期间发生变化。");
         return window;
     }
 

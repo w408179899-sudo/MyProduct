@@ -8,6 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class WowReadOnlyVmm : NativeVmm
 {
     private readonly VmmReadCache _readCache;
+    private readonly object _readCacheGate = new();
     private readonly Func<long, int>? _readCachePeriod;
 
     internal WowReadOnlyVmm(string endpoint, IAppLogger? logger = null, Func<long, int>? readCachePeriod = null)
@@ -20,8 +21,11 @@ internal sealed class WowReadOnlyVmm : NativeVmm
 
     internal void RefreshReadCache()
     {
-        var now = Environment.TickCount64;
-        _readCache.Apply(_readCachePeriod?.Invoke(now) ?? ManagerSettings.DefaultReadCacheMs, now);
+        lock (_readCacheGate)
+        {
+            var now = Environment.TickCount64;
+            _readCache.Apply(_readCachePeriod?.Invoke(now) ?? ManagerSettings.DefaultReadCacheMs, now);
+        }
     }
 
     protected override void Dispose(bool disposing)

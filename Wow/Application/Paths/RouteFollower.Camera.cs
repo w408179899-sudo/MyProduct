@@ -120,6 +120,7 @@ internal sealed partial class RouteFollower
                 ["cameraPitch"] = pose.Camera.PitchDown, ["targetPitch"] = pose.Camera.PitchDown + before.Pitch,
                 ["finalPitch"] = observed?.Camera.PitchDown, ["yawCountsPerDegree"] = yawGain, ["pitchCountsPerDegree"] = pitchGain
             });
+            if (routeMovement) onRouteTurn?.Invoke(observed is not null);
             if (observed is null) break;
 
             changed = true;
@@ -205,7 +206,11 @@ internal sealed partial class RouteFollower
     {
         token.ThrowIfCancellationRequested();
         var result = await input.MoveMouseRelativeAsync(x, y, token).ConfigureAwait(false);
-        if (!result.Success)
+        if (result.Success)
+        {
+            if (x != 0 || y != 0) onCameraInput?.Invoke();
+        }
+        else
             logger?.Warn("route.camera.move_failed", new Dictionary<string, object?>
                 { ["dx"] = x, ["dy"] = y, ["reason"] = result.Error });
     }
