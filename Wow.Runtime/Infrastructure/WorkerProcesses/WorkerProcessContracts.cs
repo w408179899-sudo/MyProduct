@@ -9,10 +9,11 @@ public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt
     public long? KillCount { get; init; }
     public long? DeathCount { get; init; }
     public bool RecoveryRequested { get; init; }
+    public int RequestedWorldRestart { get; init; }
 }
 
 internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt, bool Recovery = false, int WorldRestarts = 0);
 internal sealed record WorkerDescriptor(Guid Id, int ProcessId, DateTimeOffset StartedAt,
     string PipeName, string Token);
 

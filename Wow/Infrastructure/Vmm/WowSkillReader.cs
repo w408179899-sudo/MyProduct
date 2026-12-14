@@ -12,7 +12,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = true, bool freeHunt = false, bool checkPetSummon = false,
     bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false,
-    IReadOnlyList<StatusSkill>? statusSkills = null)
+    IReadOnlyList<StatusSkill>? statusSkills = null, Action? requestReconnect = null)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowAuctionObservationSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
         IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
@@ -58,7 +58,24 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
     public SkillGameSession? GetSession() => GetSession(out _);
 
+    private readonly DmaReadRecovery? _identityReads = requestReconnect is null ? null : new(vmm.Diagnostics);
+
     public SkillGameSession? GetSession(out SkillSessionReadIssue? issue)
+    {
+        try
+        {
+            var session = ReadSession(out issue);
+            _identityReads?.Reset();
+            return session;
+        }
+        catch (WowDmaShortReadException failure)
+        {
+            if (_identityReads?.IdentityFailed(failure) == true) requestReconnect?.Invoke();
+            throw;
+        }
+    }
+
+    private SkillGameSession? ReadSession(out SkillSessionReadIssue? issue)
     {
         issue = null;
         vmm.RefreshReadCache();
@@ -72,8 +89,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var module = process.GetModuleBase("Wow.exe");
         if (module == 0)
         {
-            issue = new("module_missing", process.PID);
-            return null;
+            return Reset(out issue, "module_missing", process.PID);
         }
         if (_session is { } previous)
         {

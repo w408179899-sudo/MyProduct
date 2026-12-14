@@ -29,6 +29,26 @@ internal sealed class WowTerrainTile
         _chunks = chunks.ToArray();
     }
 
+    internal bool HasCover(float x, float y, float z)
+    {
+        foreach (var chunk in _chunks)
+        {
+            var top = chunk.WorldTop;
+            var u = (top.X - x) / Cell;
+            var v = (top.Y - y) / Cell;
+            if (u < 0 || u >= 8 || v < 0 || v >= 8) continue;
+            var row = (int)u;
+            var column = (int)v;
+            var header = chunk.Header.Span;
+            if (IsHole(header, (U32(header, 0) & 0x10000) != 0, U16(header, 0x3c), row, column)) return false;
+            var i = row * 17 + column;
+            // Require the entire terrain cell, including its centre, to clear the character.
+            return Above(i) && Above(i + 1) && Above(i + 9) && Above(i + 17) && Above(i + 18);
+            bool Above(int index) => top.Z + Float(chunk.Heights.Span, index * 4) > z + 2.5f;
+        }
+        return false;
+    }
+
     public void Append(float minX, float minY, float maxX, float maxY, TriangleGeometry geometry)
     {
         foreach (var chunk in _chunks)
@@ -49,6 +69,7 @@ internal sealed class WowTerrainTile
             var world = chunk.WorldTop;
             if (!view.Bounds.Intersects(new(world.X - 8 * Cell, world.Y - 8 * Cell, world.X, world.Y))) continue;
             var header = chunk.Header.Span;
+            var area = (ushort)U32(header, 52);
             var fineHoles = (U32(header, 0) & 0x10000) != 0;
             var coarseHoles = U16(header, 0x3c);
             if (fineHoles ? BinaryPrimitives.ReadUInt64LittleEndian(header[0x14..]) == ulong.MaxValue : coarseHoles == ushort.MaxValue)
@@ -62,8 +83,21 @@ internal sealed class WowTerrainTile
                 var c = Point(row + step, column + step);
                 var d = Point(row + step, column);
                 if (!view.Bounds.Intersects(new(d.X, b.Y, a.X, a.Y))) continue;
-                result.Add(new(a, b, c));
-                result.Add(new(a, c, d));
+                var water = UnderLiquid(chunk.LiquidIndex, row, column, (a.Z + b.Z + c.Z + d.Z) / 4);
+                if (step == 1)
+                {
+                    var middle = new Vector3((a.X + c.X) / 2, (a.Y + c.Y) / 2,
+                        world.Z + Float(chunk.Heights.Span, (row * 17 + column + 9) * 4));
+                    result.Add(new(a, b, middle, water, Area: area));
+                    result.Add(new(b, c, middle, water, Area: area));
+                    result.Add(new(c, d, middle, water, Area: area));
+                    result.Add(new(d, a, middle, water, Area: area));
+                }
+                else
+                {
+                    result.Add(new(a, b, c, water, Area: area));
+                    result.Add(new(a, c, d, water, Area: area));
+                }
             }
 
             Vector3 Point(int row, int column) => new(world.X - row * Cell, world.Y - column * Cell,

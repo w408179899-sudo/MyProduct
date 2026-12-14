@@ -73,6 +73,11 @@ internal static class NavigationRadarTests
         AddQuad(new(-.8f, 2, -1), new(0, 2, -1), new(0, 2, 1), new(-.8f, 2, 1));
         Check(!probe.Check(step, allowDoorThreshold: true), "跨门槛抬高后的头顶碰撞仍须阻止连接。");
 
+        geometry = new();
+        AddQuad(new(-4, 0, -3), new(-4, 0, 3), new(4, 2, 3), new(4, 2, -3));
+        Check(new RadarSurfaceProbe(geometry).Slice(-3, -3, 3, 3, 0).Length == 0,
+            "可走斜坡穿过角色高度时不能画成棕色墙线。");
+
         void AddWall(float lo, float hi) => AddQuad(new(0, 0, lo), new(0, 3, lo), new(0, 3, hi), new(0, 0, hi));
         void AddQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
         {
@@ -224,7 +229,7 @@ internal static class NavigationRadarTests
         using var frame = new Bitmap(canvas.Width, canvas.Height);
         canvas.DrawToBitmap(frame, canvas.ClientRectangle);
         Check(frame.GetPixel(northPixel.X, northPixel.Y).ToArgb() == Color.FromArgb(34, 66, 72).ToArgb() &&
-            frame.GetPixel(eastPixel.X, eastPixel.Y).ToArgb() == Color.FromArgb(138, 167, 188).ToArgb(),
+            frame.GetPixel(eastPixel.X, eastPixel.Y).ToArgb() == Color.FromArgb(90, 51, 31).ToArgb(),
             "地形总览的色块与碰撞线也按同一方位绘制。");
 
         var cursor = new Point(center.X + 105, center.Y - 63);
@@ -594,9 +599,9 @@ internal static class NavigationRadarTests
         canvas.DrawToBitmap(frame, canvas.ClientRectangle);
         Check(oneShotReads == 0 && mapScans == 2 && terrainReads == 1 &&
             ReferenceEquals(terrain, canvas.Terrain) && ReferenceEquals(layer, MapLayer()) &&
-            canvas.VisibleTerrain == terrainView && floor.Value == 21 && ReferenceEquals(canvas.Route, route) &&
+            canvas.VisibleTerrain != terrainView && floor.Value == 21 && ReferenceEquals(canvas.Route, route) &&
             canvas.RouteStart == capturedStart && label.Text.Contains($"{position.Point.X:F2}", StringComparison.Ordinal),
-            "角色移动只刷新蓝点和坐标，复用底图、楼层、视野与预览路径。");
+            "角色移动时视野跟随，复用附近地形、碰撞、楼层与预览路径。");
         samples.Writer.TryWrite(position with { Point = new(-30, -40, 20), CapturedAt = position.CapturedAt.AddMilliseconds(-50) });
         System.Windows.Forms.Application.DoEvents();
         Check(canvas.Player == position.Point, "迟到的旧坐标不会覆盖当前蓝点。");
@@ -647,6 +652,122 @@ internal static class NavigationRadarTests
         T Find<T>(string name) where T : Control => (T)radar.Controls.Find(name, true).Single();
         object? MapLayer() => typeof(NavigationRadarCanvas).GetField("_mapLayer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(canvas);
         void Pick(Point point) => Click(canvas, point);
+    }
+
+    public static void TrackingReusesGroundRaster()
+    {
+        var start = new HuntRoutePoint(10, 20, 30);
+        var turn = start with { X = 24 };
+        var wall = new RadarWall(new(7, 10, 30), new(13, 10, 30));
+        using var canvas = new NavigationRadarCanvas
+        {
+            Size = new(800, 400), Floor = 30, Player = start, Scene = new(1, [], [wall], [], [], false),
+            ActiveRoute = new(Guid.NewGuid(), start, [turn], 0)
+        };
+        canvas.SetTracking(true, true);
+        using var frame = new Bitmap(canvas.Width, canvas.Height);
+        var key = typeof(NavigationRadarCanvas).GetField("_mapLayerKey", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+        var initial = key.GetValue(canvas);
+        canvas.Player = start with { X = 12, Y = 17 };
+        canvas.FollowPosition();
+        canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+        Check(Equals(initial, key.GetValue(canvas)), "小幅跟随平移不重绘地形和碰撞。");
+        Check(frame.GetPixel(400, 200).ToArgb() == Color.FromArgb(110, 198, 255).ToArgb() &&
+            frame.GetPixel(449, 214).ToArgb() == Color.FromArgb(90, 51, 31).ToArgb() &&
+            frame.GetPixel(379, 116).ToArgb() == Color.FromArgb(200, 159, 255).ToArgb(),
+            "蓝点在中心，复用后墙和紫线终点按同一世界坐标移动。");
+        canvas.FitTerrain(new(-800, -800, 800, 800));
+        var overview = canvas.VisibleTerrain;
+        canvas.Player = start;
+        canvas.FollowPosition();
+        Check(canvas.VisibleTerrain == overview, "主动查看全图时保留浏览视野。");
+        canvas.LocatePlayer(start, null);
+        canvas.DrawToBitmap(frame, canvas.ClientRectangle);
+        Check(canvas.VisibleTerrain != overview && frame.GetPixel(400, 200).ToArgb() == Color.FromArgb(110, 198, 255).ToArgb(),
+            "定位角色后恢复跟随。");
+    }
+
+    public static void RemainingRouteFollowsPlayer()
+    {
+        var start = new HuntRoutePoint(-1256.73m, 232.80m, 117);
+        var samples = Channel.CreateUnbounded<RoutePosition?>();
+        var areas = new List<RadarBounds>();
+        using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71139, []),
+            _ => throw new InvalidOperationException(), (_, origin, _, _, _, area, _) =>
+            {
+                areas.Add(area!.Value);
+                return Task.FromResult(new RadarScene(origin.MapId, [], [], [], [], false));
+            }, null, "fixture", new(), RadarPreviewKind.ClientMesh,
+            watchPosition: token => samples.Reader.ReadAllAsync(token));
+        radar.Show();
+        var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
+        var project = typeof(NavigationRadarCanvas).GetMethod("Project", BindingFlags.Instance | BindingFlags.NonPublic,
+            [typeof(HuntRoutePoint)])!;
+        Publish(start, null);
+        var normal = canvas.PickRadius;
+        var bend = start with { X = start.X + 500 };
+        var end = start with { Y = start.Y - 200 };
+        var route = new RadarActiveRoute(Guid.NewGuid(), start, [bend, end], 0);
+        Publish(start, route);
+        Check(Centered() && Fits(bend) && Fits(end), "角色居中，最远拐点和终点都需留边。");
+        Wait(() => areas.Count > 0 && canvas.Scene is not null);
+        Check(!canvas.VisibleTerrain.Bounds.CanScanScene && areas[^1].CanScanScene && areas[^1].Contains(canvas.SceneBounds),
+            "远距离全显时仍只扫描角色附近，保留精细碰撞。");
+        var center = (CheckBox)radar.Controls.Find("radarCenterPlayer", true).Single();
+        var fit = (CheckBox)radar.Controls.Find("radarFitRoute", true).Single();
+        Check(center.Checked && fit.Checked, "两个开关默认开启。");
+        var far = canvas.VisibleTerrain.Bounds.Width;
+        var scans = areas.Count;
+        Publish(start with { X = start.X + 3 }, route);
+        Check(areas.Count == scans && areas[^1].Contains(canvas.SceneBounds), "小幅移动复用附近的碰撞数据。");
+        var moved = start with { X = start.X + 100 };
+        Publish(moved, route);
+        Wait(() => canvas.VisibleTerrain.Bounds.Width < far * .95, "同一路段内随角色接近而放大。");
+        Check(Centered() && Fits(bend) && Fits(end), "没有切换航点也要跟随。");
+        radar.Height -= 130;
+        Check(Centered() && Fits(bend) && Fits(end), "缩小窗口后仍能看全剩余路线。");
+        Publish(start, route with { NextWaypoint = 1 });
+        Wait(() => !Fits(bend) && canvas.VisibleTerrain.Bounds.Height < 510, "走过的远拐点不再影响缩放。");
+        Check(Centered() && Fits(end), "只剩终点时仍保留边距。");
+        var detour = start with { Y = start.Y + 1200 };
+        Publish(start, new(Guid.NewGuid(), start, [detour, end], 0));
+        Check(Centered() && Fits(detour) && Fits(end), "重算后两侧拐点立即完整显示。");
+        center.Checked = false;
+        Check(!Centered() && Fits(start) && Fits(detour) && Fits(end), "关闭居中后独立适配剩余紫线。");
+        center.Checked = true;
+        fit.Checked = false;
+        Wait(() => Math.Abs(canvas.PickRadius - normal) < .001);
+        Check(Centered() && !Fits(detour), "关闭全显后仍居中并恢复原比例。");
+        typeof(NavigationRadarCanvas).GetMethod("OnMouseWheel", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(canvas, [new MouseEventArgs(MouseButtons.None, 0, 10, 20, 120)]);
+        var zoom = canvas.PickRadius;
+        Check(Centered() && zoom < normal, "滚轮以角色为中心缩放。");
+        fit.Checked = true;
+        Check(Centered() && Fits(detour), "重新开启全显立即适配。");
+        Publish(moved, null);
+        Wait(() => Math.Abs(canvas.PickRadius - zoom) < .001, "结束后恢复用户缩放比例。");
+        Check(Centered(), "结束后仍跟随角色。");
+        center.Checked = false;
+        var free = canvas.VisibleTerrain;
+        Publish(start, null);
+        Check(canvas.VisibleTerrain == free, "关闭居中且没有路线时保留手动视野。");
+        radar.Close();
+        Wait(() => !radar.Visible);
+
+        void Publish(HuntRoutePoint point, RadarActiveRoute? active)
+        {
+            samples.Writer.TryWrite(new(1, point, DateTimeOffset.UtcNow) { ActiveRoute = active });
+            Wait(() => canvas.Player == point && canvas.ActiveRoute == active);
+        }
+        PointF Pixel(HuntRoutePoint p) => (PointF)project.Invoke(canvas, [p])!;
+        bool Centered() => Pixel(canvas.Player!.Value) == new PointF(canvas.Width / 2f, canvas.Height / 2f);
+        bool Fits(HuntRoutePoint p)
+        {
+            var pixel = Pixel(p);
+            return Math.Abs(pixel.X - canvas.Width / 2f) <= canvas.Width * .41 &&
+                Math.Abs(pixel.Y - canvas.Height / 2f) <= canvas.Height * .41;
+        }
     }
 
     public static void LiveRouteReplacesPlannedPathWithoutErasingPreview()
@@ -726,6 +847,9 @@ internal static class NavigationRadarTests
                     null, null, "fixture", new(), RadarPreviewKind.ClientMesh, setDestination: _ => { },
                     navigate: (_, _, _) => Task.CompletedTask);
                 Check(radar.Controls.Find("radarWalk", true).Single().Text == walk, "雷达走路按钮使用简明文案。");
+                Check(radar.Controls.Find("radarCenterPlayer", true).Single().Text == (language == UiText.Chinese ? "角色居中" : "Center on Player") &&
+                    radar.Controls.Find("radarFitRoute", true).Single().Text == (language == UiText.Chinese ? "紫线全显" : "Fit Active Route"),
+                    "雷达跟随选项提供中英文文案。");
                 Check(radar.Controls.Find("radarApplyGoal", true).Single().Text == target, "填入目标操作使用简明文案。");
                 var items = ComboItems(radar).ToArray();
                 Check(items.Contains(preview) && items.Contains(door), "雷达下拉列表使用简明文案。");

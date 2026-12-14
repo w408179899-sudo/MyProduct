@@ -15,19 +15,24 @@ internal sealed partial class HuntController
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action? onFlight = null,
         Func<HuntWorld, CancellationToken, Task<bool>>? keepApproaching = null, bool ignoreDanger = false)
     {
-        if (taxi is null || navigation is null) return Task.FromResult<HuntMove?>(null);
-        _pointTaxi ??= new TaxiTravel(game, taxi, navigation, logger, _clock, settings.Maintenance.TaxiDistanceThreshold);
+        if (taxi is null || navigation is null)
+            return Task.FromResult<HuntMove?>(TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination)
+                ? HuntMove.Interrupted : null);
+        _pointTaxi ??= NewTaxiTravel();
         return _pointTaxi.TryTravelAsync(purpose, frame, destination, reach, ground, obstacles, keepMoving,
             (current, station, cancellation) => MoveToPlannedPointAsync(current, station, TaxiTravel.StationReach,
                 keepApproaching ?? keepMoving, cancellation, useStairNavigation: true, preciseEnd: false,
                 ignoreDanger: ignoreDanger), token, onFlight);
     }
 
+    private TaxiTravel NewTaxiTravel() => new(game, taxi!, navigation!, logger, _clock,
+        settings.Maintenance.TaxiDistanceThreshold, SaveWorkflow);
+
     private void FinishTaxiLeg(string purpose) => _pointTaxi?.Finish(purpose);
 }
 
 internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHuntNavigation navigation, IAppLogger logger,
-    TimeProvider clock, int threshold)
+    TimeProvider clock, int threshold, Action? checkpoint = null)
 {
     internal const decimal StationReach = 2.75m;
     private static readonly TimeSpan TaxiConfirmation = TimeSpan.FromSeconds(10);
@@ -36,8 +41,21 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     private static readonly TimeSpan TaxiSettle = TimeSpan.FromMilliseconds(700);
     private (string Purpose, HuntRoutePoint Destination)? _leg;
     private PointTaxiRoute? _plan;
+    private DateTimeOffset _retryFlightAt;
     private TaxiTransit? _transit;
     private bool _recoveryRequested;
+    internal sealed record Flight(string Purpose, uint Station, RoutePosition Origin, DateTimeOffset SubmittedAt,
+        TimeSpan Budget, DateTimeOffset? DepartedAt);
+    internal Flight? Snapshot => _transit is { } t ?
+        new(t.Purpose, t.Station.EntryId, t.Origin, t.SubmittedAt, t.LandingBudget, t.DepartedAt) : null;
+
+    internal void Restore(Flight flight, Action onFlight)
+    {
+        var station = TaxiStation.Catalog.Single(s => s.EntryId == flight.Station);
+        _transit = new(flight.Purpose, station, flight.Origin, flight.SubmittedAt, flight.Budget, onFlight)
+            { DepartedAt = flight.DepartedAt };
+    }
+
     internal bool AttemptedInput { get; private set; }
     internal bool AwaitingFlight => _transit is not null;
     internal TimeSpan ObservationBudget => TaxiConfirmation + (_transit?.LandingBudget ?? TimeSpan.Zero) + TaxiSettle;
@@ -47,6 +65,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         if (_leg?.Purpose != purpose || _transit is not null) return;
         _leg = null;
         _plan = null;
+        _retryFlightAt = default;
     }
 
     internal void AbandonUnsubmittedPlan()
@@ -63,11 +82,23 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         CancellationToken token, Action? onFlight = null)
     {
         if (_transit is not null || frame.OnTaxi == true) return HuntMove.Interrupted;
-        if (frame.Life != HuntLife.Alive || frame.OnTaxi != false) return null;
+        var required = TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination);
+        if (frame.Life != HuntLife.Alive || frame.OnTaxi != false) return required ? HuntMove.Interrupted : null;
+        if (frame.Position.MapId == 1 && TaxiStation.InOrgrimmar(destination) && !required)
+        {
+            Finish(purpose);
+            return null;
+        }
+        if (required && _leg == (purpose, destination) && _plan is null)
+        {
+            if (clock.GetUtcNow() < _retryFlightAt) return HuntMove.Interrupted;
+            _leg = null;
+        }
         if (_leg != (purpose, destination))
         {
             _leg = (purpose, destination);
             _plan = null;
+            _retryFlightAt = default;
             var planning = Stopwatch.StartNew();
             string reason;
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -93,13 +124,14 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             else
             {
                 var distance = PointTaxiRoute.GroundDistance(frame.Position.Point, destination, ground);
-                logger.Info(Event(purpose, "walk_selected"), new Dictionary<string, object?>
+                logger.Info(Event(purpose, required ? "retry" : "walk_selected"), new Dictionary<string, object?>
                 {
                     ["purpose"] = purpose, ["distance"] = distance, ["threshold"] = threshold,
                     ["reason"] = reason, ["mapId"] = frame.Position.MapId, ["groundRouteAvailable"] = ground is not null,
                     ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
                     ["elapsedMs"] = planning.ElapsedMilliseconds
                 });
+                if (required) return ScheduleFlightRetry();
             }
         }
         if (_plan is not { } plan) return null;
@@ -112,10 +144,11 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
                 if (approach == HuntMove.Blocked)
                 {
                     _plan = null;
-                    logger.Info(Event(purpose, "ground_fallback"), new Dictionary<string, object?>
+                    logger.Info(Event(purpose, required ? "retry" : "ground_fallback"), new Dictionary<string, object?>
                     {
                         ["purpose"] = purpose, ["reason"] = "airport_unreachable", ["from"] = plan.From.EntryId, ["to"] = plan.To.EntryId
                     });
+                    if (required) return ScheduleFlightRetry();
                 }
                 return approach == HuntMove.Blocked ? HuntMove.Interrupted : approach;
             }
@@ -131,14 +164,24 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             var estimatedLandingBudget = TimeSpan.FromSeconds(PointTaxiRoute.EstimateFlightSeconds(plan.From, plan.To)) + TaxiLandingGrace;
             var landingBudget = estimatedLandingBudget > TaxiLandingConfirmation ? estimatedLandingBudget : TaxiLandingConfirmation;
             _transit = new(purpose, plan.To, atStation.Position, clock.GetUtcNow(), landingBudget, onFlight);
+            checkpoint?.Invoke();
             logger.Info(Event(purpose, "submitted"), new Dictionary<string, object?> { ["purpose"] = purpose, ["to"] = plan.To.EntryId });
         }, token).ConfigureAwait(false);
         if (_transit is null)
-            logger.Info(Event(purpose, "ground_fallback"), new Dictionary<string, object?>
+        {
+            logger.Info(Event(purpose, required ? "retry" : "ground_fallback"), new Dictionary<string, object?>
             {
                 ["purpose"] = purpose, ["reason"] = "boarding_not_submitted", ["from"] = plan.From.EntryId, ["to"] = plan.To.EntryId
             });
+            if (required) return ScheduleFlightRetry();
+        }
         return HuntMove.Interrupted;
+
+        HuntMove ScheduleFlightRetry()
+        {
+            _retryFlightAt = clock.GetUtcNow().AddSeconds(2);
+            return HuntMove.Interrupted;
+        }
 
         bool AtStation(HuntWorld current) => PointTaxiRoute.WithinReach(current.Position.Point, plan.From.Master, (double)StationReach);
     }
@@ -234,14 +277,16 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         decimal reach, int threshold, CoordinateRoute? ground, HuntMonsterObstacles obstacles, CancellationToken token,
         out string reason)
     {
+        var required = TaxiStation.RequiresOrgrimmarFlight(start, destination);
         var groundDistance = GroundDistance(start.Point, destination, ground);
         reason = "within_threshold";
-        if (groundDistance <= threshold) return null;
-        double? groundSeconds = ground is null ? null : groundDistance / RunSpeed;
+        if (!required && groundDistance <= threshold) return null;
+        double? groundSeconds = required || ground is null ? null : groundDistance / RunSpeed;
         var maximumSeconds = groundSeconds - MinimumSaving ?? double.PositiveInfinity;
         var stations = TaxiStation.Catalog.Where(station => station.MapId == start.MapId).ToArray();
         var sources = stations.OrderBy(station => Distance(start.Point, station.Master)).Take(2).ToArray();
-        var targets = stations.OrderBy(station => Distance(station.Landing, destination)).Take(2).ToArray();
+        var targets = required ? stations.Where(station => station.EntryId == TaxiStation.OrgrimmarEntry).ToArray()
+            : stations.OrderBy(station => Distance(station.Landing, destination)).Take(2).ToArray();
         var options = (from source in sources from target in targets where source != target
                         select (source, target, flight: EstimateFlightSeconds(source, target))).OrderBy(option => option.flight +
             (Distance(start.Point, option.source.Master) + Distance(option.target.Landing, destination)) / RunSpeed);

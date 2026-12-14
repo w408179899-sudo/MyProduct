@@ -1,6 +1,7 @@
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Input;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
 
@@ -10,6 +11,23 @@ internal sealed partial class DmaHuntSession
 {
     private MerchantSellUi? _maintenanceWindow;
     private AuctionWindowUi? _auctionWindow;
+
+    internal async Task ReconcileTradeOnStartAsync(Func<CancellationToken, Task> releaseInput, CancellationToken token)
+    {
+        while (true)
+        {
+            try
+            {
+                var world = await ReadWorldAsync(token).ConfigureAwait(false);
+                if (await snapshots.ReconcileTradeAsync(world.Session, token).ConfigureAwait(false)) return;
+            }
+            catch (HuntSnapshotTimeoutException error) when (!error.MissingInitialWorldObjects)
+            {
+                await releaseInput(token).ConfigureAwait(false);
+            }
+            await Task.Delay(500, token).ConfigureAwait(false);
+        }
+    }
 
     public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
         snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true);
@@ -85,22 +103,39 @@ internal sealed partial class DmaHuntSession
         if (!await keepTrading(token).ConfigureAwait(false))
             return new(0, 0, 0, Failure: "角色状态变化，未打开拍卖行。");
 
-        var result = await new DmaAuctionListing(snapshots, input, logger, pointMouseMovement)
+        var result = await new DmaAuctionListing(snapshots, input, logger, pointMouseMovement, this)
             .ListAsync(expected, npc, filter, token, keepTrading, opened => _auctionWindow = opened).ConfigureAwait(false);
         if (result.WindowClosed == true) _auctionWindow = null;
         return result;
     }
+
+    internal async Task<HuntWorld?> ReloadAuctionAsync(HuntWorld arrived, CleanupNpcBinding npc, bool opening,
+        CancellationToken token)
+    {
+        if (input is not ITextInput || npc.Position is not { } position || snapshots.HasPendingTrade()) return null;
+        var restored = await snapshots.RecoverAuctionWindowAsync(arrived.Session, position, opening,
+            (verify, cancel) => ReloadGameUiAsync(verify, cancel), token).ConfigureAwait(false);
+        if (restored is not { Window.IsEmpty: true, Blocked: false } || snapshots.HasPendingTrade()) return null;
+        var current = await ReadWorldAsync(token).ConfigureAwait(false);
+        if (current.Session != arrived.Session || current.Target is { Defending: true, Health: > 0 }) return null;
+        await DmaMerchantSale.FaceAuctioneerAsync(npc, current, this, token).ConfigureAwait(false);
+        return current;
+    }
+
+    public bool HasRegisteredAuction(HuntWorld expected) =>
+        snapshots.RegisteredItem(expected.Session) is not null && !snapshots.HasPendingTrade();
 
     public async Task<bool> TryConfirmPendingAuctionAsync(HuntWorld expected, CancellationToken token) =>
         await snapshots.ConfirmPendingAuctionAsync(expected.Session, token, wait: false).ConfigureAwait(false) is not null;
 
     public async Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token)
     {
-        if (allowInput && snapshots.PendingAuctionItem(expected.Session) is not null)
-            allowInput = await TryConfirmPendingAuctionAsync(expected, token).ConfigureAwait(false);
+        if (snapshots.PendingAuctionItem(expected.Session) is not null &&
+            (!allowInput || !await TryConfirmPendingAuctionAsync(expected, token).ConfigureAwait(false))) return false;
         var current = await snapshots.ReadAuctionWindowAsync(expected.Session, token).ConfigureAwait(false);
         if (current is null || current.Blocked) return false;
 
+        if (allowInput && _auctionWindow is null && !current.Window.IsEmpty) _auctionWindow = current;
         var closed = current.Window.IsEmpty || allowInput && _auctionWindow is { } opened && opened.Session == expected.Session &&
             await new DmaAuctionListing(snapshots, input, logger, pointMouseMovement)
                 .TryCloseAsync(opened, token).ConfigureAwait(false);
@@ -122,6 +157,7 @@ internal sealed partial class DmaHuntSession
             _maintenanceWindow = null;
             return true;
         }
+        if (opened is null && ui.EntryId == npc.EntryId) opened = ui;
         if (!allowInput || opened is null || !WowSkillSnapshotProvider.SameMerchant(opened, ui) || ui.EntryId != npc.EntryId)
             return false;
         if (!await snapshots.TryCloseMerchantWindowAsync(expected, opened,

@@ -1,4 +1,5 @@
 using System.Drawing;
+using Vmmsharp;
 using Wow.Application.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Infrastructure.Vmm;
@@ -8,6 +9,51 @@ namespace Wow.Tests;
 
 internal static class GameAutoLoginTests
 {
+    internal static void DesktopBuildMismatchLogsBothModules()
+    {
+        var log = new InMemoryAppLogger();
+        var desktop = new VmmProcess.ModuleEntry { vaBase = 1, cbImageSize = 0x2D6000 };
+        var kernel = new VmmProcess.ModuleEntry { vaBase = 2, cbImageSize = 0x1045000 };
+        const string guid = "12345678-1234-1234-1234-123456789abc";
+        var detail = desktop;
+        detail.VersionInfo = new() { fValid = true, sFileVersion = "10.0.19041.1234 (WinBuild.1)" };
+        detail.DebugInfo = new() { fValid = true, sGuid = guid, dwAge = 2 };
+        var other = kernel;
+        other.VersionInfo = new() { fValid = true, sFileVersion = "10.0.19041.1235" };
+        var queries = 0;
+        VmmProcess.ModuleEntry[] Details() { queries++; return [other, detail]; }
+
+        WowLoginWindows.VerifyDesktopBuild(log, desktop, kernel, () => true, () => true, Details, () => 19041);
+        Require(queries == 0 && log.Entries.Count == 0);
+        Reject(() => true, () => false, Details, () => 19041);
+        var entry = log.Entries.Single();
+        Require(entry.EventName == "windows.desktop.version_mismatch" && entry.Level == "warn" && queries == 1);
+        Require(Equals(entry.Fields["failedCheck"], "ntoskrnl.exe.codeView") &&
+            Equals(entry.Fields["windowsBuild"], "19041") &&
+            Equals(entry.Fields["win32kbaseFileVersion"], "10.0.19041.1234") &&
+            Equals(entry.Fields["win32kbaseCodeView"], guid + "/2") &&
+            Equals(entry.Fields["ntoskrnlFileVersion"], "10.0.19041.1235") &&
+            Equals(entry.Fields["ntoskrnlCodeView"], "unknown"));
+        Reject(() => false, () => throw new Exception("不应继续校验"), () => [], () => 19041);
+        Require(Equals(log.Entries.Last().Fields["failedCheck"], "win32kbase.sys.codeView"));
+        kernel.cbImageSize++;
+        Reject(() => throw new Exception(), () => throw new Exception(), () => throw new IOException(), () => throw new IOException());
+        var failed = log.Entries.Last().Fields;
+        Require(Equals(failed["failedCheck"], "ntoskrnl.exe.imageSize") &&
+            Equals(failed["ntoskrnlImageSize"], "0x1045001") && Equals(failed["windowsBuild"], "unknown") &&
+            Equals(failed["win32kbaseFileVersion"], "unknown"));
+        desktop.cbImageSize++;
+        Reject(() => throw new Exception(), () => throw new Exception(), Details, () => 19041);
+        Require(Equals(log.Entries.Last().Fields["failedCheck"], "win32kbase.sys.imageSize"));
+
+        void Reject(Func<bool> screenMatch, Func<bool> kernelMatch, Func<VmmProcess.ModuleEntry[]> details, Func<ulong> build)
+        {
+            try { WowLoginWindows.VerifyDesktopBuild(log, desktop, kernel, screenMatch, kernelMatch, details, build); }
+            catch (InvalidOperationException e) when (e.Message == "目标 Windows 的桌面模块版本不受支持。") { return; }
+            throw new Exception("版本不符时必须保留原拦截。");
+        }
+    }
+
     internal static async Task CharacterListProgressRequiresPublishedWindowAsync()
     {
         var progress = new WowLoginSnapshotProvider.CharacterListProgress();

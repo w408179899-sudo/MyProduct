@@ -1127,7 +1127,7 @@ internal static partial class HuntTests
         var next = Scope with { Player = Guid.NewGuid() };
         reader.Scope = next;
         reader.World = reader.World with { Session = next, PlayerLevel = 20 };
-        reader.Monsters = new(new(next, [original with { Level = null }]), false);
+        reader.Monsters = new(new(next, [original with { Level = null }]), false) { TraversalVerified = true };
         Check((await provider.ReadWorldAsync(default)).PlayerLevel == 20 &&
             (await provider.ReadMonstersAsync(default)).Units.Single().Level is null, "换角后旧角色和怪物等级不能跨会话");
     }

@@ -85,6 +85,7 @@ internal sealed partial class WowSkillReader
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
                 .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
         {
+            TraversalVerified = capture.TraversalVerified,
             RevivalCoverageVerified = capture.RevivalCoverageComplete,
             Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
             UnobservedMonsterFactions = capture.Observations!.Where(row => !row.FactionObserved)

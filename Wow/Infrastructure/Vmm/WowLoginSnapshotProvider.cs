@@ -26,7 +26,7 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         _reader = reader;
         _snapshots = snapshots;
         _characterName = characterName.Trim();
-        _windows = new(vmm);
+        _windows = new(vmm, logger);
         _pointer = new(_windows, logger);
         _login = new("login.ui", ReadScope, CaptureAsync, logger, frame => _selection.OnPublish(frame, _characterName));
         _recovery = new("login.recovery", ReadScope, CaptureRecoveryAsync, logger);

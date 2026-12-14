@@ -235,7 +235,9 @@ internal static class GameRecoveryTests
             return Task.Delay(1, token);
         }).RunAsync(
             _ => ++logins == 2 ? Task.FromException<GameLoginSnapshot>(new TimeoutException("Temporary login timeout.")) : Task.FromResult(online),
-            _ => Task.FromResult(screen),
+            // The monitor can run before the resumed worker. Publish the recovered session
+            // after login succeeds so that the fixture only injects one disconnect.
+            _ => Task.FromResult(logins >= 3 ? online : screen),
             (_, token) => ++runs == 1 ? Task.Delay(Timeout.InfiniteTimeSpan, token) : Task.CompletedTask,
             (_, dispatched, _) => { exits++; dispatched(); return Task.CompletedTask; }, stop.Token);
         Require(logins == 3 && runs == 2 && exits == 1 && waits.Any(wait => wait >= TimeSpan.FromSeconds(3)),

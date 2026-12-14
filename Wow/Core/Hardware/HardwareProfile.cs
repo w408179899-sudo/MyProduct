@@ -32,19 +32,24 @@ public sealed record DmaDeviceList(
 {
     public IReadOnlyList<DmaOccupation> Occupied { get; init; } = [];
 
-    public bool IsDeviceOccupied(DmaDeviceChoice device) => Occupied.Any(use =>
+    private static bool Matches(DmaDeviceChoice device, DmaOccupation use) =>
         (use.HardwareKey is { Length: > 0 } key && (device.Matches(key) || Equal(device.InstanceId, key))) ||
-        Equal(device.InstanceId, use.InstanceId));
+        Equal(device.InstanceId, use.InstanceId);
 
-    public bool IsBindingOccupied(string key, string instance) =>
-        Occupied.Any(use => Equal(use.HardwareKey, key) || Equal(use.HardwareKey, instance) || Equal(use.InstanceId, instance)) ||
-        Devices.Any(device => (device.Matches(key) || Equal(device.InstanceId, instance)) && IsDeviceOccupied(device));
+    public bool IsDeviceOccupied(DmaDeviceChoice device) => Occupied.Any(use => Matches(device, use));
+    public bool IsBindingOccupied(string key, string instance) => BindingOwner(key, instance) is not null;
+    public bool IsReadEndpointOccupied(string endpoint) => EndpointOwner(endpoint) is not null;
 
-    public bool IsReadEndpointOccupied(string endpoint)
+    internal DmaOccupation? BindingOwner(string key, string instance) =>
+        Occupied.FirstOrDefault(use => Equal(use.HardwareKey, key) || Equal(use.HardwareKey, instance) ||
+            Equal(use.InstanceId, instance) || Devices.Any(device =>
+                (device.Matches(key) || Equal(device.InstanceId, instance)) && Matches(device, use)));
+
+    internal DmaOccupation? EndpointOwner(string endpoint)
     {
-        if (string.IsNullOrWhiteSpace(endpoint)) return false;
+        if (string.IsNullOrWhiteSpace(endpoint)) return null;
         var canonical = CanonicalEndpoint(endpoint);
-        return Occupied.Any(use => Equal(CanonicalEndpoint(use.Endpoint), canonical));
+        return Occupied.FirstOrDefault(use => Equal(CanonicalEndpoint(use.Endpoint), canonical));
     }
 
     internal static string CanonicalEndpoint(string value)
@@ -58,7 +63,15 @@ public sealed record DmaDeviceList(
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed record DmaOccupation(string? HardwareKey, string Endpoint, string? InstanceId = null);
+public sealed record DmaOccupation(string? HardwareKey, string Endpoint, string? InstanceId = null,
+    KmBoxAddress? KmBox = null, string? AccountName = null)
+{
+    internal bool UsesKmBox(KmBoxAddress address) => KmBox is { } box &&
+        ((box.Port == address.Port && string.Equals(box.IpAddress, address.IpAddress, StringComparison.OrdinalIgnoreCase)) ||
+         string.Equals(NormalizeMac(box.Mac), NormalizeMac(address.Mac), StringComparison.OrdinalIgnoreCase));
+
+    private static string NormalizeMac(string mac) => mac.Trim().Replace(":", "").Replace("-", "");
+}
 
 public sealed record ConnectionCheck(bool Passed, string Message);
 

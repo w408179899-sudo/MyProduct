@@ -161,7 +161,7 @@ internal sealed partial class AccountManagerForm : Form
 
         _add.Click += async (_, _) => await ConfigureAndReportAsync(async token =>
         {
-            using var form = new HardwareForm(_hardware, addAccount: _accounts, readCharacter: _readCharacter)
+            using var form = new HardwareForm(_hardware, _accounts, readCharacter: _readCharacter, addAccount: true)
             { Text = _workspace.Product.ProductName + UiText.Get(" · 添加账号") };
             if (OwnedDialogs.Show(form, this) != DialogResult.OK || form.CreatedAccountId is not Guid created)
                 return null;
@@ -315,6 +315,8 @@ internal sealed partial class AccountManagerForm : Form
         UpdateAccountLogButton();
     }
 
+    internal bool IsConfigurationBusy => _configurationGate.CurrentCount == 0;
+
     private Task RowActionAsync(DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count || e.ColumnIndex < 0)
@@ -339,7 +341,7 @@ internal sealed partial class AccountManagerForm : Form
             existing.Activate();
             return;
         }
-        if (_configurationGate.CurrentCount == 0)
+        if (IsConfigurationBusy)
             throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
 
         using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
@@ -423,7 +425,7 @@ internal sealed partial class AccountManagerForm : Form
 
     private void ManageHardware(IWin32Window owner)
     {
-        using var form = new HardwareForm(_hardware) { Text = _workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
+        using var form = new HardwareForm(_hardware, _accounts) { Text = _workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
         OwnedDialogs.Show(form, owner);
     }
 
@@ -432,7 +434,7 @@ internal sealed partial class AccountManagerForm : Form
         var ids = CheckedIds();
         if (ids.Any(_settingsWindows.ContainsKey))
             throw new InvalidOperationException(UiText.Get("请先关闭所选账号的设置窗口，再删除账号。"));
-        if (ids.Count == 0 || ThemedMessage.Show(this, UiText.Format("删除已勾选的 {0} 条账号配置？", ids.Count), Text,
+        if (ids.Count == 0 || ThemedMessage.Show(this, UiText.Format("删除已勾选的 {0} 个账号及其硬件配置？", ids.Count), Text,
             MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
             return null;
         SetStatus(UiText.Get("正在删除所选账号…"));

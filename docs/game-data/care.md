@@ -149,3 +149,7 @@ Release 解决方案隔离构建零警告。Wow.Tests 首轮通过 322 项，后
 `hunt.care.mend_pet_pause_movement` 和 `hunt.care.mend_pet_wait` 记录停步和等待原因，`hunt.care.mend_pet_input_blocked` 记录临发核验结果，`hunt.care.requested` 记录首次请求或补按。`hunt.care.confirmed` 记录已起引导后首次观察到血量高于发键前的值。`hunt.care.channel_started`、`channel_completed`、`channel_interrupted` 和 `channel_ended` 分别记录引导启动、完整结束、提前结束及预计结束时间未核实的结束。`mend_pet_unconfirmed`、`mend_pet_deferred` 和 `mend_pet_cancelled` 记录未确认、让出行动以及宠物或会话条件变化。日志带有宝宝血量、触发线、按键次数和相应的游戏计时。
 
 隔离回归覆盖治疗优先、未起引导限次补按、首跳回血后继续保护、提前结束、巡逻停步、临发必要字段和客户端计时回绕。当前结果来自模拟输入及快照，实机引导时长和保护效果待复测。
+
+## 2026-12-14　猎人蓝量缺读（隔离验证）
+
+同会话已经取得有效蓝量时，后续缺读保留原值。首次特征匹配失败时蓝量保持未知，其他已核实的宠物信息仍可发布。复活宠物前由 Provider 重新核验当次蓝量。模拟短读时即使上次蓝量足够也没有发键。未改变客户端特征码或偏移。

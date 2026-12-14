@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -15,7 +16,6 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
 {
     private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DetailedPlanBudget = TimeSpan.FromSeconds(15);
-    private const double DetailedHuntStartDistance = 1000;
     private const double DetailedTravelDistance = 2000;
     private const double LocalTravelDistance = 160;
     private DateTimeOffset _nextFailureLog;
@@ -23,8 +23,11 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     private IWowNavigationArchive? _archive;
 
     public CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
-        => PlanRoute("start", start, destination, token, goalReach: 7, monsterObstacles,
-            retryDetailed: RouteDistance(start.Point, destination) <= DetailedHuntStartDistance);
+    {
+        var distance = RouteDistance(start.Point, destination);
+        return PlanRoute("start", start, destination, token, goalReach: 7, monsterObstacles,
+            retryDetailed: distance <= DetailedTravelDistance, expandDetailedArea: distance > LocalTravelDistance);
+    }
 
     public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
@@ -41,6 +44,33 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             acceptLanding: point => RouteDistance(start.Point, point) > 1.5 && tried.All(seen => RouteDistance(seen, point) > 1.5));
     }
 
+    internal static RadarScene PreviewRadar(string directory, RoutePosition position, HuntRoutePoint goal,
+        NavigationRadarMap map, ObstacleSettings settings, NavigationMeshCache cache, IAppLogger logger,
+        CancellationToken token, bool auctioneer = false)
+    {
+        using var navigation = new DmaHuntNavigation(() => directory,
+            new CloudNavigationRadarStore(map.ClientBuild, [map]), settings, cache, logger, map.Doors);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            var reach = auctioneer ? CleanupNpcBinding.AuctionApproachReach : .85;
+            var route = navigation.PlanTravelLeg(position, goal, reach, deadline.Token);
+            if (route is not null && !PointTaxiRoute.WithinReach(route.Waypoints.LastOrDefault(route.Start), goal, reach))
+                route = null;
+            logger.Info("radar.preview.planned", new Dictionary<string, object?> {
+                ["map"] = position.MapId, ["startZ"] = position.Point.Z, ["goalZ"] = goal.Z,
+                ["reach"] = reach, ["waypoints"] = route?.Waypoints.Count, ["length"] = route?.Length,
+                ["detailed"] = route?.DetailedGround, ["elapsedMs"] = watch.ElapsedMilliseconds });
+            return new(position.MapId, [], [], [], route?.Waypoints.ToArray() ?? [], route is not null);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("地图预览规划超时。");
+        }
+    }
+
     public CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
     {
@@ -50,6 +80,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         {
             logger.Info("hunt.navigation.orgrimmar_auction_descent", new Dictionary<string, object?>
             {
+                ["startX"] = start.Point.X, ["startY"] = start.Point.Y, ["startZ"] = start.Point.Z,
                 ["waypoints"] = descent.Waypoints.Count, ["length"] = descent.Length, ["reach"] = reach
             });
             return descent;
@@ -59,7 +90,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         var localStairs = Math.Abs(start.Point.Z - destination.Z) > 2.5m && distance <= LocalTravelDistance;
         var goalReach = Math.Max(0, reach - .85);
         // A nearby destination can require a long detour to reach its floor.
-        var margins = new List<float>(4);
+        var margins = new List<float>(6);
         var route = PlanRoute("travel", start, destination, token, goalReach, monsterObstacles, localStairs,
             retryDetailed: !localStairs && distance <= DetailedTravelDistance, expandDetailedArea: true, detailedMargins: margins);
         if (route is null) return PlanViaGroundPassages(start, destination, goalReach, token, monsterObstacles);
@@ -191,13 +222,40 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         try
         {
             var map = LoadMap(start.MapId);
-            return ClientGroundNavigation.Plan(GetArchive(budget.Token), start, destination, budget.Token,
+            var archive = GetArchive(budget.Token);
+            var walls = PlanningWalls(map, destination.Z);
+            // The mixed and all-fine searches share the original fallback deadline.
+            if (detailed && expandDetailedArea && RouteDistance(start.Point, destination) > 2 * LocalTravelDistance)
+            {
+                try
+                {
+                    var mixed = Search(refineEndpoints: true);
+                    logger.Info("hunt.navigation.mixed_ground", new Dictionary<string, object?>
+                    {
+                        ["mapId"] = start.MapId, ["length"] = mixed.Length, ["waypointCount"] = mixed.Waypoints.Count,
+                        ["startX"] = start.Point.X, ["startY"] = start.Point.Y, ["startZ"] = start.Point.Z,
+                        ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
+                        ["searchMargin"] = lastSearch?.GetValueOrDefault("searchMargin"),
+                        ["elapsedMs"] = Stopwatch.GetElapsedTime(started).TotalMilliseconds
+                    });
+                    return mixed;
+                }
+                catch (InvalidOperationException) when (lastSearch is not null)
+                {
+                    budget.Token.ThrowIfCancellationRequested();
+                    lastSearch = null;
+                    margins?.Clear();
+                }
+            }
+            return Search(refineEndpoints: false);
+
+            CoordinateRoute Search(bool refineEndpoints) => ClientGroundNavigation.Plan(archive, start, destination, budget.Token,
                 reportSearch: details => lastSearch = details, searchMargins: margins,
                 doors: doorOverrides ?? map.Doors, cache: cache, goalReach: goalReach,
                 acceptRoute: route => RespectWalls(route, map) is not null &&
                     acceptLanding?.Invoke(route.Waypoints.LastOrDefault(route.Start)) != false,
-                goalWalls: PlanningWalls(map, destination.Z), monsterObstacles: monsterObstacles, detailed: detailed,
-                expandDetailedArea: expandDetailedArea, goalHeightTolerance: goalHeightTolerance);
+                goalWalls: walls, monsterObstacles: monsterObstacles, detailed: detailed,
+                expandDetailedArea: expandDetailedArea, goalHeightTolerance: goalHeightTolerance, refineEndpoints: refineEndpoints);
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
         {

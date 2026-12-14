@@ -24,6 +24,8 @@ internal sealed partial class HuntController
     private readonly Queue<(decimal X, decimal Y)> _recentExploration = new();
     private DateTimeOffset _nextExploration;
     private DateTimeOffset _nextFreeCenterRetry;
+    private const int FreeCenterRecoveryLimit = 3;
+    private int _freeCenterRecoveryAttempts;
     private HuntRoutePoint? _freeCenterLanding;
     private bool _freeStarted;
     private int _freeSelectAttempts;
@@ -66,6 +68,7 @@ internal sealed partial class HuntController
             _freeCenterLanding is { } landing && IsAtNavigationPoint(point, landing, FreeCenterReach)))
         {
             WaitAtFreeCenter();
+            if (!allowFlight && observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
             return;
         }
 
@@ -86,26 +89,44 @@ internal sealed partial class HuntController
             routeChanged = routeProgress.Blocks(next, observed);
             return !routeChanged;
         });
-        var route = Math.Abs(point.Z - center.Point.Z) > 2.5m
-            ? FreeNavigation.PlanTravelLeg(frame.Position, center.Point, (double)FreeCenterReach, token, monsterObstacles)
-            : null;
-        route ??= FreeNavigation.PlanStart(frame.Position, center.Point, token, monsterObstacles);
+        CoordinateRoute? route = null;
+        if (!allowFlight || !TaxiStation.RequiresOrgrimmarFlight(frame.Position, center.Point))
+        {
+            if (Math.Abs(point.Z - center.Point.Z) > 2.5m)
+                route = FreeNavigation.PlanTravelLeg(frame.Position, center.Point, (double)FreeCenterReach, token, monsterObstacles);
+            route ??= FreeNavigation.PlanStart(frame.Position, center.Point, token, monsterObstacles);
+        }
         if (allowFlight && await TryTravelByTaxiAsync("free_start", frame, center.Point, FreeCenterReach, route, monsterObstacles,
                 HuntTravelMovementGuard(), token).ConfigureAwait(false) is not null) return;
         if (route is not null && monsterObstacles.Blocks(route)) route = null;
         if (route is null)
-            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?> { ["mapId"] = center.MapId });
-        var moved = route is null ? HuntMove.Blocked :
-            await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
+        {
+            var canRecover = _freeCenterRecoveryAttempts < FreeCenterRecoveryLimit;
+            logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?>
+            {
+                ["mapId"] = center.MapId, ["recoveryAttempts"] = _freeCenterRecoveryAttempts,
+                ["retryOnly"] = !canRecover
+            });
+            // A short step can get us back onto the mesh. It does not prove the destination is connected.
+            if (canRecover)
+            {
+                _freeCenterRecoveryAttempts++;
+                await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token,
+                    recoverStart: !allowFlight).ConfigureAwait(false);
+            }
+            _nextFreeCenterRetry = _clock.GetUtcNow() + ExplorationRetry;
+            return;
+        }
+        _freeCenterRecoveryAttempts = 0;
+        var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
         if (moved == HuntMove.Blocked)
-            await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token,
-                recoverStart: route is null && !allowFlight).ConfigureAwait(false);
+            await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive) return;
-        var arrival = route!.ProjectedGoal ?? center.Point;
+        var arrival = route.ProjectedGoal ?? center.Point;
         if (!IsAtNavigationPoint(current.Position.Point, arrival, FreeCenterReach))
         {
             await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token).ConfigureAwait(false);
@@ -123,6 +144,7 @@ internal sealed partial class HuntController
         FinishTaxiLeg("free_start");
         _freeStarted = true;
         _nextFreeCenterRetry = default;
+        _freeCenterRecoveryAttempts = 0;
         SetState(HuntState.Acquire);
     }
 

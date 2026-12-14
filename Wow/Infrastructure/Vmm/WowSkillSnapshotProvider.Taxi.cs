@@ -185,8 +185,8 @@ internal sealed partial class WowSkillSnapshotProvider
         logger.Info("skill.snapshot.taxi_map", fields);
     }
 
-    internal async Task<bool> TryTaxiInputAsync(HuntWorld expected, Func<TaxiInteraction, TaxiWindow, bool> verify,
-        Func<TaxiInteraction, CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null,
+    internal async Task<bool> TryTaxiInputAsync(SkillGameSession expected, TaxiStation from, Func<TaxiWindow, bool> verify,
+        Func<CancellationToken, Task> dispatch, CancellationToken token, ulong? fare = null,
         Func<CancellationToken, Task<bool>>? stillSafe = null, Action<string>? rejected = null)
     {
         if (fare is null) return await WaitForInputAsync(token).ConfigureAwait(false);
@@ -217,32 +217,33 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(readToken).ConfigureAwait(false);
             try
             {
-                var target = CapturePublication(TaxiClickTarget, readToken);
+                var player = CapturePublication(TaxiClickTarget, readToken);
                 if (SessionChanged()) return Reject("session_changed");
-                if (target?.Value is not { } actor) return null;
-                if (actor.Session != expected.Session) return Reject("session_changed");
+                if (player?.Value is not { } actor) return null;
+                if (actor.Session != expected) return Reject("session_changed");
                 if (actor is not { Alive: true, OnTaxi: false }) return Reject("actor_not_ready");
+                if (!actor.AtStation(from)) return Reject("station_out_of_range");
 
                 var wallet = fare.HasValue ? CapturePublication(Wallet, readToken)?.Value : null;
                 if (SessionChanged() || fare is { } cost && wallet is not null &&
-                    (wallet.Session != expected.Session || wallet.Copper < cost))
+                    (wallet.Session != expected || wallet.Copper < cost))
                     return Reject("wallet_or_session_changed");
                 var window = CapturePublication(TaxiMap, readToken);
                 if (SessionChanged()) return Reject("session_changed");
-                if (window is null || window.Stamp.Generation != target.Stamp.Generation) return null;
+                if (window is null || window.Stamp.Generation != player.Stamp.Generation) return null;
                 var ui = window.Value;
                 if (ui.Blocked) return Reject("window_blocked");
-                if (ui.Session != expected.Session) return Reject("session_changed");
-                if (!verify(actor, ui)) return Reject("action_rejected");
+                if (ui.Session != expected) return Reject("session_changed");
+                if (!verify(ui)) return Reject("action_rejected");
                 if (fare.HasValue && wallet is null) return null;
                 readToken.ThrowIfCancellationRequested();
-                await dispatch(actor, token).ConfigureAwait(false);
+                await dispatch(token).ConfigureAwait(false);
                 return true;
             }
             finally { _gate.Release(); }
         }
 
-        bool SessionChanged() => _sessionObserved && _session != expected.Session;
+        bool SessionChanged() => _sessionObserved && _session != expected;
         bool Reject(string reason)
         {
             rejected?.Invoke(reason);

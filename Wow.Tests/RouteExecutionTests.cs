@@ -477,8 +477,8 @@ internal static class RouteExecutionTests
             input, clock: clock, dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (2, 2) }),
-            "Right-button recovery resets the cursor to (2, 2) before pressing again");
+        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (640, 360) }),
+            "Right-button recovery resets the cursor to (640, 360) before pressing again");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
             input.UnchangedCameraMoves == 26,
@@ -599,6 +599,49 @@ internal static class RouteExecutionTests
                 reports.Points.Count == 1 && reports.Points[0].Position.Point == goal,
                 "Hold W through every pitch correction and release it once at arrival.");
         }
+    }
+
+    public static async Task RetriesStationaryTurnAfterMouseResetAsync(bool cancel)
+    {
+        var input = new SimulatedInput(0, 10) { CameraNeedsRecovery = true };
+        var clock = new FastClock();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var disturbed = false;
+        var follower = new RouteFollower(_ =>
+        {
+            if (!disturbed && input.Moves.Count > input.UnchangedCameraMoves)
+            {
+                disturbed = true;
+                input.DriftYaw(-110);
+                input.DriftPitch(-35);
+                clock.Skip(TimeSpan.FromSeconds(8));
+            }
+            if (cancel && input.CursorMoves.Count >= 6) stop.Cancel();
+            return Task.FromResult(Pose(input.Starts > 0 ? Points[1] : Points[0], input));
+        }, input, clock: clock, dragOptions: new(UseWowCameraFeedback: true, StepDelayMs: 0,
+            AngleStableMs: 0, AngleChangeTimeoutMs: 0, SettleMs: 0));
+        var request = new CoordinateRoute(1, Points[0], [Points[1]], 30).ToWalkRequest();
+        if (cancel)
+            await ThrowsAsync<OperationCanceledException>(() => follower.ExecuteAsync(request, stop.Token));
+        else
+            await follower.ExecuteAsync(request, stop.Token);
+        Check(disturbed && input.CursorMoves.Count >= 6 && !input.Right && !input.Walking &&
+            input.Starts == (cancel ? 0 : 1), "原地转向失控应再次复位，转向耗时不得算作走路受阻，取消应释放输入。");
+    }
+
+    public static async Task CachedCameraCannotConfirmTurnAsync()
+    {
+        var input = new SimulatedInput(0, 10);
+        var held = Pose(Points[0], input);
+        var follower = new RouteFollower(_ => Task.FromResult(held), input, clock: new FastClock(),
+            dragOptions: new(UseWowCameraFeedback: true, StepDelayMs: 0, SettleMs: 0,
+                AngleChangeSettleMs: 0, AngleChangeTimeoutMs: 20, AngleStableMs: 10, AngleStableTimeoutMs: 30));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        for (var i = 0; i < 2; i++)
+            await ThrowsAsync<CameraFeedbackTimeoutException>(() => follower.FaceAsync(Points[1], stop.Token, precise: true));
+        Check(!input.Right && input.CursorMoves.Count == 0, "旧镜头不能被判成转向无响应并复位鼠标。");
+        await ThrowsAsync<CameraFeedbackTimeoutException>(() => follower.FaceAsync(
+            new(Points[0].X + 10, Points[0].Y, Points[0].Z), stop.Token, precise: true));
     }
 
     public static async Task RetriesOvershotTurnAsync()
@@ -846,7 +889,9 @@ internal static class RouteExecutionTests
     private sealed class FastClock : TimeProvider
     {
         private readonly long _origin = TimeProvider.System.GetTimestamp();
-        public override long GetTimestamp() => (TimeProvider.System.GetTimestamp() - _origin) * 20;
+        private long _offset;
+        internal void Skip(TimeSpan duration) => _offset += (long)(duration.TotalSeconds * TimestampFrequency);
+        public override long GetTimestamp() => (TimeProvider.System.GetTimestamp() - _origin) * 20 + _offset;
     }
 
     internal class SimulatedInput(double yaw, double pitch) : IKeyboardInput

@@ -1,10 +1,12 @@
 using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
 
 namespace Wow.Application.Accounts;
 
 internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, CancellationToken, Task>? delay = null,
-    Action? requestWorkerRestart = null)
+    Action? requestWorkerRestart = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null)
 {
+    internal const int MaximumWorldRestarts = 3;
     private static readonly TimeSpan MonitorInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(3);
 
@@ -13,21 +15,31 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
         Func<GameLoginSnapshot, Action, CancellationToken, Task> exit, CancellationToken token)
     {
         var online = await login(token).ConfigureAwait(false);
+        var replacements = worldRestarts;
         while (true)
         {
             var reason = await RunUntilRecoveryAsync(online, observe, run, token).ConfigureAwait(false);
             if (reason is null) return;
 
             logger.Info("game_recovery.requested", Fields(reason.Value, online.ProcessId));
-            if (reason == RecoveryReason.Stalled)
+            if (reason == RecoveryReason.Stalled || reason == RecoveryReason.ColdWorld && replacements < MaximumWorldRestarts)
             {
                 token.ThrowIfCancellationRequested();
-                requestWorkerRestart?.Invoke();
+                if (reason == RecoveryReason.ColdWorld && requestWorldRestart is not null)
+                {
+                    logger.Warn("worker.world_snapshot.restart_requested", new Dictionary<string, object?>
+                        { ["attempt"] = replacements + 1, ["processId"] = online.ProcessId });
+                    requestWorldRestart(replacements + 1);
+                }
+                else requestWorkerRestart?.Invoke();
                 // Keep serving status until the manager replaces this account or Stop cancels it.
                 await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
                 return;
             }
+            if (reason == RecoveryReason.ColdWorld)
+                logger.Warn("game_session.world_snapshot_relogin_requested", Fields(reason.Value, online.ProcessId));
             online = await RestoreAsync(online, reason.Value, login, observe, exit, token).ConfigureAwait(false);
+            replacements = 0;
             logger.Info("game_recovery.completed", Fields(reason.Value, online.ProcessId));
         }
     }
@@ -48,7 +60,10 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
                 if (!readyForLogin)
                 {
                     var current = await observe(token).ConfigureAwait(false);
-                    if (NeedsExit(online, current))
+                    if (NeedsExit(online, current) || reason == RecoveryReason.ColdWorld &&
+                        current.Stage == LoginStage.InWorld && current.ProcessId == online.ProcessId &&
+                        current.ForegroundProcessIdentity == online.ForegroundProcessIdentity &&
+                        current.ForegroundProcessIdentity != 0 && current.Actor is not null && MatchesActor(online, current))
                     {
                         if (exitDispatched) throw new TimeoutException("等待上一次退出请求的结果。");
                         await exit(online with { Stage = current.Stage, Actor = current.Actor ?? online.Actor },
@@ -80,17 +95,24 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
         using var phase = CancellationTokenSource.CreateLinkedTokenSource(token);
         var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // A synchronous device call in either branch must leave the other branch runnable.
-        var worker = Task.Run(() => run(() => stalled.TrySetResult(), phase.Token));
+        var worker = Task.Run<RecoveryReason?>(async () =>
+        {
+            try
+            {
+                await run(() => stalled.TrySetResult(), phase.Token).ConfigureAwait(false);
+                return null;
+            }
+            catch (HuntSnapshotTimeoutException error) when (error.MissingInitialWorldObjects)
+            {
+                return RecoveryReason.ColdWorld;
+            }
+        });
         var monitor = Task.Run(() => MonitorAsync(online, observe, phase.Token));
         try
         {
             var first = await Task.WhenAny(worker, monitor, stalled.Task).WaitAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (first == worker)
-            {
-                await worker.ConfigureAwait(false);
-                return null;
-            }
+            if (first == worker) return await worker.ConfigureAwait(false);
             return first == monitor ? await monitor.ConfigureAwait(false) : RecoveryReason.Stalled;
         }
         finally
@@ -156,5 +178,5 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
     private static Dictionary<string, object?> Fields(RecoveryReason reason, uint processId) =>
         new() { ["reason"] = reason.ToString(), ["processId"] = processId };
 
-    private enum RecoveryReason { GameClosed, Disconnected, CharacterSelection, CharacterChanged, Stalled }
+    private enum RecoveryReason { GameClosed, Disconnected, CharacterSelection, CharacterChanged, Stalled, ColdWorld }
 }

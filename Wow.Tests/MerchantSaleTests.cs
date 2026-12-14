@@ -311,7 +311,7 @@ internal static class MerchantSaleTests
         public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token) =>
             throw new NotSupportedException();
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) =>
-            new(new(session, new(World.Position, new(0, 10, World.Position.CapturedAt), false)), true);
+            new(new(session, new(World.Position, new(0, 10, DateTimeOffset.UtcNow), false)), true);
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
             throw new NotSupportedException();
 
@@ -762,13 +762,47 @@ internal static class MerchantSaleTests
             "底层短读日志能用分区和会话关联到原提交。");
     }
 
-    internal static async Task SaleConfirmationResumesAfterCancellationAsync()
+    internal static async Task RestartServiceAsync(bool repair)
+    {
+        var (npc, source, input) = ServiceFixture();
+        if (!repair) source.Quiver = Stock(2, 1, [new(2512, 200)]);
+        var log = new InMemoryAppLogger();
+        using var scratch = new TradeScratch();
+        using var provider = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        bool CancelAfterInput()
+        {
+            if (input.Actions.Count == 0) return false;
+            stop.Cancel();
+            return true;
+        }
+        if (repair) source.FailRepairConfirmation = CancelAfterInput;
+        else source.FailQuiverConfirmation = CancelAfterInput;
+        try
+        {
+            await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, log, stop.Token,
+                repair ? MerchantServices.Repair : MerchantServices.Arrows);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Check(provider.HasPendingTrade(), "中断时必须保留本次交易");
+        source.FailRepairConfirmation = source.FailQuiverConfirmation = null;
+        using var next = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await next.ReadMerchantAsync(deadline.Token);
+        Check(await next.ReconcileTradeAsync(source.Session, deadline.Token) && !next.HasPendingTrade() &&
+            input.Actions.SequenceEqual([repair ? "repair" : "buy:2512"]) &&
+            log.Entries.Count(e => e.EventName == "maintenance.trade.restored") == 1,
+            "重启时只核对先前交易，不重复服务");
+    }
+
+    internal static async Task SaleConfirmationResumesAfterCancellationAsync(bool restart = false)
     {
         var (npc, source, input) = ServiceFixture();
         source.Bags = source.Bags.Take(1).ToArray();
         var item = source.Bags.Single();
         var log = new InMemoryAppLogger();
-        using var provider = new WowSkillSnapshotProvider(source, log);
+        using var scratch = new TradeScratch();
+        using var provider = new WowSkillSnapshotProvider(source, log) { TradeStore = restart ? scratch.Store : null };
         using var cancelled = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         source.FailSaleConfirmation = () =>
         {
@@ -782,6 +816,15 @@ internal static class MerchantSaleTests
         Check(stopped && source.Bags.Length == 0 && input.Actions.SequenceEqual(["sell"]), "停止后保留已提交的出售。");
         source.FailSaleConfirmation = null;
         using var retry = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        if (restart)
+        {
+            using var second = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+            await second.ReadMerchantAsync(retry.Token);
+            Check(await second.ReconcileTradeAsync(source.Session, retry.Token) && !second.HasPendingTrade() &&
+                input.Actions.SequenceEqual(["sell"]) && log.Entries.Any(e => e.EventName == "maintenance.trade.restored"),
+                "新后台从磁盘复核上次的出售，不重新点击");
+            return;
+        }
         var result = await Sell(retry.Token);
         Check(result.Sold.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell"]), "恢复确认原销售，不再点击。");
 
@@ -1126,6 +1169,34 @@ internal static class MerchantSaleTests
             "初始已打开的绑定商人窗口也要确认关闭才能前往拍卖师。");
     }
 
+    internal static async Task AuctionQuoteAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true, SellsGoods = false };
+        var item = Item("重毛皮", ItemQuality.Common, 9) with { Quantity = 6 };
+        var source = new AuctionSource(npc, [item], point) { Open = true, Selling = true };
+        using var provider = new WowSkillSnapshotProvider(source, new InMemoryAppLogger());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var opened = await provider.ReadAuctionWindowAsync(source.Session, timeout.Token);
+        var draft = new AuctionDraft(item.Bag, item.Slot, null, 6978, AuctionSource.Post, true);
+        Check(draft.MatchesPrice(item, 6, 1163) && !draft.MatchesPrice(item, 3, 2326) &&
+            !draft.MatchesPrice(item, 6, 1162) && !(draft with { Post = default }).MatchesPrice(item, 6, 1163),
+            "需要指定价时单价、默认数量和可用按钮缺一不可");
+        var reads = 0;
+        source.Quote = () => ++reads switch
+        {
+            1 => draft,
+            2 => draft with { TotalPrice = 6972 },
+            3 => throw new IOException("表单总价暂时不可读"),
+            _ => draft
+        };
+        var confirmed = await provider.ConfirmAuctionQuoteAsync(opened!, item, 6, 1163, timeout.Token);
+        Check(confirmed == draft && reads >= 5, "金额变化后必须重新取得两份匹配的正式发布");
+        source.Quote = () => draft with { Slot = item.Slot + 1 };
+        Check(await provider.ConfirmAuctionQuoteAsync(opened!, item, 6, 1163, timeout.Token) is null,
+            "登记格位变化不能确认原单");
+    }
+
     internal static async Task ManualAuctionInputAsync(bool blockOnRecheck, string? bagReadFails = null, bool changePriceOnRecheck = false)
     {
         var point = new HuntRoutePoint(5, 5, 5);
@@ -1181,21 +1252,50 @@ internal static class MerchantSaleTests
                 }
             }
         };
+        if (bagReadFails == "resume-draft")
+        {
+            source.Open = source.Selling = true;
+            source.Draft = new(items[0].Bag, items[0].Slot, null, null, AuctionSource.Post);
+        }
+        if (changePriceOnRecheck) source.FailPriceRead = true;
         source.BlockPostOnProbe = blockOnRecheck;
         source.ChangePriceOnProbe = changePriceOnRecheck;
         var logger = new InMemoryAppLogger();
-        using var snapshots = new WowSkillSnapshotProvider(source, logger);
+        using var scratch = new TradeScratch();
+        if (bagReadFails == "resume-draft") scratch.Store.Save(WowSkillSnapshotProvider.DraftKey(source.Session), items[0]);
+        using var snapshots = new WowSkillSnapshotProvider(source, logger) { TradeStore = scratch.Store };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(bagReadFails is "post-late" or "post-resume" ? 22 : 5));
         var listing = await new DmaAuctionListing(snapshots, input, logger).ListAsync(source.World, npc, filter, deadline.Token,
-            keepTrading: bagReadFails == "post-resume" ? _ => Task.FromResult(true) : null,
+            keepTrading: bagReadFails is "post-resume" or "resume-draft" ? _ => Task.FromResult(true) : null,
             onOpened: _ => source.FailBagRead = source.FailPriceRead = bagReadFails == "close");
+        if (bagReadFails == "resume-draft")
+        {
+            Check(events.SequenceEqual(["post:2", "register:3", "post:3", "close"]) && listing.Listed == 2,
+                "续接待登记草稿，不能再次登记或漏掉余货");
+            return;
+        }
         if (bagReadFails == "post-resume")
         {
             Check(listing is { Pending.Slot: 2, Listed: 0 } && events.SequenceEqual(["F", "tab", "register:2", "post:2"]) && source.Open,
                 "确认时限用尽后仍保留已扣库存的原单，不提交下一单也不关窗。");
             var game = new DmaHuntSession(snapshots, input, input);
             Check(!await game.TryConfirmPendingAuctionAsync(source.World, deadline.Token), "结果读取未恢复时不能解锁关窗。");
+            await snapshots.ResetGameSessionAsync(deadline.Token);
+            await snapshots.ReadWorldAsync(deadline.Token);
+            Check(snapshots.HasPendingTrade(), "同一后台重新取得会话时也必须先恢复未确认上架。");
+            var held = await new DmaAuctionListing(snapshots, input, logger, game: game)
+                .ListAsync(source.World, npc, filter, deadline.Token);
+            Check(held.Pending?.Slot == 2 && input.Keys.SequenceEqual(["F"]) && input.Text.Count == 0 &&
+                events.SequenceEqual(["F", "tab", "register:2", "post:2"]), "原单待确认时不能重载、重开或重发。");
+            using var resumed = new WowSkillSnapshotProvider(source, logger) { TradeStore = scratch.Store };
+            await resumed.ReadWorldAsync(deadline.Token);
+            Check(!await resumed.ReconcileTradeAsync(source.Session, deadline.Token) && resumed.HasPendingTrade(),
+                "重启后仍缺提交结果时不能再次上架");
             source.FailSaleConfirmation = null;
+            Check(await resumed.ReconcileTradeAsync(source.Session, deadline.Token) && !resumed.HasPendingTrade(),
+                "重建进程后应复核原单");
+            using var next = new WowSkillSnapshotProvider(source, logger) { TradeStore = scratch.Store };
+            Check(await next.ReconcileTradeAsync(source.Session, deadline.Token), "确认后不应再恢复原单");
             Check(await game.TryConfirmPendingAuctionAsync(source.World, deadline.Token) &&
                 snapshots.PendingAuctionItem(source.Session) is null && events.Count(e => e.StartsWith("post:")) == 1,
                 "在下一轮用同一 Provider 核对原单并清除待确认，不重新提交。");
@@ -1209,13 +1309,13 @@ internal static class MerchantSaleTests
                 "拍卖窗口和关闭按钮正常时，背包控件及报价持续短读不应阻止关闭窗口。");
             return;
         }
-        var expectCancelled = blockOnRecheck || changePriceOnRecheck;
+        var expectCancelled = blockOnRecheck;
         Check(source.Faults == (expectCancelled ? 1 : 2), "创建前的短读应在 Provider 内重试。");
         Check(expectCancelled
             ? events.SequenceEqual(["F", "tab", "register:2"]) && source.Open && listing is { Listed: 0, Pending: null, Failure.Length: > 0, WindowClosed: null }
             : events.SequenceEqual(["F", "tab", "register:2", "post:2", "register:3", "post:3", "close"]) && !source.Open &&
                 listing is { Listed: 2, Candidates: 2, Quantity: 2, Pending: null, Failure: null, WindowClosed: true },
-            "全部上架确认后点击关闭并核实窗口状态，遇到遮挡或售价变化时保留现场。");
+            "全部上架确认后点击关闭并核实窗口状态，遇到遮挡保留现场，最低价不等待价格。");
         if (bagReadFails == "post-late")
         {
             var submitted = logger.Entries.First(entry => entry.EventName == "maintenance.auction.submitted");
@@ -1286,9 +1386,124 @@ internal static class MerchantSaleTests
             "右上角关闭按钮部分超出窗口边沿时点击重叠区域，完全在窗口外时禁止点击。");
     }
 
-    private sealed class AuctionSource(CleanupNpcBinding npc, BagItem[] items, HuntRoutePoint point)
-        : HearthstoneMaintenanceSource(npc, items, point), IWowAuctionObservationSource
+    internal static async Task AuctionRecoveryAsync(string scenario)
     {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+        var filter = new BagFilterSettings { Auction = ["重皮"] }.Normalize();
+        var first = Item("重皮", ItemQuality.Common, 2);
+        var second = Item("重皮", ItemQuality.Common, 3) with { Quantity = 4 };
+        var source = new AuctionSource(npc, [first, second], point with { X = 4 });
+        source.World = source.World with { OnTaxi = false };
+        if (scenario == "late") source.Bags = [first, second with { Name = null }];
+        var logger = new InMemoryAppLogger();
+        using var snapshots = new WowSkillSnapshotProvider(source, logger);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        var token = deadline.Token;
+        var input = new Input(source);
+        var rejects = 0;
+        var posts = new List<int>();
+        var reloads = 0;
+        if (scenario == "stale")
+        {
+            source.Open = source.Selling = true;
+            await snapshots.ReadAuctionSellTabAsync(source.Session, token);
+            await snapshots.ReadAuctionBagAsync(source.Session, new(0, 2), token);
+            source.Open = source.Selling = false;
+            source.FailSellTab = true;
+        }
+        source.Foreground = scenario != "unsafe";
+        source.FailAuctionWindow = scenario == "preopen";
+        source.RecheckSlot = item =>
+        {
+            if (item.Id != second.Id || !Source.Hit(item.Slot).Contains(source.Cursor) ||
+                scenario is "preopen" or "stale" or "late") return true;
+            if (scenario == "missing") source.Bags = [];
+            if (scenario == "cancel") deadline.Cancel();
+            if (scenario == "transient" && rejects >= 2 || scenario != "limit" && reloads != 0) return true;
+            rejects++;
+            return false;
+        };
+        input.HandleKey = key =>
+        {
+            if (key == "F") source.Open = true;
+            if (key == "Enter")
+            {
+                source.ChatOpen = !source.ChatOpen;
+                if (!source.ChatOpen)
+                {
+                    Check(input.Text.SequenceEqual(["/reload"]), "只允许提交一次重载。");
+                    reloads++;
+                    source.UiGeneration++;
+                    source.Open = source.Selling = source.FailAuctionWindow = source.FailSellTab = false;
+                    if (scenario == "reopen") source.Bags = [second with { Slot = 4 }];
+                    if (scenario == "session") source.Session = source.Session with { Player = Guid.NewGuid() };
+                }
+            }
+            return true;
+        };
+        input.HandleOutsideMerchantClick = button =>
+        {
+            if (!source.Open) return;
+            if (AuctionSource.Tab.Contains(source.Cursor)) source.Selling = true;
+            else if (AuctionSource.CloseHit.Contains(source.Cursor)) source.Open = false;
+            else if (button == InputMouseButton.Right)
+            {
+                Check(source.Selling && source.Draft is null, "不能重复登记或在错误的页签右键。");
+                var item = source.Bags.Single(i => Source.Hit(i.Slot).Contains(source.Cursor));
+                source.Draft = new(item.Bag, item.Slot, 900, 900 * item.Quantity, AuctionSource.Post, Commodity: true);
+            }
+            else
+            {
+                var draft = source.Draft!;
+                Check(draft.Post.Contains(source.Cursor), "只点击当前草稿的创建按钮。");
+                posts.Add(draft.Slot);
+                source.Bags = source.Bags.Where(i => i.Slot != draft.Slot).ToArray();
+                if (scenario == "late" && draft.Slot == first.Slot)
+                {
+                    source.Bags = [second];
+                    source.AlsoInInventory = first;
+                }
+                source.Draft = null;
+            }
+        };
+        var game = new DmaHuntSession(snapshots, input, input, logger: logger);
+        AuctionListingResult result;
+        try { result = await game.ServiceAuctionAsync(source.World, npc, filter, _ => Task.FromResult(true), token); }
+        catch (OperationCanceledException) when (scenario == "cancel" && rejects == 1 && token.IsCancellationRequested)
+        {
+            Check(input.Keys.SequenceEqual(["F"]) && posts.SequenceEqual([2]), "停止后没有额外输入。");
+            return;
+        }
+        Check(scenario != "cancel", "取消应传播到调用方。");
+        var expectedReloads = scenario is "reopen" or "limit" or "preopen" or "stale" or "session" ? 1 : 0;
+        Check(reloads == expectedReloads && input.Keys.Count(key => key == "F") ==
+            (scenario is "preopen" or "session" ? 1 : 1 + expectedReloads), $"重载及 F 次数错误，{string.Join(",", input.Keys)}，{result}。");
+        if (scenario is "limit" or "unsafe" or "missing" or "session")
+            Check(posts.SequenceEqual([2]) && result is { Listed: 1, Quantity: 1, Pending: null }, "保留已确认进度且不提交异常格。");
+        else
+            Check(posts.SequenceEqual([2, scenario == "reopen" ? 4 : 3]) &&
+                result is { Listed: 2, Candidates: 2, Quantity: 5, Pending: null, Failure: null, WindowClosed: true },
+                $"登记失败后没有按实际背包继续或存在重复提交。{result}");
+        if (scenario == "transient") Check(rejects == 2, "允许两次本地补试。");
+    }
+
+    private sealed class TradeScratch : IDisposable
+    {
+        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory();
+        internal Wow.Infrastructure.Config.WorkerWorkflowStore Store => new(_dir.FullName);
+        public void Dispose() => _dir.Delete(true);
+    }
+
+    private sealed class AuctionSource(CleanupNpcBinding npc, BagItem[] items, HuntRoutePoint point)
+        : HearthstoneMaintenanceSource(npc, items, point), IWowAuctionObservationSource, IWowUiReloadObservationSource
+    {
+        internal Func<BagItem, bool>? RecheckSlot;
+        internal bool FailAuctionWindow, FailSellTab, ChatOpen;
+        internal bool Foreground = true;
+        internal ulong UiGeneration = 1;
+        public SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token) =>
+            new(new(session, (UiGeneration, 1), Foreground, false, ChatOpen ? 123UL : 0), true);
         internal static Rectangle Tab => new(280, 110, 30, 20);
         internal static Rectangle Post => new(280, 250, 45, 20);
         internal static Rectangle CloseHit => new(477, 106, 18, 18);
@@ -1296,6 +1511,7 @@ internal static class MerchantSaleTests
         internal bool Selling;
         internal bool FailPostProbe;
         internal bool BlockPostOnProbe;
+        internal Func<AuctionDraft>? Quote;
         internal bool ChangePriceOnProbe;
         internal bool AuctionPopup;
         internal bool FailBagRead;
@@ -1308,10 +1524,11 @@ internal static class MerchantSaleTests
         private AuctionWindowUi Window(SkillGameSession session) =>
             new(session, new(Cursor, new(0, 0, 800, 600)), Open ? new(200, 100, 300, 300) : Rectangle.Empty, AuctionPopup);
 
-        public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session) => new(Window(session), true);
+        public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session) =>
+            FailAuctionWindow ? throw new IOException("拍卖主窗口短读") : new(Window(session), true);
 
         public SkillObservation<AuctionSellTabUi> ObserveAuctionSellTab(SkillGameSession session) =>
-            new(new(Window(session), Selling, Tab), true);
+            FailSellTab ? throw new IOException("拍卖出售页短读") : new(new(Window(session), Selling, Tab), true);
 
         public SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session) =>
             new(new(Window(session), Selling, Draft is not null), true);
@@ -1327,13 +1544,15 @@ internal static class MerchantSaleTests
                 throw new IOException("背包控件短读");
             }
             var item = Bags.SingleOrDefault(item => (item.Bag, item.Slot) == (location.Bag, location.Slot));
-            MerchantBagSlot? slot = item is null ? null : new(item.Bag, item.Slot, item.Quantity, Hit(item.Slot));
+            MerchantBagSlot? slot = item is null || RecheckSlot?.Invoke(item) == false ? null :
+                new(item.Bag, item.Slot, item.Quantity, Hit(item.Slot));
             return new(new(Window(session), location, Selling, Draft is not null, true, slot), true);
         }
 
-        public SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session)
+        public SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session, bool withPrice)
         {
-            if (FailPriceRead)
+            if (withPrice && Quote is not null) return new(new(Window(session), Selling, Quote()), true);
+            if (withPrice && FailPriceRead)
             {
                 UnrelatedReads++;
                 throw new IOException("拍卖报价短读");
@@ -1384,6 +1603,25 @@ internal static class MerchantSaleTests
                 source.Bags.Sum(item => (long)item.Quantity) == inBackpack,
                 $"{level} 级，箭袋 {inQuiver} 支，普通包 {inBackpack} 支时，应买 {purchases} 组并保留已有箭。");
         }
+    }
+
+    internal static async Task RadarMerchantPublicationAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(3490, "修理", 1) { Position = point, CanRepair = true, SellsGoods = false };
+        var source = new Source(npc, []);
+        var frame = new HuntWorld(source.Session, new(1, point, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null);
+        var target = new MerchantInteraction(source.Session, true, point, Vendor(npc.EntryId), npc, null);
+        var results = new List<CampNpc>();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, observeMerchant: results.Add);
+        source.Interaction = target with { Session = source.Session with { Player = Guid.NewGuid() } };
+        await provider.TryMerchantInteractionAsync(frame, npc, (_, _) => Task.FromResult(false), default);
+        Check(results.Count == 0, "不同会话的商人不得写入地图");
+        source.Interaction = target;
+        await provider.TryMerchantInteractionAsync(frame, npc, (_, _) => Task.FromResult(false), default);
+        Check(results.Single() == new CampNpc(target.Target, npc.EntryId, npc.Name, 1, point, CampNpcServices.Repair),
+            "被动收录必须经过商人正式发布");
     }
 
     internal static async Task RepairOnlyMerchantAsync()
@@ -1569,6 +1807,7 @@ internal static class MerchantSaleTests
         internal (int Page, MerchantArrowOffer Offer)[] ArrowOffers = [];
         internal Point Cursor = new(20, 20);
         internal BagItem[] Bags = bags;
+        internal BagItem? AlsoInInventory;
         internal bool LoseSessionWhenBagEmpties;
         public SkillGameSession? GetSession()
         {
@@ -1581,7 +1820,7 @@ internal static class MerchantSaleTests
         public SkillObservation<SelectedCleanupNpc> ObserveCleanupNpc(SkillGameSession session, CancellationToken token) => new(new(npc), true);
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
             !FailBag && FailSaleConfirmation?.Invoke() != true && FailUnrelatedInventoryAfterSale?.Invoke() != true
-                ? new(new(Bags), true) : throw new IOException("背包短读");
+                ? new(new(AlsoInInventory is { } extra ? [.. Bags, extra] : Bags), true) : throw new IOException("背包短读");
         public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token) =>
             FailSaleConfirmation?.Invoke() != true ? new(new(session, id, Bags.SingleOrDefault(item => item.Id == id)), true) :
                 throw new IOException("交易物品短读");
@@ -1676,8 +1915,14 @@ internal static class MerchantSaleTests
         private static Rectangle ArrowHit(int index) => new(40 + 24 * index, 180, 20, 20);
     }
 
-    private sealed class Input(Source source) : IKeyboardInput, IInputStateReset
+    private sealed class Input(Source source) : IKeyboardInput, IInputStateReset, ITextInput
     {
+        internal List<string> Text { get; } = [];
+        public Task<OperationResult> TypeTextAsync(string text, CancellationToken cancellationToken = default)
+        {
+            Text.Add(text);
+            return Task.FromResult(OperationResult.Ok());
+        }
         internal List<string> Keys { get; } = [];
         internal List<string> Actions { get; } = [];
         internal List<Point> Moves { get; } = [];

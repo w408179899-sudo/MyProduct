@@ -12,17 +12,36 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public IReadOnlyList<HardwareProfile> ListHardware() => hardware.Load();
 
     internal static IReadOnlyList<DmaOccupation> ReadDmaOccupancy(
-        IAccountProfileStore accounts, IHardwareProfileStore hardware, IAccountRuntime runtime)
+        IAccountProfileStore accounts, IHardwareProfileStore hardware, IAccountRuntime runtime) =>
+        ReadDmaOccupancy(accounts.Load(), hardware.Load, runtime);
+
+    internal static HardwareProfile? ResolveForStart(Guid id, IAccountProfileStore accounts,
+        IHardwareProfileStore hardware, IAccountRuntime runtime)
     {
-        var inUse = accounts.Load().Where(account =>
+        var current = accounts.Load();
+        var selected = current.SingleOrDefault(account => account.Id == id)?.HardwareProfileId;
+        if (selected is null) return null;
+        var profiles = hardware.Load();
+        var binding = profiles.SingleOrDefault(profile => profile.Id == selected);
+        if (binding is not null)
+        {
+            var others = ReadDmaOccupancy(current.Where(account => account.Id != id), () => profiles, runtime);
+            HardwareSetup.EnsureAvailable(binding, new DmaDeviceList([], []) { Occupied = others });
+        }
+        return binding;
+    }
+
+    private static IReadOnlyList<DmaOccupation> ReadDmaOccupancy(IEnumerable<AccountProfile> accounts,
+        Func<IReadOnlyList<HardwareProfile>> hardware, IAccountRuntime runtime)
+    {
+        var active = accounts.Where(account =>
         {
             var worker = runtime.Get(account.Id);
             return worker.Active || worker.ProcessId.HasValue;
-        }).Select(account => account.HardwareProfileId).OfType<Guid>().ToHashSet();
-        if (inUse.Count == 0) return [];
-        return hardware.Load().Where(profile => inUse.Contains(profile.Id))
-            .Select(profile => new DmaOccupation(profile.DmaBindingKey, profile.DmaReadEndpoint, profile.DmaInstanceId))
-            .ToArray();
+        }).ToArray();
+        return active.Length == 0 ? [] : active.Join(hardware(), account => account.HardwareProfileId, profile => profile.Id,
+            (account, profile) => new DmaOccupation(profile.DmaBindingKey, profile.DmaReadEndpoint,
+                profile.DmaInstanceId, profile.KmBox, account.Name)).ToArray();
     }
 
     public Guid Add(HardwareProfile draft, string characterName, DmaDeviceList discovery,
@@ -113,7 +132,10 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     private static AccountProfile ApplyCharacterName(AccountProfile account, string? characterName) =>
         characterName is null ? account : account with { CharacterName = characterName.Trim() };
 
-    public void SaveDeviceRole(Guid id, string name, string? characterName,
+    public void SaveHardware(Guid id, HardwareProfile draft, DmaDeviceList discovery) =>
+        SaveDeviceRole(id, null, null, draft, discovery);
+
+    public void SaveDeviceRole(Guid id, string? name, string? characterName,
         HardwareProfile? draft, DmaDeviceList discovery)
     {
         HardwareSetup.HardwareChange? change = null;
@@ -121,7 +143,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         {
             var updated = account with
             {
-                Name = ValidateName(name, current, id),
+                Name = name is null ? account.Name : ValidateName(name, current, id),
                 CharacterName = draft is not null && !string.IsNullOrWhiteSpace(characterName)
                     ? characterName.Trim() : account.CharacterName
             };
@@ -172,12 +194,18 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public int Remove(IReadOnlySet<Guid> ids)
     {
         var removed = 0;
+        Action? restoreHardware = null;
         accounts.Update(current =>
         {
             var retained = current.Where(x => !ids.Contains(x.Id)).ToArray();
             removed = current.Count - retained.Length;
+            var hardwareIds = current.Where(x => ids.Contains(x.Id))
+                .Select(x => x.HardwareProfileId).OfType<Guid>().ToHashSet();
+            hardwareIds.ExceptWith(retained.Select(x => x.HardwareProfileId).OfType<Guid>());
+            if (hardwareIds.Count > 0)
+                restoreHardware = hardware.RemoveForAccounts(hardwareIds);
             return retained;
-        });
+        }, () => restoreHardware?.Invoke());
         return removed;
     }
 

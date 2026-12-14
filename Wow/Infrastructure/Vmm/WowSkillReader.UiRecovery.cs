@@ -17,7 +17,7 @@ internal sealed partial class WowSkillReader : IWowUiReloadObservationSource
 
     public SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token)
     {
-        _reloadWindows ??= new(vmm);
+        _reloadWindows ??= new(vmm, vmm.Diagnostics);
         var foreground = _reloadWindows.ReadForeground(token);
         var inForeground = foreground is not null && foreground.Owner.dwPID == session.ProcessId && foreground.Is("Wow.exe");
         var ui = (_recoveryUi ??= new(_memory)).ReadUiReload(session, inForeground);

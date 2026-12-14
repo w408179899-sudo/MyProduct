@@ -123,7 +123,7 @@ internal static partial class HuntTests
     }
 
     private static SkillObservation<HuntMonsters> FactionPending(NearbyMonster unit, SkillGameSession? session = null) =>
-        new(new(session ?? Scope, [unit]), false) { UnobservedMonsterFactions = ImmutableHashSet.Create(unit.Id) };
+        new(new(session ?? Scope, [unit]), false) { TraversalVerified = true, UnobservedMonsterFactions = ImmutableHashSet.Create(unit.Id) };
 
     internal static async Task FactionContactsDoNotStopHuntAsync()
     {

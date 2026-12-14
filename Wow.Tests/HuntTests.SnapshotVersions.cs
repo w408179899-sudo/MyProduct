@@ -164,11 +164,18 @@ internal static partial class HuntTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查读数边界。");
+        var vmm = Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm");
+        foreach (var name in new[] { "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs" })
+        {
+            var provider = File.ReadAllText(Path.Combine(vmm, name));
+            Check(provider.Contains("_windows = new(vmm, logger)", StringComparison.Ordinal),
+                $"{name} 须把当前账号的日志传给桌面采集器，记录 Windows 模块校验失败。");
+        }
         foreach (var name in new[] { "WowGameLoginSession.cs", "WowGameExitSession.cs" })
         {
-            var path = Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", name);
+            var path = Path.Combine(vmm, name);
             var code = File.ReadAllText(path);
-            Check(!new[] { "WowReadOnlyVmm", "WowSkillReader", "WowLoginWindows", ".ObserveGameExit(", ".ObserveCharacterSelection(" }
+            Check(!new[] { "WowReadOnlyVmm", "WowSkillReader", "WowLoginWindows", ".MapModule(", ".ObserveGameExit(", ".ObserveCharacterSelection(" }
                 .Any(value => code.Contains(value, StringComparison.Ordinal)), $"{name} 只能使用快照 Provider 提供的读数和动作复核。");
         }
     }
@@ -200,6 +207,7 @@ internal static partial class HuntTests
         {
             var code = File.ReadAllText(Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", name));
             Check(!new[] { "IWowTransactionObservationSource", "SkillObservation<", "ObserveCarriedItem(", "ObserveRepairResult(",
+                "IWowAuctionObservationSource", "ObserveAuction", "ObserveUiReload(", "WowRecoveryUi.", "ReadUiReload(",
                 "ReadCarriedItemState(", "ReadRepairResult(" }.Any(value => code.Contains(value, StringComparison.Ordinal)),
                 $"{name} 必须通过 Provider 确认交易结果。");
         }
@@ -218,6 +226,9 @@ internal static partial class HuntTests
         Check(ReferenceEquals(held, first), "整次短读继续返回上一份正式发布及其版本。");
 
         reader.Fail = false;
+        reader.Monsters = new(new(Scope, []), false);
+        Check(ReferenceEquals(first, await provider.ReadMonsterPublicationAsync(stop.Token)),
+            "部分遍历且没有观察到任何对象时不能产生新版本。");
         var moved = monster with { Position = Point2 };
         reader.Monsters = new(new(Scope, [moved]), false);
         var partial = await provider.ReadMonsterPublicationAsync(stop.Token);

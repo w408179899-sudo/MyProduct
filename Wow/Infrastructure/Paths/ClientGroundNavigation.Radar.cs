@@ -43,7 +43,7 @@ internal static partial class ClientGroundNavigation
         var outcome = nearbyTarget ? FindPath(nav, start, end, out route, [], allowPartial: true, token: token) : SearchOutcome.NoCorridor;
         if (outcome == SearchOutcome.PartialCorridor && AddDiscoveredDoors(tileSource, nav, links, candidates, token) > 0)
             outcome = FindPath(nav, start, end, out route, [], allowPartial: true, token: token);
-        var polygons = ReadRadarPolygons(nav, minX, minY, maxX, maxY, (float)floor, token);
+        var polygons = ReadRadarPolygons(source, nav, minX, minY, maxX, maxY, token);
         return new(position.MapId, polygons, outline, candidates.Where(candidate => Math.Abs(candidate.Center.Z - floor) <= 3).ToArray(),
             distantRoute?.Waypoints.ToArray() ?? route.Select(ToWorld).ToArray(), distantRoute is not null || outcome == SearchOutcome.Reached);
     }
@@ -91,11 +91,12 @@ internal static partial class ClientGroundNavigation
         return new RadarSurfaceProbe(geometry).Check(door, allowDoorThreshold: true) ? door : null;
     }
 
-    private static RadarPolygon[] ReadRadarPolygons(DtNavMesh nav, float minX, float minY, float maxX, float maxY,
-        float floor, CancellationToken token)
+    private static RadarPolygon[] ReadRadarPolygons(WowMapGeometry source, DtNavMesh nav, float minX, float minY, float maxX, float maxY,
+        CancellationToken token)
     {
         var components = new MeshComponents(nav, token);
         var result = new List<RadarPolygon>();
+        var neighbors = new List<(int Index, long Reference)>();
         foreach (var tile in MeshTiles(nav))
         {
             token.ThrowIfCancellationRequested();
@@ -107,11 +108,18 @@ internal static partial class ClientGroundNavigation
                 var boundary = new HuntRoutePoint[polygon.vertCount];
                 for (var i = 0; i < boundary.Length; i++) boundary[i] = ToWorld(Vertex(tile, polygon, i));
                 if (boundary.Max(p => p.X) < (decimal)minX || boundary.Min(p => p.X) > (decimal)maxX ||
-                    boundary.Max(p => p.Y) < (decimal)minY || boundary.Min(p => p.Y) > (decimal)maxY ||
-                    Math.Abs(boundary.Average(p => (float)p.Z) - floor) > 2.1f) continue;
-                result.Add(new(reference, components.Get(reference), boundary));
+                    boundary.Max(p => p.Y) < (decimal)minY || boundary.Min(p => p.Y) > (decimal)maxY) continue;
+                var underground = source.HasTerrainCover((float)boundary.Average(p => p.X),
+                    (float)boundary.Average(p => p.Y), (float)boundary.Average(p => p.Z));
+                if (underground)
+                    for (var link = polygon.firstLink; link >= 0; link = tile.links[link].next)
+                        neighbors.Add((result.Count, tile.links[link].refs));
+                result.Add(new(reference, components.Get(reference), boundary, underground));
             }
         }
+        var surface = result.Where(p => !p.Underground).Select(p => p.Reference).ToHashSet();
+        foreach (var (index, adjacent) in neighbors)
+            if (surface.Contains(adjacent)) result[index] = result[index] with { Transition = true };
         return result.ToArray();
     }
 

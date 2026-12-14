@@ -12,6 +12,8 @@ internal sealed class RouteWalkBlockedException(string message) : InvalidOperati
 internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk,
     CameraTurnCalibration? CameraCalibration = null)
 {
+    internal bool Auctioneer { get; init; }
+    internal decimal Reach => Auctioneer ? (decimal)CleanupNpcBinding.AuctionApproachReach : .85m;
     internal uint? ExpectedMapId { get; init; }
     internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }
     internal decimal? WalkDistanceLimit { get; init; }

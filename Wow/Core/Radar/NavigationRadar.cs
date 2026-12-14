@@ -19,7 +19,7 @@ internal readonly record struct RadarWall(HuntRoutePoint Start, HuntRoutePoint E
 internal readonly record struct RadarDoor(HuntRoutePoint Outside, HuntRoutePoint Inside, bool Bidirectional = true);
 internal sealed record RadarDoorCandidate(uint ModelId, uint PlacementId, int PortalIndex,
     HuntRoutePoint Center, RadarDoor? WalkablePassage, bool Bridges = false);
-internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoint[] Boundary);
+internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoint[] Boundary, bool Underground = false, bool Transition = false);
 internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall[] Collision,
     RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached);
 
@@ -56,7 +56,7 @@ internal readonly record struct RadarTerrainView(RadarBounds Bounds, int Step)
     public RadarTerrainView WithMargin() => this with { Bounds = Bounds.WithMargin() };
 }
 
-internal readonly record struct RadarTerrainTriangle(Vector3 A, Vector3 B, Vector3 C);
+internal readonly record struct RadarTerrainTriangle(Vector3 A, Vector3 B, Vector3 C, bool Water = false, bool Model = false, ushort Area = 0);
 internal sealed record RadarTerrainScene(uint MapId, RadarTerrainView View, RadarBounds Extent,
     RadarBounds[] Coverage, RadarTerrainTriangle[] Triangles)
 {

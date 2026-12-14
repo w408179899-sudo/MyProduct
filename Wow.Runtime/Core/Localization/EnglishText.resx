@@ -342,9 +342,6 @@
   <data name="删除" xml:space="preserve">
     <value>Delete</value>
   </data>
-  <data name="删除「{0}」的硬件配置？" xml:space="preserve">
-    <value>Delete the hardware configuration for “{0}”?</value>
-  </data>
   <data name="删除共享方案「{0}」？" xml:space="preserve">
     <value>Delete shared preset “{0}”?</value>
   </data>
@@ -354,8 +351,8 @@
   <data name="删除已保存路径" xml:space="preserve">
     <value>Delete Saved Route</value>
   </data>
-  <data name="删除已勾选的 {0} 条账号配置？" xml:space="preserve">
-    <value>Delete the {0} selected account configurations?</value>
+  <data name="删除已勾选的 {0} 个账号及其硬件配置？" xml:space="preserve">
+    <value>Delete the {0} selected accounts and their hardware settings?</value>
   </data>
   <data name="删除所选" xml:space="preserve">
     <value>Delete Selected</value>
@@ -859,6 +856,12 @@
   <data name="实时位置" xml:space="preserve">
     <value>Live Position</value>
   </data>
+  <data name="角色居中" xml:space="preserve">
+    <value>Center on Player</value>
+  </data>
+  <data name="紫线全显" xml:space="preserve">
+    <value>Fit Active Route</value>
+  </data>
   <data name="实时位置已暂停。" xml:space="preserve">
     <value>Live position paused.</value>
   </data>
@@ -982,8 +985,11 @@
   <data name="已保存方案" xml:space="preserve">
     <value>Saved Presets</value>
   </data>
-  <data name="已保存的配置" xml:space="preserve">
-    <value>Saved Configurations</value>
+  <data name="账号列表" xml:space="preserve">
+    <value>Accounts</value>
+  </data>
+  <data name="请先在主界面添加账号。" xml:space="preserve">
+    <value>Add an account in the main window first.</value>
   </data>
   <data name="已保存设备当前未发现" xml:space="preserve">
     <value>The saved device is currently unavailable.</value>
@@ -2200,9 +2206,6 @@
   <data name="硬件配置已保存。" xml:space="preserve">
     <value>Hardware configuration saved.</value>
   </data>
-  <data name="硬件配置已删除。" xml:space="preserve">
-    <value>Hardware configuration deleted.</value>
-  </data>
   <data name="硬件配置已有其他修改，请核对后重试。" xml:space="preserve">
     <value>The hardware configuration changed. Check it and try again.</value>
   </data>
@@ -2698,8 +2701,20 @@
   <data name="这份硬件配置已绑定到其他账号。" xml:space="preserve">
     <value>This hardware configuration is bound to another account.</value>
   </data>
-  <data name="这块 DMA 已绑定到其他账号。" xml:space="preserve">
-    <value>This DMA device is already bound to another account.</value>
+  <data name=" · USB 已绑定「{0}」" xml:space="preserve">
+    <value> · USB saved for “{0}”</value>
+  </data>
+  <data name=" · 编号已绑定「{0}」" xml:space="preserve">
+    <value> · Index saved for “{0}”</value>
+  </data>
+  <data name="账号「{0}」正在使用此 KMBox，请先停止该账号。" xml:space="preserve">
+    <value>Stop account “{0}” first. It is using this KMBox.</value>
+  </data>
+  <data name="账号「{0}」正在使用此 USB 设备，请先停止该账号。" xml:space="preserve">
+    <value>Stop account “{0}” first. It is using this USB device.</value>
+  </data>
+  <data name="账号「{0}」正在使用此 DMA 读取编号，请先停止该账号。" xml:space="preserve">
+    <value>Stop account “{0}” first. It is using this DMA read index.</value>
   </data>
   <data name="这块 DMA 已绑定到另一份配置。" xml:space="preserve">
     <value>This DMA device is already bound to another configuration.</value>
@@ -2742,9 +2757,6 @@
   </data>
   <data name="部分后台进程未能退出。" xml:space="preserve">
     <value>Some workers could not be stopped.</value>
-  </data>
-  <data name="配置名称" xml:space="preserve">
-    <value>Config Name</value>
   </data>
   <data name="配置已删除" xml:space="preserve">
     <value>Configuration deleted</value>
@@ -2984,7 +2996,7 @@
   <data name="整备方案「{0}」已保存。点击「保存账号设置」以保存当前选用。" xml:space="preserve"><value>Saved preset {0}. Click Save Account Settings to keep this selection.</value></data>
   <data name="在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。" xml:space="preserve"><value>Select an NPC in game, click Bind Selected NPC on the appropriate row, then click Save Account Settings. An NPC can be used for each service they offer.</value></data>
   <data name="请在游戏中选中一位拍卖师，再点绑定。" xml:space="preserve"><value>Select an auctioneer in game, then click Bind Selected NPC.</value></data>
-  <data name="猎人在清包或修理时顺便补箭。箭用完后使用已配置的近战技能。" xml:space="preserve"><value>Hunters buy arrows during bag cleanup or repair trips. With no arrows, they use their configured melee skills.</value></data>
+  <data name="猎人在清包或修理时补充箭袋。读取失败时保留上次确认的箭量，箭用完后使用已配置的近战技能。" xml:space="preserve"><value>Hunters restock their quiver during cleanup or repairs. A failed read keeps the last confirmed arrow count. When arrows run out, hunters use their configured melee skills.</value></data>
   <data name="点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。" xml:space="preserve"><value>Sell and Resupply visits your cleanup vendor on the same map to sell items, repair gear, and restock arrows when available. If you bind an auctioneer, it finishes by walking to the auctioneer.</value></data>
   <data name=" 已到达拍卖师「{0}」附近并面向拍卖师。" xml:space="preserve"><value> Reached and faced auctioneer {0}.</value></data>
   <data name=" 拍卖行已上架 {0}/{1} 格，共 {2} 件。" xml:space="preserve"><value> Listed {0}/{1} bag slots, {2} items total.</value></data>

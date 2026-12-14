@@ -55,8 +55,8 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         Workers = new WorkerProcessManager(paths.Workers, Path.Combine(InstallRoot, product.ClientExecutable), product.PackageId, Logger,
             async (id, token) =>
             {
-                var bindingId = accounts.Load().SingleOrDefault(account => account.Id == id)?.HardwareProfileId;
-                if (bindingId is { } selected && hardware.Load().SingleOrDefault(profile => profile.Id == selected) is { } binding)
+                // The manager invokes this callback only after the workspace has initialized Runtime.
+                if (AccountSetup.ResolveForStart(id, accounts, hardware, Runtime!) is { } binding)
                     await devices.ValidateWorkerDmaAsync(binding, token).ConfigureAwait(false);
             });
         Runtime = runtime ?? new AccountWorkerRuntime(Workers, License,

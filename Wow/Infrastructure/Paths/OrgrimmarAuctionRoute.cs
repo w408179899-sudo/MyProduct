@@ -54,21 +54,47 @@ internal static class OrgrimmarAuctionRoute
 
     internal static CoordinateRoute? TryCreate(RoutePosition start, HuntRoutePoint destination, double reach)
     {
-        if (start.MapId != 1 || PathRecordingBuffer.Distance(start.Point, Landing) > 1 ||
+        if (start.MapId != 1 ||
             PathRecordingBuffer.Distance(destination, Auctioneer) > 1 ||
             Math.Abs(destination.Z - Points[^1].Z) > 2.5m ||
             PathRecordingBuffer.Distance(Points[^1], destination) + .85 > reach)
             return null;
 
-        var length = PathRecordingBuffer.Distance(start.Point, Points[0]);
-        for (var i = 1; i < Points.Count; i++)
-            length += PathRecordingBuffer.Distance(Points[i - 1], Points[i]);
-        return new(start.MapId, start.Point, Points, length)
+        var first = PathRecordingBuffer.Distance(start.Point, Landing) <= 1 ? 0 : ResumeIndex(start.Point);
+        if (first < 0) return null;
+        var remaining = first == 0 ? Points : Points.Skip(first).ToArray();
+        var length = PathRecordingBuffer.Distance(start.Point, remaining[0]);
+        for (var i = 1; i < remaining.Count; i++)
+            length += PathRecordingBuffer.Distance(remaining[i - 1], remaining[i]);
+        return new(start.MapId, start.Point, remaining, length)
         {
             DetailedGround = true,
             RecordedPassages = 1,
-            CenteredCorners = Corners,
+            CenteredCorners = first == 0 ? Corners : Corners.Where(remaining.Contains).ToArray(),
             ProjectedGoal = Points[^1]
         };
+    }
+
+    // Match the actual stair segment in 3D. XY alone also matches the floors above and below.
+    private static int ResumeIndex(HuntRoutePoint here)
+    {
+        var best = double.PositiveInfinity;
+        var index = -1;
+        for (var i = 0; i < Descent.Length; i++)
+        {
+            var a = i == 0 ? Landing : Points[i - 1];
+            var b = Points[i];
+            var x = b.X - a.X;
+            var y = b.Y - a.Y;
+            var span = x * x + y * y;
+            if (span == 0) continue;
+            var t = Math.Clamp(((here.X - a.X) * x + (here.Y - a.Y) * y) / span, 0m, 1m);
+            var projection = new HuntRoutePoint(a.X + x * t, a.Y + y * t, a.Z + (b.Z - a.Z) * t);
+            var distance = PathRecordingBuffer.Distance(here, projection);
+            if (distance >= best || distance > 1.25 || Math.Abs(here.Z - projection.Z) > .8m) continue;
+            best = distance;
+            index = i;
+        }
+        return index;
     }
 }

@@ -24,7 +24,7 @@ internal sealed class WowDesktopSnapshotChannel<TScope, T>(string name, Func<TSc
                 if ((current ?? _published) is { } published) return published;
             }
             finally { _gate.Release(); }
-            await Task.Delay(80, token).ConfigureAwait(false);
+            await Task.Delay(25, token).ConfigureAwait(false);
         }
     }
 
@@ -57,7 +57,7 @@ internal sealed class WowDesktopSnapshotChannel<TScope, T>(string name, Func<TSc
             catch (Exception scopeError) when (WowSkillMemory.IsReadIssue(scopeError)) { }
             token.ThrowIfCancellationRequested();
             var now = Environment.TickCount64;
-            if (_lastWarning == 0 || now - _lastWarning >= 5000)
+            if (_lastWarning == 0 || now - _lastWarning >= 2000)
             {
                 _lastWarning = now;
                 logger.Warn("skill.snapshot.read", new Dictionary<string, object?> { ["channel"] = name, ["reason"] = error.Message });

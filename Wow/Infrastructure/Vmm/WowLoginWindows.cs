@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Text;
 using Vmmsharp;
 using Wow.Application.Input;
+using Wow.Core.Diagnostics;
 using NativeVmm = Vmmsharp.Vmm;
 using static System.Buffers.Binary.BinaryPrimitives;
 
@@ -26,7 +27,7 @@ internal readonly record struct DesktopProcessIdentity(uint Pid, ulong Process, 
         info is { fValid: true, dwState: 0 } value ? new(value.dwPID, value.vaEPROCESS, value.vaPEB) : default;
 }
 
-internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
+internal sealed class WowLoginWindows(WowReadOnlyVmm vmm, IAppLogger logger)
 {
     private const string ScreenSessionImage = "win32kbase.sys";
     private static readonly Guid ScreenSessionBuild = new("6f63f616-4996-847e-b668-b0098d184f4b");
@@ -239,11 +240,55 @@ internal sealed class WowLoginWindows(WowReadOnlyVmm vmm)
         if (module.vaBase == 0) throw new IOException("目标 Windows 的桌面模块尚未就绪。");
         var kernel = owner.MapModuleFromName("ntoskrnl.exe");
         if (kernel.vaBase == 0) throw new IOException("目标 Windows 的内核模块尚未就绪。");
-        if (module.cbImageSize != ScreenSessionImageSize || kernel.cbImageSize != KernelImageSize ||
-            !MatchesCodeView(owner, module.vaBase + CodeViewRva, ScreenSessionBuild, "win32kbase.pdb\0"u8) ||
-            !MatchesCodeView(owner, kernel.vaBase + KernelCodeViewRva, KernelBuild, "ntkrnlmp.pdb\0"u8))
-            throw new InvalidOperationException("目标 Windows 的桌面模块版本不受支持。");
+        VerifyDesktopBuild(logger, module, kernel,
+            () => MatchesCodeView(owner, module.vaBase + CodeViewRva, ScreenSessionBuild, "win32kbase.pdb\0"u8),
+            () => MatchesCodeView(owner, kernel.vaBase + KernelCodeViewRva, KernelBuild, "ntkrnlmp.pdb\0"u8),
+            () => owner.MapModule(fExtendedInfo: true), () => vmm.GetConfig(NativeVmm.CONFIG_OPT_WIN_VERSION_BUILD));
         return _session = new(owner, sessions[0], module.vaBase);
+    }
+
+    internal static void VerifyDesktopBuild(IAppLogger log, VmmProcess.ModuleEntry desktop, VmmProcess.ModuleEntry kernel,
+        Func<bool> desktopMatches, Func<bool> kernelMatches, Func<VmmProcess.ModuleEntry[]> readDetails, Func<ulong> readBuild)
+    {
+        var failed = desktop.cbImageSize != ScreenSessionImageSize ? "win32kbase.sys.imageSize"
+            : kernel.cbImageSize != KernelImageSize ? "ntoskrnl.exe.imageSize"
+            : !desktopMatches() ? "win32kbase.sys.codeView"
+            : !kernelMatches() ? "ntoskrnl.exe.codeView" : null;
+        if (failed is null) return;
+
+        // Only collect extended metadata after rejection. Never use it to authorize a session.
+        const string unknown = "unknown";
+        var build = unknown;
+        VmmProcess.ModuleEntry[] modules = [];
+        try
+        {
+            var value = readBuild();
+            if (value > 0) build = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception) { /* The original rejection must survive a failed diagnostic query. */ }
+        try { modules = readDetails() ?? []; }
+        catch (Exception) { /* The two original image sizes remain available. */ }
+        var fields = new Dictionary<string, object?> { ["failedCheck"] = failed, ["windowsBuild"] = build };
+        AddModule("win32kbase", desktop, ScreenSessionImageSize, ScreenSessionBuild);
+        AddModule("ntoskrnl", kernel, KernelImageSize, KernelBuild);
+        log.Warn("windows.desktop.version_mismatch", fields);
+        throw new InvalidOperationException("目标 Windows 的桌面模块版本不受支持。");
+
+        void AddModule(string key, VmmProcess.ModuleEntry original, uint size, Guid expected)
+        {
+            var module = Array.Find(modules, m => m.vaBase == original.vaBase && m.cbImageSize == original.cbImageSize);
+            var info = module.VersionInfo;
+            var debug = module.DebugInfo;
+            fields[key + "ImageSize"] = $"0x{original.cbImageSize:X}";
+            fields[key + "ExpectedImageSize"] = $"0x{size:X}";
+            fields[key + "ExpectedCodeView"] = $"{expected:D}/1";
+            fields[key + "FileVersion"] = info.fValid && Version.TryParse(info.sFileVersion?.Split(' ', 2)[0], out var version)
+                ? version.ToString() : unknown;
+            fields[key + "ProductVersion"] = info.fValid && Version.TryParse(info.sProductVersion, out var product)
+                ? product.ToString() : unknown;
+            fields[key + "CodeView"] = debug.fValid && Guid.TryParse(debug.sGuid, out var guid)
+                ? $"{guid:D}/{debug.dwAge}" : unknown;
+        }
     }
 
     private static bool MatchesCodeView(VmmProcess process, ulong address, Guid build, ReadOnlySpan<byte> name)

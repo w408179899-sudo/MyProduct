@@ -11,6 +11,14 @@ internal sealed partial class NavigationRadarForm
         Name = "radarLivePosition", Text = UiText.Get("实时位置"), Checked = true, AutoSize = true,
         Anchor = AnchorStyles.Left
     };
+    private readonly CheckBox _centerPlayer = new()
+    {
+        Name = "radarCenterPlayer", Text = UiText.Get("角色居中"), Checked = true, AutoSize = true, Anchor = AnchorStyles.Left
+    };
+    private readonly CheckBox _fitRoute = new()
+    {
+        Name = "radarFitRoute", Text = UiText.Get("紫线全显"), Checked = true, AutoSize = true, Anchor = AnchorStyles.Left
+    };
     private readonly Label _livePosition = new()
     {
         Name = "radarPositionStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true
@@ -92,7 +100,7 @@ internal sealed partial class NavigationRadarForm
             _livePosition.Text = UiText.Get("正在等待实时坐标…");
             return;
         }
-        if (_map?.MapId != sample.MapId)
+        if (_browsing || _map?.MapId != sample.MapId)
         {
             UpdateActiveRoute(null);
             if (HasChanges || _operation is not null)
@@ -107,6 +115,7 @@ internal sealed partial class NavigationRadarForm
         {
             _position = sample;
             UpdatePlayerMarker(sample.Point);
+            FollowFloor(sample.Point);
         }
         UpdateActiveRoute(sample.ActiveRoute);
         var point = sample.Point;
@@ -116,11 +125,13 @@ internal sealed partial class NavigationRadarForm
     private void UpdateActiveRoute(RadarActiveRoute? route)
     {
         var previous = _canvas.ActiveRoute;
-        if (previous?.Id == route?.Id && previous?.NextWaypoint == route?.NextWaypoint) return;
-        _canvas.ActiveRoute = route;
-        if (route is not null && previous?.Id != route.Id && !HasChanges)
-            _canvas.FitActiveRoute(route);
-        _canvas.Invalidate();
+        if (previous?.Id != route?.Id || previous?.NextWaypoint != route?.NextWaypoint)
+        {
+            _canvas.ActiveRoute = route;
+            _canvas.Invalidate();
+        }
+        // A single leg can span many position updates.
+        _canvas.FollowPosition(resume: route is not null && previous?.Id != route.Id);
     }
 
     private void UpdatePlayerMarker(HuntRoutePoint? point)

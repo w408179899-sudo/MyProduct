@@ -11,6 +11,7 @@ internal enum CampNpcServices { None = 0, Vendor = 1, Repair = 2, Auction = 4, F
 internal sealed record CampNpc(Guid ObjectId, uint EntryId, string Name, uint MapId, HuntRoutePoint Position,
     CampNpcServices Services)
 {
+    public DateTimeOffset? ObservedAt { get; init; }
     internal bool IsValid => ObjectId != Guid.Empty && EntryId != 0 &&
         Name is { Length: > 0 and <= 128 } && !string.IsNullOrWhiteSpace(Name) && !Name.Any(char.IsControl);
 }

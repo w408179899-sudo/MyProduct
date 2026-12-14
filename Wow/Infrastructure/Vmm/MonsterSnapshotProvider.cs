@@ -10,7 +10,8 @@ internal readonly record struct MonsterSession(RouteProcess Process, ulong World
 internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value, bool TargetObserved = true, bool FactionObserved = true);
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
     IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null,
-    SkillGameSession? Owner = null, bool RevivalCoverageComplete = false, MonsterSlotReadIssue? SlotReadIssue = null);
+    SkillGameSession? Owner = null, bool RevivalCoverageComplete = false, MonsterSlotReadIssue? SlotReadIssue = null,
+    bool TraversalVerified = false);
 
 internal static class MonsterSnapshotFields
 {
@@ -45,7 +46,7 @@ internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCap
                 {
                     token.ThrowIfCancellationRequested();
                     if (_published is not null) return _published.Values.ToArray();
-                    await Task.Delay(100, token).ConfigureAwait(false);
+                    await Task.Delay(25, token).ConfigureAwait(false);
                     continue;
                 }
                 token.ThrowIfCancellationRequested();
@@ -60,10 +61,10 @@ internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCap
 
                 if (!input.Invalidated && input.Session is { } session && input.Process == session.Process &&
                     (input.Owner is null || input.Owner == session.Game) &&
-                    input.Observations is { } observations)
+                    input.Observations is { } observations && (_published is not null || input.Complete || input.TraversalVerified))
                     Publish(session, observations, input.Complete);
                 if (_published is { } snapshot) return snapshot.Values.ToArray();
-                await Task.Delay(100, token).ConfigureAwait(false);
+                await Task.Delay(25, token).ConfigureAwait(false);
             }
         }
         finally { _gate.Release(); }

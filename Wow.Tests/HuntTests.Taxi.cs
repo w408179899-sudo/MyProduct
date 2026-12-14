@@ -10,6 +10,7 @@ using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Diagnostics;
+using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -43,6 +44,110 @@ internal static partial class HuntTests
 
         PointTaxiRoute? Choose(HuntRoutePoint start, HuntRoutePoint end) => PointTaxiRoute.Choose(
             navigation, Position(start), end, 6m, 800, null, HuntMonsterObstacles.Empty, default, out _);
+    }
+
+    internal static async Task AuctionFlightRetriesAsync(bool restart = false)
+    {
+        var start = new HuntRoutePoint(-1676.816m, 3074.955m, 34.53744m);
+        var auction = new HuntRoutePoint(1687.257m, -4464.714m, 20.06493m);
+        var source = TaxiStation.Catalog.Single(station => station.EntryId == 6726);
+        var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        game.World = game.World with { Position = Position(start), OnTaxi = false };
+        game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
+        var service = new MaintenanceFake(game) { Supplies = Supplies(0, 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(8, 2000);
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null));
+        };
+        service.OnAuction = (_, _, _) => new AuctionListingResult(1, 1, 1) { WindowClosed = true };
+        var taxi = new TaxiFake(game, available: false);
+        var logger = new InMemoryAppLogger();
+        var approaches = 0;
+        var localAttempts = 0;
+        var planner = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, goal, _) =>
+            {
+                Check(from.Point != start || goal != auction, "跨区去奥格瑞玛不能试算直达拍卖行的步行路线。");
+                if (goal == auction && game.World.Position.Point == city.Landing && ++localAttempts <= 6) return null;
+                return PathRecordingBuffer.Distance(from.Point, goal) < 400 ? GroundRoute(from, goal) : null;
+            }
+        };
+        game.FollowMovement = (walk, _, _) =>
+        {
+            var goal = walk.Route.Points[^1];
+            if (goal == source.Master && ++approaches <= 4)
+            {
+                clock.Advance(31_000);
+                return Task.FromResult(HuntMove.Blocked);
+            }
+            Check(goal == source.Master || goal == auction && game.World.Position.Point == city.Landing,
+                "未乘机前只能接近飞行师，落地后才能步行到拍卖行。");
+            game.World = game.World with { Position = Position(goal) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+        var config = Settings with
+        {
+            Maintenance = new()
+            {
+                CleanupNpc = Merchant(12045, 0) with { Position = start },
+                AuctionNpc = Merchant(8673, 0) with { CanAuction = true, SellsGoods = false, Position = auction }
+            }
+        };
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            HuntController Launch() => new(config, game, logger, [], [], clock, planner, service, taxi: taxi,
+                workflows: restart ? new WorkerWorkflowStore(folder.FullName) : null);
+            var bot = Launch();
+            await TickUntilAsync(bot, clock, () => taxi.Attempts == 1);
+            await bot.TickAsync(default);
+            Check(taxi.Attempts == 1 && taxi.Tickets.Count == 0, "未提交机票时应让出本轮，不能立即重复发键。");
+            if (restart) bot = Launch();
+            taxi.Available = true;
+            await TickUntilAsync(bot, clock, () => taxi.Tickets.Count == 1);
+            if (restart)
+            {
+                bot = Launch();
+                clock.Advance(2000);
+            }
+            await bot.TickAsync(default);
+            if (restart)
+            {
+                bot = Launch();
+                clock.Advance(1000);
+                await bot.TickAsync(default);
+                Check(taxi.Tickets.Count == 1 && service.Work.Count == 1, "飞行中恢复不能重买或重做整备");
+            }
+            game.World = game.World with { OnTaxi = false, Position = Position(city.Landing) };
+            await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
+            Check(approaches == 5 && localAttempts > 6 && service.Work.Count == 1 &&
+                taxi.Tickets.Single() == (source.EntryId, city.EntryId) &&
+                !logger.Entries.Any(e => e.EventName is "hunt.maintenance.taxi_ground_fallback" or "hunt.maintenance.auction_route_deferred"),
+                "多次阻塞仍应从葬影村起飞一次、落地后重试进城接驳、按原计划继续拍卖。");
+        }
+        finally { folder.Delete(true); }
+    }
+
+    internal static async Task OrgrimmarFlightCannotFallBackAsync()
+    {
+        var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
+        var goal = new HuntRoutePoint(1622.9m, -4369.06m, 11.81m);
+        var game = new Fake { World = FrameWorld() with { Position = Position(from.Master), OnTaxi = false } };
+        var taxi = new TaxiFake(game, available: false);
+        try
+        {
+            await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, taxi, new FakeHuntNavigation(),
+                game.World, goal, .85m, 10000, GroundRoute(game.World.Position, goal), NoOpAppLogger.Instance, default);
+        }
+        catch (InvalidOperationException) when (taxi.Attempts == 1 && game.Moves.Count == 0)
+        {
+            return;
+        }
+        throw new InvalidOperationException("前往奥格瑞玛银行必须乘机，即使低于阈值且有地面路线也不能回退步行。");
     }
 
     internal static async Task MaintenanceTaxiRoundTripAsync(bool available, bool recoverAfterLanding = false)
@@ -157,7 +262,7 @@ internal static partial class HuntTests
         catch (OperationCanceledException) when (limit.IsCancellationRequested) { }
 
         Check(readsBeforeKey == 0 && fixture.FlightKeyPresses.Select(press => press.Key).SequenceEqual(["F"]) && readsAfterKey > 2,
-            "朝向飞行师后应先发一次 F，再读取管理员和窗口。" + fixture.Failures);
+            "朝向飞行师后应先发一次 F，再核对角色和窗口。" + fixture.Failures);
         if (blocked)
             Check(fixture.ServiceClicks == 0 && fixture.Submissions == 0,
                 "按 F 后确认存在阻挡窗口，应停止点击和购票。");
@@ -265,13 +370,11 @@ internal static partial class HuntTests
 
     internal static async Task TaxiRetriesAfterUiReloadAsync(string scenario)
     {
-        TaxiBoardingFixture? fixture = null;
-        fixture = new TaxiBoardingFixture
-        {
-            ObserveInteraction = actor => scenario == "no_target" && fixture!.ReloadCommands == 1 && fixture.InteractKeys == 2
-                ? actor with { SoftTarget = Guid.Empty, Selected = Guid.Empty, EntryId = 0, Master = null }
-                : actor
-        };
+        var fixture = new TaxiBoardingFixture();
+        if (scenario == "left_station")
+            fixture.ObserveInteraction = actor => fixture.ReloadCommands == 1 && fixture.InteractKeys == 2
+                ? actor with { Position = actor.Position with { X = actor.Position.X + 4 } }
+                : actor;
         fixture.ObserveWindow = window =>
         {
             if (fixture.ReloadCommands == 0)
@@ -284,6 +387,13 @@ internal static partial class HuntTests
 
         await fixture.BoardAsync();
 
+        if (scenario == "left_station")
+        {
+            Check(fixture.InteractKeys == 2 && fixture.ServiceClicks == 0 && fixture.Submissions == 0 &&
+                fixture.Failures.Contains("station_out_of_range", StringComparison.Ordinal),
+                "重载后开窗超时，离站时禁止再次交互。" + fixture.Failures);
+            return;
+        }
         var exhausted = scenario == "exhausted";
         var expectedTickets = exhausted ? 0 : 1;
         var retries = fixture.Logs.Where(entry => entry.EventName == "hunt.maintenance.taxi_boarding_retry")
@@ -298,10 +408,8 @@ internal static partial class HuntTests
     {
         var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
         var reader = new FakeReader();
-        var npc = Guid.NewGuid();
         var windowReads = 0;
-        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master, npc, npc,
-            from.EntryId, from.Master);
+        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master);
         reader.TaxiWindowRead = () =>
         {
             if (++windowReads == 2) reader.Scope = reader.Scope with { Player = Guid.NewGuid() };
@@ -311,7 +419,7 @@ internal static partial class HuntTests
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var dispatched = false;
 
-        var result = await snapshots.TryTaxiInputAsync(FrameWorld(), (_, _) => true, (_, _) =>
+        var result = await snapshots.TryTaxiInputAsync(Scope, from, _ => true, _ =>
         {
             dispatched = true;
             return Task.CompletedTask;
@@ -324,12 +432,10 @@ internal static partial class HuntTests
     {
         var from = TaxiStation.Catalog.Single(station => station.EntryId == 12616);
         var reader = new FakeReader();
-        var npc = Guid.NewGuid();
         var closed = new TaxiWindow(reader.Scope, new CursorSnapshot(Point.Empty, new(0, 0, 1280, 720)),
             false, false, null, false, [], "", "");
         var windowReads = 0;
-        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master, npc, npc,
-            from.EntryId, from.Master);
+        reader.TaxiInteractionRead = () => new(reader.Scope, true, false, from.Master);
         reader.TaxiWindowObservation = () => ++windowReads switch
         {
             1 => new(closed, true),
@@ -343,11 +449,11 @@ internal static partial class HuntTests
         var checkedWindows = 0;
         var dispatched = false;
 
-        var result = await snapshots.TryTaxiInputAsync(FrameWorld(), (_, _) =>
+        var result = await snapshots.TryTaxiInputAsync(Scope, from, _ =>
         {
             checkedWindows++;
             return true;
-        }, (_, _) =>
+        }, _ =>
         {
             dispatched = true;
             return Task.CompletedTask;
@@ -658,32 +764,52 @@ internal static partial class HuntTests
             "航线图上的阻挡窗口必须阻止购票，并记录具体原因。" + fixture.Failures);
     }
 
-    internal static async Task TaxiOpenChecksVerifiedMasterWithoutHardSelectionAsync()
+    internal static async Task TaxiBoardingIgnoresSelectionAsync(string scenario)
     {
-        var readAfterTalk = 0;
-        var fixture = new TaxiBoardingFixture
-        {
-            ObserveInteraction = actor => actor with
-            {
-                Selected = Guid.Empty,
-                SoftTarget = ++readAfterTalk == 1 ? Guid.Empty : actor.SoftTarget
-            }
-        };
-        await fixture.BoardAsync();
-        Check(fixture.InteractKeys == 1 && fixture.ServiceClicks == 1 && fixture.TicketClicks == 1 &&
-            fixture.Submissions == 1 && fixture.Logs.Any(entry => entry.EventName == "hunt.maintenance.taxi_input_rejected" &&
-                Equals(entry.Fields.GetValueOrDefault("reason"), "master_unconfirmed")),
-            "选中状态暂缺时重新核对，证实同一管理员后可开图与购票。");
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var fixture = new TaxiBoardingFixture();
+        fixture.ObserveInteraction = actor => scenario == "purchase" && fixture.PurchaseChecks == 0
+            ? actor : memory.ReadTaxiActor(actor.Position, shortTarget: scenario == "short_target");
 
-        var wrong = new TaxiBoardingFixture
+        await fixture.BoardAsync();
+
+        Check(fixture.InteractKeys == 1 && fixture.ServiceClicks == 1 && fixture.TicketClicks == 1 &&
+            fixture.Submissions == 1 && fixture.PurchaseChecks > 0 && memory.TaxiTargetReads == 0,
+            $"空运和购票不应依赖选中目标。服务点击 {fixture.ServiceClicks}，购票 {fixture.TicketClicks}，" +
+            $"目标读取 {memory.TaxiTargetReads}。" + fixture.Failures);
+    }
+
+    internal static void TaxiStationRangeUsesMapAndDistance()
+    {
+        var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
+        var nearTower = new TaxiInteraction(Scope, true, false, new(1675.686m, -4315.831m, 61.5156m));
+        Check(nearTower.AtStation(city), "奥格瑞玛此次回退步行时记录的位置仍在站点范围内。");
+        foreach (var station in TaxiStation.Catalog)
         {
-            ObserveInteraction = actor => actor with { Selected = Guid.NewGuid(), SoftTarget = Guid.Empty, EntryId = 0, Master = null }
+            var atLimit = new TaxiInteraction(Scope with { Map = station.MapId }, true, false,
+                station.Master with { X = station.Master.X + 3 });
+            Check(atLimit.AtStation(station) &&
+                !(atLimit with { Position = atLimit.Position with { Z = atLimit.Position.Z + 1 } }).AtStation(station) &&
+                !(atLimit with { Session = Scope with { Map = station.MapId + 1 } }).AtStation(station),
+                $"站点 {station.EntryId} 只允许同地图且三维距离不超过 3 码。");
+        }
+    }
+
+    internal static async Task TaxiBoardingRequiresStationAsync(string scenario)
+    {
+        var fixture = new TaxiBoardingFixture();
+        fixture.ObserveInteraction = actor =>
+        {
+            if (scenario != "service" && fixture.PurchaseChecks == 0) return actor;
+            if (scenario == "short_position") throw new IOException("购票前角色位置短读。");
+            return actor with { Position = actor.Position with { Z = actor.Position.Z + 3.01m } };
         };
-        await wrong.BoardAsync();
-        Check(wrong.ServiceClicks == 0 && wrong.Submissions == 0 &&
-            wrong.Logs.Any(entry => entry.EventName == "hunt.maintenance.taxi_input_rejected" &&
-                Equals(entry.Fields.GetValueOrDefault("reason"), "different_master_selected")),
-            "硬选中其它 NPC 时禁止点击并记录具体原因。");
+
+        await fixture.BoardAsync();
+
+        Check(fixture.ServiceClicks == (scenario == "service" ? 0 : 1) &&
+            fixture.TicketClicks == 0 && fixture.Submissions == 0,
+            "离开站点或无法复核当前位置时必须拦住相应点击。" + fixture.Failures);
     }
 
     internal static async Task TaxiAcceptsCursorInsideVerifiedButtonAsync(bool startsInside)
@@ -888,7 +1014,7 @@ internal static partial class HuntTests
         internal int ReloadCommands => _input.SubmittedText.Count(text => text == "/reload");
         internal int ReloadEnterKeys => _input.Keys.Count(key => key == "Enter");
         internal int ReloadChatCloseKeys => _input.Keys.Count(key => key == "Escape");
-        internal Func<TaxiInteraction, TaxiInteraction> ObserveInteraction { get; init; } = actor => actor;
+        internal Func<TaxiInteraction, TaxiInteraction> ObserveInteraction { get; set; } = actor => actor;
         internal TaxiButtonScan? ButtonScan { get; init; }
         internal GossipButtonScan? GossipScan { get; init; }
         internal Func<SkillGameSession, MerchantWallet> ReadWallet { get; set; } = session => new(session, 500);
@@ -948,7 +1074,7 @@ internal static partial class HuntTests
             {
                 World = FrameWorld() with { Position = Position(_from.Master), OnTaxi = false, PlayerLevel = 40 },
                 WorldComplete = !SimulateLoading,
-                Pose = new(new(Scope, new(Position(_from.Master with { X = _from.Master.X - 1 }), new(0, 10, Now), false)), true),
+                PoseRead = () => new(new(Scope, new(Position(_from.Master with { X = _from.Master.X - 1 }), new(0, 10, DateTimeOffset.UtcNow), false)), true),
                 SessionRead = () => ReloadCommands == 0 ? Scope : ChangeSessionOnReload ? nextSession :
                     SimulateLoading && ++readsDuringLoad <= 4 ? null : Scope,
                 UiReloadRead = () =>
@@ -961,7 +1087,7 @@ internal static partial class HuntTests
                 {
                     BeforeInteractionRead?.Invoke();
                     if (Destination.Bounds.Contains(_cursor) && Failures.Length == 0) PurchaseChecks++;
-                    var actor = new TaxiInteraction(Scope, true, false, _from.Master, _npc, _npc, _from.EntryId, _from.Master);
+                    var actor = new TaxiInteraction(Scope, true, false, _from.Master);
                     return InteractKeys == 0 ? actor : ObserveInteraction(actor);
                 },
                 TaxiWindowRead = ReadWindow,
@@ -1275,8 +1401,8 @@ internal static partial class HuntTests
             HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
             (_, _, _) => throw new InvalidOperationException("Should not walk to a flight that cannot finish the trip."), default);
 
-        Check(result is null && taxi.Attempts == 0, "A disconnected landing leg must not submit a ticket.");
-        var fallback = logger.Entries.Single(entry => entry.EventName == "hunt.travel.taxi_walk_selected");
+        Check(result == HuntMove.Interrupted && taxi.Attempts == 0, "奥格瑞玛落地接驳不通时等待重试，不能购票或回退步行。");
+        var fallback = logger.Entries.Single(entry => entry.EventName == "hunt.travel.taxi_retry");
         Check(fallback.Fields["reason"] is "landing_walk_unavailable" && fallback.Fields["groundRouteAvailable"] is false &&
             fallback.Fields["targetZ"] is decimal targetZ && targetZ == destination.Z,
             "Distinguish a disconnected landing route from a slower flight or a short ground trip.");
@@ -1300,6 +1426,7 @@ internal static partial class HuntTests
 
     private sealed class TaxiFake(Fake game, bool available) : IHuntTaxiSession
     {
+        public bool Available { get; set; } = available;
         public List<(uint From, uint To)> Tickets { get; } = [];
         public int Attempts { get; private set; }
 
@@ -1308,7 +1435,7 @@ internal static partial class HuntTests
         {
             Check(expected.Session == game.World.Session && game.World.Position.Point == from.Master, "从确认抵达的飞行管理员上机。");
             Attempts++;
-            if (available)
+            if (Available)
             {
                 submitted();
                 Tickets.Add((from.EntryId, to.EntryId));

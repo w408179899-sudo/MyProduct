@@ -30,7 +30,7 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         _characterName = characterName;
         _original = original;
         _readLogin = readLogin;
-        _windows = new(vmm);
+        _windows = new(vmm, logger);
         _pointer = new(_windows, logger);
         _exit = new("exit.ui", ReadScope, CaptureAsync, logger,
             frame =>

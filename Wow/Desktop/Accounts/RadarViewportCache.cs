@@ -132,7 +132,7 @@ internal sealed class RadarViewportCache
     {
         const int entryOverhead = 256;
         if (entry.Terrain is { Coverage: not null, Triangles: not null } terrain)
-            return entryOverhead + 16 * terrain.Coverage.LongLength + 36 * terrain.Triangles.LongLength;
+            return entryOverhead + 16 * terrain.Coverage.LongLength + 40 * terrain.Triangles.LongLength;
         if (entry.Scene is { View.Doors: not null, Scene: { Polygons: not null, Collision: not null, Candidates: not null, Route: not null } scene } saved &&
             scene.MapId == saved.View.MapId && scene.Polygons.All(polygon => polygon?.Boundary is not null))
             return entryOverhead + 104 * saved.View.Doors.LongLength + 96 * scene.Collision.LongLength +

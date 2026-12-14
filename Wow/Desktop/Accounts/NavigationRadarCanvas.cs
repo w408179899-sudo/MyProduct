@@ -4,18 +4,14 @@ using Wow.Core.Accounts;
 using Wow.Core.Localization;
 using Wow.Core.Paths;
 using Wow.Core.Radar;
+using Wow.Infrastructure.Paths;
 
 namespace Wow.Desktop.Accounts;
 
-internal sealed class NavigationRadarCanvas : Control
+internal sealed partial class NavigationRadarCanvas : Control
 {
     private const double MinimumScale = .0125;
     private const double MaximumScale = 75;
-    private static readonly Color[] Components =
-    [
-        Color.FromArgb(44, 99, 111), Color.FromArgb(87, 66, 121), Color.FromArgb(111, 75, 52),
-        Color.FromArgb(41, 108, 76), Color.FromArgb(66, 86, 139)
-    ];
     private double _x;
     private double _y;
     private double _scale = 7;
@@ -34,6 +30,7 @@ internal sealed class NavigationRadarCanvas : Control
         DoubleBuffered = ResizeRedraw = true;
         TabStop = true;
         SetStyle(ControlStyles.Selectable, true);
+        _zoomTimer.Tick += (_, _) => AdvanceZoom();
         BackColor = Color.FromArgb(15, 28, 43);
         ForeColor = Color.FromArgb(221, 236, 248);
     }
@@ -77,6 +74,7 @@ internal sealed class NavigationRadarCanvas : Control
 
     public void Center(HuntRoutePoint start, HuntRoutePoint? goal)
     {
+        PauseTracking();
         _x = (double)start.X;
         _y = (double)start.Y;
         _scale = 7;
@@ -95,6 +93,7 @@ internal sealed class NavigationRadarCanvas : Control
 
     public void FitTerrain(RadarBounds extent)
     {
+        PauseTracking();
         _x = (extent.MinX + extent.MaxX) / 2d;
         _y = (extent.MinY + extent.MaxY) / 2d;
         var horizontal = Math.Max(1, Width - 56) / Math.Max(1d, extent.Height);
@@ -103,18 +102,16 @@ internal sealed class NavigationRadarCanvas : Control
         ViewChanged();
     }
 
-    public void FitActiveRoute(RadarActiveRoute route)
+    private (int Next, HuntRoutePoint From) RemainingRoute(RadarActiveRoute route)
     {
-        var points = route.Waypoints.Prepend(route.Start).ToArray();
-        if (points.All(point => ClientRectangle.Contains(Point.Round(Project(point))))) return;
-        FitTerrain(new((float)points.Min(point => point.X), (float)points.Min(point => point.Y),
-            (float)points.Max(point => point.X), (float)points.Max(point => point.Y)));
+        var next = Math.Clamp(route.NextWaypoint, 0, route.Waypoints.Count - 1);
+        return (next, Player ?? (next == 0 ? route.Start : route.Waypoints[next - 1]));
     }
 
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
-        ViewChanged();
+        FollowPosition(resized: true);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -148,8 +145,8 @@ internal sealed class NavigationRadarCanvas : Control
             }
         }
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        foreach (var edge in LegacyWalls) Draw(oldWall, edge.Start, edge.End);
-        foreach (var edge in Walls)
+        if (EnabledLayer(RadarLayer.Walls)) foreach (var edge in LegacyWalls) Draw(oldWall, edge.Start, edge.End);
+        if (EnabledLayer(RadarLayer.Walls)) foreach (var edge in Walls)
             if (edge.IsOnFloor(Floor)) Draw(edge == SelectedWall ? selection : wall, edge.Start, edge.End);
         foreach (var marked in Doors)
         {
@@ -159,26 +156,25 @@ internal sealed class NavigationRadarCanvas : Control
             Dot(pen.Color, marked.Outside, 3);
             Dot(pen.Color, marked.Inside, 3);
         }
-        foreach (var monster in Monsters)
+        if (EnabledLayer(RadarLayer.Monsters)) foreach (var monster in Monsters)
         {
             if (monster.Position is not { } point || Math.Abs(point.Z - Floor) > 2.5m) continue;
-            Dot(Color.FromArgb(226, 148, 224), point, 3);
+            Dot(Color.FromArgb(240, 85, 80), point, 3);
             if (_scale >= 9) Label(monster.Name, point);
         }
-        if (Route.Length > 0 && (RouteStart ?? Player) is { } routeStart)
-            g.DrawLines(Reached ? preview : incomplete, Route.Prepend(routeStart).Select(Project).ToArray());
-        if (ActiveRoute is { Waypoints.Count: > 0 } active)
+        if (EnabledLayer(RadarLayer.Preview) && Route.Length > 0 && (RouteStart ?? Player) is { } routeStart)
+            DrawRoute(Reached ? preview : incomplete, routeStart, Route);
+        if (EnabledLayer(RadarLayer.Routes) && ActiveRoute is { Waypoints.Count: > 0 } active)
         {
             using var activePen = new Pen(Color.FromArgb(200, 159, 255), 3.5f) { LineJoin = LineJoin.Round };
             using var walkedPen = new Pen(Color.FromArgb(125, 101, 161), 1.7f);
-            var next = Math.Clamp(active.NextWaypoint, 0, active.Waypoints.Count - 1);
+            var (next, from) = RemainingRoute(active);
             if (next > 0)
                 g.DrawLines(walkedPen, active.Waypoints.Take(next).Prepend(active.Start).Select(Project).ToArray());
-            var from = Player ?? (next == 0 ? active.Start : active.Waypoints[next - 1]);
-            g.DrawLines(activePen, active.Waypoints.Skip(next).Prepend(from).Select(Project).ToArray());
+            DrawRoute(activePen, from, active.Waypoints.Skip(next));
             Dot(activePen.Color, active.Waypoints[^1], 4);
         }
-        if (Player is { } player)
+        if (EnabledLayer(RadarLayer.Player) && Player is { } player)
         {
             Dot(Color.FromArgb(110, 198, 255), player, 5);
             Label(UiText.Get("角色"), player);
@@ -186,7 +182,7 @@ internal sealed class NavigationRadarCanvas : Control
         if (Goal is { } goal)
         {
             Dot(preview.Color, goal, 5);
-            Label(UiText.Get("目标"), goal);
+            if (MarkAt(goal) is not { Place: false }) Label(UiText.Get("目标"), goal);
         }
         if (StrokeStart is { } anchor)
         {
@@ -203,6 +199,17 @@ internal sealed class NavigationRadarCanvas : Control
         if (status.Length != 0)
             TextRenderer.DrawText(g, status, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
                 ForeColor, BackColor, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+        void DrawRoute(Pen pen, HuntRoutePoint from, IEnumerable<HuntRoutePoint> waypoints)
+        {
+            using var remote = new Pen(Color.FromArgb(142, pen.Color), pen.Width) { DashStyle = DashStyle.Dash };
+            foreach (var to in waypoints)
+            {
+                var layer = Math.Abs(from.Z - Floor) > 3 && Math.Abs(to.Z - Floor) > 3 ? remote : pen;
+                Draw(layer, from, to);
+                from = to;
+            }
+        }
 
         void Draw(Pen pen, HuntRoutePoint a, HuntRoutePoint b) => g.DrawLine(pen, Project(a), Project(b));
         void Dot(Color color, HuntRoutePoint point, float radius)
@@ -237,6 +244,7 @@ internal sealed class NavigationRadarCanvas : Control
         base.OnMouseMove(e);
         PanTo(e.Location);
         _hover = World(e.Location);
+        ShowDetail(e.Location, _hover.Value);
         Invalidate();
     }
 
@@ -255,6 +263,7 @@ internal sealed class NavigationRadarCanvas : Control
     {
         base.OnMouseLeave(e);
         _hover = null;
+        _tip.Hide(this);
         Invalidate();
     }
 
@@ -276,6 +285,8 @@ internal sealed class NavigationRadarCanvas : Control
             _panning = true;
             Cursor = Cursors.Hand;
         }
+        if (TrackingPlayer || TrackingRoute) return;
+        _zoomTimer.Stop();
         var (worldX, worldY) = WorldOffset(dx, dy);
         _x -= worldX;
         _y -= worldY;
@@ -293,6 +304,15 @@ internal sealed class NavigationRadarCanvas : Control
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        if (TrackingPlayer || TrackingRoute)
+        {
+            var requested = _scale * Math.Pow(1.2, e.Delta / 120d);
+            if (TrackingRoute && e.Delta > 0 && requested < _normalScale) return;
+            _normalScale = Math.Clamp(requested, MinimumScale, MaximumScale);
+            FollowPosition(immediate: true);
+            return;
+        }
+        _zoomTimer.Stop();
         var before = World(e.Location);
         _scale = Math.Clamp(_scale * Math.Pow(1.2, e.Delta / 120d), MinimumScale, MaximumScale);
         var after = World(e.Location);
@@ -303,56 +323,81 @@ internal sealed class NavigationRadarCanvas : Control
 
     private void DrawMapLayer(Graphics target, Pen grid, Pen collision, int step, RadarBounds visible)
     {
-        var key = new MapLayerKey(ClientSize, _x, _y, _scale, Floor, BackColor, Terrain, Scene);
+        var tracking = TrackingPlayer || TrackingRoute;
+        var padX = tracking ? Width / 7 : 0;
+        var padY = tracking ? Height / 7 : 0;
+        var size = new Size(Width + 2 * padX, Height + 2 * padY);
+        var key = new MapLayerKey(size, _x, _y, _scale, step, Floor, BackColor, Terrain, Scene, Layers, Atlas, Overlay, ServiceFocus, tracking);
+        // Reuse the padded ground raster for short movements. Labels and hit targets stay in screen space.
+        if (tracking && _mapLayer is not null &&
+            _mapLayerKey == (key with { X = _mapLayerKey.X, Y = _mapLayerKey.Y, Scale = _mapLayerKey.Scale }))
+        {
+            var ratio = (float)(_scale / _mapLayerKey.Scale);
+            var center = Project(_mapLayerKey.X, _mapLayerKey.Y);
+            var dest = new RectangleF(center.X - size.Width * ratio / 2, center.Y - size.Height * ratio / 2,
+                size.Width * ratio, size.Height * ratio);
+            if (ratio is >= .92f and <= 1.08f && dest.Contains(ClientRectangle))
+            {
+                if (ratio == 1) target.DrawImageUnscaled(_mapLayer, Point.Round(dest.Location));
+                else target.DrawImage(_mapLayer, dest);
+                DrawLabels(target, visible);
+                return;
+            }
+        }
         if (_mapLayer is null || _mapLayerKey != key)
         {
-            if (_mapLayer?.Size != ClientSize)
+            if (_mapLayer?.Size != size)
             {
                 _mapLayer?.Dispose();
-                _mapLayer = new Bitmap(Width, Height);
+                _mapLayer = new Bitmap(size.Width, size.Height);
             }
             using var graphics = Graphics.FromImage(_mapLayer);
             graphics.Clear(BackColor);
-            if (Terrain is { } terrain) DrawTerrain(graphics, terrain, visible);
-            for (var x = Math.Floor((double)visible.MinX / step) * step; x < visible.MaxX; x += step)
+            graphics.TranslateTransform(padX, padY);
+            var bounds = tracking ? visible.WithMargin() : visible;
+            if (Terrain is { } terrain) DrawTerrain(graphics, terrain, bounds);
+            grid.Color = Color.FromArgb(42, 100, 133, 158);
+            for (var x = Math.Floor((double)bounds.MinX / step) * step; x < bounds.MaxX; x += step)
             {
                 var screenY = Project(x, _y).Y;
-                graphics.DrawLine(grid, 0, screenY, Width, screenY);
+                graphics.DrawLine(grid, -padX, screenY, Width + padX, screenY);
             }
-            for (var y = Math.Floor((double)visible.MinY / step) * step; y < visible.MaxY; y += step)
+            for (var y = Math.Floor((double)bounds.MinY / step) * step; y < bounds.MaxY; y += step)
             {
                 var screenX = Project(_x, y).X;
-                graphics.DrawLine(grid, screenX, 0, screenX, Height);
+                graphics.DrawLine(grid, screenX, -padY, screenX, Height + padY);
             }
             if (Scene is { } scene)
             {
-                using var fill = new SolidBrush(BackColor);
-                foreach (var polygon in scene.Polygons)
+                DrawFloors(graphics, scene, grid);
+                if (EnabledLayer(RadarLayer.Blocked))
                 {
-                    fill.Color = Color.FromArgb(Terrain is null ? 255 : 125, Components[(polygon.Component - 1) % Components.Length]);
-                    var points = polygon.Boundary.Select(Project).ToArray();
-                    graphics.FillPolygon(fill, points);
-                    graphics.DrawPolygon(grid, points);
+                    collision.Color = Color.FromArgb(90, 51, 31);
+                    collision.Width = 2;
+                    foreach (var edge in scene.Collision) graphics.DrawLine(collision, Project(edge.Start), Project(edge.End));
                 }
-                foreach (var edge in scene.Collision) graphics.DrawLine(collision, Project(edge.Start), Project(edge.End));
             }
+            if (!tracking) DrawLabels(graphics, visible);
             _mapLayerKey = key;
         }
-        target.DrawImageUnscaled(_mapLayer, Point.Empty);
+        target.DrawImageUnscaled(_mapLayer, -padX, -padY);
+        if (tracking) DrawLabels(target, visible);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _zoomTimer.Dispose();
+            _tip.Dispose();
             _mapLayer?.Dispose();
             _mapLayer = null;
         }
         base.Dispose(disposing);
     }
 
-    private readonly record struct MapLayerKey(Size Size, double X, double Y, double Scale, decimal Floor, Color Background,
-        RadarTerrainScene? Terrain, RadarScene? Scene);
+    private readonly record struct MapLayerKey(Size Size, double X, double Y, double Scale, int Step, decimal Floor, Color Background,
+        RadarTerrainScene? Terrain, RadarScene? Scene, RadarLayer Layers, RadarAtlas? Atlas, bool Overlay, bool ServiceFocus, bool Tracking);
 
     private void DrawTerrain(Graphics graphics, RadarTerrainScene terrain, RadarBounds visible)
     {
@@ -371,7 +416,7 @@ internal sealed class NavigationRadarCanvas : Control
 
         PointF[] polygon = new PointF[3];
         var floor = (float)Floor;
-        foreach (var (a, b, c) in terrain.Triangles)
+        foreach (var (a, b, c, water, model, _) in terrain.Triangles)
         {
             var bounds = new RadarBounds(Math.Min(a.X, Math.Min(b.X, c.X)), Math.Min(a.Y, Math.Min(b.Y, c.Y)),
                 Math.Max(a.X, Math.Max(b.X, c.X)), Math.Max(a.Y, Math.Max(b.Y, c.Y)));
@@ -381,7 +426,13 @@ internal sealed class NavigationRadarCanvas : Control
             var slope = normal.LengthSquared() > .0001f ? (normal.X - normal.Y) / normal.Length() : 0;
             var height = (a.Z + b.Z + c.Z) / 3;
             var shade = (int)(Math.Clamp((height - floor) * .14f, -13, 14) + Math.Clamp(slope * 19, -18, 18));
-            fill.Color = Color.FromArgb(37 + shade, 70 + shade, 76 + shade);
+            var steep = !model && terrain.View.Step == 1 && normal.LengthSquared() > .0001f &&
+                normal.Z < normal.Length() * RadarFloors.WalkableCosine;
+            if (!EnabledLayer(RadarLayer.Relief)) shade = 0;
+            if (model && height > floor + 2.1 && !Overlay) continue;
+            fill.Color = water && EnabledLayer(RadarLayer.Water) ? Color.FromArgb(43, 107, 153) :
+                steep && !water && EnabledLayer(RadarLayer.Blocked) ? Color.FromArgb(118 + shade, 77 + shade, 49 + shade) :
+                Color.FromArgb(43 + shade, 54 + shade, 65 + shade);
             polygon[0] = Project(a.X, a.Y);
             polygon[1] = Project(b.X, b.Y);
             polygon[2] = Project(c.X, c.Y);
@@ -391,6 +442,7 @@ internal sealed class NavigationRadarCanvas : Control
 
     private void ViewChanged()
     {
+        if (_hover.HasValue) _hover = World(PointToClient(MousePosition));
         Invalidate();
         ViewportChanged?.Invoke();
     }

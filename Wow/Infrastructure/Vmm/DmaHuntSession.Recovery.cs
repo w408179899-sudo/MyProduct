@@ -12,7 +12,6 @@ internal sealed partial class DmaHuntSession
     private static readonly TimeSpan MaximumFeedbackGap = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SelectionResponse = TimeSpan.FromMilliseconds(350);
     private static readonly TimeSpan LootResponse = TimeSpan.FromMilliseconds(750);
-    private static readonly TimeSpan CameraResponse = TimeSpan.FromMilliseconds(900);
     private static readonly TimeSpan SkillResponse = TimeSpan.FromSeconds(1);
     private PublishedWowSnapshot<HuntWorld>? _lastActionObservation;
     private HuntRoutePoint _progressAnchor;
@@ -21,7 +20,7 @@ internal sealed partial class DmaHuntSession
     private (WowSnapshotStamp Boundary, long Sent)? _selectionFeedback;
     private LootFeedback? _lootFeedback;
     private (RouteCamera Camera, WowSnapshotStamp Stamp)? _cameraObservation;
-    private (RouteCamera Camera, WowSnapshotStamp Boundary, long Sent)? _cameraFeedback;
+    private (RouteCamera Camera, WowSnapshotStamp Boundary)? _cameraFeedback;
     private WowSnapshotStamp? _lastCombatObservation;
     private (PublishedWowSnapshot<SkillCombatFrame> Baseline, uint Spell, long Sent)? _skillFeedback;
 
@@ -36,21 +35,11 @@ internal sealed partial class DmaHuntSession
         var world = publication.Value;
         var previous = _lastActionObservation;
         _lastActionObservation = publication;
-        var movement = stall!.Movement;
         if (previous?.Stamp.Generation != publication.Stamp.Generation)
-        {
-            movement.Reset();
-            stall.Progress.Confirmed();
-        }
+            stall!.Progress.Confirmed();
         if (previous is null || publication.Stamp.IsAfter(previous.Stamp) ||
             publication.Stamp.Generation != previous.Stamp.Generation)
-            stall.Progress.ObserveWorld(world);
-        if (movement.ObserveWorld(world))
-            logger?.Info("hunt.movement.resumed", new Dictionary<string, object?>
-            {
-                ["processId"] = world.Session.ProcessId, ["life"] = world.Life.ToString(),
-                ["mapId"] = world.Position.MapId
-            });
+            stall!.Progress.ObserveWorld(world);
         if (previous?.Value.Session != world.Session || previous.Stamp.Generation != publication.Stamp.Generation)
         {
             _progressAnchor = world.Position.Point;
@@ -168,82 +157,47 @@ internal sealed partial class DmaHuntSession
 
     private void ResetMovementFeedback()
     {
-        stall?.Movement.EndAttempt();
         _lastMovementObservation = null;
         _movementEvidence = TimeSpan.Zero;
+        _turnFeedbackPublished = false;
         _cameraObservation = null;
         _cameraFeedback = null;
     }
 
+    private bool _turnFeedbackPublished;
+
     private void RecordCameraInput()
     {
+        _turnFeedbackPublished = false;
         if (_cameraObservation is { } current)
-            _cameraFeedback = (current.Camera, current.Stamp, Stopwatch.GetTimestamp());
+            _cameraFeedback = (current.Camera, current.Stamp);
     }
 
-    private sealed class MovementRecoveryNeeded(MovementRecovery action, HuntWorld world) : Exception
+    private void ObserveRouteTurn()
     {
-        internal MovementRecovery Action => action;
-        internal HuntWorld World => world;
-    }
-
-    private void ObserveRouteTurn(bool changed)
-    {
-        var action = stall!.Movement.TurnFinished(changed);
-        if (action != MovementRecovery.None && _lastActionObservation is { } current)
-            throw new MovementRecoveryNeeded(action, current.Value);
-    }
-
-    private async Task RecoverMovementAsync(MovementRecoveryNeeded request, CancellationToken token)
-    {
-        await ReleaseCameraAsync().ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        if (request.Action == MovementRecovery.RestartWorker)
-        {
-            RequestRestart();
-            return;
-        }
-
-        if (stall!.Progress.ReloadSent) return;
-        await snapshots.RecoverMovementAsync(request.World,
-            (verifyChat, cancel) => ReloadGameUiAsync(verifyChat, cancel, stall!.Movement.ReloadDispatched),
-            RequestRestart, token).ConfigureAwait(false);
-
-        void RequestRestart()
-        {
-            token.ThrowIfCancellationRequested();
-            logger?.Warn("hunt.movement.worker_restart_requested", new Dictionary<string, object?>
-            {
-                ["processId"] = request.World.Session.ProcessId, ["life"] = request.World.Life.ToString(),
-                ["mapId"] = request.World.Position.MapId
-            });
-            stall!.RequestRecovery();
-        }
+        // Only fresh camera samples allow in-place retries to extend the progress timer.
+        if (_turnFeedbackPublished) stall!.Progress.Waiting();
     }
 
     private void ObserveCameraFeedback(HuntWorld world, RouteCamera camera, WowSnapshotStamp stamp, bool moving)
     {
-        var previous = _cameraObservation;
         _cameraObservation = (camera, stamp);
-        if (world.Life != HuntLife.Alive || world.OnTaxi == true || world.PlayerCastingOrChanneling ||
-            previous is { } sample && !stamp.IsAfter(sample.Stamp))
+        if (world.Life is not (HuntLife.Alive or HuntLife.Ghost) || world.OnTaxi == true || world.PlayerCastingOrChanneling)
         {
             _cameraFeedback = null;
             return;
         }
-        if (_cameraFeedback is not { } attempt || !stamp.IsAfter(attempt.Boundary)) return;
+        if (_cameraFeedback is not { } attempt || !stamp.IsAfter(attempt.Boundary) ||
+            camera.CapturedAt <= attempt.Camera.CapturedAt) return;
+        // A partial pose may update position while retaining the last published camera.
+        _turnFeedbackPublished = !moving;
         var yaw = Math.Abs(camera.Yaw - attempt.Camera.Yaw) % 360;
         if (Math.Min(yaw, 360 - yaw) >= .25 || Math.Abs(camera.PitchDown - attempt.Camera.PitchDown) >= .25)
         {
             _cameraFeedback = null;
             _movementEvidence = TimeSpan.Zero;
             ObserveStall(TimeSpan.Zero, progressed: true);
-            return;
         }
-        var elapsed = Stopwatch.GetElapsedTime(attempt.Sent);
-        if (elapsed < CameraResponse) return;
-        _cameraFeedback = null;
-        if (!moving && elapsed <= MaximumFeedbackGap) ObserveStall(CameraResponse, progressed: false);
     }
 
     private void ObserveStall(TimeSpan unresponsive, bool progressed) => stall?.Observe(unresponsive, progressed);

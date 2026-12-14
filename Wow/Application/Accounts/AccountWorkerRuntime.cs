@@ -51,9 +51,11 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
                 _statuses.TryRemove(accountId, out _);
                 return;
             }
-            if (status.RecoveryRequested && MayRecover(state, generation))
+            if ((status.RecoveryRequested || status.RequestedWorldRestart is >= 1 and <= GameRecovery.MaximumWorldRestarts) &&
+                MayRecover(state, generation))
             {
-                RequestRecovery(accountId, state, "worker_requested");
+                state.WorldRestart = status.RecoveryRequested ? 0 : status.RequestedWorldRestart;
+                RequestRecovery(accountId, state, state.WorldRestart == 0 ? "worker_requested" : "world_snapshot");
                 await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
                 return;
             }
@@ -75,7 +77,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     private async Task RecoverWorkerAsync(Guid id, RecoveryState state, long generation, CancellationToken token)
     {
         if (DateTimeOffset.UtcNow < state.RetryAt) return;
-        if (state.Budget.RetryAt(DateTimeOffset.UtcNow) is { } next)
+        if (state.WorldRestart == 0 && state.Budget.RetryAt(DateTimeOffset.UtcNow) is { } next)
         {
             state.RetryAt = next;
             _statuses[id] = new("后台重启冷却中", Active: true);
@@ -85,9 +87,10 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         }
         try
         {
-            var status = await workers.RestartAsync(id, () => MayRecover(state, generation), token).ConfigureAwait(false);
+            var status = await workers.RestartAsync(id, () => MayRecover(state, generation), token, state.WorldRestart).ConfigureAwait(false);
             if (status is null || !MayRecover(state, generation)) return;
-            state.Budget.Record(DateTimeOffset.UtcNow);
+            if (state.WorldRestart == 0) state.Budget.Record(DateTimeOffset.UtcNow);
+            state.WorldRestart = 0;
             state.RestartPending = false;
             state.UnresponsivePolls = 0;
             state.RestartFailures = 0;
@@ -193,6 +196,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         private long _observedGeneration = -1;
 
         internal SemaphoreSlim Gate { get; } = new(1);
+        internal int WorldRestart { get; set; }
         internal bool RestartPending { get; set; }
         internal int UnresponsivePolls { get; set; }
         internal int RestartFailures { get; set; }
@@ -235,6 +239,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             if (_observedGeneration == generation) return;
             _observedGeneration = generation;
             Budget = new();
+            WorldRestart = 0;
             RestartPending = false;
             UnresponsivePolls = 0;
             RestartFailures = 0;

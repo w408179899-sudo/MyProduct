@@ -5,6 +5,8 @@ using Wow.Core.Paths;
 
 namespace Wow.Application.Paths;
 
+internal sealed class CameraFeedbackTimeoutException() : TimeoutException("没有取得新的稳定镜头读数。");
+
 internal sealed class RouteCameraInputState
 {
     internal bool RightDown { get; set; }
@@ -84,6 +86,7 @@ internal sealed partial class RouteFollower
         var aligned = false;
         var moved = false;
         var changed = false;
+        var resetTurn = false;
         for (var pass = 1; pass <= _drag.MaxPasses; pass++)
         {
             await DelayMs(_drag.SettleMs, token).ConfigureAwait(false);
@@ -109,7 +112,13 @@ internal sealed partial class RouteFollower
             await MoveAsync(dx, dy, token).ConfigureAwait(false);
             moved |= dx != 0 || dy != 0;
             await DelayMs(_drag.HoldAfterMoveMs, token).ConfigureAwait(false);
-            var observed = await WaitForChangedAnglesAsync(pose.Camera, map, token).ConfigureAwait(false);
+            RouteFollowPose? observed;
+            try { observed = await WaitForChangedAnglesAsync(pose.Camera, map, token).ConfigureAwait(false); }
+            catch (CameraFeedbackTimeoutException)
+            {
+                logger?.Warn("route.camera.read_timeout");
+                throw;
+            }
             var after = observed is null ? before : AngleErrors(observed, target, routeMovement);
             if (wow && observed is not null) LearnCameraResponse(pose.Camera, observed.Camera, dx, dy);
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
@@ -120,7 +129,7 @@ internal sealed partial class RouteFollower
                 ["cameraPitch"] = pose.Camera.PitchDown, ["targetPitch"] = pose.Camera.PitchDown + before.Pitch,
                 ["finalPitch"] = observed?.Camera.PitchDown, ["yawCountsPerDegree"] = yawGain, ["pitchCountsPerDegree"] = pitchGain
             });
-            if (routeMovement) onRouteTurn?.Invoke(observed is not null);
+            if (routeMovement) onRouteTurn?.Invoke();
             if (observed is null) break;
 
             changed = true;
@@ -130,12 +139,19 @@ internal sealed partial class RouteFollower
                 aligned = true;
                 break;
             }
-            if (!Improved(before.Yaw, after.Yaw) && !Improved(before.Pitch, after.Pitch)) break;
+            if (!Improved(before.Yaw, after.Yaw) && !Improved(before.Pitch, after.Pitch))
+            {
+                resetTurn = wow && routeMovement;
+                break;
+            }
         }
 
         if (aligned || changed) _cameraInput.TurnsWithoutChange = 0;
-        else if (moved && ++_cameraInput.TurnsWithoutChange >= 2)
+        else if (moved) _cameraInput.TurnsWithoutChange++;
+        if (resetTurn || _cameraInput.TurnsWithoutChange >= 2)
         {
+            logger?.Info("route.camera.reset", new Dictionary<string, object?>
+                { ["reason"] = resetTurn ? "turn_diverged" : "no_response", ["x"] = _drag.RecoveryX, ["y"] = _drag.RecoveryY });
             await RecoverRightMouseAsync(token).ConfigureAwait(false);
             _cameraInput.TurnsWithoutChange = 0;
         }
@@ -147,14 +163,20 @@ internal sealed partial class RouteFollower
     {
         await DelayMs(_drag.AngleChangeSettleMs, token).ConfigureAwait(false);
         var started = _clock.GetTimestamp();
+        var fresh = false;
         do
         {
             var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
-            if (AngleChanged(previous, pose.Camera))
-                return await WaitForStableAnglesAsync(pose, map, token).ConfigureAwait(false);
+            if (!_drag.UseWowCameraFeedback || pose.Camera.CapturedAt > previous.CapturedAt)
+            {
+                fresh = true;
+                if (AngleChanged(previous, pose.Camera))
+                    return await WaitForStableAnglesAsync(pose, map, token).ConfigureAwait(false);
+            }
             if (_drag.AngleChangeTimeoutMs == 0) break;
             await Delay(AnglePoll, token).ConfigureAwait(false);
         } while (_clock.GetElapsedTime(started).TotalMilliseconds <= _drag.AngleChangeTimeoutMs);
+        if (!fresh) throw new CameraFeedbackTimeoutException();
         return null;
     }
 
@@ -163,10 +185,17 @@ internal sealed partial class RouteFollower
         if (_drag.AngleStableMs <= 0) return baseline;
         var started = _clock.GetTimestamp();
         var steadySince = started;
+        var lastSample = baseline.Camera.CapturedAt;
         var timeout = Math.Max(_drag.AngleStableMs, _drag.AngleStableTimeoutMs);
         do
         {
             var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            if (_drag.UseWowCameraFeedback && pose.Camera.CapturedAt <= lastSample)
+            {
+                await Delay(AnglePoll, token).ConfigureAwait(false);
+                continue;
+            }
+            lastSample = pose.Camera.CapturedAt;
             if (AngleChanged(baseline.Camera, pose.Camera))
             {
                 baseline = pose;
@@ -176,6 +205,7 @@ internal sealed partial class RouteFollower
                 return baseline;
             await Delay(AnglePoll, token).ConfigureAwait(false);
         } while (_clock.GetElapsedTime(started).TotalMilliseconds <= timeout);
+        if (_drag.UseWowCameraFeedback) throw new CameraFeedbackTimeoutException();
         return baseline;
     }
 
@@ -222,11 +252,14 @@ internal sealed partial class RouteFollower
         await DelayMs(80, token).ConfigureAwait(false);
         var reset = up.Success && (await ScreenPointMouseMover.MoveToAsync(input, _drag.RecoveryX, _drag.RecoveryY,
             cancellationToken: token).ConfigureAwait(false)).Success;
-        await PressRightMouseAsync(token).ConfigureAwait(false);
-        await DelayMs(80, token).ConfigureAwait(false);
         if (!up.Success || !reset)
+        {
             logger?.Warn("route.camera.recovery_failed", new Dictionary<string, object?>
                 { ["mouseUp"] = up.Success, ["cursorReset"] = reset });
+            throw new IOException("未确认释放右键或复位光标，暂停拖动。");
+        }
+        await PressRightMouseAsync(token).ConfigureAwait(false);
+        await DelayMs(80, token).ConfigureAwait(false);
     }
 
     private double YawGain(double error) => EffectiveGain(_drag.YawPixelsPerDegree, _cameraInput.YawPixelsPerDegree, error);

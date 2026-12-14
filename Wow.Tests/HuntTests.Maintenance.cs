@@ -5,11 +5,36 @@ using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Infrastructure.Vmm;
+using Wow.Infrastructure.Config;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task PatrolWorkflowAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var config = Settings with { Mode = HuntMode.Path,
+                HuntRoute = new() { MapId = 1, Points = [Start, Point2, Point3], ReverseAtEnd = true } };
+            var game = new Fake();
+            var log = new InMemoryAppLogger();
+            HuntController Launch() => new(config, game, log, [], [], new Clock(), new FakeHuntNavigation(), workflows: store);
+            await Launch().TickAsync(default);
+            Check(store.Read<HuntController.Checkpoint>("hunt")?.PathPoint == 1, "保存巡逻下一点");
+            await Launch().TickAsync(default);
+            Check(game.World.Position.Point == Point2 && store.Read<HuntController.Checkpoint>("hunt")?.PathPoint == 2,
+                "新后台应接着去下一点，不能重新选最近点");
+            store.Save("hunt", new HuntController.Checkpoint(Guid.NewGuid(), 1, HuntMode.Path, null, PathPoint: 0));
+            await Launch().TickAsync(default);
+            Check(game.World.Position.Point == Point2 && log.Entries.Any(e => e.EventName == "hunt.workflow.discarded"),
+                "角色变化不得执行其他人的巡逻进度");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task AutomaticAuctionLastAsync(string scenario)
     {
         var game = MaintenanceGame();
@@ -30,18 +55,20 @@ internal static partial class HuntTests
                     { DetailedGround = true, JumpWaypoints = from.Point == auctionPoint ? [0] : [] }
                 : GroundRoute(from, to)
         };
-        var bot = new HuntController(Settings with
+        var config = Settings with
         {
             Maintenance = new()
             {
                 CleanupNpc = merchant with { CanRepair = false }, RepairNpc = repair,
                 AuctionNpc = scenario == "unbound" ? null : auctioneer, BagFilter = filter
             }
-        }, game, logger, [], [], clock, navigation, service);
+        };
+        var bot = new HuntController(config, game, logger, [], [], clock, navigation, service);
+        var tries = 0;
         var unconfirmed = new BagItem(Guid.NewGuid(), 12, "皮革", 0, null, 1, 1);
         service.OnService = (npc, _, _) =>
         {
-            service.Supplies = Supplies(free: 7, arrows: 2000);
+            service.Supplies = Supplies(free: scenario == "still_full" ? 0 : 7, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(1, [], [],
                 npc == repair && scenario == "merchant_unconfirmed" ? unconfirmed : null));
         };
@@ -49,11 +76,39 @@ internal static partial class HuntTests
         {
             Check(expected.Session == game.World.Session && game.World.Position.Point == npc.Position && npc == auctioneer &&
                 appliedFilter == filter && !service.WindowOpen, "商人全部关窗后才在绑定拍卖师处执行上架。");
+            if (scenario == "open_retry" && ++tries == 1)
+            {
+                service.AuctionWindowClosed = true;
+                throw new TimeoutException("模拟首次开窗失败");
+            }
             return scenario is "pending" or "pending_recovers"
                 ? new(1, 0, 0, Pending: unconfirmed)
                 : new AuctionListingResult(2, 2, 21) { WindowClosed = true };
         };
 
+        if (scenario == "restart")
+        {
+            var folder = Directory.CreateTempSubdirectory();
+            try
+            {
+                HuntController Restart() => new(config, game, logger, [], [], clock, navigation, service,
+                    workflows: new WorkerWorkflowStore(folder.FullName));
+                bot = Restart();
+                await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
+                bot = Restart();
+                await TickUntilAsync(bot, clock, () => bot.State == HuntState.TravelToAuction);
+                bot = Restart();
+                await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
+                bot = Restart();
+                await TickUntilAsync(bot, clock, () => logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+                var store = new WorkerWorkflowStore(folder.FullName);
+                store.Begin(true);
+                Check(store.Read<HuntController.Checkpoint>("hunt") is { Trip: null }, "已结束的行程不能再次返回");
+                store.Begin(false);
+                Check(store.Read<HuntController.Checkpoint>("hunt") is null, "手动重新开始不续接旧行程");
+            }
+            finally { folder.Delete(true); }
+        }
         if (scenario is "pending" or "pending_recovers")
         {
             await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
@@ -66,12 +121,19 @@ internal static partial class HuntTests
                 entry.EventName == "hunt.maintenance.resumed"), "上架结果待确认时保留拍卖窗口和现场。");
             Check(service.AuctionCloseInputs == 0, "上架待确认时不发出关窗输入。");
             if (scenario == "pending_recovers") service.AuctionPostConfirmed = true;
-            else service.AuctionWindowClosed = true;
+            else
+            {
+                service.AuctionWindowClosed = true;
+                await bot.TickAsync(default);
+                Check(game.World.Position.Point == auctionPoint, "窗口消失不能证明成交");
+                service.AuctionPostConfirmed = true;
+            }
         }
 
         await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
         string[] merchantSteps = ["open:3488", "service:3488", "close:3488", "open:3290", "service:3290", "close:3290"];
         var expectedSteps = scenario is "unbound" or "merchant_unconfirmed" ? merchantSteps : [.. merchantSteps, "auction:8673"];
+        if (scenario == "open_retry") expectedSteps = [.. expectedSteps, "auction:8673"];
         Check(service.Events.SequenceEqual(expectedSteps), $"实际整备顺序：{string.Join(", ", service.Events)}");
         Check(game.World.Position.Point == Start, "拍卖行最后一站处理后返回原挂机点。");
         if (scenario == "pending_recovers")

@@ -35,6 +35,8 @@ internal static partial class Program
             return WorkerSnapshotTests.RunRadarPositionProbeFixture();
         if (args is ["--worker", var recoveryLaunch, var recoveryPipe])
             return WorkerRecoveryTests.RunFixture(recoveryLaunch, recoveryPipe);
+        if (args is ["--verify-radar-atlas", var bundle, var output])
+            return RadarAtlasTests.VerifyBundle(bundle, output);
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
         if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
@@ -55,6 +57,11 @@ internal static partial class Program
         if (args is ["--verify-shadowprey-hunt-start", var shadowpreyNavigationDirectory])
         {
             NavigationBundleTests.VerifyShadowpreyHuntStart(shadowpreyNavigationDirectory);
+            return 0;
+        }
+        if (args is ["--verify-durotar-mine", var mineDirectory])
+        {
+            NavigationBundleTests.VerifyDurotarMine(mineDirectory);
             return 0;
         }
         if (args is ["--verify-durotar-maintenance-return", var durotarDirectory])
@@ -80,6 +87,15 @@ internal static partial class Program
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         (string Name, Action Test)[] tests =
         [
+            ("雷达地图 商人只收录当前会话正式发布", () => MerchantSaleTests.RadarMerchantPublicationAsync().GetAwaiter().GetResult()),
+            ("雷达地图 正式快照约束 共享资料隔离采集器", RadarAtlasTests.Boundaries),
+            ("雷达地图 拍卖师与飞行师实测点去重及刷新", RadarAtlasTests.Services),
+            ("雷达地图 旧资料导入和损坏隔离", RadarAtlasTests.Migration),
+            ("雷达地图 图层控制", RadarAtlasTests.Controls),
+            ("雷达地图 多层高度与斜坡", RadarAtlasTests.Floors),
+            ("雷达地图 中文地名与服务分类", RadarAtlasTests.Catalog),
+            ("雷达地图 跨账号共享与被动更新", RadarAtlasTests.Sharing),
+            ("雷达地图 空闲补扫限流和隔离", RadarAtlasTests.Scanning),
             ("雷达绕障运行请求、开缺口和跨楼层隔离", NavigationRadarTests.DetourAndGap),
             ("雷达门口地面、墙体碰撞和高度检查", NavigationRadarTests.DoorGeometry),
             ("雷达画墙、切缺口、撤销和共享地图保存", NavigationRadarTests.StoreAndEditor),
@@ -91,6 +107,8 @@ internal static partial class Program
             ("雷达视野缓存跨账号复用，重启后按数据版本和楼层恢复", NavigationRadarTests.RadarViewsSurviveClosingAndRestart),
             ("雷达视野缓存超出预算时释放最久未使用的区域", NavigationRadarTests.RadarViewportCacheRespectsBudget),
             ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
+            ("雷达角色居中与剩余紫线全显、缩放和独立开关", NavigationRadarTests.RemainingRouteFollowsPlayer),
+            ("雷达跟随平移复用底图且保持标记对齐", NavigationRadarTests.TrackingReusesGroundRaster),
             ("雷达实时路线重算替换、独立预览和停止清除", NavigationRadarTests.LiveRouteReplacesPlannedPathWithoutErasingPreview),
             ("雷达走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
             ("雷达走路距离默认 3000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
@@ -99,6 +117,16 @@ internal static partial class Program
             ("雷达实时路线由后台移动发布并按会话清除", () => HuntTests.RadarPublishesOnlyActiveNavigationRouteAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
+            ("流程续接 去飞行师及购票后重启", () => HuntTests.AuctionFlightRetriesAsync(true).GetAwaiter().GetResult()),
+            ("流程续接 修理提交后中断只核对耐久", () => MerchantSaleTests.RestartServiceAsync(true).GetAwaiter().GetResult()),
+            ("流程续接 补箭提交后中断只核对箭袋", () => MerchantSaleTests.RestartServiceAsync(false).GetAwaiter().GetResult()),
+            ("流程续接 出售点击后进程中断只核对结果", () => MerchantSaleTests.SaleConfirmationResumesAfterCancellationAsync(true).GetAwaiter().GetResult()),
+            ("流程续接 巡逻下一点及换角隔离", () => HuntTests.PatrolWorkflowAsync().GetAwaiter().GetResult()),
+            ("流程续接 楼梯中途接回同层固定路径", NavigationBundleTests.ResumeDescent),
+            ("流程续接 居中复位", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
+            ("流程续接 转向有新姿态不重载", () => HuntTests.MovementWithoutReloadAsync(false, true).GetAwaiter().GetResult()),
+            ("流程续接 拍卖开窗失败重试", () => HuntTests.AutomaticAuctionLastAsync("open_retry").GetAwaiter().GetResult()),
+            ("流程续接 新控制器恢复维护", () => HuntTests.AutomaticAuctionLastAsync("restart").GetAwaiter().GetResult()),
             ("寻路回归 奥格瑞玛飞行点到拍卖师固定路线及安全回退", NavigationBundleTests.OrgrimmarAuctionDescent),
             ("雷达地形跨地块和海拔、有效地形总览及地洞", NavigationBundleTests.RadarTerrainFromClientTiles),
             ("雷达远距离预览与走路规划使用相同航点", NavigationBundleTests.RadarPreviewsDistantClientRoute),
@@ -119,9 +147,14 @@ internal static partial class Program
             ("USB 设备与读取编号下拉隐藏占用项并随刷新恢复", OccupiedHardwareChoices),
             ("占用的 USB 或手填编号无法测试和保存", RejectOccupiedHardware),
             ("WinForms 刷新、测试、状态失效与保存", FormFlow),
+            ("硬件配置列表跟随账号增删改名、未绑定和旧配置", HardwareAccountList),
             ("设备/角色完整显示中英文联通测试状态", HardwareConnectionStatusesWrap),
             ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", HardwareDialogOpensDuringCheck),
             ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
+            ("多账号绑定 停止后可重复选择设备、交换编号并独立保存", StoppedAccountsShareHardware),
+            ("多账号绑定 活跃账号独占 USB、编号和 KMBox，停止后释放", RunningAccountReservesHardware),
+            ("多账号绑定 设备窗口显示已绑定账号，重复选择后可直接保存", SharedHardwareDialog),
+            ("账号删除同步清理硬件、保留其他绑定并支持失败回滚", AccountHardwareRemoval),
             ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
             ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
             ("设备与角色修改、离线绑定、冲突和双文件回滚", AccountDeviceRoleSave),
@@ -184,6 +217,16 @@ internal static partial class Program
             ("手动整备拍卖行 只处理最低价物品且核对部分上架", () => HuntTests.ManualAuctionQueueAsync(true).GetAwaiter().GetResult()),
             ("手动整备拍卖行 未确认提交保留进度且不重发", () => HuntTests.ManualAuctionQueueAsync(false).GetAwaiter().GetResult()),
             ("手动整备拍卖行 F 开窗后右键登记并左键创建", () => MerchantSaleTests.ManualAuctionInputAsync(false).GetAwaiter().GetResult()),
+            ("拍卖恢复 登记复核两次变化后原地继续", () => MerchantSaleTests.AuctionRecoveryAsync("transient").GetAwaiter().GetResult()),
+            ("拍卖恢复 重载后重新对话并按新格位上架余货", () => MerchantSaleTests.AuctionRecoveryAsync("reopen").GetAwaiter().GetResult()),
+            ("拍卖恢复 持续登记失败一趟只重载一次", () => MerchantSaleTests.AuctionRecoveryAsync("limit").GetAwaiter().GetResult()),
+            ("拍卖恢复 物品已经消失不能重载", () => MerchantSaleTests.AuctionRecoveryAsync("missing").GetAwaiter().GetResult()),
+            ("拍卖恢复 前台丢失禁止重载", () => MerchantSaleTests.AuctionRecoveryAsync("unsafe").GetAwaiter().GetResult()),
+            ("拍卖恢复 开窗前主窗口持续短读后重载", () => MerchantSaleTests.AuctionRecoveryAsync("preopen").GetAwaiter().GetResult()),
+            ("拍卖恢复 出售页持续短读不沿用上次窗口", () => MerchantSaleTests.AuctionRecoveryAsync("stale").GetAwaiter().GetResult()),
+            ("拍卖恢复 关窗前补上后来识别的物品且不重复已确认项", () => MerchantSaleTests.AuctionRecoveryAsync("late").GetAwaiter().GetResult()),
+            ("拍卖恢复 重载后换角色不重开", () => MerchantSaleTests.AuctionRecoveryAsync("session").GetAwaiter().GetResult()),
+            ("拍卖恢复 取消后不再重试", () => MerchantSaleTests.AuctionRecoveryAsync("cancel").GetAwaiter().GetResult()),
             ("拍卖开窗重试 短按 W 后再按 F 直到开窗", () => MerchantSaleTests.AuctionOpeningRetriesAsync("opens").GetAwaiter().GetResult()),
             ("拍卖开窗重试 初次失败后最多五轮", () => MerchantSaleTests.AuctionOpeningRetriesAsync("exhausted").GetAwaiter().GetResult()),
             ("拍卖开窗重试 窗口迟到时停止发 F", () => MerchantSaleTests.AuctionOpeningRetriesAsync("late").GetAwaiter().GetResult()),
@@ -192,7 +235,9 @@ internal static partial class Program
             ("手动整备拍卖行 短读后复核到弹窗禁止创建", () => MerchantSaleTests.ManualAuctionInputAsync(true).GetAwaiter().GetResult()),
             ("拍卖按需读取 背包控件和报价短读仍可关闭窗口", () => MerchantSaleTests.ManualAuctionInputAsync(false, "close").GetAwaiter().GetResult()),
             ("拍卖按需读取 登记后背包控件短读仍可创建拍卖", () => MerchantSaleTests.ManualAuctionInputAsync(false, "draft").GetAwaiter().GetResult()),
-            ("拍卖按需读取 创建前核对到售价变化时不提交", () => MerchantSaleTests.ManualAuctionInputAsync(false, changePriceOnRecheck: true).GetAwaiter().GetResult()),
+            ("拍卖按需读取 指定价核对完整表单", () => MerchantSaleTests.AuctionQuoteAsync().GetAwaiter().GetResult()),
+            ("拍卖按需读取 最低价续接未提交草稿", () => MerchantSaleTests.ManualAuctionInputAsync(false, "resume-draft").GetAwaiter().GetResult()),
+            ("拍卖按需读取 最低价无需核价直接提交", () => MerchantSaleTests.ManualAuctionInputAsync(false, changePriceOnRecheck: true).GetAwaiter().GetResult()),
             ("手动整备拍卖行 背包格部分遮挡时点击露出区域", MerchantSaleTests.AuctionBagSlotOverlap),
             ("手动整备拍卖行 关闭按钮超出边沿时点击窗口内区域", MerchantSaleTests.AuctionCloseButtonOverlap),
             ("手动整备拍卖行 视角未对准不报完成", () => HuntTests.ManualAuctionTravelAsync("face_blocked").GetAwaiter().GetResult()),
@@ -215,14 +260,12 @@ internal static partial class Program
             ("整备飞行先按F 再等待窗口发布", () => HuntTests.TaxiPressesBeforeReadingInteractionWindowsAsync(false).GetAwaiter().GetResult()),
             ("整备飞行先按F 遇阻挡停止点击", () => HuntTests.TaxiPressesBeforeReadingInteractionWindowsAsync(true).GetAwaiter().GetResult()),
             ("整备飞行先按F 持续短读可取消等待", () => HuntTests.TaxiOpeningSnapshotWaitCanBeCancelledAsync().GetAwaiter().GetResult()),
-            ("移动重载 计时、真实位移、转向反馈与后台重启", HuntTests.MovementReloadTiming),
-            ("移动重载 前台、弹窗、位移、尸体和停止保护", () => HuntTests.MovementReloadGuardsAsync().GetAwaiter().GetResult()),
-            ("移动重载 等待新界面与完整一致的路径姿态", () => HuntTests.MovementReloadConfirmationAsync().GetAwaiter().GetResult()),
-            ("移动重载 跑尸位置停更跨寻路重试恢复", () => HuntTests.MovementReloadAsync(true).GetAwaiter().GetResult()),
-            ("移动重载 存活角色转向持续无反馈", () => HuntTests.MovementReloadAsync(false).GetAwaiter().GetResult()),
+            ("移动恢复 跑尸位置停更跨寻路重试恢复", () => HuntTests.MovementWithoutReloadAsync(true).GetAwaiter().GetResult()),
+            ("移动恢复 位置更新但镜头沿用旧发布仍能触发恢复", () => HuntTests.MovementWithoutReloadAsync(false, partial: true).GetAwaiter().GetResult()),
+            ("移动恢复 存活角色姿态停更仍恢复", () => HuntTests.MovementWithoutReloadAsync(false).GetAwaiter().GetResult()),
             ("界面重载 飞行持续短读后重载并续跑", () => HuntTests.TaxiRecoversPersistentUiReadAsync("recovers").GetAwaiter().GetResult()),
             ("界面重载 后续飞行开窗首次超时再试", () => HuntTests.TaxiRetriesAfterUiReloadAsync("reopens").GetAwaiter().GetResult()),
-            ("界面重载 后续飞行开窗未选中可再试", () => HuntTests.TaxiRetriesAfterUiReloadAsync("no_target").GetAwaiter().GetResult()),
+            ("界面重载 后续飞行开窗离站后不再试", () => HuntTests.TaxiRetriesAfterUiReloadAsync("left_station").GetAwaiter().GetResult()),
             ("界面重载 后续飞行开窗补试用尽退出", () => HuntTests.TaxiRetriesAfterUiReloadAsync("exhausted").GetAwaiter().GetResult()),
             ("界面重载 飞行空运选项点击复核持续短读后续跑", () => HuntTests.TaxiRecoversPersistentUiReadAsync("service_timeout").GetAwaiter().GetResult()),
             ("界面重载 飞行同一故障跨重试只重载一次", () => HuntTests.TaxiRecoversPersistentUiReadAsync("persistent").GetAwaiter().GetResult()),
@@ -251,7 +294,13 @@ internal static partial class Program
             ("整备飞行开图诊断 文件日志保留窗口状态变化", () => FileLogCompactionTests.ReadQualityVolumeAsync().GetAwaiter().GetResult()),
             ("整备飞行追踪空运选项缺失和对话快照沿用", () => HuntTests.TaxiLogsMissingServiceAndRetainedGossipAsync().GetAwaiter().GetResult()),
             ("整备飞行追踪选项筛选和滚动列表按钮绑定", InventoryTests.ReadsTaxiGossipDiagnostics),
-            ("卡点回归 飞行服务按需核对管理员且记录拒绝字段", () => HuntTests.TaxiOpenChecksVerifiedMasterWithoutHardSelectionAsync().GetAwaiter().GetResult()),
+            ("整备飞行站点复核 选中其他对象仍点空运并购票", () => HuntTests.TaxiBoardingIgnoresSelectionAsync("service").GetAwaiter().GetResult()),
+            ("整备飞行站点复核 购票时选中目标变化", () => HuntTests.TaxiBoardingIgnoresSelectionAsync("purchase").GetAwaiter().GetResult()),
+            ("整备飞行站点复核 目标持续短读不影响点击", () => HuntTests.TaxiBoardingIgnoresSelectionAsync("short_target").GetAwaiter().GetResult()),
+            ("整备飞行站点复核 全部站点的地图和三维距离边界", HuntTests.TaxiStationRangeUsesMapAndDistance),
+            ("整备飞行站点复核 空运前离开站点不点击", () => HuntTests.TaxiBoardingRequiresStationAsync("service").GetAwaiter().GetResult()),
+            ("整备飞行站点复核 购票前离开站点不提交", () => HuntTests.TaxiBoardingRequiresStationAsync("purchase").GetAwaiter().GetResult()),
+            ("整备飞行站点复核 购票前位置持续短读不提交", () => HuntTests.TaxiBoardingRequiresStationAsync("short_position").GetAwaiter().GetResult()),
             ("整备飞行登机等待目的地提示刷新", () => HuntTests.TaxiWaitsForDestinationTooltipAsync().GetAwaiter().GetResult()),
             ("整备飞行简版 面板打开后随机等待再选点", () => HuntTests.TaxiWaitsBeforeMovingOnMapAsync().GetAwaiter().GetResult()),
             ("整备飞行简版 查找时纳入后续发布的目的地", () => HuntTests.TaxiFindsDestinationPublishedAfterSearchStartsAsync().GetAwaiter().GetResult()),
@@ -276,6 +325,8 @@ internal static partial class Program
             ("整备飞行距离门槛、跨楼层路线和节时比较", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
             ("寻路回归 地面无法到达时飞行仍可接驳", HuntTests.TaxiCanReachDestinationWhenNoGroundRouteExists),
             ("整备飞行日志区分落地后无步行路线", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
+            ("整备飞行 奥格瑞玛拍卖必达 接近受阻与落地后重试", () => HuntTests.AuctionFlightRetriesAsync().GetAwaiter().GetResult()),
+            ("点对点飞行 奥格瑞玛拍卖必达 禁止登机失败转陆路", () => HuntTests.OrgrimmarFlightCannotFallBackAsync().GetAwaiter().GetResult()),
             ("整备飞行特征码解析和不匹配保护", HuntTests.TaxiLayoutComesFromVerifiedInstructions),
             ("整备飞行门槛内的同坐标跨楼层往返", () => HuntTests.MaintenanceTaxiWalksShortStairsBothWaysAsync().GetAwaiter().GetResult()),
             ("非战斗点对点飞行 自由打怪启动去挂机点", () => HuntTests.FreeHuntStartupUsesTaxiAsync().GetAwaiter().GetResult()),
@@ -376,6 +427,7 @@ internal static partial class Program
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 奥格瑞玛拍卖必达 清包后仍满包也要去拍卖行", () => HuntTests.AutomaticAuctionLastAsync("still_full").GetAwaiter().GetResult()),
             ("整备去程血蓝 途中停步恢复后继续去商人", () => HuntTests.MaintenanceOutboundRestoresVitalsAsync(toAuction: false).GetAwaiter().GetResult()),
             ("整备去程血蓝 商人关窗后先恢复再去拍卖师", () => HuntTests.MaintenanceOutboundRestoresVitalsAsync(toAuction: true).GetAwaiter().GetResult()),
             ("整备返程血蓝 关窗后先回血回蓝再返程", () => HuntTests.MaintenanceReturnRestoresVitalsAsync(duringWalk: false).GetAwaiter().GetResult()),
@@ -483,6 +535,8 @@ internal static partial class Program
             ("路径转向 行进中单独调整俯仰，到点才松开 W", () => RouteExecutionTests.AdjustsPitchWithoutReleasingForwardAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 挂机会话保留右键及换角色释放", () => HuntTests.RetainsRightButtonAcrossTurnsAsync().GetAwaiter().GetResult()),
             ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
+            ("路径转向 奥格瑞玛拍卖必达 原地复位再转向", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(false).GetAwaiter().GetResult()),
+            ("路径转向 奥格瑞玛拍卖必达 原地重试可取消", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(true).GetAwaiter().GetResult()),
             ("路径转向两轮仍偏时继续停步校正", () => RouteExecutionTests.RetriesOvershotTurnAsync().GetAwaiter().GetResult()),
             ("路径转向 WoW 灵敏度实测比例下半圈收敛且稳定俯仰零输入", () => RouteExecutionTests.WowCameraFeedbackConvergesWithoutRockingAsync().GetAwaiter().GetResult()),
             ("路径转向 镜头校准使用指定的双轴计数且回读不会改写手填比例", () => RouteExecutionTests.ManualCameraCalibrationControlsDragAsync().GetAwaiter().GetResult()),
@@ -580,13 +634,12 @@ internal static partial class Program
             ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
             ("全局发呆 只重启后台不退出游戏或重新登录", () => GameRecoveryTests.StallReplacesWorkerWithoutGameExitAsync().GetAwaiter().GetResult()),
             ("全局发呆 无进展分级处理与确认后复位", HuntTests.ProgressDeadlines),
-            ("公共读取恢复 首次怪物列表无法判断时重载", () => HuntTests.BlockedSurveyReloadAsync().GetAwaiter().GetResult()),
-            ("公共读取恢复 发键前持续无法核实同一目标", () => HuntTests.BlockedTargetReloadAsync().GetAwaiter().GetResult()),
+            ("公共读取恢复 首次怪物列表超时松键且不重载", () => HuntTests.BlockedSurveyWithoutReloadAsync().GetAwaiter().GetResult()),
+            ("公共读取恢复 发键前持续无法核实同一目标", () => HuntTests.BlockedTargetWithoutReloadAsync().GetAwaiter().GetResult()),
             ("公共读取恢复 会话变化、交易待确认、取消与重复故障", () => HuntTests.BlockedReadGuardsAsync().GetAwaiter().GetResult()),
             ("全局发呆 正常等待和待确认交易不触发", HuntTests.ProgressWaits),
             ("全局发呆 原地等怪与主循环恢复交接", () => HuntTests.ProgressHuntLoopAsync().GetAwaiter().GetResult()),
             ("全局发呆 主循环卡死也可请求替换且手动停止优先", () => HuntTests.ProgressIndependentAsync().GetAwaiter().GetResult()),
-            ("全局发呆 重载复用前台会话与交易保护", () => HuntTests.IdleReloadAsync().GetAwaiter().GetResult()),
             ("全局发呆 每个账号单独限制自动重启频率", HuntTests.WorkerRestartBudget),
             ("掉线恢复 游戏状态和恢复顺序", () => GameRecoveryTests.RecoversOnlyConfirmedLossAsync().GetAwaiter().GetResult()),
             ("掉线恢复 退出超时只关闭一次并确认", () => GameRecoveryTests.RecoveryAltF4IsSentOnceAndAwaitsExitAsync().GetAwaiter().GetResult()),
@@ -603,10 +656,22 @@ internal static partial class Program
             ("卡点回归 退出已发出未确认时等待而不重发", () => GameRecoveryTests.ExitFailureRespectsDispatchBoundaryAsync(true).GetAwaiter().GetResult()),
             ("掉线恢复 手动停止取消退避中的登录重试", () => GameRecoveryTests.StopCancelsLoginBackoffAsync().GetAwaiter().GetResult()),
             ("掉线恢复 原任务无法停止时交给账号管理器", () => GameRecoveryTests.RequestsWorkerRestartWhenOldWorkCannotStopAsync().GetAwaiter().GetResult()),
+            ("读取对齐 后台启动交易核对遇到角色首读超时", () => HuntTests.StartupTradeReadTimeoutAsync().GetAwaiter().GetResult()),
+            ("读取对齐 换角色遇到交易记录读取失败时隔离旧快照", () => HuntTests.SessionJournalReadFailureAsync().GetAwaiter().GetResult()),
+            ("读取对齐 首次周围对象超时经主循环交给后台", () => HuntTests.ColdWorldHandoffAsync().GetAwaiter().GetResult()),
+            ("读取对齐 原生阻塞有界返回且丢弃迟到结果", () => HuntTests.LateNativeResultAsync().GetAwaiter().GetResult()),
+            ("读取对齐 重启三次之后才重登", () => HuntTests.WorldRecoverySequenceAsync().GetAwaiter().GetResult()),
+            ("读取对齐 进程替换保留拍卖且隔离账号", () => WorkerRecoveryTests.ThreeWorldReplacementsAsync().GetAwaiter().GetResult()),
+            ("读取对齐 角色身份短读重连及取消", () => HuntTests.DmaReconnectAsync().GetAwaiter().GetResult()),
+            ("读取对齐 保留蓝量不能授权宠物复活", () => HuntTests.RetainedManaCannotAuthorizeReviveAsync().GetAwaiter().GetResult()),
+            ("读取对齐 旧镜头不触发鼠标重置或确认稳定", () => RouteExecutionTests.CachedCameraCannotConfirmTurnAsync().GetAwaiter().GetResult()),
+            ("读取对齐 角色首读超时与失败保留版本", () => HuntTests.WorldReadBudgetAsync().GetAwaiter().GetResult()),
+            ("读取对齐 首次周围对象不接受不完整遍历", () => HuntTests.RequireFirstWorldTraversalAsync().GetAwaiter().GetResult()),
             ("掉线恢复 后台 IPC 失联只重启当前账号且尊重手动停止", () => WorkerRecoveryTests.ReplacesUnresponsiveWorkerAsync().GetAwaiter().GetResult()),
             ("掉线恢复 已报告卡死由管理器接管且可取消后续启动", () => WorkerRecoveryTests.WorkerRequestReplacesProcessAndStopCancelsNextReplacementAsync().GetAwaiter().GetResult()),
             ("掉线恢复 游戏身份或角色页变化后回到登录判断", () => GameRecoveryTests.ChangedGameReturnsToLoginWithoutClosingAsync().GetAwaiter().GetResult()),
             ("掉线恢复 技能未获设备确认时不累计", () => HuntTests.StallSpellFeedbackRequiresDeviceAcknowledgementAsync().GetAwaiter().GetResult()),
+            ("自动登录 桌面版本不符记录两份模块信息且不放行", GameAutoLoginTests.DesktopBuildMismatchLogsBothModules),
             ("自动登录 战网主窗口与版本不符时不提交", GameAutoLoginTests.OnlyTargetsTheKnownBattleNetWindow),
             ("自动登录 其他窗口短读时仍能识别前台战网", GameAutoLoginTests.ActiveBattleNetWindowIsIndependentOfUnreadableSiblings),
             ("自动登录 从桌面到确认指定角色且每步仅提交一次", () => GameAutoLoginTests.StartsThroughLauncherAndConfirmsCharacterAsync().GetAwaiter().GetResult()),
@@ -658,7 +723,7 @@ internal static partial class Program
             ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
             ("WOWwow 正式快照约束 业务判断接口禁止原始采集", HuntTests.DecisionsRequirePublishedSnapshots),
             ("WOWwow 正式快照约束 采集器不持有业务状态或决策", HuntTests.CollectorsDoNotOwnBusinessDecisions),
-            ("WOWwow 正式快照约束 模块未核实保留会话发布", () => HuntTests.UnconfirmedSessionLookupRetainsPublicationsAsync().GetAwaiter().GetResult()),
+            ("WOWwow 正式快照约束 模块消失清除旧会话发布", () => HuntTests.ModuleLossInvalidatesPublicationsAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 拒绝的采集不改变防守或冷却", () => HuntTests.RejectedObservationDoesNotChangeDefenseOrCooldownAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 发键判断使用合并后的角色快照", () => HuntTests.InputPredicateReceivesPublishedWorldAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 选角滚动进度只随正式快照前进", () => GameAutoLoginTests.CharacterListProgressRequiresPublishedWindowAsync().GetAwaiter().GetResult()),
@@ -890,6 +955,9 @@ internal static partial class Program
             ("全局客户端目录跨实例共享、旧配置迁移和清空", AccountConfigurationTests.SharedNavigationClientDirectory),
             ("自由打怪实际地面寻路、不可达隔离和探索投影", NavigationBundleTests.FreeHuntLocalNavigation),
             ("寻路回归 A* 扩展细网格找到远侧窄路并保留避怪", NavigationBundleTests.TravelSearchWidensToNarrowGroundDetour),
+            ("分层寻路 双向窄口和远途绕行", NavigationBundleTests.MixedGroundTravel),
+            ("分层寻路 远端窄桥扩大细网格", NavigationBundleTests.ExtendedGroundTravel),
+            ("分层寻路 连续无路限制短步并恢复", () => HuntTests.FreeStartBoundsRecoveryAsync().GetAwaiter().GetResult()),
             ("寻路回归 近程整备跨层绕行扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: true)),
             ("寻路回归 近程整备同层窄桥扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: false)),
             ("寻路回归 近程整备首轮找到楼梯即停止扩搜", () => NavigationBundleTests.ShortTravelDetour(stairs: true, nearby: true)),
@@ -1067,7 +1135,7 @@ internal static partial class Program
         const string bad = "{ broken";
         File.WriteAllText(fixture.Path, bad);
         Expect<InvalidDataException>(() => fixture.Setup.Save(Profile(1), fixture.Online));
-        using var form = new HardwareForm(fixture.Setup) { ShowInTaskbar = false, Opacity = 0 };
+        using var form = new HardwareForm(fixture.Setup, fixture.NewAccounts()) { ShowInTaskbar = false, Opacity = 0 };
         form.Show();
         PumpUntil(() => Find<Label>(form, "hardwareMessage").Text.Contains("无法解析"));
         form.Close();
@@ -1131,7 +1199,7 @@ internal static partial class Program
             new(null, "FPGA://DEVINDEX=0005"),
             new(null, "4", Device(4).InstanceId)
         ];
-        using var form = new HardwareForm(setup, addAccount: accounts) { ShowInTaskbar = false, Opacity = 0 };
+        using var form = new HardwareForm(setup, accounts, addAccount: true) { ShowInTaskbar = false, Opacity = 0 };
         form.Show();
         var devices = Find<ComboBox>(form, "dmaDevice");
         var endpoints = Find<ComboBox>(form, "dmaReadEndpoint");
@@ -1174,14 +1242,16 @@ internal static partial class Program
     private static void FormFlow()
     {
         using var fixture = new Fixture();
-        using var form = new HardwareForm(fixture.Setup) { ShowInTaskbar = false, Opacity = 0 };
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1) with { Name = "测试账号" }, "原角色", fixture.Online);
+        using var form = new HardwareForm(fixture.Setup, accounts) { ShowInTaskbar = false, Opacity = 0 };
         form.Show();
         System.Windows.Forms.Application.DoEvents();
         Require(form.Visible);
         var selector = Find<ComboBox>(form, "dmaDevice");
         PumpUntil(() => selector.Items.Count == fixture.Online.Devices.Count && Find<Button>(form, "refreshDma").Enabled);
         selector.SelectedIndex = 0;
-        Find<TextBox>(form, "profileName").Text = "测试配置";
+        Require(Find<TextBox>(form, "profileName") is { Text: "测试账号", ReadOnly: true });
         Find<ComboBox>(form, "dmaReadEndpoint").Text = "fpga://devindex=3";
         Find<TextBox>(form, "kmBoxIp").Text = "127.0.0.1";
         Find<TextBox>(form, "kmBoxPort").Text = "50272";
@@ -1198,8 +1268,65 @@ internal static partial class Program
         var saveStatus = Find<Label>(form, "hardwareMessage").Text;
         if (saveStatus != "硬件配置已保存。") throw new InvalidOperationException(saveStatus);
         var persisted = fixture.NewSetup().Load().Single();
-        Require(persisted.Name == "测试配置" && persisted.DmaReadEndpoint == "fpga://devindex=2");
+        Require(persisted.Name == "测试账号" && persisted.DmaReadEndpoint == "fpga://devindex=2");
+        Require(accounts.Load().Single().CharacterName == "原角色");
         form.Close();
+    }
+
+    private static void HardwareAccountList()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        fixture.Setup.Save(Profile(8), fixture.Online);
+        var first = accounts.Add(Profile(1), "角色一", fixture.Online);
+        var second = accounts.Add(Profile(2), "角色二", fixture.Online);
+        accounts.SaveSettings(first, "改名后", "", null);
+        accounts.SaveDeviceRole(second, "未绑定账号", null, null, fixture.Online);
+        using (var form = OpenHardware())
+        {
+            var list = Find<ListBox>(form, "hardwareProfiles");
+            Require(list.Items.Count == 2 && list.Text == "改名后");
+            Require(form.Controls.Find("newProfile", true).Length == 0 && form.Controls.Find("removeProfile", true).Length == 0);
+            Require(Find<TextBox>(form, "kmBoxIp").Text == "127.0.0.1");
+            list.SelectedIndex = 1;
+            Require(list.Text == "未绑定账号" && Find<TextBox>(form, "kmBoxIp").Text == "");
+            Find<ComboBox>(form, "dmaDevice").SelectedIndex = 2;
+            Find<ComboBox>(form, "dmaReadEndpoint").Text = "3";
+            Find<TextBox>(form, "kmBoxIp").Text = "127.0.0.3";
+            Find<TextBox>(form, "kmBoxPort").Text = "50272";
+            Find<TextBox>(form, "kmBoxMac").Text = "00000003";
+            var save = Find<Button>(form, "saveProfile");
+            save.PerformClick();
+            PumpUntil(() => save.Enabled && Find<Label>(form, "hardwareMessage").Text == "硬件配置已保存。");
+            Require(list.SelectedIndex == 1 && list.Items.Count == 2);
+            var bound = accounts.Load().Single(x => x.Id == second);
+            Require(bound.CharacterName == "角色二" && accounts.ListHardware().Single(x => x.Id == bound.HardwareProfileId)
+                .DmaBindingKey == "port:3");
+            list.SelectedIndex = 0;
+            Require(Find<TextBox>(form, "kmBoxIp").Text == "127.0.0.1");
+            form.Close();
+        }
+        accounts.Remove(new HashSet<Guid> { first });
+        using (var form = OpenHardware())
+        {
+            var list = Find<ListBox>(form, "hardwareProfiles");
+            Require(list.Items.Count == 1 && list.Text == "未绑定账号" && Find<TextBox>(form, "kmBoxIp").Text == "127.0.0.3");
+            form.Close();
+        }
+        accounts.Remove(new HashSet<Guid> { second });
+        using var empty = OpenHardware();
+        Require(Find<ListBox>(empty, "hardwareProfiles").Items.Count == 0 &&
+            !Find<Button>(empty, "saveProfile").Enabled && !Find<Button>(empty, "checkHardware").Enabled &&
+            Find<Label>(empty, "hardwareMessage").Text.Contains("添加账号"));
+        empty.Close();
+
+        HardwareForm OpenHardware()
+        {
+            var form = new HardwareForm(fixture.Setup, accounts) { ShowInTaskbar = false, Opacity = 0 };
+            form.Show();
+            PumpUntil(() => Find<ListBox>(form, "hardwareProfiles").Enabled);
+            return form;
+        }
     }
 
     private static void HardwareConnectionStatusesWrap()
@@ -1290,7 +1417,6 @@ internal static partial class Program
         var a = accounts.Add(Profile(1) with { Name = "  账号一  " }, "  角色一  ", fixture.Online);
         var b = accounts.Add(Profile(2) with { Name = "账号二" }, "", fixture.Online);
         Expect<InvalidOperationException>(() => accounts.Add(Profile(3) with { Name = "账号一" }, "", fixture.Online));
-        Expect<InvalidOperationException>(() => accounts.Add(Profile(1) with { Name = "第三个账号" }, "", fixture.Online));
         Expect<InvalidOperationException>(() => accounts.Bind(b, hardware.Id, "角色二"));
         Expect<InvalidOperationException>(() => accounts.Bind(b, Guid.NewGuid(), ""));
         accounts.SaveSettings(b, "账号三", "", null);
@@ -1299,8 +1425,134 @@ internal static partial class Program
             && hardwareId == hardware.Id);
         Require(loaded.Single(x => x.Id == b).Name == "账号三");
         Require(accounts.Remove(new HashSet<Guid> { a, b }) == 2 && fixture.NewAccounts().Load().Count == 0);
-        var retainedHardware = fixture.NewSetup().Load();
-        Require(retainedHardware.Count == 2 && retainedHardware.Contains(hardware));
+        Require(fixture.NewSetup().Load().Count == 0);
+    }
+
+    private static void StoppedAccountsShareHardware()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var a = accounts.Add(Profile(1), "甲", fixture.Online);
+        var b = accounts.Add(Profile(2), "乙", fixture.Online);
+        HardwareProfile Saved(Guid id) => accounts.ListHardware().Single(p =>
+            p.Id == accounts.Load().Single(x => x.Id == id).HardwareProfileId);
+        var first = Saved(a);
+        var second = Saved(b);
+        accounts.SaveHardware(b, second with { DmaReadEndpoint = "001" }, fixture.Online);
+        Require(Saved(b).DmaReadEndpoint == first.DmaReadEndpoint && Saved(a) == first);
+        accounts.SaveHardware(a, first with { DmaReadEndpoint = "2" }, fixture.Online);
+        Require(Saved(a).DmaReadEndpoint == second.DmaReadEndpoint);
+
+        accounts.SaveHardware(b, first, fixture.Online);
+        var c = accounts.Add(first with { Name = "第三个账号" }, "丙", fixture.Online);
+        Require(Saved(b).Id == second.Id && Saved(c).Id != first.Id && Saved(c).Id != second.Id);
+        Require(Saved(b).KmBox == first.KmBox && Saved(c).DmaBindingKey == first.DmaBindingKey);
+        var offline = fixture.Online with { Devices = [] };
+        accounts.SaveHardware(b, first with { DmaReadEndpoint = "3" }, offline);
+        Require(Saved(b).DmaReadEndpoint == Profile(3).DmaReadEndpoint && Saved(c).DmaReadEndpoint == first.DmaReadEndpoint);
+        accounts.Remove(new HashSet<Guid> { b });
+        Require(Saved(a).Id == first.Id && Saved(c).KmBox == first.KmBox && accounts.ListHardware().Count == 2);
+    }
+
+    private static void SharedHardwareDialog()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var a = accounts.Add(Profile(1), "", fixture.Online);
+        accounts.SaveSettings(a, "账号甲", "", null);
+        var b = accounts.Add(Profile(2), "", fixture.Online);
+        var c = accounts.Add(Profile(1) with { Name = "账号丙" }, "", fixture.Online);
+        var original = accounts.ListHardware().ToArray();
+        using var form = new HardwareForm(fixture.Setup, accounts, accounts.Load().Single(x => x.Id == b))
+            { ShowInTaskbar = false, Opacity = 0 };
+        form.Show();
+        var save = Find<Button>(form, "saveProfile");
+        PumpUntil(() => save.Enabled);
+        var endpoint = Find<ComboBox>(form, "dmaReadEndpoint");
+        var note = Find<Label>(form, "deviceNote");
+        endpoint.Text = "001";
+        Require(note.Text.Contains("账号甲") && note.Text.Contains("账号丙"));
+        Find<ComboBox>(form, "dmaDevice").SelectedIndex = 0;
+        Require(endpoint.Text == Profile(1).DmaReadEndpoint && Find<TextBox>(form, "kmBoxIp").Text == Profile(1).KmBox.IpAddress);
+        endpoint.Text = "2";
+        Require(note.Text.Contains("账号甲") && !note.Text.Contains("配置 2"));
+        endpoint.Text = "1";
+        save.PerformClick();
+        PumpUntil(() => form.DialogResult == DialogResult.OK);
+        var saved = accounts.ListHardware();
+        Require(saved.Count == 3 && saved.All(item => item.DmaReadEndpoint == Profile(1).DmaReadEndpoint));
+        foreach (var owner in accounts.Load().Where(x => x.Id == a || x.Id == c))
+            Require(saved.Contains(original.Single(item => item.Id == owner.HardwareProfileId)));
+    }
+
+    private static void RunningAccountReservesHardware()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var a = accounts.Add(Profile(1), "", fixture.Online);
+        var b = accounts.Add(Profile(2), "", fixture.Online);
+        var runtime = new FakeAccountRuntime();
+        var hardware = new JsonHardwareProfileStore(fixture.Path);
+        var store = new JsonAccountProfileStore(fixture.AccountsPath);
+        var setup = new HardwareSetup(hardware, fixture.Devices, () => AccountSetup.ReadDmaOccupancy(store, hardware, runtime));
+        runtime.StartAsync(a, default).GetAwaiter().GetResult();
+        var busy = setup.DiscoverAsync(default).GetAwaiter().GetResult();
+        var first = Profile(1);
+        var second = Profile(2);
+        var before = accounts.ListHardware();
+        foreach (var draft in new[]
+        {
+            first with { DmaReadEndpoint = "2", KmBox = second.KmBox },
+            second with { DmaReadEndpoint = "001" },
+            second with { KmBox = second.KmBox with { Mac = first.KmBox.Mac } },
+            second with { KmBox = second.KmBox with { IpAddress = first.KmBox.IpAddress } }
+        })
+            Expect<InvalidOperationException>(() => accounts.SaveHardware(b, draft, busy));
+        Require(accounts.ListHardware().SequenceEqual(before));
+        var checks = setup.CheckAsync(second with { KmBox = first.KmBox }, default).GetAwaiter().GetResult();
+        Require(checks.Dma.Passed && !checks.KmBox.Passed && fixture.Devices.LastKmBoxAddress is null);
+        runtime.StopAsync(a, default).GetAwaiter().GetResult();
+        accounts.SaveHardware(b, second with { KmBox = first.KmBox }, fixture.Online);
+        runtime.StartAsync(a, default).GetAwaiter().GetResult();
+        Require(AccountSetup.ResolveForStart(a, store, hardware, runtime)?.DmaBindingKey == first.DmaBindingKey);
+        try
+        {
+            AccountSetup.ResolveForStart(b, store, hardware, runtime);
+            throw new Exception("启动时应拦截正在使用的 KMBox。");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(first.Name)) { }
+        runtime.StopAsync(a, default).GetAwaiter().GetResult();
+        accounts.SaveHardware(b, first, setup.DiscoverAsync(default).GetAwaiter().GetResult());
+        Require(accounts.ListHardware().Count(x => x.DmaBindingKey == first.DmaBindingKey) == 2);
+    }
+
+    private static void AccountHardwareRemoval()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var first = accounts.Add(Profile(1), "", fixture.Online);
+        var second = accounts.Add(Profile(2), "", fixture.Online);
+        var third = accounts.Add(Profile(3), "", fixture.Online);
+        var original = accounts.ListHardware().ToArray();
+        var batch = new HashSet<Guid> { first, second, Guid.NewGuid() };
+        using (File.Open(fixture.AccountsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Expect<IOException>(() => accounts.Remove(batch));
+        Require(accounts.Load().Count == 3 && accounts.ListHardware().SequenceEqual(original));
+        using (File.Open(fixture.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Expect<IOException>(() => accounts.Remove(batch));
+        Require(accounts.Load().Count == 3 && accounts.ListHardware().SequenceEqual(original));
+
+        // Older files can contain shared bindings or accounts with no device.
+        var extra = Guid.NewGuid();
+        new JsonAccountProfileStore(fixture.AccountsPath).Update(current =>
+            [.. current, new AccountProfile(extra, "共享", "", original[1].Id),
+                new AccountProfile(Guid.NewGuid(), "未绑定", "", null)]);
+        Require(accounts.Remove(batch) == 2);
+        Require(accounts.ListHardware().SequenceEqual(original.Skip(1)));
+        Require(accounts.Remove(new HashSet<Guid> { extra }) == 1);
+        Require(accounts.ListHardware().Single() == original[2] && accounts.Load().Any(x => x.Id == third));
+        accounts.Add(Profile(1), "", fixture.Online);
+        Require(accounts.ListHardware().All(x => x.Id != original[0].Id));
     }
 
     private static void HardwareDialogOpensDuringCheck()
@@ -1407,11 +1659,12 @@ internal static partial class Program
         Require(accounts.Load().Single() is { CharacterName: "新角色" } offlineAccount &&
             offlineAccount.HardwareProfileId == spare.Id && fixture.Setup.Load().Contains(editedHardware));
         var other = accounts.Add(editedHardware with { Name = "另一个账号" }, "", fixture.Online);
-        Expect<InvalidOperationException>(() => accounts.SaveDeviceRole(id, editedAccount.Name, null, editedHardware, fixture.Online));
+        accounts.SaveDeviceRole(id, editedAccount.Name, null, editedHardware, fixture.Online);
+        Require(accounts.Load().Single(x => x.Id == id).HardwareProfileId == spare.Id);
         Require(accounts.Load().Single(x => x.Id == other).HardwareProfileId == editedHardware.Id);
         accounts.SaveDeviceRole(id, editedAccount.Name, null, null, offline);
         Require(accounts.Load().Single(x => x.Id == id) is { HardwareProfileId: null, CharacterName: "新角色" }
-            && fixture.Setup.Load().Contains(spare));
+            && fixture.Setup.Load().Any(x => x.Id == spare.Id));
     }
 
     private static void AccountSettingsOpensQuickly()
@@ -3476,7 +3729,32 @@ internal static partial class Program
         });
         Require(workspace.Settings.Load() is { LogRetentionHours: 48, ReadCacheMs: 200 } &&
             workspace.NavigationClient.ReadConfiguredDirectory() == gameDirectory);
+        DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
+            DriveDialog(Find<Button>(dialog, "openHardware").PerformClick, child => child.Name == "hardwareForm", hardware =>
+            {
+                var list = Find<ListBox>(hardware, "hardwareProfiles");
+                var save = Find<Button>(hardware, "saveProfile");
+                PumpUntil(() => save.Enabled, timeoutSeconds: 12);
+                Require(list.Items.Count == 1 && list.Text == "修改账号");
+                Find<ComboBox>(hardware, "dmaReadEndpoint").Text = "6";
+                save.PerformClick();
+                PumpUntil(() => save.Enabled && Find<Label>(hardware, "hardwareMessage").Text == "硬件配置已保存。", timeoutSeconds: 12);
+            }));
+        PumpUntil(() => grid.Rows.Count == 1 && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=6"
+            && remove.Enabled && !form.IsConfigurationBusy, timeoutSeconds: 12);
         Require(grid.Rows[0].Cells["checked"].Value is true);
+        DriveDialog(remove.PerformClick, dialog => dialog.Name == "themedMessageDialog",
+            dialog => Find<Button>(dialog, "messageOK").PerformClick());
+        PumpUntil(() => grid.Rows.Count == 0 && accountStatus.Text.Contains("已删除"));
+        Require(accounts.Load().Count == 0 && accounts.ListHardware().Count == 0);
+        DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
+            DriveDialog(Find<Button>(dialog, "openHardware").PerformClick, child => child.Name == "hardwareForm", hardware =>
+            {
+                var list = Find<ListBox>(hardware, "hardwareProfiles");
+                PumpUntil(() => Find<Label>(hardware, "hardwareMessage").Text.Contains("添加账号"));
+                Require(list.Items.Count == 0 && !Find<Button>(hardware, "saveProfile").Enabled);
+            }));
+        PumpUntil(() => !form.IsConfigurationBusy, timeoutSeconds: 12);
         exit.PerformClick();
         PumpUntil(() => !form.Visible);
 
@@ -3701,10 +3979,10 @@ internal static partial class Program
     private static T Find<T>(Form form, string name) where T : Control =>
         (T)form.Controls.Find(name, searchAllChildren: true).Single();
 
-    private static void PumpUntil(Func<bool> ready)
+    private static void PumpUntil(Func<bool> ready, int timeoutSeconds = 3)
     {
         var timeout = Stopwatch.StartNew();
-        while (!ready() && timeout.Elapsed < TimeSpan.FromSeconds(3))
+        while (!ready() && timeout.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
         {
             System.Windows.Forms.Application.DoEvents();
             Thread.Sleep(1);

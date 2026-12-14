@@ -36,7 +36,7 @@ internal sealed class RouteFollowSnapshotProvider(Func<RouteFollowObservation> c
             {
                 token.ThrowIfCancellationRequested();
                 if (_published is not null) return _published;
-                await Task.Delay(50, token).ConfigureAwait(false);
+                await Task.Delay(25, token).ConfigureAwait(false);
                 continue;
             }
             token.ThrowIfCancellationRequested();
@@ -57,7 +57,7 @@ internal sealed class RouteFollowSnapshotProvider(Func<RouteFollowObservation> c
                     _published = new(_merged.Position, camera, dead);
             }
             if (_published is { } current) return current;
-            await Task.Delay(50, token).ConfigureAwait(false);
+            await Task.Delay(25, token).ConfigureAwait(false);
         }
     }
 

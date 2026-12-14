@@ -1,0 +1,184 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Wow.Core.Paths;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+
+namespace Wow.Infrastructure.Paths;
+
+internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null)
+{
+    internal string FileName => Path.ChangeExtension(legacyFile, ".db");
+
+    private SqliteConnection Open(int timeoutSeconds = 3)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FileName))!);
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = FileName, Pooling = false, DefaultTimeout = timeoutSeconds
+        }.ToString());
+        try
+        {
+            connection.Open();
+            using var setup = connection.CreateCommand();
+            setup.CommandText = """
+                CREATE TABLE IF NOT EXISTS sites(
+                    map INTEGER NOT NULL, guid TEXT NOT NULL, entry INTEGER NOT NULL,
+                    x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(map, guid));
+                CREATE INDEX IF NOT EXISTS by_template ON sites(map, entry, x);
+                CREATE TABLE IF NOT EXISTS imports(stamp INTEGER PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS observations(block TEXT PRIMARY KEY, observed INTEGER, count INTEGER);
+                """;
+            setup.ExecuteNonQuery();
+            if (File.Exists(legacyFile))
+            {
+                try { Import(connection); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    log?.Error("radar.npc.import_failed", error);
+                }
+            }
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private void Import(SqliteConnection connection)
+    {
+        var stamp = File.GetLastWriteTimeUtc(legacyFile);
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT 1 FROM imports WHERE stamp=$stamp";
+        check.Parameters.AddWithValue("$stamp", stamp.Ticks);
+        if (check.ExecuteScalar() is not null) return;
+        var old = new JsonCampNpcStore(legacyFile).Load();
+        using var transaction = connection.BeginTransaction();
+        Merge(connection, transaction, old, stamp);
+        Remember(connection, transaction, old, stamp, null);
+        check.Transaction = transaction;
+        check.CommandText = "INSERT OR IGNORE INTO imports VALUES($stamp)";
+        check.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    internal CampNpc[] Load(uint map)
+    {
+        if (!File.Exists(FileName) && !File.Exists(legacyFile)) return [];
+        using var connection = Open();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT payload FROM sites WHERE map=$map";
+        cmd.Parameters.AddWithValue("$map", (long)map);
+        using var reader = cmd.ExecuteReader();
+        var results = new List<CampNpc>();
+        while (reader.Read()) results.Add(Decode(reader.GetString(0)));
+        return results.ToArray();
+    }
+
+    internal static string Block(uint map, HuntRoutePoint p) =>
+        $"{WowNavigationMaps.DataBuild.Revision}_{map}_{Math.Floor(p.X / 50)}_{Math.Floor(p.Y / 50)}_{Math.Floor(p.Z / 4)}";
+
+    internal bool Observed(string block)
+    {
+        if (!File.Exists(FileName) && !File.Exists(legacyFile)) return false;
+        using var connection = Open(1);
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM observations WHERE block=$block";
+        cmd.Parameters.AddWithValue("$block", block);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static void Remember(SqliteConnection connection, SqliteTransaction transaction,
+        IReadOnlyList<CampNpc> sites, DateTimeOffset time, string? origin)
+    {
+        var counts = sites.GroupBy(s => Block(s.MapId, s.Position)).ToDictionary(g => g.Key, g => g.Count());
+        if (origin is not null && sites.Count > 0) counts.TryAdd(origin, sites.Count);
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "INSERT OR IGNORE INTO observations VALUES($block, $observed, $count)";
+        foreach (var (block, count) in counts)
+        {
+            cmd.Parameters.Clear();
+            cmd.Parameters.AddWithValue("$block", block);
+            cmd.Parameters.AddWithValue("$observed", time.UtcTicks);
+            cmd.Parameters.AddWithValue("$count", count);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    internal CampNpcSaveResult Save(IReadOnlyList<CampNpc> sites, DateTimeOffset time, string? origin = null,
+        bool recordBlocks = true)
+    {
+        if (sites.Count == 0) return new(0, 0, 0);
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        var result = Merge(connection, transaction, sites, time);
+        if (recordBlocks) Remember(connection, transaction, sites, time, origin);
+        transaction.Commit();
+        return result;
+    }
+
+    private static CampNpc Decode(string json) => JsonSerializer.Deserialize<CampNpc>(json) is { IsValid: true } npc
+        ? npc : throw new InvalidDataException("NPC 资料无效。");
+
+    private static CampNpcSaveResult Merge(SqliteConnection connection, SqliteTransaction transaction,
+        IReadOnlyList<CampNpc> sites, DateTimeOffset time)
+    {
+        var current = sites.Select(s => (s.MapId, s.ObjectId)).ToHashSet();
+        var added = 0;
+        var updated = 0;
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        foreach (var site in sites)
+        {
+            if (!site.IsValid) throw new InvalidDataException("NPC 资料无效。");
+            cmd.Parameters.Clear();
+            cmd.Parameters.AddWithValue("$map", (long)site.MapId);
+            cmd.Parameters.AddWithValue("$guid", site.ObjectId.ToString("N"));
+            cmd.Parameters.AddWithValue("$entry", (long)site.EntryId);
+            cmd.Parameters.AddWithValue("$x", (double)site.Position.X);
+            cmd.Parameters.AddWithValue("$y", (double)site.Position.Y);
+            cmd.Parameters.AddWithValue("$z", (double)site.Position.Z);
+            cmd.CommandText = "SELECT payload FROM sites WHERE map=$map AND guid=$guid";
+            var old = cmd.ExecuteScalar() is string json ? Decode(json) : null;
+            if (old is null)
+            {
+                cmd.CommandText = """
+                    SELECT payload FROM sites WHERE map=$map AND entry=$entry
+                    AND x BETWEEN $x-3 AND $x+3 AND y BETWEEN $y-3 AND $y+3 AND z BETWEEN $z-3 AND $z+3
+                    """;
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var candidate = Decode(reader.GetString(0));
+                    if (current.Contains((candidate.MapId, candidate.ObjectId)) ||
+                        PathRecordingBuffer.Distance(candidate.Position, site.Position) > 3) continue;
+                    if (old is not null) { old = null; break; }
+                    old = candidate;
+                }
+            }
+            if (old is not null)
+            {
+                if (old.ObservedAt > time || old.ObjectId == site.ObjectId && old.EntryId == site.EntryId &&
+                    old.Name == site.Name && old.Services == site.Services &&
+                    PathRecordingBuffer.Distance(old.Position, site.Position) <= .35) continue;
+                cmd.CommandText = """
+                    UPDATE sites SET guid=$guid, entry=$entry, x=$x, y=$y, z=$z, payload=$payload
+                    WHERE map=$map AND guid=$old
+                    """;
+                cmd.Parameters.AddWithValue("$old", old.ObjectId.ToString("N"));
+                updated++;
+            }
+            else
+            {
+                cmd.CommandText = "INSERT INTO sites VALUES($map,$guid,$entry,$x,$y,$z,$payload)";
+                added++;
+            }
+            cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(site with { ObservedAt = time }));
+            cmd.ExecuteNonQuery();
+        }
+        return new(sites.Count, added, updated);
+    }
+}

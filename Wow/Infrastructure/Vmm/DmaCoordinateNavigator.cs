@@ -20,7 +20,6 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
     private static readonly TimeSpan InitialPositionBudget = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan PlanningBudget = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan WalkBudget = TimeSpan.FromMinutes(6);
-    private const decimal Reach = .85m;
     public async Task<RoutePosition> ReadCurrentAsync(AccountProfile account, CancellationToken token)
     {
         var started = Stopwatch.StartNew();
@@ -103,10 +102,11 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             if (start.Life != HuntLife.Alive) throw new InvalidOperationException(UiText.Get("角色死亡，地面寻路已停止。"));
             if (start.OnTaxi == true) throw new InvalidOperationException(UiText.Get("角色正在飞行，请落地后再开始移动。"));
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", start.Position.MapId), PlanningStart: start.Position));
-            var initial = FindGround(start.Position, exclusive);
+            var initial = TaxiStation.RequiresOrgrimmarFlight(start.Position, request.Destination)
+                ? null : FindGround(start.Position, exclusive);
             var reportedFlight = false;
             var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
-                request.Destination, Reach, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
+                request.Destination, request.Reach, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
                 initial, log, exclusive, ReportFlight, releaseInput: true).ConfigureAwait(false);
             if (end.Position.Point == start.Position.Point)
             {
@@ -253,7 +253,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var route = known ?? FindGround(position, cancellation) ??
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             var end = route.Waypoints.LastOrDefault(route.Start);
-            if (route.MapId != position.MapId || !PointTaxiRoute.WithinReach(end, request.Destination, (double)Reach))
+            if (route.MapId != position.MapId || !PointTaxiRoute.WithinReach(end, request.Destination, (double)request.Reach))
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             fields["planElapsedMs"] = planning.ElapsedMilliseconds;
             fields["waypointCount"] = route.Waypoints.Count;
@@ -272,7 +272,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(PlanningBudget);
-            try { return navigation.PlanTravelLeg(position, request.Destination, (double)Reach, deadline.Token); }
+            try { return navigation.PlanTravelLeg(position, request.Destination, (double)request.Reach, deadline.Token); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
             { throw new TimeoutException("点对点寻路超时，移动已停止。"); }
         }

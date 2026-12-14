@@ -58,7 +58,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 return await CompleteManualMaintenanceAsync(settings, window.Session, SellAtMerchantAsync,
                     game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
                     logger, exclusive, (frame, auctioneer, filter, cancellation) =>
-                        new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement)
+                        new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement, game)
                             .ListAsync(frame, auctioneer, filter, cancellation)).ConfigureAwait(false);
 
                 Task<MerchantSaleResult> SellAtMerchantAsync(CancellationToken cancellation) =>
@@ -211,7 +211,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         var arrivalReach = auctioneerDestination ? reach : MerchantInteraction.Reach;
         if (AtDestination(start.Position.Point, reach)) return start;
 
-        var route = navigation.PlanTravelLeg(start.Position, destination, reach, token);
+        var route = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination)
+            ? null : navigation.PlanTravelLeg(start.Position, destination, reach, token);
         var departure = start;
         if (game is IHuntTaxiSession taxi)
         {

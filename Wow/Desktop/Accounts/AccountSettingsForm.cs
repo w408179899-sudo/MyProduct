@@ -277,7 +277,8 @@ internal sealed partial class AccountSettingsForm : Form
                 await using (var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory))
                 using (var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
                     directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
-                    terrain is null ? null : terrain.ReadAsync, watchRadarPosition, views, navigateWithCalibration))
+                    terrain is null ? null : terrain.ReadAsync, watchRadarPosition, views, navigateWithCalibration,
+                    workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs))
                     OwnedDialogs.Show(radar, this);
                 if (views is not null) await views.SaveAsync();
             }

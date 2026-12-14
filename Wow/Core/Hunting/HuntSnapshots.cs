@@ -8,10 +8,12 @@ internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning }
 internal enum HuntLootAction { Loot, Skin }
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
-internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject)
+internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, bool awaitingFirstPublication = false)
     : TimeoutException($"等待挂机快照 {channel} 超时。")
 {
+    internal bool AwaitingFirstPublication { get; } = awaitingFirstPublication;
     internal string Channel { get; } = channel;
+    internal bool MissingInitialWorldObjects => AwaitingFirstPublication && Channel == "hunt.monsters";
     internal Guid Subject { get; } = subject;
 }
 

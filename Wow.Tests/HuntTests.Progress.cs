@@ -29,12 +29,8 @@ internal static partial class HuntTests
             monitor.ObserveWorld(world with { Target = new(Guid.NewGuid(), 100, true, false) });
             Expect(1, HuntRecoveryAction.None);
         }
-        Expect(1, HuntRecoveryAction.Reload);
-        Check(monitor.TakeAction() == HuntRecoveryAction.Reload && monitor.TakeAction() == HuntRecoveryAction.None,
-            "重载请求只交接一次。");
-        monitor.ReloadSubmitted();
-        Expect(119, HuntRecoveryAction.None);
         Expect(1, HuntRecoveryAction.RestartWorker);
+        Check(monitor.TakeAction() == HuntRecoveryAction.None, "两分钟后由后台直接接管，主循环不能发聊天命令。");
         monitor.ObserveWorld(world with { Position = Position(Point2) });
         Expect(30, HuntRecoveryAction.Local);
         monitor.Confirmed();
@@ -69,9 +65,10 @@ internal static partial class HuntTests
         clock.Advance(30000);
         Check(monitor.Poll(false) == HuntRecoveryAction.Local, "等待结束后继续计时。");
         clock.Advance(90000);
-        Check(monitor.Poll(false) == HuntRecoveryAction.Reload, "长时间未见进展应尝试重载。");
-        monitor.Poll(true);
-        Check(monitor.TakeAction() == HuntRecoveryAction.None, "交易提交后要撤销尚未执行的重载。");
+        Check(monitor.Poll(true) == HuntRecoveryAction.None && monitor.TakeAction() == HuntRecoveryAction.None,
+            "交易提交后要撤销尚未执行的恢复，不得重启。");
+        clock.Advance(119000);
+        Check(monitor.Poll(false) == HuntRecoveryAction.Local, "交易保护结束后应从头计时。");
     }
 
     internal static async Task ProgressHuntLoopAsync()
@@ -80,30 +77,20 @@ internal static partial class HuntTests
         var monitor = new HuntProgressMonitor(clock);
         var game = new Fake();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        int reloads = 0, releases = 0;
-        game.ReleaseInput = _ => { releases++; return Task.CompletedTask; };
+        game.ReleaseInput = _ => { stop.Cancel(); return Task.CompletedTask; };
         var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, NoOpAppLogger.Instance,
-            [], [], progressMonitor: monitor, reloadIdle: _ =>
-            {
-                reloads++;
-                stop.Cancel();
-                return Task.CompletedTask;
-            });
+            [], [], progressMonitor: monitor);
         for (var i = 0; i < 15; i++)
         {
             clock.Advance(20000);
             await bot.TickAsync(stop.Token);
             Check(monitor.Poll(false) == HuntRecoveryAction.None, "原地挂机正常等怪不应计时。");
         }
-        using var step = new CancellationTokenSource();
-        monitor.SetStep(step);
-        clock.Advance(120000);
-        Check(monitor.Poll(false) == HuntRecoveryAction.Reload && step.IsCancellationRequested,
-            "长期不返回的步骤应先收回执行权。");
-        monitor.SetStep(null);
+        clock.Advance(30000);
+        Check(monitor.Poll(false) == HuntRecoveryAction.Local, "三十秒后应交回主循环释放输入。");
         try { await bot.RunAsync(() => true, stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        Check(reloads == 1 && releases > 0, "主循环在旧步骤结束、键鼠释放后才重载一次。");
+        Check(game.Releases > 0 && game.Inputs.Count == 0, "主循环只释放输入，不向游戏发键。");
     }
 
     internal static async Task ProgressIndependentAsync()
@@ -113,7 +100,7 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var restarted = 0;
         var watch = monitor.WatchAsync(() => false, () => restarted++, NoOpAppLogger.Instance, stop.Token);
-        clock.Advance(240000);
+        clock.Advance(120000);
         await watch.WaitAsync(stop.Token);
         Check(restarted == 1, "主循环不再返回时，独立监控必须能请求后台接管。");
         stop.Cancel();
@@ -121,34 +108,34 @@ internal static partial class HuntTests
         Check(restarted == 1, "手动停止优先。");
     }
 
-    internal static async Task BlockedSurveyReloadAsync()
+    internal static async Task BlockedSurveyWithoutReloadAsync()
     {
         var input = new RecordingInput();
         var reader = new FakeReader { World = FrameWorld() with { OnTaxi = false } };
         reader.UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
             true, false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
-        reader.MonsterRead = () => new(new(Scope, []), input.SubmittedText.Count != 0)
+        reader.MonsterRead = () => new(new(Scope, []), false)
             { Issue = "阵营声望索引无效或重复。" };
         var logger = new InMemoryAppLogger();
         using var provider = new WowSkillSnapshotProvider(reader, logger);
         var tracker = new HuntStallTracker(() => throw new Exception("不应重启"));
         var game = new DmaHuntSession(provider, input, input, logger: logger, stall: tracker);
         var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, logger, [], [],
-            progressMonitor: tracker.Progress, reloadIdle: game.ReloadIdleAsync);
+            progressMonitor: tracker.Progress);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await bot.TickAsync(stop.Token);
-        Check(input.SubmittedText.SequenceEqual(["/reload"]) && tracker.Progress.ReloadSent &&
-            logger.Entries.Any(e => e.EventName == "game.ui_reload.completed" &&
-                Equals(e.Fields.GetValueOrDefault("channel"), "hunt.monsters")),
-            "首次正式快照超时就应重载并确认原通道恢复。");
+        Check(input.SubmittedText.Count == 0 && input.Keys.Count == 0 && input.Releases > 0 &&
+            logger.Entries.Any(e => e.EventName == "hunt.operation.deferred"),
+            "首次周围对象读取超时应释放输入，不能重载。");
+        reader.MonsterRead = () => new(new(Scope, []), true);
         await bot.TickAsync(stop.Token);
         reader.MonsterRead = () => throw new IOException("短读");
         await bot.TickAsync(stop.Token);
-        Check(input.SubmittedText.Count == 1 && logger.Entries.Any(e => e.EventName == "hunt.snapshot.resumed"),
+        Check(input.SubmittedText.Count == 0 && logger.Entries.Any(e => e.EventName == "hunt.snapshot.resumed"),
             "正常空列表或可沿用的发布不应触发重载。");
     }
 
-    internal static async Task BlockedTargetReloadAsync()
+    internal static async Task BlockedTargetWithoutReloadAsync()
     {
         var input = new RecordingInput();
         var reader = new FakeReader { World = FrameWorld() with { OnTaxi = false } };
@@ -161,16 +148,16 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await game.ReadWorldAsync(stop.Token);
         await game.ReadMonstersAsync(stop.Token);
-        reader.MonsterRead = () => input.SubmittedText.Count == 0 ? new(new(Scope, []), false) : reader.Monsters;
+        reader.MonsterRead = () => new(new(Scope, []), false);
         async Task Select(CancellationToken token) =>
             Check(!await game.TryInputAsync(reader.World, HuntInput.SelectEnemy, token, candidate: target.Id),
                 "不能按上次位置选怪。");
         await game.RunStepAsync(Select, stop.Token);
         Check(input.Keys.Count == 0, "偶发复核失败不应重载。");
-        await Task.Delay(3100, stop.Token);
+        await Task.Delay(2100, stop.Token);
         await game.RunStepAsync(Select, stop.Token);
-        Check(input.SubmittedText.SequenceEqual(["/reload"]) && input.Keys.SequenceEqual(["Enter", "Enter"]),
-            "持续无法核实目标应重载，不能替业务补按选怪键。");
+        Check(input.SubmittedText.Count == 0 && input.Keys.Count == 0,
+            "持续无法核实目标时不得打开聊天或补按选怪键。");
     }
 
     internal static async Task BlockedReadGuardsAsync()
@@ -217,44 +204,9 @@ internal static partial class HuntTests
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = reader.World with { Session = reader.Scope };
         await game.ReadWorldAsync(stop.Token);
-        input.FailTextInput = true;
         await game.RunStepAsync(Block, stop.Token);
         await game.RunStepAsync(Block, stop.Token);
-        Check(input.Keys.SequenceEqual(["Enter", "Escape"]), "同一持续故障不能反复打开聊天。");
-    }
-
-    internal static async Task IdleReloadAsync()
-    {
-        var world = FrameWorld() with { OnTaxi = false };
-        var input = new RecordingInput();
-        var reader = new FakeReader { World = world };
-        var logger = new InMemoryAppLogger();
-        using var provider = new WowSkillSnapshotProvider(reader, logger);
-        var tracker = new HuntStallTracker(() => throw new Exception("不应重启"));
-        var game = new DmaHuntSession(provider, input, input, logger: logger, stall: tracker);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        await game.ReadWorldAsync(stop.Token);
-        var foreground = false;
-        reader.UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
-            foreground, false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
-        await game.ReloadIdleAsync(stop.Token);
-        Check(input.Keys.Count == 0, "非前台不能打开聊天框。");
-        foreground = true;
-        await game.ReloadIdleAsync(stop.Token);
-        Check(input.SubmittedText.SequenceEqual(["/reload"]) && logger.Entries.Any(e =>
-            e.EventName == "game.ui_reload.completed"), "必须确认新界面及同一角色，无须读取路径姿态。");
-        Rectangle repair = new(10, 10, 20, 20);
-        var merchant = new MerchantSellUi(Scope, new(repair.Location, new(0, 0, 1280, 720)), Guid.NewGuid(), false, [])
-        {
-            Controls = new(0, 1, repair, Rectangle.Empty, Rectangle.Empty, Rectangle.Empty, [], [])
-        };
-        reader.ReloadTestMerchant = merchant;
-        Check(await provider.TryRepairAllAsync(merchant, repair, _ => Task.CompletedTask, stop.Token) is not null &&
-            provider.HasPendingTrade(), "修理已提交，应保留待确认记录。");
-        await game.ReloadIdleAsync(stop.Token);
-        Check(input.SubmittedText.Count == 1 && provider.HasPendingTrade() && logger.Entries.Any(e =>
-            e.EventName == "game.ui_reload.skipped" && Equals(e.Fields.GetValueOrDefault("reason"), "trade_pending")),
-            "待确认交易不能被全局重载清除。");
+        Check(input.Keys.Count == 0 && input.SubmittedText.Count == 0, "持续读取失败不得打开聊天。");
     }
 
     internal static void WorkerRestartBudget()

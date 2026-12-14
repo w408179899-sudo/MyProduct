@@ -221,14 +221,14 @@ internal static class Program
             () => AccountSetup.ReadDmaOccupancy(accounts, hardware, workspace.Runtime));
         var executable = Path.Combine(workspace.InstallRoot, workspace.Product.ClientExecutable);
         var snapshots = new DmaGameSnapshotReader(setup, guard, executable, workspace.Workers);
-        var campNpcs = new JsonCampNpcStore(workspace.Paths.CampNpcs);
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowNavigationMaps.DataBuild.Revision);
         var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger,
             workspace.NavigationClient.Resolve, radarMaps, workspace.NavigationCache);
         var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
-        if (hardwareOnly) return new HardwareForm(setup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
-        var manager = new AccountManagerForm(new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector()), setup, workspace,
+        var accountSetup = new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector());
+        if (hardwareOnly) return new HardwareForm(setup, accountSetup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
+        var manager = new AccountManagerForm(accountSetup, setup, workspace,
                 (account, token) => Task.Run(() => snapshots.ReadPositionAsync(account, token), token),
                 (account, request, progress, token) => Task.Run(() => routeExecutor.ExecuteAsync(account, request, progress, token), token),
                 (account, token) => Task.Run(() => snapshots.ReadMonstersAsync(account, token), token),
@@ -248,9 +248,12 @@ internal static class Program
                 readCharacter: snapshots.ReadCharacterAsync, watchRadarPosition: snapshots.WatchRadarPositionAsync,
                 scanCampNpcs: (account, token) => Task.Run(async () =>
                 {
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
                     var survey = await snapshots.ReadCampNpcsAsync(account, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    return campNpcs.Save(survey.Npcs);
+                    workspace.Logger.Info("radar.npc.manual", new Dictionary<string, object?> {
+                        ["map"] = survey.Session.Map, ["elapsedMs"] = timer.ElapsedMilliseconds, ["count"] = survey.Npcs.Length });
+                    return RadarNpcCollector.Save(workspace.Paths.CampNpcs, survey.Npcs, workspace.Logger, "manual");
                 }, token));
         manager.Shown += (_, _) => workspace.WarmNavigation();
         return manager;
@@ -279,7 +282,10 @@ internal static class Program
             var snapshotAccess = new WorkerSnapshotAccess();
             long killCount = 0;
             var recoveryRequested = 0;
+            var worldRestarts = 0;
+            var requestedWorldRestart = 0;
             var deaths = new Core.Hunting.HuntDeathCounter();
+            var workflows = new WorkerWorkflowStore(folder);
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
                 if (!Authorized())
@@ -298,7 +304,8 @@ internal static class Program
                         ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
-                        readCache.Read);
+                        readCache.Read, paths.CampNpcs, workflows, worldRestarts,
+                        attempt => Volatile.Write(ref requestedWorldRestart, attempt));
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
                         account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));
@@ -325,7 +332,9 @@ internal static class Program
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
                 readKillCount: () => Interlocked.Read(ref killCount), readDeathCount: () => deaths.Count,
-                recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0).GetAwaiter().GetResult();
+                recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0, onLaunch: workflows.Begin,
+                onWorldRestarts: count => worldRestarts = count,
+                requestedWorldRestart: () => Volatile.Read(ref requestedWorldRestart)).GetAwaiter().GetResult();
 
             bool Authorized() => !product.RequireAuthorization || WorkerAuthorization.CanRun(paths.Root);
         }

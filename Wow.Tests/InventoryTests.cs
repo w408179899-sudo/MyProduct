@@ -808,7 +808,11 @@ internal static class InventoryTests
         source.FreeSlots = 3;
         source.NeedsRepair = null;
         using var cold = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        source.OnSupplyRead = () => { if (++reads == 2) observed.TrySetResult(); };
         var waiting = worker.ReadSuppliesAsync(cold.Token);
+        await observed.Task.WaitAsync(token); // The previous partial read has passed session verification.
         Check(!waiting.IsCompleted, "换角色后只读到普通包时，等新会话的箭袋快照。");
         cold.Cancel();
         try { await waiting; }
@@ -842,6 +846,7 @@ internal static class InventoryTests
         internal bool? NeedsRepair = false;
         internal bool FailNext;
         internal bool PrepareFails;
+        internal Action? OnSupplyRead;
 
         public SkillGameSession? GetSession() => Session;
         public void PrepareSession(SkillGameSession session)
@@ -871,6 +876,7 @@ internal static class InventoryTests
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
         {
             if (FreeSlots is null && !SupplyArrowsObserved && NeedsRepair is null) throw new IOException("模拟整备库存短读。");
+            OnSupplyRead?.Invoke();
             var bagSpace = FreeSlots is { } free ? new MaintenanceBagSpace(24, free) : null;
             return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair),
                 bagSpace is not null && SupplyArrowsObserved && NeedsRepair is not null);

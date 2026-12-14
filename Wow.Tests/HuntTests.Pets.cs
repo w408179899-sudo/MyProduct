@@ -920,11 +920,11 @@ internal static partial class HuntTests
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
         memory.SetPetCount(0);
         memory.SetMana(2, 399, 500);
+        memory.InvalidManaSignature = true; // Force a cold resolution failure before any signature can be cached.
         memory.SetPlayerLevel(9);
         Check(memory.World(checkPetSummon: true) is { PlayerLevel: 9, CanSummonPet: false, PlayerMana: null },
             "本地角色等级字段为 9 时照常发布挂机快照，角色等级不足不会授权召唤。");
         memory.SetPlayerLevel(10);
-        memory.InvalidManaSignature = true;
         Check(memory.World(checkPetSummon: true) is { PlayerLevel: 10, CanSummonPet: true, PlayerMana: null },
             "蓝量特征码不匹配时照常发布缺宠状态，并禁止复活。");
 
@@ -937,14 +937,15 @@ internal static partial class HuntTests
         memory.SetMana(2, 0, 500);
         Check(memory.World(checkPetSummon: true) is { PlayerMana: { Current: 0, Maximum: 500 } }, "零蓝是有效值。");
         memory.SetMana(2, 501, 500);
-        Check(memory.World(checkPetSummon: true) is { PlayerMana: null }, "当前蓝量超过最大值时拒绝该字段。");
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: { Current: 0, Maximum: 500 } },
+            "当前蓝量超过最大值时保留上次核实的零蓝。");
         memory.SetMana(-1, 400, 500);
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: { Current: 0, Maximum: 0 } },
             "索引为 -1 时该职业没有蓝量槽，不能复活。");
         memory.SetMana(2, 400, 500);
         memory.ShortMana = true;
-        Check(memory.World(checkPetSummon: true) is { PlayerMana: null, CanSummonPet: true },
-            "当前蓝量短读时保留可用的角色和宠物状态。");
+        Check(memory.World(checkPetSummon: true) is { PlayerMana: { Current: 0, Maximum: 0 }, CanSummonPet: true },
+            "当前蓝量短读时保留上次核实的无蓝量槽状态。");
     }
 
     internal static async Task PetCombatDispatchRechecksOwnershipAsync()
@@ -1732,6 +1733,27 @@ internal static partial class HuntTests
         internal void SetPetHealth(long health) => WriteInt64LittleEndian(At(PetObject + 0x1E28, 8), health);
         internal void SetMonsterHealth(long health) => WriteInt64LittleEndian(At(MonsterObject + 0x1E28, 8), health);
         internal void SetMonsterFlags(uint flags) => WriteUInt32LittleEndian(At(MonsterObject + 0x1E58, 4), flags);
+        internal int TaxiTargetReads { get; private set; }
+
+        internal TaxiInteraction ReadTaxiActor(HuntRoutePoint position, bool shortTarget)
+        {
+            // The fixture has a different unit selected throughout the conversation.
+            const ulong playerPosition = 0x22000 + 0x100 + 0x7C;
+            WriteSingleLittleEndian(At(playerPosition, 4), (float)position.X);
+            WriteSingleLittleEndian(At(playerPosition + 4, 4), (float)position.Y);
+            WriteSingleLittleEndian(At(playerPosition + 8, 4), (float)position.Z);
+            var units = new WowSkillUnits(new WowSkillMemory(Module, _layout, (address, count) =>
+            {
+                if (address == Module + _layout.SelectedTarget)
+                {
+                    TaxiTargetReads++;
+                    if (shortTarget) return [];
+                }
+                return Capture(address, count);
+            }));
+            return units.ReadTaxiInteraction(Scope, Hunt, new(0x1E58, 0x00100000, 0x1D04, 0x2000), default);
+        }
+
         internal CleanupNpcBinding? ReadSelectedServiceNpc(ulong flags)
         {
             SetMonsterTemplate(42, "测试 NPC");

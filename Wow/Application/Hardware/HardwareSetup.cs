@@ -1,4 +1,5 @@
 using Wow.Core.Hardware;
+using Wow.Core.Localization;
 
 namespace Wow.Application.Hardware;
 
@@ -14,7 +15,7 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
         var discovery = await devices.DiscoverAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return !includeLocalOccupancy || localOccupancy is null ? discovery :
-            discovery with { Occupied = [.. discovery.Occupied, .. localOccupancy()] };
+            discovery with { Occupied = [.. localOccupancy(), .. discovery.Occupied] };
     }
 
     public IReadOnlyList<HardwareProfile> Save(HardwareProfile draft, DmaDeviceList discovery) =>
@@ -58,8 +59,7 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
             DmaReadEndpoint = devices.NormalizeDmaReadEndpoint(draft.DmaReadEndpoint),
             KmBox = devices.NormalizeKmBoxAddress(draft.KmBox)
         };
-        if (DmaConflict(profile, discovery) is { } conflict)
-            throw new InvalidOperationException(conflict);
+        EnsureAvailable(profile, discovery);
 
         HardwareProfile? old = null;
         var current = profiles.Update(existing =>
@@ -71,15 +71,22 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
             var physicalDevice = FindDevice(profile, discovery);
             if (physicalDevice is not null)
                 profile = profile with { DmaBindingKey = physicalDevice.BindingKey, DmaName = physicalDevice.Name };
-            if (boundProfiles is not null && (physicalDevice is not null || allowOfflineSavedDevice))
+            if (physicalDevice is null && !(allowOfflineSavedDevice
+                    ? existing.Any(x => SameSavedDevice(x, profile))
+                    : old is not null && SameSavedDevice(old, profile)))
+                throw new InvalidOperationException("所选 DMA 当前不可识别，请刷新设备列表。");
+
+            if (boundProfiles is not null)
             {
-                old = existing.SingleOrDefault(x => physicalDevice is null
-                    ? SameSavedDevice(x, profile)
-                    : SameDma(x, profile, physicalDevice)) ?? old;
+                // A stopped account may select the same hardware, but never edit another account's record.
+                if (old is not null && boundProfiles.Contains(old.Id)) old = null;
+                bool Matches(HardwareProfile saved) => physicalDevice is null
+                    ? SameSavedDevice(saved, profile)
+                    : SameDma(saved, profile, physicalDevice);
+                if (old is null || !Matches(old))
+                    old = existing.FirstOrDefault(x => !boundProfiles.Contains(x.Id) && Matches(x)) ?? old;
                 if (old is not null)
                 {
-                    if (boundProfiles.Contains(old.Id))
-                        throw new InvalidOperationException("这块 DMA 已绑定到其他账号。");
                     profile = profile with { Id = old.Id, Name = old.Name };
                 }
                 else
@@ -90,13 +97,12 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
                     profile = profile with { Id = draft.Id == Guid.Empty ? profile.Id : Guid.NewGuid(), Name = label };
                 }
             }
-            if (physicalDevice is null && (old is null || !SameSavedDevice(old, profile)))
-                throw new InvalidOperationException("所选 DMA 当前不可识别，请刷新设备列表。");
 
             foreach (var other in existing.Where(x => x.Id != profile.Id))
             {
                 if (Equal(other.Name, profile.Name))
                     throw new InvalidOperationException("已有同名配置。");
+                if (boundProfiles is not null) continue;
                 if (SameDma(other, profile, physicalDevice))
                     throw new InvalidOperationException("这块 DMA 已绑定到另一份配置。");
                 if (Equal(devices.NormalizeDmaReadEndpoint(other.DmaReadEndpoint), profile.DmaReadEndpoint))
@@ -116,12 +122,27 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
     public IReadOnlyList<HardwareProfile> Remove(Guid id) =>
         profiles.Update(existing => existing.Where(x => x.Id != id).ToArray());
 
+    internal Action RemoveForAccounts(IReadOnlySet<Guid> ids)
+    {
+        IReadOnlyList<HardwareProfile> before = [];
+        var after = profiles.Update(existing =>
+        {
+            before = existing;
+            return existing.Where(profile => !ids.Contains(profile.Id)).ToArray();
+        });
+        return () => profiles.Update(current => current.SequenceEqual(after)
+            ? before
+            : throw new InvalidOperationException("硬件配置已有其他修改，请核对后重试。"));
+    }
+
     public async Task<HardwareChecks> CheckAsync(HardwareProfile draft, CancellationToken token)
     {
+        var local = localOccupancy?.Invoke() ?? [];
         var dma = CaptureResultAsync(async () =>
         {
             var endpoint = devices.NormalizeDmaReadEndpoint(draft.DmaReadEndpoint);
-            var discovery = await DiscoverAsync(token).ConfigureAwait(false);
+            var discovery = await DiscoverAsync(token, includeLocalOccupancy: false).ConfigureAwait(false);
+            discovery = discovery with { Occupied = [.. local, .. discovery.Occupied] };
             if (DmaConflict(draft with { DmaReadEndpoint = endpoint }, discovery) is { } conflict)
                 return new ConnectionCheck(false, conflict);
             if (FindDevice(draft, discovery) is null)
@@ -129,17 +150,37 @@ public sealed class HardwareSetup(IHardwareProfileStore profiles, IHardwareDevic
             return await devices.CheckDmaAsync(endpoint, token).ConfigureAwait(false);
         });
         var kmBox = CaptureResultAsync(() =>
-            devices.CheckKmBoxAsync(devices.NormalizeKmBoxAddress(draft.KmBox), token));
+        {
+            var address = devices.NormalizeKmBoxAddress(draft.KmBox);
+            return KmBoxConflict(address, local) is { } conflict
+                ? Task.FromResult(new ConnectionCheck(false, conflict))
+                : devices.CheckKmBoxAsync(address, token);
+        });
         await Task.WhenAll(dma, kmBox).ConfigureAwait(false);
         return new HardwareChecks(await dma.ConfigureAwait(false), await kmBox.ConfigureAwait(false));
     }
 
+    internal static void EnsureAvailable(HardwareProfile draft, DmaDeviceList discovery)
+    {
+        if ((DmaConflict(draft, discovery) ?? KmBoxConflict(draft.KmBox, discovery.Occupied)) is { } conflict)
+            throw new InvalidOperationException(conflict);
+    }
+
+    private static string? KmBoxConflict(KmBoxAddress address, IReadOnlyList<DmaOccupation> occupied) =>
+        occupied.FirstOrDefault(use => use.UsesKmBox(address)) is { } owner
+            ? owner.AccountName is { } name ? UiText.Format("账号「{0}」正在使用此 KMBox，请先停止该账号。", name)
+                : "KMBox 正在被其他后台使用。"
+            : null;
+
     private static string? DmaConflict(HardwareProfile draft, DmaDeviceList discovery)
     {
-        if (discovery.IsBindingOccupied(draft.DmaBindingKey, draft.DmaInstanceId))
-            return "所选 USB 设备正在被占用，请刷新后重新选择。";
-        return discovery.IsReadEndpointOccupied(draft.DmaReadEndpoint)
-            ? "该 DMA 读取编号正在被占用，请刷新后重新选择。" : null;
+        if (discovery.BindingOwner(draft.DmaBindingKey, draft.DmaInstanceId) is { } usb)
+            return usb.AccountName is { } name ? UiText.Format("账号「{0}」正在使用此 USB 设备，请先停止该账号。", name)
+                : "所选 USB 设备正在被占用，请刷新后重新选择。";
+        if (discovery.EndpointOwner(draft.DmaReadEndpoint) is { } index)
+            return index.AccountName is { } owner ? UiText.Format("账号「{0}」正在使用此 DMA 读取编号，请先停止该账号。", owner)
+                : "该 DMA 读取编号正在被占用，请刷新后重新选择。";
+        return null;
     }
 
     private static DmaDeviceChoice? FindDevice(HardwareProfile profile, DmaDeviceList discovery)

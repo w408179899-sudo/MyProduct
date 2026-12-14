@@ -2,8 +2,11 @@ using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Localization;
 using Wow.Core.Paths;
+using Wow.Core.Diagnostics;
 using Wow.Core.Radar;
 using Wow.Desktop.Shared;
+using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
 
 namespace Wow.Desktop.Accounts;
 
@@ -12,7 +15,7 @@ internal sealed partial class NavigationRadarForm : Form
     private readonly NavigationRadarCanvas _canvas = new();
     private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly ComboBox _tools = new() { Name = "radarTool", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
-    private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+    private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 138 };
     private readonly NumericUpDown _floor = new() { Name = "radarFloor", Minimum = -19999, Maximum = 19999, DecimalPlaces = 2, Increment = 1m, Width = 86 };
     private readonly Button _reload = Button(UiText.Get("定位角色"), "radarReadPosition");
     private readonly Button _record = Button(UiText.Get("记录脚下"), "radarRecordPosition");
@@ -42,6 +45,7 @@ internal sealed partial class NavigationRadarForm : Form
     private readonly NavigateToCoordinate? _navigate;
     private readonly System.Windows.Forms.Timer _terrainRefresh = new() { Interval = 140 };
     private readonly Action<HuntRoutePoint>? _setDestination;
+    private readonly NavigationMeshCache? _navigationCache;
     private readonly string _clientDirectory;
     private readonly RadarViewportCache _viewportCache;
     private readonly RadarSource _radarSource;
@@ -54,6 +58,7 @@ internal sealed partial class NavigationRadarForm : Form
     private CancellationTokenSource? _terrainLoad;
     private (uint MapId, RadarTerrainView View)? _loadingTerrain;
     private HuntRoutePoint? _target;
+    private bool _auctioneer;
     private HuntRoutePoint? _anchor;
     private RadarWall? _selectedWall;
     private RadarDoor? _selectedDoor;
@@ -68,8 +73,13 @@ internal sealed partial class NavigationRadarForm : Form
         RadarPreviewKind kind, HuntRoutePoint? target = null, Action<HuntRoutePoint>? setDestination = null,
         Func<CancellationToken, Task<NearbyMonster[]>>? readMonsters = null, Action<FreeHuntStart>? setFreeStart = null,
         ReadRadarTerrain? readTerrain = null, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchPosition = null,
-        RadarViewportCache? viewportCache = null, NavigateToCoordinate? navigate = null)
+        RadarViewportCache? viewportCache = null, NavigateToCoordinate? navigate = null,
+        string? npcFile = null, IAppLogger? logger = null, NavigationMeshCache? navigationCache = null,
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
     {
+        _navigationCache = navigationCache;
+        _npcFile = npcFile;
+        _log = logger ?? NoOpAppLogger.Instance;
         _store = store;
         _readPosition = readPosition;
         _watchPosition = watchPosition;
@@ -93,7 +103,8 @@ internal sealed partial class NavigationRadarForm : Form
         ClientSize = new Size(1120, 720);
         MinimumSize = new Size(870, 530);
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(10), ColumnCount = 1, RowCount = 5 };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new(10), ColumnCount = 1, RowCount = 6 };
+        root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.Percent, 100));
@@ -117,11 +128,24 @@ internal sealed partial class NavigationRadarForm : Form
         root.Controls.Add(Row(_reload, Caption(UiText.Get("楼层 Z")), _floor, _scan, _fullTerrain, _monsters, _tools, _record, _useCandidate, walkDistance), 0, 0);
         _live.Visible = watchPosition is not null;
         _walk.Visible = navigate is not null;
-        root.Controls.Add(Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _walk), 0, 1);
-        root.Controls.Add(_canvas, 0, 2);
-        root.Controls.Add(Caption(UiText.Get("灰线 客户端碰撞  ·  橙线 手绘墙  ·  青线 已标记门口  ·  绿圈 可验证门口  ·  灰圈 待核验门口  ·  黄线 预览路线") +
-            (watchPosition is null && navigate is null ? "" : "  ·  " + UiText.Get("紫线 正在行走"))), 0, 3);
-        if (watchPosition is null) root.Controls.Add(_status, 0, 4);
+        var tracking = watchPosition is not null || navigate is not null;
+        _centerPlayer.Visible = _fitRoute.Visible = tracking;
+        var actions = Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _centerPlayer, _fitRoute, _walk);
+        foreach (Control action in actions.Controls)
+            action.Margin = new Padding(2, 3, 2, 3);
+        root.Controls.Add(actions, 0, 1);
+        if (tracking)
+        {
+            void Track() => _canvas.SetTracking(_centerPlayer.Checked, _fitRoute.Checked);
+            _centerPlayer.CheckedChanged += (_, _) => Track();
+            _fitRoute.CheckedChanged += (_, _) => Track();
+            Track();
+        }
+        root.Controls.Add(AtlasBar(scanCampNpcs), 0, 2);
+        root.Controls.Add(_canvas, 0, 3);
+        root.Controls.Add(Caption(UiText.Get("灰 可走 · 棕 陡坡与碰撞 · 深色 未确认 · 蓝 水 · 青纹 多层 · 青边 地下 · 白圈 疑似出入口 · 橙线 墙 · 青线 门 · 黄线 预览") +
+            (watchPosition is null && navigate is null ? "" : "  ·  " + UiText.Get("紫线 正在行走"))), 0, 4);
+        if (watchPosition is null) root.Controls.Add(_status, 0, 5);
         else
         {
             var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
@@ -129,7 +153,7 @@ internal sealed partial class NavigationRadarForm : Form
             footer.ColumnStyles.Add(new(SizeType.Absolute, 350));
             footer.Controls.Add(_status, 0, 0);
             footer.Controls.Add(_livePosition, 1, 0);
-            root.Controls.Add(footer, 0, 4);
+            root.Controls.Add(footer, 0, 5);
         }
         DesktopTheme.Apply(this);
 
@@ -213,6 +237,7 @@ internal sealed partial class NavigationRadarForm : Form
         _floor.ValueChanged += (_, _) =>
         {
             if (_settingFloor) return;
+            if (_floorMode.SelectedIndex == 0) _floorMode.SelectedIndex = 2;
             _canvas.Scene = null;
             ClearSelection(ToolHint());
             QueueSceneRefresh();
@@ -282,15 +307,22 @@ internal sealed partial class NavigationRadarForm : Form
 
     private void ApplyLocatedPosition(RoutePosition next, bool center)
     {
-        if (_map?.MapId != next.MapId)
+        var browsing = _browsing;
+        _browsing = _fitOverview = false;
+        if (browsing) _floorMode.SelectedIndex = 0;
+        if (browsing || _map?.MapId != next.MapId)
         {
             if (HasChanges) throw new InvalidOperationException(UiText.Get("角色已换地图，请先保存当前的雷达地图。"));
-            if (_map is not null) _target = null;
+            if (_map is not null) { _target = null; _auctioneer = false; }
             _map = _saved = _store.Load(next.MapId);
             _history.Clear();
             _canvas.Scene = null;
             _canvas.Terrain = null;
             _canvas.Monsters = [];
+            _canvas.Atlas = null;
+            _matches.Items.Clear();
+            _loadedAtlas = null;
+            RefreshAtlas();
             center = true;
         }
         _position = next;
@@ -302,9 +334,10 @@ internal sealed partial class NavigationRadarForm : Form
             if (_floor.Value != floor) _canvas.Scene = null;
             _floor.Value = floor;
             _settingFloor = false;
-            _canvas.Center(next.Point, _target);
+            _canvas.LocatePlayer(next.Point, _target);
             ClearSelection(ToolHint());
         }
+        else _canvas.FollowPosition();
         InvalidatePreview();
         UpdateControls();
         Text = UiText.Format("导航雷达 · 地图 {0}", next.MapId);
@@ -323,6 +356,7 @@ internal sealed partial class NavigationRadarForm : Form
             _terrainLoad?.Cancel();
             _canvas.Terrain = terrain;
             _canvas.TerrainStatus = TerrainStatus(terrain);
+            FitOverview(terrain);
         }
         else
         {
@@ -340,6 +374,7 @@ internal sealed partial class NavigationRadarForm : Form
     {
         if (_readTerrain is null || _map is not { } map || IsDisposed) return;
         using var request = new CancellationTokenSource();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         var view = _canvas.VisibleTerrain.WithMargin();
         _loadingTerrain = (map.MapId, view);
         _terrainLoad = request;
@@ -349,12 +384,18 @@ internal sealed partial class NavigationRadarForm : Form
             if (request.IsCancellationRequested || IsDisposed || _map?.MapId != terrain.MapId ||
                 !terrain.Covers(_canvas.VisibleTerrain)) return;
             _viewportCache.Remember(_radarSource, terrain);
+            if (_terrainLoads++ == 0 || watch.ElapsedMilliseconds >= 1000)
+                _log.Info("radar.terrain.loaded", new Dictionary<string, object?> {
+                    ["map"] = terrain.MapId, ["step"] = view.Step, ["triangles"] = terrain.Triangles.Length,
+                    ["elapsedMs"] = watch.ElapsedMilliseconds });
             _canvas.Terrain = terrain;
+            FitOverview(terrain);
             _canvas.TerrainStatus = TerrainStatus(terrain);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
         {
+            _log.Error("radar.terrain.failed", error);
             if (!IsDisposed && !request.IsCancellationRequested)
                 _canvas.TerrainStatus = UiText.Format("读取地形失败：{0}", UiText.Get(error.Message));
         }
@@ -376,7 +417,11 @@ internal sealed partial class NavigationRadarForm : Form
     {
         if (_position is not { } position || _map is null || !CanScan) return;
         _status.Text = UiText.Get("正在生成客户端路线…");
-        var scene = await _inspect!(_clientDirectory, position, _floor.Value, _target, _map.Doors, null, token);
+        var map = _map;
+        var scene = _navigationCache is not null && _target is { } goal
+            ? await Task.Run(() => DmaHuntNavigation.PreviewRadar(_clientDirectory, position, goal, map,
+                _obstacle, _navigationCache, _log, token, _auctioneer), token)
+            : await _inspect!(_clientDirectory, position, _floor.Value, _target, map.Doors, null, token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
         _canvas.RouteStart = position.Point;
@@ -422,9 +467,19 @@ internal sealed partial class NavigationRadarForm : Form
                 else AddDoor(passage.Value);
                 break;
             case Tool.Goal:
+                if (_canvas.MarkAt(point) is { Place: false } mark)
+                {
+                    _target = mark.Point;
+                    SetServiceTarget(mark);
+                    InvalidatePreview();
+                    _status.Text = mark.ToString();
+                    break;
+                }
+                if (ChooseLevel(point)) return;
                 var monster = _canvas.Monsters.Where(monster => monster.Position is { } nearby &&
                     Math.Abs(nearby.Z - _floor.Value) <= 2.5m && Distance(point, nearby) <= _canvas.PickRadius)
                     .MinBy(monster => Distance(point, monster.Position!.Value));
+                _auctioneer = false;
                 _target = monster?.Position ?? point;
                 InvalidatePreview();
                 var destination = _target.Value;
@@ -654,14 +709,16 @@ internal sealed partial class NavigationRadarForm : Form
         var ready = idle && _map is not null;
         _reload.Enabled = idle;
         _canvas.Enabled = _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
-        _monsters.Enabled = ready && _readMonsters is not null;
-        _record.Enabled = ready && CurrentTool is Tool.DrawWall or Tool.MarkDoor or Tool.Goal;
+        _refreshNpcs.Enabled = !_browsing && ready && _position is not null;
+        _monsters.Enabled = !_browsing && ready && _readMonsters is not null;
+        _record.Enabled = !_browsing && ready && CurrentTool is Tool.DrawWall or Tool.MarkDoor or Tool.Goal;
         _delete.Enabled = ready && (_selectedWall.HasValue || _selectedDoor.HasValue);
         _undo.Enabled = ready && _history.Count > 0;
-        _preview.Enabled = ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
-        UpdateWalkControl(ready);
-        _applyGoal.Enabled = ready && _target.HasValue;
+        _preview.Enabled = !_browsing && ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
+        UpdateWalkControl(ready && !_browsing);
+        _applyGoal.Enabled = !_browsing && ready && _target.HasValue;
         _save.Enabled = ready && HasChanges;
+        if (_browsing) _tools.Enabled = false;
         _canvas.Floor = _floor.Value;
         _canvas.Goal = _target;
         _canvas.StrokeStart = _anchor;

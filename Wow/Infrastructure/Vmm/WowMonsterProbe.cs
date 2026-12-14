@@ -109,6 +109,8 @@ internal static class WowMonsterProbe
                 if (length != 0) Pointer(slotsPointer);
                 var slots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
                     memory.Read(slotsPointer + (uint)offset, size), token);
+                // Coverage is independent of optional per-unit fields (rank, level, faction).
+                var traversalVerified = slots.Complete;
                 var revivalCoverage = hunting && slots.Complete;
                 slotReadIssue = slots.ReadIssue("capture", slotsPointer);
                 if (slotReadIssue is not null) issue ??= "怪物对象表部分槽位未读完整。";
@@ -130,6 +132,7 @@ internal static class WowMonsterProbe
                     if (!seen.Add(id))
                     {
                         results.Remove(id);
+                        traversalVerified = false;
                         revivalCoverage = false;
                         issue ??= "怪物对象表出现重复 GUID。";
                         continue;
@@ -151,10 +154,11 @@ internal static class WowMonsterProbe
                     catch (InvalidDataException error) when (entity != 0 && error.Message == InactiveMonsterMessage)
                     {
                         issue ??= error.Message;
-                        if (revivalCoverage) inactiveFlags.Add(entity + Offset(Entities, "EntityInactiveOffset"));
+                        if (traversalVerified) inactiveFlags.Add(entity + Offset(Entities, "EntityInactiveOffset"));
                     }
                     catch (Exception error) when (IsReadIssue(error))
                     {
+                        traversalVerified = false;
                         revivalCoverage = false;
                         issue ??= error.Message;
                     }
@@ -168,10 +172,12 @@ internal static class WowMonsterProbe
                 slotReadIssue ??= confirmedSlots.ReadIssue("verify", slotsPointer);
                 if (!slots.Matches(confirmedSlots))
                 {
+                    traversalVerified = false;
                     revivalCoverage = false;
                     issue ??= slotReadIssue is null ? "怪物部分槽位在读取期间变化。" : "怪物对象表部分槽位未读完整。";
                 }
-                revivalCoverage = revivalCoverage && inactiveFlags.All(address => ConfirmInactive(memory, address));
+                traversalVerified = traversalVerified && confirmedSlots.Complete && inactiveFlags.All(address => ConfirmInactive(memory, address));
+                revivalCoverage &= traversalVerified;
                 var actorNow = WowMonsterPlayerFaction.Read(actor.Object, ReadFaction);
                 Require(ReadPointer(memory, actor.Slot, aligned: false, fresh: true) == actor.Object &&
                     new Guid(memory.Read(actor.Object + Offset(World, "ObjectGuidOffset"), 16, fresh: true)) == initial.Actor &&
@@ -182,7 +188,7 @@ internal static class WowMonsterProbe
                     .Select(result => result.Observation).ToArray();
                 Report(issue);
                 return new(identity, initial, observed, Complete: issue is null, Issue: issue, Owner: owner,
-                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue);
+                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue, TraversalVerified: traversalVerified);
             }
             catch (MonsterWorldUnavailableException) { return new(identity, Invalidated: true); }
             catch (Exception error) when (IsReadIssue(error))

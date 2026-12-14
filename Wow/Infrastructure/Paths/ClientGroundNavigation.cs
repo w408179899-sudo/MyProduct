@@ -26,6 +26,7 @@ internal static partial class ClientGroundNavigation
     private const float DefaultGoalHeightTolerance = 1.75f;
     private static readonly float[] LocalSearchMargins = [72];
     private static readonly float[] DetailedTravelSearchMargins = [72, 180, 240, 360];
+    private static readonly float[] LongTravelSearchMargins = [.. DetailedTravelSearchMargins, 540, 720];
     private static readonly float[] GroundSearchMargins = [72, 180, 360, 720];
     private static readonly int WorldTileCount = (int)Math.Ceiling(-2 * Origin / TileSize);
     private static readonly RcConfig Config = new(true, CellsPerTile, CellsPerTile, Border,
@@ -51,20 +52,26 @@ internal static partial class ClientGroundNavigation
         IReadOnlyList<RadarDoor>? doors = null, NavigationMeshCache? cache = null, double goalReach = 0,
         Func<CoordinateRoute, bool>? acceptRoute = null, IReadOnlyList<RadarWall>? goalWalls = null,
         HuntMonsterObstacles? monsterObstacles = null, bool detailed = false, bool expandDetailedArea = false,
-        float? goalHeightTolerance = null, List<float>? searchMargins = null)
+        float? goalHeightTolerance = null, List<float>? searchMargins = null, bool refineEndpoints = false)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
         token.ThrowIfCancellationRequested();
         var source = new WowMapGeometry(archive, position.MapId);
-        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token, detailed: detailed);
+        // Both resolutions cover the same 96-yard tiles. Detour links matching edges at
+        // their actual heights, so one corridor must connect both ends without a straight-line splice.
+        var fineTiles = refineEndpoints
+            ? Corridor(start, start, 144).Concat(Corridor(end, end, 144)).ToHashSet()
+            : null;
+        var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token, detailed: detailed, fineTiles: fineTiles);
         var nav = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var built = new HashSet<(int X, int Z)>();
         var meshTiles = 0;
         var triedDoors = false;
         var preferWidth = monsterObstacles?.Circles.Count is null or 0 && goalWalls?.Count is null or 0;
-        var margins = !detailed ? GroundSearchMargins : expandDetailedArea ? DetailedTravelSearchMargins : LocalSearchMargins;
+        var margins = !detailed ? GroundSearchMargins : !expandDetailedArea ? LocalSearchMargins :
+            HorizontalDistance(start, end) > 160 ? LongTravelSearchMargins : DetailedTravelSearchMargins;
         foreach (var margin in margins)
         {
             searchMargins?.Add(margin);
@@ -118,7 +125,8 @@ internal static partial class ClientGroundNavigation
                 if (Accept(exact)) return exact;
                 if (monsterObstacles?.Blocks(exact) == true)
                 {
-                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles, detailed);
+                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles,
+                        detailed, fineTiles);
                     details = [];
                     if (FindPath(goalMesh, start, end, out route, details, token: token, preferWidth: false,
                         acceptAdjusted: AcceptAdjusted) == SearchOutcome.Reached)
@@ -287,10 +295,10 @@ internal static partial class ClientGroundNavigation
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
         float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false)
+        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false, IReadOnlySet<(int X, int Z)>? fineTiles = null)
     {
         var source = new WowMapGeometry(archive, map);
-        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles, detailed);
+        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles, detailed, fineTiles);
         var mesh = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var covered = new HashSet<(int X, int Z)>();

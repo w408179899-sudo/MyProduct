@@ -11,7 +11,8 @@ public static class WorkerProcessHost
     public static async Task<int> RunAsync(string launchFile, Func<Guid, CancellationToken, Task> runWork,
         IAppLogger logger, TimeSpan interval, CancellationToken token = default, string? expectedProduct = null,
         string? expectedPipe = null, Func<string, CancellationToken, Task<object?>>? readSnapshot = null,
-        Func<long>? readKillCount = null, Func<long>? readDeathCount = null, Func<bool>? recoveryRequested = null)
+        Func<long>? readKillCount = null, Func<long>? readDeathCount = null, Func<bool>? recoveryRequested = null,
+        Action<bool>? onLaunch = null, Action<int>? onWorldRestarts = null, Func<int>? requestedWorldRestart = null)
     {
         var launch = WorkerProcessFiles.Read<WorkerLaunch>(launchFile) ?? throw new InvalidDataException("缺少后台启动配置。");
         if (launch.Id == Guid.Empty || string.IsNullOrWhiteSpace(launch.PipeName) || launch.Token is not { Length: 64 } ||
@@ -25,6 +26,8 @@ public static class WorkerProcessHost
         using var instance = new Mutex(false, @"Local\WOWwow.Worker." + WorkerProcessFiles.Identity(launch.StateFile),
             out var created);
         if (!created) return 13;
+        onLaunch?.Invoke(launch.Recovery);
+        onWorldRestarts?.Invoke(launch.Recovery ? launch.WorldRestarts : 0);
         using var process = Process.GetCurrentProcess();
         var descriptor = new WorkerDescriptor(launch.Id, process.Id, process.StartTime.ToUniversalTime(),
             launch.PipeName, launch.Token);
@@ -94,7 +97,8 @@ public static class WorkerProcessHost
                     return new WorkerProcessStatus(descriptor.ProcessId, descriptor.StartedAt, Interlocked.Read(ref completed))
                     {
                         KillCount = readKillCount?.Invoke(), DeathCount = readDeathCount?.Invoke(),
-                        RecoveryRequested = recoveryRequested?.Invoke() == true
+                        RecoveryRequested = recoveryRequested?.Invoke() == true,
+                        RequestedWorldRestart = requestedWorldRestart?.Invoke() ?? 0
                     };
                 case "shutdown": return true;
                 case "run":

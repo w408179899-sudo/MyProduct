@@ -45,6 +45,12 @@ internal sealed partial class HuntController
             error is (TimeoutException or IOException or HuntInputReleaseException or OperationCanceledException))
         {
             var read = error as HuntSnapshotTimeoutException;
+            if (read is { MissingInitialWorldObjects: true } && workflows is not null &&
+                _maintenanceTrip is null && _pointTaxi?.Snapshot is null && _hearthstoneAttempt is null)
+            {
+                await RecoverInputAsync(token).ConfigureAwait(false);
+                throw;
+            }
             var operation = read?.Channel ?? error.GetType().Name;
             if (_failedOperation != operation || now >= _nextRecoveryLog)
             {
@@ -58,12 +64,13 @@ internal sealed partial class HuntController
                 });
                 _nextRecoveryLog = _clock.GetUtcNow().AddSeconds(10);
             }
-            if (_failedOperation != operation || error is HuntInputReleaseException)
+            if (read is not null || _failedOperation != operation || error is HuntInputReleaseException)
                 await RecoverInputAsync(token).ConfigureAwait(false);
             else
                 _nextTickRecovery = _clock.GetUtcNow() + RecoveryBackoff;
             _failedOperation = operation;
         }
+        finally { SaveWorkflow(); }
     }
 
     private async Task RecoverInputAsync(CancellationToken token)

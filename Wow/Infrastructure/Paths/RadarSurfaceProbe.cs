@@ -78,6 +78,9 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
             var (a, b, c) = Triangle(i);
             if (Math.Max(a.X, Math.Max(b.X, c.X)) < minX || Math.Min(a.X, Math.Min(b.X, c.X)) > maxX ||
                 Math.Max(a.Z, Math.Max(b.Z, c.Z)) < minY || Math.Min(a.Z, Math.Min(b.Z, c.Z)) > maxY) continue;
+            // A height slice through a walkable ramp is a contour, not a collision wall.
+            var normal = Vector3.Cross(b - a, c - a);
+            if (Math.Abs(normal.Y) >= normal.Length() * RadarFloors.WalkableCosine) continue;
             var count = 0;
             IntersectHeight(a, b, level, intersections, ref count);
             IntersectHeight(b, c, level, intersections, ref count);

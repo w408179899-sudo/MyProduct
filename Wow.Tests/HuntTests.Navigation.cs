@@ -342,6 +342,31 @@ internal static partial class HuntTests
         game.World = game.World with { Life = HuntLife.Alive, Position = Position(position) };
     }
 
+    internal static async Task FreeStartBoundsRecoveryAsync()
+    {
+        var goal = new HuntRoutePoint(980, 0, 0);
+        var settings = Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, goal) } };
+        var game = FreeGame();
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation
+        {
+            Start = (_, _) => null,
+            Recover = (position, _, _) => GroundRoute(position, position.Point with { Y = position.Point.Y + 2 })
+        };
+        var bot = FreeBot(game, clock, nav, settings);
+        for (var i = 0; i < 12; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3100);
+        }
+        Check(nav.RecoveryCalls <= 3 && game.Moves.Count <= 3 && nav.StartCalls > 3 &&
+            bot.State == HuntState.TravelToStart, "无路时限制脱困次数，保留目的地并继续重算。");
+        nav.Start = (position, target) => GroundRoute(position, target);
+        clock.Advance(15000);
+        await bot.TickAsync(default);
+        Check(game.World.Position.Point == goal, "路线恢复后仍能到达挂机起点。");
+    }
+
     internal static async Task HuntNavigationRecoversFromBlockedStartAsync()
     {
         var goal = new HuntRoutePoint(60, 0, 0);

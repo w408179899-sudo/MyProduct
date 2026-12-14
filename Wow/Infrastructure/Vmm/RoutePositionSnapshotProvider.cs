@@ -22,7 +22,7 @@ internal sealed class RoutePositionSnapshotProvider(Func<RoutePositionObservatio
             while (true)
             {
                 if (CapturePublication(token) is { } position) return position;
-                await Task.Delay(100, token).ConfigureAwait(false);
+                await Task.Delay(25, token).ConfigureAwait(false);
             }
         }
         finally { _gate.Release(); }

@@ -5,6 +5,9 @@ namespace Wow.Infrastructure.Paths;
 
 internal sealed partial class WowMapGeometry
 {
+    internal bool HasTerrainCover(float x, float y, float z) =>
+        GetTile(TileIndex(y), TileIndex(x))?.Terrain.HasCover(x, y, z) == true;
+
     private const int RadarTileCacheSize = 24;
     private readonly Dictionary<uint, WowTerrainTile> _radarTiles = [];
     private readonly Queue<uint> _radarTileOrder = [];
@@ -63,7 +66,7 @@ internal sealed partial class WowMapGeometry
             var a = Vertex(i);
             var b = Vertex(i + 1);
             var c = Vertex(i + 2);
-            if (Math.Abs(Vector3.Cross(b - a, c - a).Z) > .01f) floors.Add(new(a, b, c));
+            if (Math.Abs(Vector3.Cross(b - a, c - a).Z) > .01f) floors.Add(new(a, b, c, Model: true));
         }
         triangles.AddRange(floors.OrderBy(floor => floor.A.Z + floor.B.Z + floor.C.Z));
 

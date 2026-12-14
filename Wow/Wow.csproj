@@ -12,6 +12,8 @@
   <ItemGroup>
     <PackageReference Include="DotRecast.Detour" Version="2026.3.1" />
     <PackageReference Include="DotRecast.Recast" Version="2026.3.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
     <PackageReference Include="Vmmsharp" Version="5.16.12" />
     <ProjectReference Include="..\Hardware.Dma\Hardware.Dma.csproj" />
     <ProjectReference Include="..\Hardware.KmBox\Hardware.KmBox.csproj" />
@@ -22,6 +24,7 @@
     <InternalsVisibleTo Include="Wow.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Infrastructure/Paths/RadarAtlas.dat" LogicalName="RadarAtlas.dat" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="Wow.Desktop.Shared.ApplicationIcon.ico" />
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />
     <None Remove="Native\MemProcFS\**\*;Native\Casc\**\*" />

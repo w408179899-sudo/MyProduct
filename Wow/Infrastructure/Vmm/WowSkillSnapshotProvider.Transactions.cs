@@ -81,6 +81,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private async Task DispatchTradeAsync(TradeTrace trace, Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
+        JournalTrade(trace);
         try { await dispatch(token).ConfigureAwait(false); }
         catch
         {
@@ -122,7 +123,7 @@ internal sealed partial class WowSkillSnapshotProvider
                         else unchangedSince ??= now;
                         lastObserved = observed;
                     }
-                    if (finishOnNoChange && now - unchangedSince >= TradeNoChangeMs) return Finish("no_confirmed_change");
+                    if (finishOnNoChange && TradeStore is null && now - unchangedSince >= TradeNoChangeMs) return Finish("no_confirmed_change");
                     if (now >= trace.NextReportAt)
                     {
                         logger.Warn(trace.Operation + ".confirmation_waiting", Details("pending"));
@@ -132,6 +133,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
                     T? Finish(string outcome, T? result = null)
                     {
+                        if (result is not null) TradeStore?.Clear(TradeKey(trace.Player));
                         if (isPending()) clear();
                         if (result is not null) TradeConfirmed?.Invoke();
                         _published.Remove((trace.Channel, trace.Stamp.Partition));
@@ -176,6 +178,7 @@ internal sealed partial class WowSkillSnapshotProvider
         BagItem? item = null, uint? quantity = null, uint? merchant = null, int? damaged = null, long? totalCopper = null)
     {
         private readonly long _started = Environment.TickCount64;
+        internal Guid Player => session.Player;
         internal string Operation { get; } = operation;
         internal object Channel { get; } = channel;
         internal WowSnapshotStamp Stamp { get; } = stamp;

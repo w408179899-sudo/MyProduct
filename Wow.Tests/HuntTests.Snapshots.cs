@@ -62,7 +62,7 @@ internal static partial class HuntTests
             };
     }
 
-    internal static async Task UnconfirmedSessionLookupRetainsPublicationsAsync()
+    internal static async Task ModuleLossInvalidatesPublicationsAsync()
     {
         var reader = new FakeReader();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
@@ -71,8 +71,8 @@ internal static partial class HuntTests
         reader.SessionMissing = true;
         reader.SessionReadIssue = new("module_missing", Scope.ProcessId);
 
-        Check(ReferenceEquals(published, await provider.ReadWorldAsync(stop.Token)),
-            "A failed module lookup in the same process retains the official world publication.");
+        using (var shortWait = new CancellationTokenSource(100))
+            await Cancelled(() => provider.ReadWorldAsync(shortWait.Token));
         var dispatched = await provider.TryHuntInputAsync(published,
             (_, _) => throw new InvalidOperationException("A failed session lookup cannot authorize input."), stop.Token);
         Check(!dispatched, "Input still requires a verified session.");
@@ -130,7 +130,7 @@ internal static partial class HuntTests
         void FailScopeCheck()
         {
             reader.SessionMissing = true;
-            reader.SessionReadIssue = new("module_missing", Scope.ProcessId);
+            reader.SessionReadIssue = new("identity_read_changed", Scope.ProcessId);
         }
 
         SkillObservation<SkillCombatFrame> Combat(System.Collections.Immutable.ImmutableArray<SkillCooldown> cooldowns) =>

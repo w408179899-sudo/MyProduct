@@ -41,19 +41,19 @@ public sealed class WorkerProcessManager
         finally { _lifecycle.Release(); }
     }
 
-    internal async Task<WorkerProcessStatus?> RestartAsync(Guid id, Func<bool> shouldRestart, CancellationToken token)
+    internal async Task<WorkerProcessStatus?> RestartAsync(Guid id, Func<bool> shouldRestart, CancellationToken token, int worldRestarts = 0)
     {
         await _lifecycle.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (!shouldRestart()) return null;
             await StopCoreAsync(id, token).ConfigureAwait(false);
-            return shouldRestart() ? await StartCoreAsync(id, shouldRestart, token).ConfigureAwait(false) : null;
+            return shouldRestart() ? await StartCoreAsync(id, shouldRestart, token, recovery: true, worldRestarts: worldRestarts).ConfigureAwait(false) : null;
         }
         finally { _lifecycle.Release(); }
     }
 
-    private async Task<WorkerProcessStatus?> StartCoreAsync(Guid id, Func<bool> shouldStart, CancellationToken token)
+    private async Task<WorkerProcessStatus?> StartCoreAsync(Guid id, Func<bool> shouldStart, CancellationToken token, bool recovery = false, int worldRestarts = 0)
     {
         if (await FindAsync(id, token).ConfigureAwait(false) is { } existing)
             return await ReadStatusAsync(existing, token).ConfigureAwait(false);
@@ -61,7 +61,7 @@ public sealed class WorkerProcessManager
         if (_validateStart is not null) await _validateStart(id, token).ConfigureAwait(false);
         var path = LaunchFile(id);
         var launch = new WorkerLaunch(id, StateFile(id), "wow-worker-" + Guid.NewGuid().ToString("N"),
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow);
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow, recovery, worldRestarts);
         await AtomicJsonFile.WriteAsync(path, launch, WorkerProcessFiles.Json, token).ConfigureAwait(false);
         Process? process = null;
         try

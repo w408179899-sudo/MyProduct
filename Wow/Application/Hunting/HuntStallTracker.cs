@@ -5,7 +5,6 @@ internal sealed class HuntStallTracker(Action requestRecovery, TimeProvider? clo
     private static readonly TimeSpan Limit = TimeSpan.FromMinutes(6);
     private TimeSpan _unresponsive;
     private int _requested;
-    internal MovementStallTracker Movement { get; } = new(clock ?? TimeProvider.System);
     internal HuntProgressMonitor Progress { get; } = new(clock ?? TimeProvider.System);
 
     public void Observe(TimeSpan unresponsive, bool progressed)

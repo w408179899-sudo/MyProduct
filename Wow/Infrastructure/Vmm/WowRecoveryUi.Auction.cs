@@ -9,19 +9,15 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed record AuctionDraft(int Bag, int Slot, long? MarketPrice, long? TotalPrice, Rectangle Post, bool Commodity = false)
 {
-    internal uint QuantityFor(BagItem item)
-    {
-        if ((Bag, Slot) != (item.Bag, item.Slot) || Post.IsEmpty || TotalPrice is not > 0 || item.Quantity == 0) return 0;
-        // Search updates can clear the comparison price while leaving the client's filled price intact.
-        if (MarketPrice is > 0)
-        {
-            var count = TotalPrice.Value / MarketPrice.Value;
-            return count <= item.Quantity && TotalPrice % MarketPrice == 0 ? (uint)count : 0;
-        }
+    internal uint QuantityFor(BagItem item) =>
+        (Bag, Slot) != (item.Bag, item.Slot) || Post.IsEmpty || item.Quantity == 0 ? 0 :
+            Commodity ? item.Quantity : 1;
 
-        var defaultQuantity = Commodity ? item.Quantity : 1;
-        return TotalPrice % defaultQuantity == 0 ? defaultQuantity : 0;
-    }
+    // For a priced order the caller supplies its intended quantity. The comparison price
+    // can disappear while the client refreshes search results and is never an order price.
+    internal bool MatchesPrice(BagItem item, uint quantity, long unitCopper) =>
+        QuantityFor(item) == quantity && quantity > 0 && unitCopper > 0 &&
+        TotalPrice is > 0 && TotalPrice % quantity == 0 && TotalPrice / quantity == unitCopper;
 }
 
 internal sealed record AuctionWindowUi(SkillGameSession Session, CursorSnapshot Cursor, Rectangle Window, bool Blocked);
@@ -76,14 +72,13 @@ internal sealed partial class WowRecoveryUi
         return new(view, detail.Selling, detail.HasDraft);
     }
 
-    internal AuctionDraftUi ReadAuctionDraft(SkillGameSession session)
+    internal AuctionDraftUi ReadAuctionDraft(SkillGameSession session, bool withPrice)
     {
         var (view, detail) = ReadAuction(session, ReadDraft, static (before, after) =>
         {
             Require(before.Selling == after.Selling, "读取期间拍卖出售页显示状态发生变化。");
             Require((before.Draft?.Bag, before.Draft?.Slot, before.Draft?.Commodity) ==
                 (after.Draft?.Bag, after.Draft?.Slot, after.Draft?.Commodity), "读取期间拍卖登记格位或物品类型发生变化。");
-            Require(before.Draft?.MarketPrice == after.Draft?.MarketPrice, "读取期间拍卖参考价发生变化。");
             Require(before.Draft?.TotalPrice == after.Draft?.TotalPrice, "读取期间拍卖总价发生变化。");
             Require(before.Draft?.Post == after.Draft?.Post, "读取期间创建拍卖按钮位置或启用状态发生变化。");
         });
@@ -99,12 +94,15 @@ internal sealed partial class WowRecoveryUi
             var bag = Integer(Get(Table(location), "bagID"), 0, 5);
             var slot = Integer(Get(Table(location), "slotIndex"), 1, 128);
             Require(bag.HasValue && slot.HasValue, "拍卖登记来源格位无效。");
-            var amount = Copper(Get(sellTable, "searchResultPrice"));
-            var total = Table(Get(Table(Get(sellTable, "TotalPrice")), "MoneyDisplayFrame"));
-            var totalPrice = Copper(Get(total, "rawCopper"));
+            long? totalPrice = null;
+            if (withPrice)
+            {
+                var total = Table(Get(Table(Get(sellTable, "TotalPrice")), "MoneyDisplayFrame"));
+                totalPrice = Copper(Get(total, "rawCopper"));
+            }
             var post = EnabledAuctionButton(context.Viewport, Get(sellTable, "PostButton"));
             if (!context.Bounds.Contains(post)) post = Rectangle.Empty;
-            return (true, new(bag!.Value, slot!.Value, amount, totalPrice, post, panel.Commodity));
+            return (true, new(bag!.Value, slot!.Value, null, totalPrice, post, panel.Commodity));
         }
 
         static long? Copper((byte Kind, ulong Address) value)

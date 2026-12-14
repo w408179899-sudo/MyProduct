@@ -238,16 +238,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         try
         {
             follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
-                cameraInput: _cameraInput, logger: logger, onCameraInput: stall is null ? null : () =>
-                {
-                    RecordCameraInput();
-                    if (!follower!.HasForwardInput) stall.Movement.CameraSent();
-                }, onRouteTurn: stall is null ? null : ObserveRouteTurn);
+                cameraInput: _cameraInput, logger: logger, onCameraInput: stall is null ? null : RecordCameraInput,
+                onRouteTurn: stall is null ? null : ObserveRouteTurn);
             return await move(follower, token).ConfigureAwait(false);
         }
-        catch (MovementRecoveryNeeded recovery)
+        catch (CameraFeedbackTimeoutException)
         {
-            await RecoverMovementAsync(recovery, token).ConfigureAwait(false);
+            await ReleaseCameraAsync().ConfigureAwait(false);
             return HuntMove.Interrupted;
         }
         catch (MoveStopped stop)

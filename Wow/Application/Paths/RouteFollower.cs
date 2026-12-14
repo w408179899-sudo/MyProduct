@@ -13,7 +13,7 @@ internal sealed partial class RouteFollower(
     TimeProvider? clock = null,
     RouteDragOptions? dragOptions = null,
     RouteCameraInputState? cameraInput = null,
-    IAppLogger? logger = null, Action? onCameraInput = null, Action<bool>? onRouteTurn = null)
+    IAppLogger? logger = null, Action? onCameraInput = null, Action? onRouteTurn = null)
 {
     private TimeSpan PollInterval => TimeSpan.FromMilliseconds(_drag.PathPollMs);
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
@@ -113,14 +113,17 @@ internal sealed partial class RouteFollower(
                         if (restart || !WithinTurnTolerance(errors, _drag.PathYawTolerance))
                         {
                             var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
+                            var turnStarted = _clock.GetTimestamp();
                             var turn = await AlignAsync(target, map, tolerance, fixedMove: restart, token).ConfigureAwait(false);
                             pose = turn.Pose;
                             if (!turn.Aligned)
                             {
                                 await Delay(PollInterval, token).ConfigureAwait(false);
                                 pose = await read(token).ConfigureAwait(false);
-                                continue;
                             }
+                            // The waypoint deadline measures walking, excluding stationary mouse recovery.
+                            lastAdvance += _clock.GetTimestamp() - turnStarted;
+                            if (!turn.Aligned) continue;
                         }
                         var remaining = Distance(pose.Position.Point, target);
                         if (remaining <= reach)

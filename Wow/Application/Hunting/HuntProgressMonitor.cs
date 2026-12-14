@@ -5,13 +5,12 @@ using Wow.Core.Paths;
 
 namespace Wow.Application.Hunting;
 
-internal enum HuntRecoveryAction { None, Local, Reload, RestartWorker }
+internal enum HuntRecoveryAction { None, Local, RestartWorker }
 
-// The independent timer can interrupt a step, but only the hunt loop owns input.
+// The timer requests a worker replacement even if the current step cannot yield.
 internal sealed class HuntProgressMonitor(TimeProvider clock)
 {
     private static readonly TimeSpan LocalDelay = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan ReloadDelay = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan RestartDelay = TimeSpan.FromMinutes(2);
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
@@ -20,7 +19,6 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private HuntRecoveryAction _queued;
     private bool _local;
     private bool _reload;
-    private CancellationTokenSource? _step;
 
     internal void ObserveWorld(HuntWorld world)
     {
@@ -73,21 +71,12 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
                 return HuntRecoveryAction.None;
             }
             var elapsed = clock.GetElapsedTime(_since);
-            if (elapsed >= (_reload ? RestartDelay : ReloadDelay + RestartDelay))
+            if (elapsed >= RestartDelay)
             {
                 _queued = HuntRecoveryAction.None;
                 return HuntRecoveryAction.RestartWorker;
             }
-            if (_reload) return HuntRecoveryAction.None;
-            if (elapsed >= ReloadDelay)
-            {
-                if (_queued == HuntRecoveryAction.Reload) return HuntRecoveryAction.None;
-                _queued = HuntRecoveryAction.Reload;
-                // A long route or merchant step may have extended its normal deadline.
-                if (_step is { } step) _ = step.CancelAsync();
-                return _queued;
-            }
-            if (_local || elapsed < LocalDelay) return HuntRecoveryAction.None;
+            if (_reload || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
             _local = true;
             return _queued = HuntRecoveryAction.Local;
         }
@@ -99,17 +88,9 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         {
             var action = _queued;
             _queued = HuntRecoveryAction.None;
-            if (action == HuntRecoveryAction.Reload)
-            {
-                // Even if chat is unsafe, bound the wait without retrying Enter indefinitely.
-                _since = clock.GetTimestamp();
-                _reload = true;
-            }
             return action;
         }
     }
-
-    internal void SetStep(CancellationTokenSource? step) { lock (_gate) _step = step; }
 
     internal async Task WatchAsync(Func<bool> pendingTrade, Action restart, IAppLogger logger, CancellationToken token)
     {

@@ -13,7 +13,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, TimeProvider? timeProvider = null,
     IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
     IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
-    HuntProgressMonitor? progressMonitor = null, Func<CancellationToken, Task>? reloadIdle = null)
+    HuntProgressMonitor? progressMonitor = null,
+    Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -103,7 +104,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         {
             token.ThrowIfCancellationRequested();
             var recovery = progressMonitor?.TakeAction();
-            if (recovery is HuntRecoveryAction.Local or HuntRecoveryAction.Reload)
+            if (recovery == HuntRecoveryAction.Local)
             {
                 logger.Warn("hunt.progress.recovering", new Dictionary<string, object?>
                 {
@@ -111,23 +112,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                     ["operation"] = _failedOperation, ["processId"] = _scope?.ProcessId
                 });
                 await RecoverInputAsync(token).ConfigureAwait(false);
-                if (recovery == HuntRecoveryAction.Reload && !_inputReleasePending && reloadIdle is not null)
-                {
-                    try { await reloadIdle(token).ConfigureAwait(false); }
-                    catch (Exception error) when (!token.IsCancellationRequested &&
-                        error is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
-                    {
-                        logger.Warn("hunt.progress.reload_failed", new Dictionary<string, object?>
-                            { ["state"] = State, ["reason"] = error.Message });
-                        await RecoverInputAsync(token).ConfigureAwait(false);
-                    }
-                }
                 continue;
             }
             using var deadline = new CancellationTokenSource(StepTimeout, _clock);
             using var tick = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
             _stepDeadline = deadline;
-            progressMonitor?.SetStep(deadline);
             try { await TickAsync(tick.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && tick.IsCancellationRequested)
             {
@@ -142,11 +131,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 await RecoverInputAsync(token).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromMilliseconds(500), _clock, token).ConfigureAwait(false);
             }
-            finally
-            {
-                progressMonitor?.SetStep(null);
-                _stepDeadline = null;
-            }
+            finally { _stepDeadline = null; }
             await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
         }
     }
@@ -182,6 +167,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 _revivePoint = 0;
             }
             _scope = frame.Session;
+            _restored = false;
             _clearedLowAggressor = Guid.Empty;
             _recentExploration.Clear();
             _recentRecoverySteps.Clear();
@@ -189,6 +175,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ResetReviveRouteRetry();
             _nextExploration = default;
             _nextFreeCenterRetry = default;
+            _freeCenterRecoveryAttempts = 0;
             _freeCenterLanding = null;
             _reportedPetCandidate = null;
             ResetPetRecovery();
@@ -204,6 +191,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _returnAfterFight = false;
         }
 
+        RestoreWorkflow(frame);
         if (frame.Life != HuntLife.Alive)
         {
             TrackStartup("revive");
@@ -338,6 +326,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         {
             progressMonitor?.Waiting();
             SetState(HuntState.Acquire);
+            if (observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
         }
     }
 

@@ -111,5 +111,5 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private sealed record HearthstoneAttempt(RoutePosition Origin, RoutePosition Resume, RoutePosition LastPosition, DateTimeOffset Deadline);
+    internal sealed record HearthstoneAttempt(RoutePosition Origin, RoutePosition Resume, RoutePosition LastPosition, DateTimeOffset Deadline);
 }

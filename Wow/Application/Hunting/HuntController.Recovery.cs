@@ -310,7 +310,8 @@ internal sealed partial class HuntController
         var reach = settings.PathReachDistance;
         var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (obstacles is null) return HuntMove.Interrupted;
-        var route = navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
+        var route = TaxiStation.RequiresOrgrimmarFlight(frame.Position, point) ? null :
+            navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
         if (await TryTravelByTaxiAsync("revive_return", frame, point, reach, route, obstacles, keepMoving, token)
                 .ConfigureAwait(false) is { } flight) return flight;
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))

@@ -14,6 +14,9 @@ internal static class DmaPointTaxi
         CoordinateRoute? ground, IAppLogger logger, CancellationToken token, Action<HuntWorld>? progress = null,
         bool releaseInput = false)
     {
+        var required = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination);
+        if (required && (start.Life != HuntLife.Alive || start.OnTaxi != false))
+            throw new InvalidOperationException("角色当前无法乘机前往奥格瑞玛。");
         if (start.Life != HuntLife.Alive || start.OnTaxi != false || PointTaxiRoute.WithinReach(start.Position.Point, destination, (double)reach))
             return start;
         var nextScan = DateTimeOffset.MinValue;
@@ -23,6 +26,8 @@ internal static class DmaPointTaxi
         {
             await travel.TryTravelAsync(purpose, start, destination, reach, ground, HuntMonsterObstacles.Empty,
                 SafeAsync, WalkToStationAsync, token).ConfigureAwait(false);
+            if (required && !travel.AwaitingFlight)
+                throw new InvalidOperationException("未能乘机前往奥格瑞玛，已停止本次移动。");
             if (!travel.AttemptedInput) return start;
             landingDeadline.CancelAfter(travel.ObservationBudget);
             while (true)
@@ -31,7 +36,12 @@ internal static class DmaPointTaxi
                 if (current.Session != start.Session || current.Life != HuntLife.Alive)
                     throw new InvalidOperationException("移动期间角色状态或地图已变化。");
                 progress?.Invoke(current);
-                if (!travel.WaitForFlight(current)) return current;
+                if (!travel.WaitForFlight(current))
+                {
+                    if (required && !TaxiStation.InOrgrimmar(current.Position.Point))
+                        throw new InvalidOperationException("未确认在奥格瑞玛落地，已停止本次移动。");
+                    return current;
+                }
                 await Task.Delay(400, landingDeadline.Token).ConfigureAwait(false);
             }
         }

@@ -47,7 +47,7 @@ internal sealed partial class AccountSettingsForm
         _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
         var guide = Caption(string.Join(Environment.NewLine,
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
-            UiText.Get("猎人在清包或修理时顺便补箭。箭用完后使用已配置的近战技能。"),
+            UiText.Get("猎人在清包或修理时补充箭袋。读取失败时保留上次确认的箭量，箭用完后使用已配置的近战技能。"),
             UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。")));
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");

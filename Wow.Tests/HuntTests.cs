@@ -753,9 +753,12 @@ internal static partial class HuntTests
 
     internal static void TypedSnapshotBoundary()
     {
+        Check(typeof(TaxiInteraction).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal)
+            .SequenceEqual(["Alive", "OnTaxi", "Position", "Session"]),
+            "登机角色快照只发布会话、存活、飞行状态和位置，不携带选中或软交互目标。");
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RangedWeapon", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
@@ -810,6 +813,13 @@ internal static partial class HuntTests
             var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
             if (!providerDirectory || name != "DmaHuntSession.UiRecovery.cs")
                 Check(!content.Contains("\"/reload\"", StringComparison.Ordinal), $"重载命令必须共用会话输入入口 · {path}");
+            if (!providerDirectory || name is not ("DmaHuntSession.Taxi.cs" or "DmaHuntSession.Maintenance.cs" or
+                "DmaHuntSession.UiRecovery.cs"))
+                Check(!content.Contains("ReloadGameUiAsync", StringComparison.Ordinal),
+                    $"只有飞行和拍卖窗口可以调用重载输入入口 · {path}");
+            if (!providerDirectory || name is not ("WowSkillSnapshotProvider.Taxi.cs" or "WowSkillSnapshotProvider.UiRecovery.cs"))
+                Check(!content.Contains("TryRecoverUiAsync", StringComparison.Ordinal),
+                    $"普通快照和发键核验不能触发界面重载 · {path}");
             if (!providerDirectory || !rawReaders.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
@@ -827,7 +837,7 @@ internal static partial class HuntTests
                         "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
                         "BindingReadIncomplete", "UnobservedSkillKeys",
                         "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(", "UnverifiedIds",
-                        "RevivalCoverageComplete", "LastReadAt", "SessionAvailable", "TrackInputRead(", "TryRecoverUiAsync(",
+                        "RevivalCoverageComplete", "LastReadAt", "SessionAvailable",
                         "ReadRecoveryChannel(", "CaptureAndPublish(" }
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");
         }

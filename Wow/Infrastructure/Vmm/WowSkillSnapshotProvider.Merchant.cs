@@ -275,6 +275,8 @@ internal sealed partial class WowSkillSnapshotProvider
             var purchase = new PendingArrowPurchase(expected.Session, expected.EntryId, button.Offer, baseline, submitted, Environment.TickCount64);
             // A cancelled input call may already have delivered the click.
             _pendingArrowPurchase = purchase;
+            TradeStore?.Save(TradeKey(expected.Session.Player), new TradeIntent(expected.Session.Player,
+                Offer: button.Offer, Before: baseline, Merchant: expected.EntryId));
             try
             {
                 await dispatch(token).ConfigureAwait(false);
@@ -371,7 +373,7 @@ internal sealed partial class WowSkillSnapshotProvider
                         if (current.Value.QuantityOf(purchase.Offer.EntryId) >= required)
                             return Finish("confirmed", current.Value);
                         noIncreaseSince ??= now;
-                        if (now - noIncreaseSince >= ArrowConfirmationNoIncreaseMs) return Finish("no_confirmed_increase");
+                        if (TradeStore is null && now - noIncreaseSince >= ArrowConfirmationNoIncreaseMs) return Finish("no_confirmed_increase");
                     }
                 }
                 finally { _gate.Release(); }
@@ -399,6 +401,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
         ArrowPurchaseConfirmation Finish(string outcome, QuiverArrowStock? stock = null)
         {
+            if (stock is not null) TradeStore?.Clear(TradeKey(purchase.Session.Player));
             if (_pendingArrowPurchase == purchase) _pendingArrowPurchase = null;
             if (stock is not null) TradeConfirmed?.Invoke();
             logger.Info("maintenance.arrows.confirmation_finished", ConfirmationFields(outcome));

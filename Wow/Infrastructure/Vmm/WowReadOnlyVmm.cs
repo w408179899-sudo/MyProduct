@@ -10,11 +10,13 @@ internal sealed class WowReadOnlyVmm : NativeVmm
     private readonly VmmReadCache _readCache;
     private readonly object _readCacheGate = new();
     private readonly Func<long, int>? _readCachePeriod;
+    internal IAppLogger Diagnostics { get; }
 
     internal WowReadOnlyVmm(string endpoint, IAppLogger? logger = null, Func<long, int>? readCachePeriod = null)
         : base(["-device", endpoint])
     {
-        _readCache = new(GetConfig, SetConfig, logger ?? NoOpAppLogger.Instance, endpoint);
+        Diagnostics = logger ?? NoOpAppLogger.Instance;
+        _readCache = new(GetConfig, SetConfig, Diagnostics, endpoint);
         _readCachePeriod = readCachePeriod;
         RefreshReadCache();
     }
