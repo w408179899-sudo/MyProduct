@@ -82,7 +82,13 @@ internal sealed partial class AccountSettingsForm
         var petReviveLabel = ConfigurePetKey(_pickPetReviveKey, UiText.Get("宠物复活"), () => _petReviveKey, ApplyPetReviveKey);
         var hunter = Row(_hunter, petSummonLabel, _pickPetSummonKey, petAttackLabel, _pickPetAttackKey, petReviveLabel, _pickPetReviveKey);
         var modeRow = Row(Caption(UiText.Get("打怪模式")), _mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米")));
-        var hunt = SettingsLayout.Section(UiText.Get("挂机方式"), Row(_autoHunt), modeRow, radius, levelRange, start, coordinates, hunter);
+        var hunt = SectionWithHelp("挂机方式", "huntModeHelp",
+            [
+                "原地打怪围着中心找怪，中心取同地图复活路线的最后一点。没有这条路线时，从启动位置算。",
+                "路径打怪沿录好的路线走，边走边找怪。自由打怪会自己找路。",
+                "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
+                "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
+            ], Row(_autoHunt), modeRow, radius, levelRange, start, coordinates, hunter);
 
         var stationary = Row(_idleReturn, _idleSit);
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
@@ -91,7 +97,13 @@ internal sealed partial class AccountSettingsForm
         var equipmentLevel = Caption(UiText.Get("低于等级"));
         _autoEquip.CheckedChanged += (_, _) => equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
         equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
-        var combat = SettingsLayout.Section(UiText.Get("战斗行为"), Row(_loot, _preferAggressive, _counter),
+        var combat = SectionWithHelp("战斗行为", "huntCombatHelp",
+            [
+                "主动怪是靠近后可能先打你的怪。自由打怪时，勾选优先攻击，同一优先级里会先考虑它们。",
+                "卡怪排除时长填 30 秒，卡住的怪被跳过后，要等 30 秒才会再考虑它。",
+                "原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。",
+                "路径打怪的到点距离填 2 米，走到离路线点约 2 米就可以接着走下一点。"
+            ], Row(_loot, _preferAggressive, _counter),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
             Row(_contest), stationary, returnAfterCombat, stalled, reach);
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
@@ -139,7 +151,11 @@ internal sealed partial class AccountSettingsForm
             _loginCharacter.MaxLength = 64;
             TrackChanges(_loginCharacter);
             var login = SettingsLayout.Section(UiText.Get("游戏登录"), Row(Caption(UiText.Get("角色名")), _loginCharacter));
-            var mouse = SettingsLayout.Section(UiText.Get("鼠标移动"), Row(_pointMouseStandard, _pointMouseSegmented));
+            var mouse = SectionWithHelp("鼠标移动", "pointMouseHelp",
+                [
+                    "这项决定系统怎样把游戏里的鼠标移到要点击的位置。平时可以用「现有移动」。",
+                    "「分段移动」会把较远的鼠标移动分成几小段。比如从屏幕左边移到右边的按钮时，鼠标会沿途分几次移动。"
+                ], Row(_pointMouseStandard, _pointMouseSegmented));
             _pointMouseSegmented.Checked = _account.PointMouseMovement == PointMouseMovementMode.Segmented;
             _pointMouseStandard.Checked = !_pointMouseSegmented.Checked;
             _pointMouseSegmented.CheckedChanged += (_, _) => MarkDirty();

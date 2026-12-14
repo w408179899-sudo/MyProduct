@@ -31,7 +31,12 @@ internal sealed partial class AccountSettingsForm
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var tools = SettingsLayout.Section(UiText.Get("技能设置"), Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills),
+        var tools = SectionWithHelp("技能设置", "skillSettingsHelp",
+            [
+                "起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。",
+                "比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。",
+                "在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。"
+            ], Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills),
             Row(_skillReadStatus));
         body.Controls.Add(tools, 0, 0);
         body.SetColumnSpan(tools, 2);

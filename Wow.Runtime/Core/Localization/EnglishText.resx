@@ -3063,4 +3063,27 @@
   <data name="候选落点" xml:space="preserve"><value>Candidate landing spot</value></data>
   <data name="码" xml:space="preserve"><value>yd</value></data>
   <data name="级" xml:space="preserve"><value>levels</value></data>
+  <data name="{0} · 查看说明" xml:space="preserve"><value>{0} · Help</value></data>
+  <data name="原地打怪围着中心找怪，中心取同地图复活路线的最后一点。没有这条路线时，从启动位置算。" xml:space="preserve"><value>Stationary hunts around the last point of a revive route on the same map. With no such route, it uses your starting position.</value></data>
+  <data name="路径打怪沿录好的路线走，边走边找怪。自由打怪会自己找路。" xml:space="preserve"><value>Route hunts along a saved route. Free finds its own way.</value></data>
+  <data name="打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。" xml:space="preserve"><value>Hunt radius sets where to look. With a 40 m radius and a 15 m lock distance, your character moves closer before trying to select a monster 30 m away within that area.</value></data>
+  <data name="自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。" xml:space="preserve"><value>In Free, at level 30, set 3 below and 2 above to look for levels 27 through 32. Leave the start unset to start looking where you are.</value></data>
+  <data name="主动怪是靠近后可能先打你的怪。自由打怪时，勾选优先攻击，同一优先级里会先考虑它们。" xml:space="preserve"><value>Aggressive monsters may attack as you get close. In Free hunting, the preference puts them first among targets of equal priority.</value></data>
+  <data name="卡怪排除时长填 30 秒，卡住的怪被跳过后，要等 30 秒才会再考虑它。" xml:space="preserve"><value>Set stalled target exclusion to 30 seconds to wait that long before considering a skipped monster again.</value></data>
+  <data name="原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。" xml:space="preserve"><value>Stationary hunting can return to the start when idle or when a fight ends too far from it.</value></data>
+  <data name="路径打怪的到点距离填 2 米，走到离路线点约 2 米就可以接着走下一点。" xml:space="preserve"><value>Set arrival distance to 2 m to move on when you're within about 2 m of a route point.</value></data>
+  <data name="这项决定系统怎样把游戏里的鼠标移到要点击的位置。平时可以用「现有移动」。" xml:space="preserve"><value>This setting controls how the in-game pointer moves to a click location. Standard works for everyday use.</value></data>
+  <data name="「分段移动」会把较远的鼠标移动分成几小段。比如从屏幕左边移到右边的按钮时，鼠标会沿途分几次移动。" xml:space="preserve"><value>Segmented splits longer pointer movements into smaller steps. For example, the pointer moves in several steps when going from the left side of the screen to a button on the right.</value></data>
+  <data name="比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。" xml:space="preserve"><value>Set 22:00 to go online and 06:00 to go offline to run from that evening until the next morning. Keep the main window running.</value></data>
+  <data name="定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。" xml:space="preserve"><value>A relog exits the game and signs in again. Enter 23:30, 02:00 for two daily relogs. If you set online hours, relogs only happen within those hours.</value></data>
+  <data name="默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。" xml:space="preserve"><value>The default time zone is Beijing time. To change it, open Time zone and enter the difference from UTC in minutes. For example, use 540 for UTC+9.</value></data>
+  <data name="关键字只要出现在物品名字里就会匹配。比如填「亚麻布」，「亚麻布卷」也会匹配。只想处理少数物品时，尽量把名字填完整。" xml:space="preserve"><value>Linen Cloth also matches Bolt of Linen Cloth. Enter more of the name to narrow the match.</value></data>
+  <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「亚麻布」在出售名单里，「亚麻布卷」在保留名单里，亚麻布卷会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If you Sell Linen Cloth and Keep Bolt of Linen Cloth, the bolt stays in your bag.</value></data>
+  <data name="「出售」是卖给商人。「丢弃」会把物品从背包扔掉。添加前可以在「背包物品」里先核对名字。" xml:space="preserve"><value>Sell goes to a vendor. Discard throws the item away. Check the name under Bag items before adding it.</value></data>
+  <data name="比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。" xml:space="preserve"><value>If you set health to sit below 40% and stand at 90%, ending a fight at 35% triggers sitting. At 90%, your health is ready for standing.</value></data>
+  <data name="只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。" xml:space="preserve"><value>Set Sit below to 0 for any row you want to ignore, such as mana or pet health.</value></data>
+  <data name="在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。" xml:space="preserve"><value>Pick the same key you use to sit and stand in the game.</value></data>
+  <data name="起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。" xml:space="preserve"><value>Opening skills go at the start of a fight. Skill order is for ongoing combat. Put your favorites at the top.</value></data>
+  <data name="比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。" xml:space="preserve"><value>For example, open with a mark. Put your main attack first in Skill order. While it cools down, the system checks the skills below it.</value></data>
+  <data name="在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。" xml:space="preserve"><value>Use Refresh Action Bar to see new abilities or keys. Use Refresh Configured Skills to update the skills already in your lists.</value></data>
 </root>

@@ -43,7 +43,12 @@ internal sealed partial class AccountSettingsForm
         offset.Value = Math.Clamp((decimal)schedule.UtcOffset.TotalMinutes, offset.Minimum, offset.Maximum);
         var zoneRow = Row(Caption(UiText.Get("UTC 分钟")), offset);
         var help = Row(clock, Caption(UiText.Get("定时计划需要主界面保持运行")), zone);
-        var card = SettingsLayout.Section(UiText.Get("定时计划 · 当前账号"), onlineRow, restartRow, Row(next), help, zoneRow);
+        var card = SectionWithHelp("定时计划 · 当前账号", "accountScheduleHelp",
+            [
+                "比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。",
+                "定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。",
+                "默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。"
+            ], onlineRow, restartRow, Row(next), help, zoneRow);
         card.Name = "accountDailySchedule";
         onlineRow.WrapContents = restartRow.WrapContents = help.WrapContents = true;
 

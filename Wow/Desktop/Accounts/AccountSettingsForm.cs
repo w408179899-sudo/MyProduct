@@ -134,6 +134,7 @@ internal sealed partial class AccountSettingsForm : Form
         Disposed += (_, _) =>
         {
             _manualMaintenanceRequest?.Cancel();
+            _settingsHelpTip.Dispose();
             if (!_pathPage.IsDisposed) _pathPage.Dispose();
         };
         root.ResumeLayout(false);

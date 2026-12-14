@@ -46,10 +46,15 @@ internal sealed partial class AccountSettingsForm
         _careResumeMana = Number("careResumeMana", 1, 100);
         _careResumePetHealth = Number("careResumePetHealth", 1, 100);
         _careRules = CreateCareRulesGrid();
-        Section(body, UiText.Get("坐地恢复"),
+        body.Controls.Add(SectionWithHelp("坐地恢复", "careRestHelp",
+            [
+                "比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。",
+                "只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。",
+                "在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。"
+            ],
             Row(_careRest, Caption(keyTitle), _pickCareRestKey),
             CreateRestThresholds(),
-            Caption(UiText.Get("填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。")));
+            Caption(UiText.Get("填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。"))));
 
         var add = Button(UiText.Get("添加规则"), "careAddRule");
         var skillRefresh = Button(UiText.Get("刷新技能"), "careRefreshSkills");

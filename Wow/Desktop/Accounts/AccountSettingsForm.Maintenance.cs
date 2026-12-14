@@ -162,7 +162,12 @@ internal sealed partial class AccountSettingsForm
         }
         var selector = Row(_bagKeepMode, _bagSellMode, _bagDiscardMode, _bagAuctionMode, entry);
         _bagSellMode.Checked = true;
-        var section = SettingsLayout.Section(UiText.Get("背包处理名单"),
+        var section = SectionWithHelp("背包处理名单", "maintenanceBagHelp",
+            [
+                "关键字只要出现在物品名字里就会匹配。比如填「亚麻布」，「亚麻布卷」也会匹配。只想处理少数物品时，尽量把名字填完整。",
+                "同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「亚麻布」在出售名单里，「亚麻布卷」在保留名单里，亚麻布卷会留在包里。",
+                "「出售」是卖给商人。「丢弃」会把物品从背包扔掉。添加前可以在「背包物品」里先核对名字。"
+            ],
             Caption(UiText.Get("每行一个关键字，按物品名称包含匹配。保留、丢弃和拍卖行优先于出售。")), selector, editor);
         selector.WrapContents = true;
         return section;
