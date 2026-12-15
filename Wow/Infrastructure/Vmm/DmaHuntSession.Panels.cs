@@ -58,6 +58,8 @@ internal sealed partial class DmaHuntSession : IHuntPanels
         if (panel is null && actions is null) return;
         if ((panel?.Session ?? _cameraSession) is not { } session) return;
         var start = Environment.TickCount64;
+        var mapKey = panel is { Bags: false, Key: "L" } ? "L" : "M";
+        var attempts = 0;
         var verifyPanel = panel is { Bags: true } or { Key: not "M" };
         while (Environment.TickCount64 - start < 1800)
         {
@@ -65,14 +67,15 @@ internal sealed partial class DmaHuntSession : IHuntPanels
             {
                 if (verifyPanel && await snapshots.TryPanelActionAsync(session, false, async (ui, ct) =>
                 {
-                    if (ui.Map || !(panel!.Bags ? ui.Bags : ui.OtherOpen)) return true;
+                    if (ui.Map || !(panel!.Bags ? ui.Bags : ui.Matches(panel.Key))) return true;
                     await ToggleAsync(panel.Key, ct).ConfigureAwait(false);
                     return false;
                 }, token).ConfigureAwait(false)) verifyPanel = false;
-                if (!verifyPanel && await snapshots.CheckMapAsync(session, ct => ToggleAsync("M", ct), token).ConfigureAwait(false))
+                if (!verifyPanel && await snapshots.CheckMapAsync(session, ct => ToggleAsync(mapKey, ct), token).ConfigureAwait(false))
                 {
                     if (panel is not null)
-                        logger?.Info("hunt.panel.closed", new Dictionary<string, object?> { ["key"] = panel.Key });
+                        logger?.Info("hunt.panel.closed", new Dictionary<string, object?>
+                            { ["key"] = panel.Key, ["closeAttempts"] = attempts });
                     _panel = null;
                     return;
                 }
@@ -86,7 +89,10 @@ internal sealed partial class DmaHuntSession : IHuntPanels
             if (Environment.TickCount64 < _toggleAfter) return;
             _verifyAfter = Environment.TickCount64 + 75;
             _toggleAfter = Environment.TickCount64 + 650;
-            await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false);
+            var sent = await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false);
+            attempts++;
+            logger?.Info("hunt.panel.close_requested", new Dictionary<string, object?>
+                { ["key"] = key, ["attempt"] = attempts, ["sent"] = sent.Success });
         }
     }
 }

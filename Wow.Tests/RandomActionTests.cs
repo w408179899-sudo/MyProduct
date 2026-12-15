@@ -13,6 +13,10 @@ internal static class RandomActionTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var worker = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/DmaSkillWorker.cs"));
+        var panels = File.ReadAllText(Path.Combine(root.FullName, "Wow/Infrastructure/Vmm/DmaHuntSession.Panels.cs"));
+        if (!panels.Contains("snapshots.TryPanelActionAsync(") || !panels.Contains("snapshots.CheckMapAsync(") ||
+            new[] { "ObservePanels(", "ObserveMapWindow(", "WowRecoveryUi", "WowSkillReader" }.Any(panels.Contains))
+            throw new Exception("Panel input and confirmation must use the snapshot provider");
         var engine = worker.IndexOf("new HuntActionEngine(", StringComparison.Ordinal);
         if (engine < 0 || engine >= worker.IndexOf("new DmaReadRecovery(", StringComparison.Ordinal) ||
             engine != worker.LastIndexOf("new HuntActionEngine(", StringComparison.Ordinal))
@@ -56,7 +60,7 @@ internal static class RandomActionTests
         var ui = new HuntPanels(default!, false, false, false, "B");
         if (ui.OpenKey(true) != "B" || ui.OpenKey(false) != "M" ||
             ui.OpenKey(false, (PanelKey)999) != null ||
-            (ui with { OtherOpen = true }).OpenKey(true) != null ||
+            (ui with { ActiveFrames = ["SocialUIFrame"] }).OpenKey(true) != null ||
             (ui with { Blocked = true }).OpenKey(false) != null ||
             (ui with { Map = true }).OpenKey(true) != null ||
             (ui with { Bags = true }).OpenKey(false) != null) throw new Exception("Panel conflict");
@@ -68,6 +72,7 @@ internal static partial class HuntTests
     private sealed partial class FakeReader : IWowPanelSource
     {
         internal bool MapShown, BagsShown, PartialPanel, OtherShown;
+        internal string ActiveFrame = "ProfessionsFrame";
         internal int MapReads;
         public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
         {
@@ -75,7 +80,7 @@ internal static partial class HuntTests
             return new(new(session, MapShown), !PartialPanel);
         }
         public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token) =>
-            new(new(session, MapShown, BagsShown, false, "SHIFT-B", OtherShown), !PartialPanel);
+            new(new(session, MapShown, BagsShown, false, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
     }
 
     private sealed class PanelClock : TimeProvider
@@ -109,18 +114,30 @@ internal static partial class HuntTests
         }
     }
 
-    private static async Task VerifyPanelAsync(PanelKey key)
+    private static async Task VerifyPanelAsync(PanelKey key, string? replacement = null)
     {
         var clock = new PanelClock();
         var engine = new HuntActionEngine(new ExamplePolicy(key), clock, new SelectFirst(key));
-        var source = new FakeReader { OtherShown = true };
+        var source = new FakeReader
+        {
+            OtherShown = true,
+            ActiveFrame = key switch
+            {
+                PanelKey.K => "ProfessionsFrame", PanelKey.O => "SocialUIFrame", PanelKey.P => "PlayerSpellsFrame",
+                PanelKey.J => "CommunitiesFrame", _ => "CharacterFrame"
+            }
+        };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
         var game = new DmaHuntSession(provider, input, input, actions: engine);
         var world = await game.ReadWorldAsync(default);
         await game.AfterLootAsync(world, default);
         Check(!engine.Panels.IncludesBags && input.Keys.Count == 0, "Bags excluded even if policy requests them");
-        input.OnKeyPress = _ => source.OtherShown = !source.OtherShown;
+        input.OnKeyPress = _ =>
+        {
+            if (key == PanelKey.L) source.MapShown = !source.MapShown;
+            else source.OtherShown = !source.OtherShown;
+        };
         clock.Now = clock.Now.AddMinutes(6);
         await game.UpdatePanelsAsync(world, true, default);
         Check(input.Keys.Count == 0, "Existing panel must block a second one");
@@ -130,15 +147,27 @@ internal static partial class HuntTests
         clock.Now = clock.Now.AddMinutes(6);
         await game.UpdatePanelsAsync(world, true, default);
         await game.AfterLootAsync(world, default);
-        Check(source.OtherShown && input.Keys.SequenceEqual([key.ToString()]), "Panel exclusive");
+        Check((source.OtherShown || source.MapShown) && input.Keys.SequenceEqual([key.ToString()]), "Panel exclusive");
+        if (replacement != null)
+        {
+            source.OtherShown = replacement.Length != 0;
+            source.ActiveFrame = replacement;
+            await game.UpdatePanelsAsync(world, false, default);
+            Check(input.Keys.Count == 1, "Do not reopen a dismissed panel or toggle a different window");
+            return;
+        }
         await game.FaceAsync(world, Start, (_, _) => Task.FromResult(false), default);
-        Check(!source.OtherShown && input.Keys.SequenceEqual([key.ToString(), key.ToString()]), "Close before mouse");
+        Check(!source.OtherShown && !source.MapShown && input.Keys.SequenceEqual([key.ToString(), key.ToString()]), "Close before mouse");
     }
 
     internal static async Task PanelActionsAsync()
     {
+        var professions = new HuntPanels(Scope, false, false, false, null, ["ProfessionsFrame"]);
+        Check(professions.Matches("K") && !professions.Matches("O"), "Only close the matching shortcut");
         foreach (var key in Enum.GetValues<PanelKey>().Where(k => k != PanelKey.M))
             await VerifyPanelAsync(key);
+        await VerifyPanelAsync(PanelKey.K, "");
+        await VerifyPanelAsync(PanelKey.K, "SocialUIFrame");
         var clock = new PanelClock();
         var engine = new HuntActionEngine(new ExamplePolicy(), clock, new SelectFirst(PanelKey.M));
         var source = new FakeReader();

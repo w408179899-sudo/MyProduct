@@ -6,8 +6,12 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record HuntPanels(SkillGameSession Session, bool Map, bool Bags, bool Blocked, string? BagKey, bool OtherOpen = false)
+internal sealed record HuntPanels(SkillGameSession Session, bool Map, bool Bags, bool Blocked, string? BagKey,
+    string[]? ActiveFrames = null)
 {
+    internal bool OtherOpen => ActiveFrames is { Length: > 0 };
+    internal bool Matches(string key) => ActiveFrames?.Any(frame => WowRecoveryUi.ShortcutFrames[frame].Contains(key)) == true;
+
     internal string? OpenKey(bool bags, PanelKey key = PanelKey.M) =>
         Blocked || Map || Bags || OtherOpen || !Enum.IsDefined(key) ? null : bags ? BagKey : key.ToString();
 }
@@ -32,12 +36,16 @@ internal sealed partial class WowRecoveryUi
     }
 
     // Several shortcuts share a parent window or select different tabs in the same frame.
-    private static readonly string[] ShortcutFrames =
-    [
-        "QuestLogFrame", "SpellBookFrame", "PlayerSpellsFrame", "FriendsFrame",
-        "GuildFrame", "CommunitiesFrame", "CharacterFrame", "PVPFrame", "PVPUIFrame",
-        "PVEFrame", "LFGParentFrame", "PlayerTalentFrame", "TalentFrame", "EncounterJournal"
-    ];
+    internal static readonly IReadOnlyDictionary<string, string[]> ShortcutFrames = new Dictionary<string, string[]>
+    {
+        ["QuestLogFrame"] = ["L"], ["SpellBookFrame"] = ["P"], ["PlayerSpellsFrame"] = ["P"],
+        ["FriendsFrame"] = ["O"], ["SocialUIFrame"] = ["O"],
+        ["GuildFrame"] = ["J"], ["CommunitiesFrame"] = ["J"],
+        ["CharacterFrame"] = ["C", "U"], ["ProfessionsFrame"] = ["K"],
+        // Other managed windows prevent opening a shortcut but never authorize a toggle.
+        ["PVPFrame"] = [], ["PVPUIFrame"] = [], ["PVEFrame"] = [], ["LFGParentFrame"] = [],
+        ["PlayerTalentFrame"] = [], ["TalentFrame"] = [], ["EncounterJournal"] = []
+    };
 
     internal HuntPanels ReadPanels(SkillGameSession session)
     {
@@ -45,13 +53,15 @@ internal sealed partial class WowRecoveryUi
         bool Visible(string key) => PanelShown(globals, key);
         var map = Visible("WorldMapFrame");
         var active = ReadManagedPanels(globals).Where(panel => panel.Kind == TableType).ToHashSet();
-        var other = !map && active.Count != 0 && ShortcutFrames.Any(key => active.Contains(Get(globals, key)));
+        var frames = !map && active.Count != 0
+            ? ShortcutFrames.Keys.Where(key => active.Contains(Get(globals, key))).ToArray() : [];
+        var other = frames.Length != 0;
         var bags = !map && !other && (Visible("ContainerFrameCombinedBags") ||
             Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
         var blocked = !map && !bags && !other && (active.Count != 0 || ShownDialogs(globals).Length != 0 ||
             EquipmentBlockingFrames.Any(Visible) || Visible("TaxiFrame"));
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "Panel state changed");
-        return new(session, map, bags, blocked, null, other);
+        return new(session, map, bags, blocked, null, frames);
     }
 }
 

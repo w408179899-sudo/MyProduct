@@ -69,3 +69,22 @@ M、L、P、O、U、C、J、K 共用原地图的 90 至 300 秒计时。每次�
 | 5 | -8852.21 | -146.58 | 81.47 | 58.0 | 14.9 |
 
 未发键、未移动、未保存点位。此次没有实际巡逻主动怪进入范围，实走、长时间停留和临时换点仍待验证。
+
+## 2026-12-15　7 级猎人随机面板开关实测
+
+使用 1.60.1.71427 适配源码，未另取客户端构建号。通过正式快照确认 Roadhog、7 级、职业 3、地图 0、进程 7576。隔离诊断先逐键对照打开前、打开后和同键关闭后的窗口。旧版打开 K 和 O 时都返回 Blocked=true、OtherOpen=false，导致关闭流程跳过原键，地图未显示便记为已关闭。此现象在猎人上复现，路霸旧日志没有逐次关闭发键记录。
+
+| 键 | 实测窗口 | 修复版提前关闭 |
+| --- | --- | --- |
+| M | WorldMapFrame | M 一次 |
+| L | WorldMapFrame | L 一次 |
+| P | PlayerSpellsFrame | P 一次 |
+| O | SocialUIFrame | O 一次 |
+| U | CharacterFrame，打开声望页 | U 一次 |
+| C | CharacterFrame | C 一次 |
+| J | CommunitiesFrame | J 一次 |
+| K | ProfessionsFrame | K 一次 |
+
+隔离 Release 验证使用固定策略依次选键，跳过随机冷却，实际输入和关闭走 DmaHuntSession 与 WowSkillSnapshotProvider。每次计划停留 8167 毫秒，发键返回约 410 毫秒后检查打开状态并请求提前关闭。八次均在同一会话收到打开、同键关闭请求和关闭确认，随后复查窗口已清空。另测 K 保持至计划到期再更新，关闭请求一次，确认已关。没有在路霸上发键或替换运行文件。
+
+hunt.panel.open_requested 记录原键、计划时长和发送结果。hunt.panel.close_requested 记录每次关闭按键、尝试序号和发送结果。hunt.panel.closed 的 closeAttempts 是本次关闭流程的发键次数，零次表示检查时已无需发键，不能据此推断之前成功发过关闭键。手动关闭或换成另一种非地图面板时不补按原键。C/U 共享父窗口，按父窗口匹配。
