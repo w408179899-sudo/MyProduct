@@ -58,6 +58,9 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             return [.. current, new AccountProfile(id, name, characterName.Trim(), change.Saved.Id)
             {
                 GameLoginAccount = loginAccount.Trim(),
+                PointMouseMovement = PointMouseMovementMode.Segmented,
+                Automation = AccountAutomationSettings.ForNewAccount(),
+                Rhythm = new(),
                 ProtectedGameLoginPassword = encrypted
             }];
         }, () =>

@@ -105,9 +105,9 @@ internal static partial class Program
         accounts.Add(Profile(1), "TestHunter", fixture.Online);
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
 
-        VerifyAndSwitch(segmented: false);
         VerifyAndSwitch(segmented: true);
         VerifyAndSwitch(segmented: false);
+        VerifyAndSwitch(segmented: true);
 
         void VerifyAndSwitch(bool segmented)
         {
@@ -118,18 +118,18 @@ internal static partial class Program
                 var planned = Find<RadioButton>(dialog, "pointMouseSegmented");
                 var hold = Find<RadioButton>(dialog, "holdRightAlways");
                 var moving = Find<RadioButton>(dialog, "holdRightMoving");
-                Require(hold.Visible && moving.Visible && hold.Checked == !segmented && moving.Checked == segmented);
-                (segmented ? hold : moving).PerformClick();
-                Require(hold.Checked == segmented && moving.Checked == !segmented);
+                Require(hold.Visible && moving.Visible && hold.Checked == segmented && moving.Checked == !segmented);
+                (segmented ? moving : hold).PerformClick();
+                Require(hold.Checked == !segmented && moving.Checked == segmented);
                 Require(standard.Visible && planned.Visible && standard.Enabled && planned.Enabled && standard.Parent == planned.Parent);
                 Require(standard.Checked == !segmented && planned.Checked == segmented);
                 (segmented ? standard : planned).PerformClick();
                 Require(standard.Checked == segmented && planned.Checked == !segmented);
-                Require(hold.Checked == segmented && moving.Checked == !segmented);
+                Require(hold.Checked == !segmented && moving.Checked == segmented);
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
-                Require(schemes.Load().Single().Settings.KeepRightMouseDown == segmented);
+                Require(schemes.Load().Single().Settings.KeepRightMouseDown == !segmented);
             });
         }
     }

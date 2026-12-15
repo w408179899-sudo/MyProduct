@@ -13,6 +13,25 @@ internal enum HuntMode
 
 internal sealed record AccountAutomationSettings
 {
+    // Keep deserialization of older accounts and schemes independent of new account defaults.
+    internal static AccountAutomationSettings ForNewAccount() => new()
+    {
+        Mode = HuntMode.Free,
+        TargetAcquireDistance = 40,
+        HunterEnabled = true,
+        PetAttackKey = "Ctrl+D1",
+        Maintenance = new()
+        {
+            BagFilter = new()
+            {
+                SellWhiteEquipment = true,
+                SellGreenEquipment = true,
+                Keep = ["剥皮小刀", "矿工锄"]
+            }
+        },
+        Care = new() { Rest = new() { Enabled = true, BelowHealth = 80, ResumeHealth = 90 } }
+    };
+
     internal const string DefaultPetSummonKey = "OemPlus";
     internal const string DefaultPetAttackKey = "OemMinus";
     internal const string DefaultPetReviveKey = "D0";

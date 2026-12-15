@@ -94,7 +94,7 @@ internal static partial class HuntTests
             }
         };
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, navigation: nav, actions: engine);
-        clock.Advance(61 * 60000);
+        clock.Advance((HuntTempo.At(HuntRhythm.DefaultPace).BreakMax + 1) * 60000);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.World.Position.Point == clearing && bot.State == HuntState.Resting,
@@ -166,7 +166,7 @@ internal static partial class Program
         var original = accounts.Load().Single();
         var read = new WorkerRhythmSettings(fixture.AccountsPath, new JsonAccountProfileStore(fixture.AccountsPath),
             original, NoOpAppLogger.Instance);
-        Require(read.Read().Pace == 50);
+        Require(read.Read().Pace == 80);
         var previous = UiText.Language;
         try
         {
@@ -181,7 +181,7 @@ internal static partial class Program
                     Require(dialog.Controls.Find("pickRestPoint", true).Length == 0 &&
                         dialog.Controls.Find("restPoints", true).Length == 0);
                     var slider = Find<TrackBar>(dialog, "huntPace");
-                    Require(slider.Value == (lang == UiText.Chinese ? 50 : 0));
+                    Require(slider.Value == (lang == UiText.Chinese ? 80 : 0));
                     slider.Value = lang == UiText.Chinese ? 0 : 100;
                     PumpUntil(() => accounts.Load().Single().Rhythm?.Pace == slider.Value);
                     Require(Find<Label>(dialog, "pacePreview").Text.Contains(lang == UiText.Chinese ? "65%" : "10%"));
@@ -189,6 +189,11 @@ internal static partial class Program
                     var preview = Find<Label>(dialog, "pacePreview");
                     Require(preview.Visible && preview.Right <= preview.Parent!.ClientSize.Width);
                     Require(slider.Visible && slider.Right <= slider.Parent!.ClientSize.Width);
+                    if (lang == UiText.English)
+                    {
+                        Find<Button>(dialog, "resetPace").PerformClick();
+                        PumpUntil(() => slider.Value == 80 && accounts.Load().Single().Rhythm?.Pace == 80);
+                    }
                     dialog.Close();
                 });
             }

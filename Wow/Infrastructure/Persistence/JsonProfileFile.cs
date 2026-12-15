@@ -19,14 +19,16 @@ internal sealed class JsonProfileFile<TProfile>
     private readonly string _label;
     private readonly Func<TProfile[], bool> _valid;
     private readonly Func<JsonElement, TProfile[]?>? _migrate;
+    private readonly Func<TProfile[]>? _defaults;
 
     public JsonProfileFile(string path, string mutexScope, string label, Func<TProfile[], bool> valid,
-        Func<JsonElement, TProfile[]?>? migrate = null)
+        Func<JsonElement, TProfile[]?>? migrate = null, Func<TProfile[]>? defaults = null)
     {
         _path = Path.GetFullPath(path);
         _label = label;
         _valid = valid;
         _migrate = migrate;
+        _defaults = defaults;
         var pathHash = SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToUpperInvariant()));
         _mutexName = @"Local\WOWwow." + mutexScope + "." + Convert.ToHexString(pathHash);
     }
@@ -75,8 +77,8 @@ internal sealed class JsonProfileFile<TProfile>
                 throw new InvalidDataException(UiText.Format("{0}文件的格式无效或版本不受支持。", UiText.Get(_label)));
             return document.Profiles;
         }
-        catch (FileNotFoundException) { return []; }
-        catch (DirectoryNotFoundException) { return []; }
+        catch (FileNotFoundException) { return _defaults?.Invoke() ?? []; }
+        catch (DirectoryNotFoundException) { return _defaults?.Invoke() ?? []; }
         catch (JsonException error)
         {
             throw new InvalidDataException(UiText.Format("{0}文件无法解析。", UiText.Get(_label)), error);

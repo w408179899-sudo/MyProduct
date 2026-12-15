@@ -6,7 +6,8 @@ namespace Wow.Infrastructure.Accounts;
 internal sealed class JsonSharedMonsterFilters(string path) : ISharedMonsterFilters
 {
     private readonly JsonProfileFile<string> _file = new(path, "MonsterFilters", "共享怪物过滤",
-        names => names.SequenceEqual(MonsterSelection.NormalizeNames(names)));
+        names => names.SequenceEqual(MonsterSelection.NormalizeNames(names)),
+        defaults: () => ["兔子", "鹿", "奶牛", "猫", "绵羊"]);
 
     public IReadOnlyList<string> Load() => _file.ReadPublished();
 

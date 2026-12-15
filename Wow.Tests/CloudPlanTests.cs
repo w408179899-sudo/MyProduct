@@ -36,7 +36,7 @@ internal static class CloudPlanTests
             var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
             profiles.Update(_ => [initial]);
             Check(!File.ReadAllText(paths.Accounts).Contains("CloudPlan", StringComparison.OrdinalIgnoreCase), "Legacy JSON shape changed.");
-            filters.Save([], ["本地屏蔽"]);
+            filters.Save(filters.Load(), ["本地屏蔽"]);
             routes.Save(new SharedRoute("复活", 0, [], 44), null);
             routes.SaveMonsterKillPriorities("复活", [], ["本地优先"]);
             var setup = new AccountSetup(profiles, null!, new WindowsLoginPasswordProtector());
@@ -261,7 +261,7 @@ internal static class CloudPlanTests
 
             var routes = new JsonSharedRouteStore(pathsA.SharedRoutes);
             var filters = new JsonSharedMonsterFilters(pathsA.SharedMonsterFilters);
-            filters.Save([], ["本地屏蔽"]);
+            filters.Save(filters.Load(), ["本地屏蔽"]);
             var account = new AccountProfile(Guid.NewGuid(), "A", "本地身份", null)
             { CloudPlan = binding, Automation = Settings(99).Automation };
             var logger = new InMemoryAppLogger();

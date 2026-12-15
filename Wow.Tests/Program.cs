@@ -1768,11 +1768,14 @@ internal static partial class Program
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "pathSettingsPage"]));
+                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage"]));
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             var mode = Find<ComboBox>(dialog, "hangupMode");
             var savedSchemes = Find<ComboBox>(dialog, "savedAccountSchemes");
+            Require(mode.SelectedIndex == (int)HuntMode.Free && Find<NumericUpDown>(dialog, "targetAcquireDistance").Value == 40);
+            mode.SelectedIndex = (int)HuntMode.Stationary;
+            Require(tabs.TabPages.ContainsKey("pathSettingsPage"));
             var routeLink = Find<Button>(dialog, "openReviveRoute");
             var basePage = Find<TabPage>(dialog, "basicHuntSettingsPage");
             Require(basePage.PointToClient(savedSchemes.PointToScreen(Point.Empty)).X >= basePage.ClientSize.Width / 2 &&
@@ -1798,9 +1801,7 @@ internal static partial class Program
             var attackKeyLabel = Find<Label>(dialog, "petAttackKeyLabel");
             var reviveKey = Find<Button>(dialog, "petReviveKey");
             var reviveKeyLabel = Find<Label>(dialog, "petReviveKeyLabel");
-            Require(hunter.Text == "猎人" && !hunter.Checked && !petKey.Visible && !petKeyLabel.Visible &&
-                !attackKey.Visible && !attackKeyLabel.Visible && !reviveKey.Visible && !reviveKeyLabel.Visible);
-            hunter.Checked = true;
+            Require(hunter.Text == "猎人" && hunter.Checked);
             var hunterRow = hunter.Parent!;
             Require(new Control[] { petKeyLabel, petKey, attackKeyLabel, attackKey, reviveKeyLabel, reviveKey }
                 .All(control => control.Parent == hunterRow && control.Left > hunter.Left && control.Right <= hunterRow.ClientSize.Width &&
@@ -1812,10 +1813,10 @@ internal static partial class Program
             DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
             Require(petKey.Text == "C+6");
-            Require(attackKey is { Visible: true, Text: "-" } && attackKeyLabel is { Visible: true, Text: "宠物攻击" });
+            Require(attackKey is { Visible: true, Text: "C+1" } && attackKeyLabel is { Visible: true, Text: "宠物攻击" });
             DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
-            Require(attackKey.Text == "-");
+            Require(attackKey.Text == "C+1");
             DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
                 picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D7")).PerformClick());
             Require(attackKey.Text == "C+7");
@@ -1900,7 +1901,7 @@ internal static partial class Program
             Require(!Find<TabControl>(dialog, "accountSettingsTabs").TabPages.ContainsKey("identitySettingsPage") &&
                 dialog.Text.Contains("账号乙"));
         });
-        Require(accounts.Load().Single(x => x.Id == destination).Automation.Mode == HuntMode.Stationary);
+        Require(accounts.Load().Single(x => x.Id == destination).Automation.Mode == HuntMode.Free);
         InSettings(destination, dialog =>
         {
             PumpUntil(() => Find<ComboBox>(dialog, "savedAccountSchemes").Items.Count == 1);
@@ -2419,6 +2420,19 @@ internal static partial class Program
         var otherId = accounts.Add(Profile(2), "", fixture.Online);
         var routes = new JsonSharedRouteStore(paths.SharedRoutes);
         var filters = new JsonSharedMonsterFilters(paths.SharedMonsterFilters);
+        var defaults = filters.Load();
+        Require(defaults.SequenceEqual(["兔子", "鹿", "奶牛", "猫", "绵羊"]));
+        filters.Save(defaults, []);
+        Require(new JsonSharedMonsterFilters(paths.SharedMonsterFilters).Load().Count == 0);
+        var account = accounts.Load().Single(x => x.Id == id);
+        Require(account.PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Segmented);
+        Require(account.Automation is
+        {
+            Mode: HuntMode.Free, TargetAcquireDistance: 40, HunterEnabled: true, PetAttackKey: "Ctrl+D1",
+            EnableLoot: true, KeepRightMouseDown: true, FreeHunt: { LevelsBelow: 2, LevelsAbove: 2 },
+            Maintenance.BagFilter: { SellWhiteEquipment: true, SellGreenEquipment: true, Keep: ["剥皮小刀", "矿工锄"] },
+            Care.Rest: { Enabled: true, BelowHealth: 80, ResumeHealth: 90 }
+        });
         var north = routes.Save(new("北线", 1, [new(1, 2, 3)], null), null);
         routes.Save(new("南线", 1, [new(4, 5, 6)], null), null);
         var samples = new[] { "甲怪", "乙怪", "乙怪", "丙怪" }
@@ -2484,6 +2498,7 @@ internal static partial class Program
 
         InSettings(otherId, dialog =>
         {
+            Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Stationary;
             var excluded = Find<ListBox>(dialog, "monsterFilters");
             PumpUntil(() => excluded.Items.Count == 1);
             Require(excluded.Items.Cast<string>().SequenceEqual(["甲怪"]));
@@ -2755,8 +2770,13 @@ internal static partial class Program
                 sellMode.PerformClick();
                 Require(sellMode.Checked && !discardMode.Checked && !bagDiscard.Visible && saleList.Visible && addKeyword.Visible);
                 var whiteEquip = Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment");
-                Require(whiteEquip is { Checked: false, Visible: true });
-                whiteEquip.Checked = true;
+                Require(whiteEquip is { Checked: true, Visible: true });
+                Require(Find<CheckBox>(dialog, "maintenanceSellGreenEquipment").Checked);
+                Require(BagEntries(bagKeep).SequenceEqual(["剥皮小刀", "矿工锄"]));
+                bagKeep.Rows.Clear();
+                tabs.SelectedIndex = 0;
+                Find<CheckBox>(dialog, "hunterEnabled").Checked = false;
+                tabs.SelectedTab = page;
                 Require(!Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
                 var sellNow = Find<Button>(dialog, "maintenanceSellInventory");
                 Require(sellNow.Enabled && dialog.Controls.Find("maintenanceArrowThreshold", true).Length == 0);

@@ -2,7 +2,8 @@ namespace Wow.Core.Accounts;
 
 internal sealed record HuntRhythm
 {
-    public int Pace { get; init; } = 50;
+    internal const int DefaultPace = 80;
+    public int Pace { get; init; } = DefaultPace;
 
     internal HuntRhythm Normalize() => this with { Pace = Math.Clamp(Pace, 0, 100) };
 }

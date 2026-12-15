@@ -23,7 +23,7 @@ internal sealed partial class AccountSettingsForm
         preview.Name = "pacePreview";
         var summary = Caption("");
         var status = Caption(en ? "Changes here are saved automatically for this account." : "本页自动保存，仅对当前账号生效。");
-        var reset = Button(en ? "Reset to 50" : "恢复默认", "resetPace");
+        var reset = Button(en ? $"Reset to {HuntRhythm.DefaultPace}" : "恢复默认", "resetPace");
         var debounce = new System.Windows.Forms.Timer { Interval = 300 };
         var pending = false;
         void Save()
@@ -52,7 +52,7 @@ internal sealed partial class AccountSettingsForm
                 ? $"Open a panel every {p.PanelMin}–{p.PanelMax} sec   ·   Check bags after loot {p.BagPercent}%"
                 : $"查看窗口间隔 {p.PanelMin}～{p.PanelMax} 秒   ·   拾取后看背包 {p.BagPercent}%";
         }
-        reset.Click += (_, _) => slider.Value = 50;
+        reset.Click += (_, _) => slider.Value = HuntRhythm.DefaultPace;
         slider.ValueChanged += (_, _) =>
         {
             UpdatePreview();
