@@ -75,25 +75,25 @@ internal sealed partial class NavigationRadarForm
         if (_npcFile is { } file)
         {
             menu.Items.Add(new ToolStripSeparator());
-            AddOption("自动保存已发布的商人资料", RadarNpcCollector.PassiveOff(file), true);
-            AddOption("持续空闲时补扫附近 NPC（共享）", RadarNpcCollector.IdleOption(file), false);
+            AddOption("自动保存已发布的商人资料", RadarNpcCollector.PassiveOff(file), "passive");
+            AddOption("持续空闲时补扫附近 NPC（共享）", RadarNpcCollector.IdleOff(file), "idle");
         }
-        void AddOption(string title, string path, bool inverted)
+        void AddOption(string title, string path, string setting)
         {
-            var option = new ToolStripMenuItem(title) { Checked = File.Exists(path) != inverted };
+            var option = new ToolStripMenuItem(title) { Checked = !File.Exists(path) };
             option.Click += (_, _) =>
             {
                 try
                 {
-                    if (option.Checked == inverted)
+                    if (option.Checked)
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                         File.WriteAllText(path, "1");
                     }
                     else File.Delete(path);
-                    option.Checked = File.Exists(path) != inverted;
+                    option.Checked = !File.Exists(path);
                     _log.Info("radar.npc.option", new Dictionary<string, object?> {
-                        ["setting"] = inverted ? "passive" : "idle", ["enabled"] = option.Checked });
+                        ["setting"] = setting, ["enabled"] = option.Checked });
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

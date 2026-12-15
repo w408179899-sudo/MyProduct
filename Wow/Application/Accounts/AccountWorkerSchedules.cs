@@ -37,7 +37,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
         {
             if (profile.Schedule is { Enabled: true } settings)
             {
-                if (start && settings.OnlineEnabled && !DailySchedule.Window(settings, _clock.GetUtcNow()).Online)
+                if (start && settings.HasWindows && DailySchedule.Current(settings, _clock.GetUtcNow()).Action == DailyScheduleAction.Exit)
                     throw new InvalidOperationException("当前时间在设置的后台运行窗口之外。");
                 await Runner(profile.Id).SetManualPauseAsync(settings, pause: !start, token).ConfigureAwait(false);
             }
@@ -88,6 +88,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
 
         async Task DispatchAsync(DailyScheduleDecision decision, CancellationToken token)
         {
+            // Rest and Start both need a worker. An active worker changes mode in place.
             if (decision.Action == DailyScheduleAction.Exit ||
                 decision.Action == DailyScheduleAction.Restart && exitedRestart != decision.Occurrence)
             {

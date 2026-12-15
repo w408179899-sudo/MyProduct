@@ -31,7 +31,7 @@ internal sealed class RadarNpcCollector : IAsyncDisposable
         _writer = DrainAsync();
     }
 
-    internal static string IdleOption(string file) => file + ".idle";
+    internal static string IdleOff(string file) => file + ".idle-off";
     internal static string PassiveOff(string file) => file + ".passive-off";
 
     internal void Offer(CampNpc site)
@@ -101,7 +101,7 @@ internal sealed class RadarNpcCollector : IAsyncDisposable
         if (now - _idleSince < 3000 || now < _nextCheck) return;
         _nextCheck = now + 10000;
         if (!_idleWrite.IsCompleted) { Skip("saving"); return; }
-        if (!File.Exists(IdleOption(_file))) { Skip("disabled"); return; }
+        if (File.Exists(IdleOff(_file))) { Skip("disabled"); return; }
         var p = position.Point;
         var key = RadarNpcDatabase.Block(position.MapId, p);
         var directory = _file + ".observed-" + WowNavigationMaps.DataBuild.Revision;

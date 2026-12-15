@@ -306,7 +306,7 @@ internal static class Program
                     var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
-                        attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read);
+                        attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
                         account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));

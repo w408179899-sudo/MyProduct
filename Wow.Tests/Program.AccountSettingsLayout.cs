@@ -215,7 +215,10 @@ internal static partial class Program
                     var end = Find<TextBox>(dialog, "dailyWindowEnd");
                     var slots = Find<TextBox>(dialog, "dailyRestartTimes");
                     Require(window.Visible && restart.Visible && !start.Visible && !slots.Visible);
+                    var rest = Find<CheckBox>(dialog, "dailyOnlineRest");
+                    Require(rest.Visible && !rest.Checked);
                     window.Checked = restart.Checked = true;
+                    Require(rest.Visible);
                     start.Text = "20:00";
                     end.Text = "06:00";
                     slots.Text = "23:30, 02:10";
@@ -236,12 +239,27 @@ internal static partial class Program
                         Require(field.Visible && field.Enabled && field.CanSelect);
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(field.RectangleToScreen(field.ClientRectangle)));
                     }
+                    rest.Checked = true;
+                    Require(!window.Checked && !start.Visible && Find<TextBox>(dialog, "restWindowStart").Visible);
+                    window.Checked = true;
+                    Require(!rest.Checked && start.Visible && start.Text == "20:00");
+                    rest.Checked = true;
+                    Require(!window.Checked);
+                    Find<Button>(dialog, "removeRestWindow2").PerformClick();
+                    Find<TextBox>(dialog, "restWindowStart").Text = "06:00";
+                    Find<TextBox>(dialog, "restWindowEnd").Text = "08:00";
+                    Find<Button>(dialog, "addRestWindow").PerformClick();
+                    Find<TextBox>(dialog, "restWindowStart2").Text = "10:00";
+                    Find<TextBox>(dialog, "restWindowEnd2").Text = "11:00";
+                    Find<Button>(dialog, "addRestWindow").PerformClick();
+                    Find<Button>(dialog, "removeRestWindow3").PerformClick();
                     Require(accounts.Load().Single().Schedule is null);
                     Find<Button>(dialog, "saveAccountSettings").PerformClick();
                     PumpUntil(() => form.HasSaved);
                 });
                 var saved = accounts.Load().Single().Schedule;
-                Require(saved is { OnlineEnabled: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
+                Require(saved is { OnlineEnabled: false, OnlineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
+                    saved.RestWindows is [{ Start: "06:00", End: "08:00" }, { Start: "10:00", End: "11:00" }] &&
                     saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
             }
@@ -306,8 +324,9 @@ internal static partial class Program
                 using var form = new AccountSettingsForm(account with
                     {
                         Automation = new() { HunterEnabled = true },
-                        Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true,
-                            AdditionalWindows = [new("23:00", "01:00")] }
+                        Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true, OnlineRest = true,
+                            OnlineStart = "06:00", OnlineEnd = "12:00",
+                            AdditionalWindows = [new("13:00","17:00"), new("18:00","23:59")] }
                     },
                     accounts, schemes, maintenanceSchemes: maintenanceSchemes,
                     freeHuntPoints: new JsonFreeHuntPointStore(paths.FreeHuntPoints));
@@ -328,11 +347,20 @@ internal static partial class Program
                         VisualBounds(Find<TabPage>(dialog, "basicHuntSettingsPage")).Contains(VisualBounds(segmentedMouse)));
                     Aligned("savedAccountSchemes", "loadAccountScheme");
                     Aligned("hangupMode", "targetAcquireDistance");
+                    var offline = Find<CheckBox>(dialog, "dailyWindowEnabled");
+                    var onlineRest = Find<CheckBox>(dialog, "dailyOnlineRest");
+                    Require(!offline.Checked && onlineRest.Checked);
+                    Aligned("restWindowStart3", "restWindowEnd3");
+                    var card = Find<Control>(dialog, "accountDailySchedule");
+                    foreach (var key in new[] { "dailyOnlineRest", "addRestWindow", "restWindowStart3", "restWindowEnd3", "removeRestWindow3" })
+                        Require(card.RectangleToScreen(card.ClientRectangle).Contains(VisualBounds(Find<Control>(dialog, key))));
+                    offline.Checked = true;
+                    Require(!onlineRest.Checked);
                     Aligned("dailyWindowStart", "dailyWindowEnd");
                     Aligned("dailyWindowStart2", "dailyWindowEnd2");
                     var scheduleCard = Find<Control>(dialog, "accountDailySchedule");
                     var scheduleBounds = scheduleCard.RectangleToScreen(scheduleCard.ClientRectangle);
-                    foreach (var scheduleField in new[] { "dailyWindowStart", "dailyWindowEnd", "dailyRestartTimes", "nextAccountSchedule",
+                    foreach (var scheduleField in new[] { "dailyOnlineRest", "dailyWindowStart", "dailyWindowEnd", "dailyRestartTimes", "nextAccountSchedule",
                         "dailyWindowStart2", "dailyWindowEnd2", "addDailyWindow", "removeDailyWindow2" })
                         Require(scheduleBounds.Contains(VisualBounds(Find<Control>(dialog, scheduleField))));
                     tabs.SelectTab("maintenanceSettingsPage");

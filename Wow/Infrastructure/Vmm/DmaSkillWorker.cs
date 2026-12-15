@@ -1,6 +1,7 @@
 using Hardware.Dma;
 using Wow.Application.Accounts;
 using Wow.Application.Hunting;
+using Wow.Application.Scheduling;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -17,7 +18,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
     Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null, string? npcFile = null,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
-    Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null)
+    Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -75,7 +76,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             if (automation.HasSkillWork)
                                 await new GameRecovery(logger, requestWorkerRestart: requestWorkerRestart,
                                     worldRestarts: worldRestarts, requestWorldRestart: requestWorldRestart)
-                                    .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunWorkAsync, ExitAsync, exclusive)
+                                    .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunScheduledAsync, ExitAsync, exclusive)
                                     .ConfigureAwait(false);
                             else
                                 await LoginAsync(exclusive).ConfigureAwait(false);
@@ -121,6 +122,40 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && release.IsCancellationRequested)
                                 {
                                     throw new TimeoutException("切换游戏状态前等待键鼠释放超时。");
+                                }
+                            }
+
+                            async Task RunScheduledAsync(Action requestRecovery, CancellationToken cancellationToken)
+                            {
+                                await OnlineRest.RunAsync(scheduledAction ?? (() => DailyScheduleAction.Start), authorized,
+                                    ct => RunWorkAsync(requestRecovery, ct), RestAsync, ReleaseForTransitionAsync,
+                                    cancellationToken).ConfigureAwait(false);
+                            }
+
+                            async Task RestAsync(CancellationToken ct)
+                            {
+                                var game = new DmaHuntSession(session, keyboard, keyboard, logger: logger,
+                                    cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
+                                var defense = new HuntController(automation, game, logger, excludedNames, priorities);
+                                var rest = new OnlineRest();
+                                logger.Info("schedule.rest.started");
+                                while (authorized())
+                                {
+                                    ct.ThrowIfCancellationRequested();
+                                    if (rest.WaitingForJump)
+                                    {
+                                        await Task.Delay(500, ct).ConfigureAwait(false);
+                                        continue;
+                                    }
+                                    var frame = await game.ReadWorldAsync(ct).ConfigureAwait(false);
+                                    if (frame.Life == HuntLife.Alive && frame.OnTaxi != true && !frame.PlayerCastingOrChanneling &&
+                                        (!automation.AutoHuntEnabled || rest.Arrived ||
+                                         !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
+                                    {
+                                        await rest.TickAsync(() => game.RestHearthstoneAsync(frame, ct),
+                                            () => game.RestJumpAsync(frame, ct), logger).ConfigureAwait(false);
+                                    }
+                                    await Task.Delay(rest.Arrived ? 1000 : 300, ct).ConfigureAwait(false);
                                 }
                             }
 

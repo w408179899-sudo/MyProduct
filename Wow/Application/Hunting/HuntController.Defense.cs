@@ -12,6 +12,16 @@ internal sealed partial class HuntController
     private Guid _stalledAttacker;
     private DateTimeOffset _nextUrgentDefenseScan;
 
+    internal async Task<bool> DefendDuringRestAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return true;
+        var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+        if (survey.Session != frame.Session) return true;
+        var attackers = survey.Units.Where(frame.IsDefenseTarget).ToArray();
+        if (attackers.Length == 0 && !frame.Target.Defending) return false;
+        return await TickDefenseAsync(frame, attackers, token, MonsterObstacles(frame, survey.Units)).ConfigureAwait(false);
+    }
+
     private async Task<bool> TickDefenseAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, CancellationToken token,
         HuntMonsterObstacles monsterObstacles)
     {

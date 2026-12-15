@@ -204,15 +204,17 @@ internal static class RadarAtlasTests
                 }
                 worker.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
+            File.WriteAllText(RadarNpcCollector.IdleOff(file), "1");
             WaitAtSite(frame);
-            Check(calls == 0, "默认零扫描");
-            File.WriteAllText(RadarNpcCollector.IdleOption(file), "1");
+            Check(calls == 0, "手动关闭后不补扫");
+            File.Delete(RadarNpcCollector.IdleOff(file));
             WaitAtSite(frame with { Life = HuntLife.Ghost });
             WaitAtSite(frame with { OnTaxi = true });
             WaitAtSite(frame with { PlayerCastingOrChanneling = true });
             WaitAtSite(frame with { Target = new(Guid.NewGuid(), 1, true, false) });
             Check(calls == 0, "忙时不补扫");
             WaitAtSite(frame);
+            Check(calls == 1, "无设置时默认开启空闲补扫");
             WaitAtSite(frame);
             Check(calls == 1 && log.Entries.Any(e => e.EventName == "radar.npc.skipped" &&
                 Equals(e.Fields["reason"], "observed")), "不同账号共享采集进度");

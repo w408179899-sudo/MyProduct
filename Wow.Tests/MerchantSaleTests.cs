@@ -173,7 +173,7 @@ internal static class MerchantSaleTests
         {
             "distance-edge" => bind with { Y = bind.Y + 192, Z = bind.Z + 56 },
             "height-edge" => bind with { Z = bind.Z + 100 },
-            "far" => bind with { Y = bind.Y + 193, Z = bind.Z + 56 },
+            "far" or "rest" => bind with { Y = bind.Y + 193, Z = bind.Z + 56 },
             "rebound" => bind with { Y = bind.Y + 201 },
             "other-floor" => bind with { Z = bind.Z - 101 },
             _ => new HuntRoutePoint(-1594.476m, 3146.21m, 46.49511m)
@@ -196,6 +196,29 @@ internal static class MerchantSaleTests
         using var provider = new WowSkillSnapshotProvider(source, log, input);
         var session = new DmaHuntSession(provider, input, input);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+
+        if (scenario == "rest")
+        {
+            source.Gear = [];
+            Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) != HearthstoneUseResult.Sent &&
+                input.Keys.Count == 0, "Intact gear cannot trigger a repair return.");
+            var frame = source.World;
+            source.World = frame with { PlayerCastingOrChanneling = true };
+            Check(!await session.RestJumpAsync(frame, timeout.Token) &&
+                await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
+                clicks == 0 && input.Keys.Count == 0, "Busy player cannot jump or hearth.");
+            source.World = frame;
+            source.InCombat = true;
+            Check(!await session.RestJumpAsync(frame, timeout.Token) &&
+                await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
+                clicks == 0 && input.Keys.Count == 0, "Combat blocks both rest actions.");
+            source.InCombat = false;
+            Check(await session.RestHearthstoneAsync(frame, timeout.Token) == HearthstoneUseResult.Sent &&
+                clicks == 1, "Rest can hearth without broken gear.");
+            Check(await session.RestJumpAsync(frame, timeout.Token) && input.Keys.Last() == "Space",
+                "Rest dispatches one Space after verification.");
+            return;
+        }
 
         if (scenario == "short-read")
         {
@@ -239,8 +262,12 @@ internal static class MerchantSaleTests
     }
 
     private sealed class BoundHearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint origin)
-        : HearthstoneMaintenanceSource(npc, bags, origin), IWowHearthstoneBindingSource
+        : HearthstoneMaintenanceSource(npc, bags, origin), IWowHearthstoneBindingSource, IWowInventoryAccessSource
     {
+        internal bool InCombat;
+        public SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token) =>
+            new(new(session, 3, 15, World.Life, InCombat, World.PlayerCastingOrChanneling, Guid.Empty), true);
+
         internal uint BindingMap;
         internal HuntRoutePoint BindingPoint;
         internal bool BindingShortRead;

@@ -8,6 +8,10 @@ public sealed record DailyWindow(string Start, string End);
 public sealed class DailyScheduleSettings
 {
     public bool OnlineEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OnlineRest { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<DailyWindow>? RestWindows { get; set; }
     public string OnlineStart { get; set; } = "08:00";
     public string OnlineEnd { get; set; } = "22:00";
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -15,12 +19,14 @@ public sealed class DailyScheduleSettings
     public bool RestartEnabled { get; set; }
     public List<string> RestartTimes { get; set; } = ["22:00"];
     public TimeSpan UtcOffset { get; set; } = DailySchedule.Offset;
-    public bool Enabled => OnlineEnabled || RestartEnabled;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasWindows => OnlineEnabled || OnlineRest;
+    public bool Enabled => HasWindows || RestartEnabled;
 
     public DailyScheduleSettings Clone() => new()
     {
-        OnlineEnabled = OnlineEnabled, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
-        AdditionalWindows = AdditionalWindows?.ToList(),
+        OnlineEnabled = OnlineEnabled, OnlineRest = OnlineRest, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
+        AdditionalWindows = AdditionalWindows?.ToList(), RestWindows = RestWindows?.ToList(),
         RestartEnabled = RestartEnabled, RestartTimes = RestartTimes?.ToList() ?? [], UtcOffset = UtcOffset
     };
 
@@ -30,17 +36,28 @@ public sealed class DailyScheduleSettings
         if (UtcOffset < TimeSpan.FromHours(-14) || UtcOffset > TimeSpan.FromHours(14) ||
             UtcOffset.Ticks % TimeSpan.TicksPerMinute != 0)
             throw new FormatException("UTC 偏移量必须介于 −14:00 和 +14:00 之间，精确到分钟。");
-        if (OnlineEnabled || copy.AdditionalWindows is { Count: > 0 })
+        // Older accounts stored both flags for online rest. Prefer the explicit rest choice.
+        if (OnlineRest) copy.OnlineEnabled = false;
+        if (copy.HasWindows)
         {
             var ranges = new List<(TimeSpan Start, TimeSpan End)>();
-            var first = Validate(new(OnlineStart, OnlineEnd));
-            copy.OnlineStart = first.Start;
-            copy.OnlineEnd = first.End;
-            copy.AdditionalWindows = copy.AdditionalWindows?.Select(Validate).ToList();
+            if (OnlineRest)
+            {
+                var rest = copy.RestWindows ?? DailySchedule.RestDefaults(copy);
+                if (rest.Count == 0) throw new FormatException("请添加休息区间或取消在线休息。");
+                copy.RestWindows = rest.Select(Validate).ToList();
+            }
+            else
+            {
+                var first = Validate(new(OnlineStart, OnlineEnd));
+                copy.OnlineStart = first.Start;
+                copy.OnlineEnd = first.End;
+                copy.AdditionalWindows = copy.AdditionalWindows?.Select(Validate).ToList();
+            }
             ranges.Sort();
             for (int i = 1; i < ranges.Count; i++)
                 if (ranges[i].Start < ranges[i - 1].End)
-                    throw new FormatException("挂机区间重叠，请调整上线或下线时间。");
+                    throw new FormatException(OnlineRest ? "休息区间重叠，请调整休息时间。" : "挂机区间重叠，请调整上线或下线时间。");
 
             DailyWindow Validate(DailyWindow window)
             {

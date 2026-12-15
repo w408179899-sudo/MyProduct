@@ -41,9 +41,10 @@ public sealed class DailyScheduleRunner
         var current = settings.Normalize();
         var signature = Signature(current);
         var now = _time.GetUtcNow();
-        var window = current.OnlineEnabled ? DailySchedule.Window(current, now) : default;
-        var outsideWindow = current.OnlineEnabled && !window.Online;
-        CancelActive(active => signature != active.Signature || (outsideWindow && active.Action != DailyScheduleAction.Exit));
+        var window = current.HasWindows ? DailySchedule.Current(current, now) : null;
+        var outsideWindow = window is { Action: not DailyScheduleAction.Start };
+        CancelActive(active => signature != active.Signature || window is not null &&
+            (active.Action == DailyScheduleAction.Restart ? outsideWindow : active.Action != window.Action));
         if (!await _gate.WaitAsync(0, token).ConfigureAwait(false)) return;
         try
         {
@@ -52,7 +53,7 @@ public sealed class DailyScheduleRunner
             _observedAt = now;
             var due = DailySchedule.Decide(current, _saved!.State, observed, now);
             if (due?.Action == DailyScheduleAction.Restart) _pendingRestart = due;
-            if (outsideWindow || current.OnlineEnabled && _pendingRestart?.Occurrence < window.Boundary)
+            if (outsideWindow || window is not null && _pendingRestart?.Occurrence < window.Occurrence)
                 _pendingRestart = null;
             var paused = _saved.State.ManualResumeAt is { } until && until > now;
             var decision = current.Enabled && !paused ? _pendingRestart ?? due : null;
@@ -109,7 +110,7 @@ public sealed class DailyScheduleRunner
             await _dispatch(decision, cancellation.Token).ConfigureAwait(false);
             _pendingRestart = null;
             cancellation.Token.ThrowIfCancellationRequested();
-            if (decision.Action == DailyScheduleAction.Restart && settings.OnlineEnabled)
+            if (decision.Action == DailyScheduleAction.Restart && settings.HasWindows)
                 state.LastOnlineStart = DailySchedule.Window(settings, now).Boundary;
             await SaveAsync(signature, state, cancellation.Token).ConfigureAwait(false);
             _retryAt = default;

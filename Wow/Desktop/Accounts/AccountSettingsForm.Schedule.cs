@@ -11,11 +11,16 @@ internal sealed partial class AccountSettingsForm
     {
         var schedule = _account.Schedule ?? new DailyScheduleSettings();
         var online = Check(UiText.Get("定时挂机"), "dailyWindowEnabled");
+        var rest = Check(UiText.Get("空闲期间在线休息"), "dailyOnlineRest");
+        rest.Checked = schedule.OnlineRest;
         var restart = Check(UiText.Get("定时重登"), "dailyRestartEnabled");
-        online.Checked = schedule.OnlineEnabled;
+        online.Checked = schedule.OnlineEnabled && !rest.Checked;
         restart.Checked = schedule.RestartEnabled;
 
         var windows = new WindowEditor(schedule);
+        var rests = new WindowEditor(schedule, rest: true);
+        var restRow = Row(rest, rests.AddButton);
+        restRow.WrapContents = true;
         var slots = TextField("dailyRestartTimes");
         slots.Width = 168;
         slots.Text = string.Join(", ", schedule.RestartTimes ?? []);
@@ -42,11 +47,12 @@ internal sealed partial class AccountSettingsForm
         var help = Row(clock, Caption(UiText.Get("定时计划需要主界面保持运行")), zone);
         var card = SectionWithHelp("定时计划 · 当前账号", "accountScheduleHelp",
             [
+                "两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 4～5 分钟按一次空格，13:00 恢复挂机。",
                 "可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。",
                 "比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。",
                 "定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。",
                 "默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。"
-            ], onlineRow, windows, restartRow, Row(next), help, zoneRow);
+            ], onlineRow, windows, restRow, rests, restartRow, Row(next), help, zoneRow);
         card.Name = "accountDailySchedule";
         onlineRow.WrapContents = restartRow.WrapContents = help.WrapContents = true;
 
@@ -56,7 +62,21 @@ internal sealed partial class AccountSettingsForm
             zoneOpen = !zoneOpen;
             zoneRow.Visible = zoneOpen;
         };
-        online.CheckedChanged += Changed;
+        online.CheckedChanged += (_, _) =>
+        {
+            if (online.Checked) rest.Checked = false;
+            Changed(online, EventArgs.Empty);
+        };
+        rest.CheckedChanged += (_, _) =>
+        {
+            if (rest.Checked)
+            {
+                online.Checked = false;
+                if (rests.All.Count == 0) rests.SeedGaps(ReadSchedule());
+            }
+            Changed(rest, EventArgs.Empty);
+        };
+        rests.Changed += Changed;
         restart.CheckedChanged += Changed;
         windows.Changed += Changed;
         slots.TextChanged += Changed;
@@ -75,6 +95,8 @@ internal sealed partial class AccountSettingsForm
         DailyScheduleSettings ReadSchedule() => new()
         {
             OnlineEnabled = online.Checked,
+            OnlineRest = rest.Checked,
+            RestWindows = rest.Checked || rests.All.Count > 0 ? rests.All : null,
             OnlineStart = windows.First.Start,
             OnlineEnd = windows.First.End,
             AdditionalWindows = windows.Additional,
@@ -86,6 +108,7 @@ internal sealed partial class AccountSettingsForm
         void RefreshSchedule()
         {
             var draft = ReadSchedule();
+            rests.Visible = rests.AddButton.Visible = draft.OnlineRest;
             windows.Visible = windows.AddButton.Visible = draft.OnlineEnabled;
             slotsField.Visible = separator.Visible = draft.RestartEnabled;
             onlineOff.Visible = !draft.OnlineEnabled;
@@ -102,12 +125,13 @@ internal sealed partial class AccountSettingsForm
             {
                 var upcoming = DailySchedule.NextOccurrence(draft.Normalize(), DateTimeOffset.UtcNow);
                 next.ForeColor = SettingsPalette.Muted;
-                next.Text = UiText.Get("全天挂机");
+                next.Text = UiText.Get(draft.OnlineRest ? "全天在线休息" : "全天挂机");
                 if (upcoming is not null)
                 {
                     var action = upcoming.Action switch
                     {
-                        DailyScheduleAction.Start => UiText.Get("上线"),
+                        DailyScheduleAction.Start => UiText.Get(draft.OnlineRest ? "恢复挂机" : "上线"),
+                        DailyScheduleAction.Rest => UiText.Get("在线休息"),
                         DailyScheduleAction.Exit => UiText.Get("下线"),
                         _ => UiText.Get("重登")
                     };
@@ -127,21 +151,35 @@ internal sealed partial class AccountSettingsForm
     internal sealed class WindowEditor : FlowLayoutPanel
     {
         private readonly List<(TextBox Start, TextBox End, Button Remove)> _rows = [];
-        public Button AddButton { get; } = AccountSettingsForm.Button(UiText.Get("＋ 添加挂机区间"), "addDailyWindow");
+        private readonly bool _rest;
+        public Button AddButton { get; }
+        public List<DailyWindow> All => _rows.Select(row => new DailyWindow(row.Start.Text, row.End.Text)).ToList();
         public event EventHandler? Changed;
         public DailyWindow First => new(_rows[0].Start.Text, _rows[0].End.Text);
         public List<DailyWindow>? Additional => _rows.Count == 1 ? null :
             _rows.Skip(1).Select(row => new DailyWindow(row.Start.Text, row.End.Text)).ToList();
 
-        public WindowEditor(DailyScheduleSettings settings)
+        public WindowEditor(DailyScheduleSettings settings, bool rest = false)
         {
+            _rest = rest;
+            AddButton = rest
+                ? AccountSettingsForm.Button(UiText.Get("＋ 添加休息区间"), "addRestWindow")
+                : AccountSettingsForm.Button(UiText.Get("＋ 添加挂机区间"), "addDailyWindow");
             Dock = DockStyle.Top;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             FlowDirection = FlowDirection.TopDown;
             WrapContents = false;
-            AddWindow(settings.OnlineStart, settings.OnlineEnd);
-            foreach (var window in settings.AdditionalWindows ?? []) AddWindow(window.Start, window.End);
+            if (rest)
+            {
+                foreach (var window in settings.RestWindows ?? []) AddWindow(window.Start, window.End);
+                if (settings.OnlineRest && settings.RestWindows is null) SeedGaps(settings);
+            }
+            else
+            {
+                AddWindow(settings.OnlineStart, settings.OnlineEnd);
+                foreach (var window in settings.AdditionalWindows ?? []) AddWindow(window.Start, window.End);
+            }
             AddButton.Click += (_, _) =>
             {
                 AddWindow("", "");
@@ -150,10 +188,22 @@ internal sealed partial class AccountSettingsForm
             };
         }
 
+        public void SeedGaps(DailyScheduleSettings settings)
+        {
+            try
+            {
+                var hunt = settings.Clone();
+                hunt.OnlineEnabled = true;
+                hunt.OnlineRest = hunt.RestartEnabled = false;
+                foreach (var gap in DailySchedule.RestDefaults(hunt.Normalize())) AddWindow(gap.Start, gap.End);
+            }
+            catch (FormatException) { /* Incomplete hunting times are reported by the schedule preview. */ }
+        }
+
         private void AddWindow(string from, string until)
         {
-            var start = TimeField("", from, UiText.Get("每天上线"));
-            var end = TimeField("", until, UiText.Get("下线"));
+            var start = TimeField("", from, UiText.Get(_rest ? "休息开始" : "每天上线"));
+            var end = TimeField("", until, UiText.Get(_rest ? "休息结束" : "下线"));
             var remove = AccountSettingsForm.Button(UiText.Get("删除区间"), "");
             var row = Row(ScheduleField(start.AccessibleName!, start), ScheduleField(end.AccessibleName!, end), remove);
             row.Dock = DockStyle.None;
@@ -166,7 +216,7 @@ internal sealed partial class AccountSettingsForm
             end.TextChanged += Notify;
             remove.Click += (_, _) =>
             {
-                if (_rows.Count == 1) return;
+                if (!_rest && _rows.Count == 1) return;
                 _rows.Remove((start, end, remove));
                 row.Dispose();
                 UpdateRows();
@@ -182,10 +232,10 @@ internal sealed partial class AccountSettingsForm
             {
                 var suffix = i == 0 ? "" : (i + 1).ToString(CultureInfo.InvariantCulture);
                 var (start, end, remove) = _rows[i];
-                start.Name = "dailyWindowStart" + suffix;
-                end.Name = "dailyWindowEnd" + suffix;
-                remove.Name = "removeDailyWindow" + suffix;
-                remove.Visible = _rows.Count > 1;
+                start.Name = (_rest ? "restWindowStart" : "dailyWindowStart") + suffix;
+                end.Name = (_rest ? "restWindowEnd" : "dailyWindowEnd") + suffix;
+                remove.Name = (_rest ? "removeRestWindow" : "removeDailyWindow") + suffix;
+                remove.Visible = _rest || _rows.Count > 1;
             }
         }
     }

@@ -475,6 +475,7 @@ internal static partial class Program
             ("装备零耐久 右键背包炉石回程后才整备", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync().GetAwaiter().GetResult()),
             ("装备零耐久 炉石跨图后使用落地图的修理商人", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(crossMap: true).GetAwaiter().GetResult()),
             ("装备零耐久 炉石未确认回程超时后恢复原整备路线", () => MerchantSaleTests.BrokenEquipmentUsesHearthstoneBeforeMaintenanceAsync(returnTimesOut: true).GetAwaiter().GetResult()),
+            ("炉石绑定 在线休息校验空闲且无需装备损坏", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("rest").GetAwaiter().GetResult()),
             ("炉石绑定 已在返程点直接修理", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("near").GetAwaiter().GetResult()),
             ("炉石绑定 三维距离正好 200 码时跳过", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("distance-edge").GetAwaiter().GetResult()),
             ("炉石绑定 高差正好 100 码时跳过", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("height-edge").GetAwaiter().GetResult()),

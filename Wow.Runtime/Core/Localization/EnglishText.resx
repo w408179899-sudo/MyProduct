@@ -3118,4 +3118,14 @@
   <data name="全天挂机" xml:space="preserve"><value>Online all day</value></data>
   <data name="挂机区间重叠，请调整上线或下线时间。" xml:space="preserve"><value>Time windows overlap. Adjust the start or end time.</value></data>
   <data name="可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。" xml:space="preserve"><value>Add multiple windows. Adjacent windows like 08:00–12:00 and 12:00–16:00 run continuously. Windows must not overlap, even across midnight.</value></data>
+  <data name="空闲期间在线休息" xml:space="preserve"><value>Stay online between runs</value></data>
+  <data name="在线休息" xml:space="preserve"><value>Rest online</value></data>
+  <data name="两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 4～5 分钟按一次空格，13:00 恢复挂机。" xml:space="preserve"><value>Choose one mode. Run Schedule hunts during the listed windows and exits at other times. Online rest keeps the character online and hunts outside the rest windows. For a 12:00–13:00 rest, finish combat, use the Hearthstone, press Space every 4–5 minutes and resume hunting at 13:00.</value></data>
+  <data name="全天在线休息" xml:space="preserve"><value>Rest online all day</value></data>
+  <data name="恢复挂机" xml:space="preserve"><value>Resume hunting</value></data>
+  <data name="＋ 添加休息区间" xml:space="preserve"><value>+ Add rest window</value></data>
+  <data name="休息开始" xml:space="preserve"><value>Rest from</value></data>
+  <data name="休息结束" xml:space="preserve"><value>Until</value></data>
+  <data name="请添加休息区间或取消在线休息。" xml:space="preserve"><value>Add a rest window or turn off online rest.</value></data>
+  <data name="休息区间重叠，请调整休息时间。" xml:space="preserve"><value>Rest windows overlap. Adjust the rest times.</value></data>
 </root>

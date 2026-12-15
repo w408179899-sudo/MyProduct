@@ -73,3 +73,7 @@ dotnet $tests --verify-orgrimmar-repair-roundtrip artifacts/WOWwow-navigation-al
 使用 Build/GenerateRadarAtlas.py 可从本地客户端或两张 DB2、71139 导航目录和上述固定版本 ZIP 重新生成 Wow/Infrastructure/Paths/RadarAtlas.dat。程序启动和挂机无需联网拉取参考库。
 
 **未实测**　第二个真实账号同时刷新、连续实机挂机开关对照、角色实际上下楼或进洞、拍卖与飞行窗口交互。此次构建、数据和截图放入 .artifacts/radar14，未推送或部署。
+
+### 2026-12-15 空闲补扫默认开启
+
+雷达「图层」中的「持续空闲时补扫附近 NPC（共享）」默认勾选。取消勾选后在共享配置目录写入 camp-npcs.json.idle-off，重新勾选时删除。旧版只记录开启状态，未设置和曾关闭的账号升级后都会默认开启。空闲门槛、忙时跳过和区块去重保持不变。隔离 Release 构建通过，雷达地图 9/9 通过，未进行游戏实测。

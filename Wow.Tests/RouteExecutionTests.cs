@@ -477,8 +477,8 @@ internal static class RouteExecutionTests
             input, clock: clock, dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (200, 200) }),
-            "Right-button recovery resets the cursor to (200, 200) before pressing again");
+        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (10, 10) }),
+            "Right-button recovery resets the cursor to (10, 10) before pressing again");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
             input.UnchangedCameraMoves == 26,

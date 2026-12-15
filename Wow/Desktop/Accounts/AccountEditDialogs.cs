@@ -11,11 +11,18 @@ internal static class AccountEditDialogs
     {
         var settings = account.Schedule ?? new DailyScheduleSettings();
         using var dialog = new EditDialog(UiText.Get("后台任务计划"), "accountScheduleDialog") { MinimumSize = new Size(470, 0) };
-        var window = new CheckBox { Text = UiText.Get("启用每日运行窗口"), Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
+        var window = new CheckBox { Text = UiText.Get("启用每日运行窗口"), Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled && !settings.OnlineRest,
             AutoSize = true };
         var windows = new AccountSettingsForm.WindowEditor(settings);
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         scroll.Controls.Add(windows);
+        var rest = new CheckBox { Text = UiText.Get("空闲期间在线休息"), Name = "dailyOnlineRest",
+            Checked = settings.OnlineRest, AutoSize = true };
+        var rests = new AccountSettingsForm.WindowEditor(settings, rest: true);
+        var restScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        restScroll.Controls.Add(rests);
+        var restRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
+        restRow.Controls.AddRange([rest, rests.AddButton]);
         dialog.MinimumSize = new Size(620, 0);
         var restart = new CheckBox { Text = UiText.Get("启用每日重启"), Name = "dailyRestartEnabled", Checked = settings.RestartEnabled,
             AutoSize = true };
@@ -29,18 +36,39 @@ internal static class AccountEditDialogs
         dialog.AddField("", window);
         dialog.AddField("", windows.AddButton);
         dialog.AddField("", scroll, 144);
+        dialog.AddField("", restRow, 44);
+        dialog.AddField("", restScroll, 144);
         dialog.AddField("", restart);
         dialog.AddField(UiText.Get("重启时间"), slots);
         dialog.AddField(UiText.Get("UTC 分钟"), offset);
-        window.CheckedChanged += (_, _) => windows.Enabled = windows.AddButton.Enabled = window.Checked;
+        window.CheckedChanged += (_, _) =>
+        {
+            if (window.Checked) rest.Checked = false;
+            RefreshWindows();
+        };
+        rest.CheckedChanged += (_, _) =>
+        {
+            if (rest.Checked) window.Checked = false;
+            if (rest.Checked && rests.All.Count == 0)
+                rests.SeedGaps(new DailyScheduleSettings { OnlineEnabled = true, OnlineStart = windows.First.Start,
+                    OnlineEnd = windows.First.End, AdditionalWindows = windows.Additional });
+            RefreshWindows();
+        };
+        void RefreshWindows()
+        {
+            windows.Enabled = windows.AddButton.Enabled = window.Checked;
+            restScroll.Enabled = rests.AddButton.Enabled = rest.Checked;
+        }
         restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
-        windows.Enabled = windows.AddButton.Enabled = window.Checked;
+        RefreshWindows();
         slots.Enabled = restart.Checked;
         dialog.SetSave(() =>
         {
             var draft = new DailyScheduleSettings
             {
                 OnlineEnabled = window.Checked,
+                OnlineRest = rest.Checked,
+                RestWindows = rest.Checked || rests.All.Count > 0 ? rests.All : null,
                 OnlineStart = windows.First.Start,
                 OnlineEnd = windows.First.End,
                 AdditionalWindows = windows.Additional,
