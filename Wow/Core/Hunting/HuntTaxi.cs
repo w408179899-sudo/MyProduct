@@ -55,12 +55,21 @@ internal sealed record TaxiStation(uint EntryId, uint MapId, int Slot, string Ch
         new(16227, 1, 19, "棘齿城，贫瘠之地", "Ratchet, The Barrens", new(-898.246m, -3769.652m, 11.710m), new(-894.590m, -3773.010m, 11.480m))
     ];
 
-    internal bool MatchesName(string name) => string.Equals(name, ChineseName, StringComparison.Ordinal) ||
-        string.Equals(name, EnglishName, StringComparison.OrdinalIgnoreCase);
+    internal bool MatchesName(string name) => !string.IsNullOrWhiteSpace(name) &&
+        (string.Equals(name, ChineseName, StringComparison.Ordinal) ||
+         string.Equals(name, EnglishName, StringComparison.OrdinalIgnoreCase));
+}
+
+internal interface ITaxiDirectory
+{
+    IReadOnlyList<TaxiStation> Load(uint map, Guid player);
+    void Observe(TaxiStation source, Guid player, int[] visible, int slot, string label);
+    void Landed(TaxiStation station, HuntRoutePoint point, uint from, TimeSpan elapsed);
+    double? FlightSeconds(uint from, uint to);
 }
 
 internal interface IHuntTaxiSession
 {
     Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token);
+        Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token, ITaxiDirectory? directory = null);
 }

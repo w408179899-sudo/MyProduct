@@ -10,7 +10,7 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
 {
     internal string FileName => Path.ChangeExtension(legacyFile, ".db");
 
-    private SqliteConnection Open(int timeoutSeconds = 3)
+    internal SqliteConnection Open(int timeoutSeconds = 3)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FileName))!);
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
@@ -26,6 +26,14 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
                     x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, payload TEXT NOT NULL,
                     PRIMARY KEY(map, guid));
                 CREATE INDEX IF NOT EXISTS by_template ON sites(map, entry, x);
+                CREATE TABLE IF NOT EXISTS taxi_durations(
+                    map INTEGER NOT NULL, origin INTEGER NOT NULL, destination INTEGER NOT NULL, seconds REAL NOT NULL,
+                    PRIMARY KEY(map, origin, destination));
+                CREATE TABLE IF NOT EXISTS taxi_maps(
+                    player TEXT NOT NULL, map INTEGER NOT NULL, slots TEXT NOT NULL, PRIMARY KEY(player, map));
+                CREATE TABLE IF NOT EXISTS taxi_stations(
+                    map INTEGER NOT NULL, entry INTEGER NOT NULL, slot INTEGER NOT NULL, label TEXT NOT NULL,
+                    landing TEXT, PRIMARY KEY(map, entry));
                 CREATE TABLE IF NOT EXISTS imports(stamp INTEGER PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS observations(block TEXT PRIMARY KEY, observed INTEGER, count INTEGER);
                 """;

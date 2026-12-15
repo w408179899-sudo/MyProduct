@@ -224,8 +224,8 @@ internal static class Program
         var routeExecutor = new DmaRouteExecutor(snapshots, guard, executable, workspace.Logger);
         var radarMaps = new JsonNavigationRadarStore(workspace.Paths.RadarMaps, WowNavigationMaps.DataBuild.Revision);
         var merchantSale = new DmaMerchantSale(snapshots, guard, executable, workspace.Logger,
-            workspace.NavigationClient.Resolve, radarMaps, workspace.NavigationCache);
-        var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache);
+            workspace.NavigationClient.Resolve, radarMaps, workspace.NavigationCache, workspace.Paths.CampNpcs);
+        var coordinateNavigator = new DmaCoordinateNavigator(snapshots, routeExecutor, workspace.Logger, radarMaps, workspace.NavigationCache, workspace.Paths.CampNpcs);
         var accountSetup = new AccountSetup(accounts, setup, new WindowsLoginPasswordProtector());
         if (hardwareOnly) return new HardwareForm(setup, accountSetup) { Text = workspace.Product.ProductName + UiText.Get(" · 硬件配置") };
         var manager = new AccountManagerForm(accountSetup, setup, workspace,
@@ -324,7 +324,7 @@ internal static class Program
                                 throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
                             if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
                         }
-                        return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger);
+                        return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger, npcFile: paths.CampNpcs);
                     }
                 }
                 await Task.Delay(100, token);

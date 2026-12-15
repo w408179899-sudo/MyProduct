@@ -25,6 +25,86 @@ internal static partial class HuntTests
         Check(custom.TaxiDistanceThreshold == 1200, "整备配置应保留用户设置的飞行比较距离。");
     }
 
+    internal static async Task TaxiLearnsOriginAsync()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(root.FullName, "camp-npcs.json");
+            var logger = new InMemoryAppLogger();
+            var directory = new Wow.Infrastructure.Paths.RadarTaxiDirectory(file, logger);
+            var origin = TaxiStation.Catalog.Single(s => s.EntryId == 12616) with
+                { EntryId = 8020, ChineseName = "", EnglishName = "", Slot = 0 };
+            var npc = new CampNpc(Guid.NewGuid(), origin.EntryId, "夏恩", 1, origin.Master, CampNpcServices.Flight);
+            Wow.Infrastructure.Paths.RadarNpcCollector.Save(file, [npc], logger, "manual");
+            var fixture = new TaxiBoardingFixture();
+            fixture.ObserveWindow = window => window.Detail == "你在这里"
+                ? window with { Label = "莫沙彻营地，菲拉斯" } : window;
+            await fixture.BoardAsync(directory: directory, source: origin);
+            var learned = directory.Load(1, Scope.Player).Single(s => s.EntryId == 8020);
+            Check(learned.Slot == 14 && learned.MatchesName("莫沙彻营地，菲拉斯") && !learned.MatchesName(""),
+                "以实际悬停的本站标记识别槽位，不按预设槽位或空标签认站。");
+            Check(fixture.TicketClicks == 1 && fixture.Submissions == 1, "识别本站只允许悬停，购票仅一次。");
+        }
+        finally { root.Delete(true); }
+    }
+
+    internal static void MojacheTaxi()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "camp-npcs.json");
+            var master = new HuntRoutePoint(-4421.943m, 198.1458m, 25.0631m);
+            var shop = new HuntRoutePoint(-4483.175m, 234.0564m, 48.3475m);
+            var city = new HuntRoutePoint(1687.257m, -4464.714m, 20.06493m);
+            var npc = new CampNpc(Guid.NewGuid(), 8020, "夏恩", 1, master, CampNpcServices.Flight);
+            var logger = new InMemoryAppLogger();
+            var blocked = shop with { Y = shop.Y + 8 };
+            Wow.Infrastructure.Paths.RadarNpcCollector.Save(path, [npc,
+                npc with { ObjectId = Guid.NewGuid(), EntryId = 123456, Position = blocked },
+                npc with { ObjectId = Guid.NewGuid(), EntryId = 9548, Position = shop, Services = CampNpcServices.Vendor }],
+                logger, "manual");
+            var player = Guid.NewGuid();
+            var directory = new Wow.Infrastructure.Paths.RadarTaxiDirectory(path, logger);
+            var navigation = new FakeHuntNavigation
+            {
+                Taxis = directory,
+                MaintenanceLeg = (start, goal, _) => goal != blocked && PathRecordingBuffer.Distance(start.Point, goal) < 400
+                    ? GroundRoute(start, goal) : null
+            };
+            PointTaxiRoute? Choose(HuntRoutePoint start, HuntRoutePoint end) => PointTaxiRoute.Choose(
+                navigation, Position(start), end, RouteArrival.Auctioneer, 800, null, HuntMonsterObstacles.Empty, default, out _, player);
+            Check(directory.Load(1, player).All(s => s.EntryId != 9548), "普通商人不能成为候选飞行师。");
+            Check(Choose(shop, city) is { From.EntryId: 8020, To.EntryId: 3310 }, "更近的飞行师不可达时应选择夏恩去奥格瑞玛。");
+            Check(Choose(city, shop) is null, "没有航点提示时不能按飞行师名字买票。");
+            var source = Choose(shop, city)!.From;
+            directory.Observe(source, player, [2, 8], 8, "莫沙彻营地，菲拉斯");
+            Check(Choose(city, shop) is { From.EntryId: 3310, To.EntryId: 8020 }, "已核实航点后可以返程。");
+            Check(!directory.Load(0, player).Any(s => s.EntryId == 8020), "不能跨地图规划。");
+            directory.Observe(source, player, [2], 8, "无效提示");
+            Check(Choose(city, shop) is null, "当前角色未显示的落点不能用于返程。");
+            directory.Observe(source, player, [2, 8], 0, "");
+            Check(Choose(city, shop)?.To.MatchesName("莫沙彻营地，菲拉斯") == true, "缺失提示不能清空已核实的名称。");
+            var landing = master with { X = master.X + 2 };
+            directory.Landed(source, landing, 3310, TimeSpan.FromSeconds(420));
+            var shared = new Wow.Infrastructure.Paths.RadarTaxiDirectory(path, logger);
+            Check(shared.Load(1, player).Single(s => s.EntryId == 8020).Landing == landing, "应使用实测落点。");
+            Check(shared.FlightSeconds(3310, 8020) == 420 && shared.FlightSeconds(8020, 3310) is null,
+                "实测耗时按航线方向共享，不能颠倒使用。");
+            var other = Guid.NewGuid();
+            Check(shared.Load(1, other).Single(s => s.EntryId == 8020).Slot == 0, "不能共用角色解锁记录。");
+            shared.Observe(TaxiStation.Catalog.Single(s => s.EntryId == 3310), other, [2, 8], 2, "奥格瑞玛，杜隆塔尔");
+            Check(shared.Load(1, other).Single(s => s.EntryId == 8020).Slot == 8, "另一角色自己见过该槽位后应能使用共享站名。");
+            var flight = new TaxiTravel.Flight("maintenance", 8020, Position(city), DateTimeOffset.UtcNow,
+                TimeSpan.FromMinutes(7), null, Choose(city, shop)!.To, 3310);
+            var restored = JsonSerializer.Deserialize<TaxiTravel.Flight>(JsonSerializer.Serialize(flight));
+            Check(restored?.Destination is { EntryId: 8020, Slot: 8 } && restored.OriginEntry == 3310,
+                "重启后应保留非内置目的地和航线方向。");
+        }
+        finally { root.Delete(true); }
+    }
+
     internal static void ShadowpreyTaxiIsAvailableInBothDirections()
     {
         var repair = new HuntRoutePoint(-1675.718m, 3075.301m, 34.53747m);
@@ -1065,7 +1145,8 @@ internal static partial class HuntTests
             };
         }
 
-        internal async Task BoardAsync(CancellationToken token = default, IAppLogger? additionalLogger = null, bool repeat = false)
+        internal async Task BoardAsync(CancellationToken token = default, IAppLogger? additionalLogger = null, bool repeat = false,
+            ITaxiDirectory? directory = null, TaxiStation? source = null)
         {
             var readsDuringLoad = 0;
             var nextSession = Scope with { Player = Guid.NewGuid() };
@@ -1111,8 +1192,8 @@ internal static partial class HuntTests
                 Check(await provider.TryRepairAllAsync(merchant, repair, _ => Task.CompletedTask, limit.Token) is not null,
                     "模拟上一笔修理已经提交，尚未确认。");
             }
-            await game.TryBoardTaxiAsync(reader.World, _from, _to, (_, _) => Task.FromResult(true),
-                () => Submissions++, limit.Token);
+            await game.TryBoardTaxiAsync(reader.World, source ?? _from, _to, (_, _) => Task.FromResult(true),
+                () => Submissions++, limit.Token, directory);
             if (repeat && Submissions == 0)
                 await game.TryBoardTaxiAsync(reader.World, _from, _to, (_, _) => Task.FromResult(true),
                     () => Submissions++, limit.Token);
@@ -1285,7 +1366,7 @@ internal static partial class HuntTests
         internal IHuntTaxiSession? ManualTaxi;
 
         public Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
-            Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token) =>
+            Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token, ITaxiDirectory? directory = null) =>
             ManualTaxi?.TryBoardTaxiAsync(expected, from, to, keepSafe, submitted, token) ?? Task.CompletedTask;
     }
 
@@ -1447,7 +1528,7 @@ internal static partial class HuntTests
         public int Attempts { get; private set; }
 
         public Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
-            Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
+            Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token, ITaxiDirectory? directory = null)
         {
             Check(expected.Session == game.World.Session && game.World.Position.Point == from.Master, "从确认抵达的飞行管理员上机。");
             Attempts++;

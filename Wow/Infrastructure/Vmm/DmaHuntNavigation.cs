@@ -12,8 +12,10 @@ using Wow.Infrastructure.Paths;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationRadarStore? radar, ObstacleSettings obstacles,
-    NavigationMeshCache? cache, IAppLogger logger, IReadOnlyList<RadarDoor>? doorOverrides = null) : IHuntNavigation, IDisposable
+    NavigationMeshCache? cache, IAppLogger logger, IReadOnlyList<RadarDoor>? doorOverrides = null,
+    string? npcFile = null) : IHuntNavigation, IDisposable
 {
+    public ITaxiDirectory? Taxis { get; } = npcFile is null ? null : new RadarTaxiDirectory(npcFile, logger);
     private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DetailedPlanBudget = TimeSpan.FromSeconds(15);
     private const double DetailedTravelDistance = 2000;

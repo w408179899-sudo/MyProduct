@@ -259,6 +259,8 @@ internal static partial class Program
             ("营地扫描 新点击不会保存上一次快照", () => CampNpcScanTests.ClickUsesItsOwnPublicationAsync().GetAwaiter().GetResult()),
             ("营地扫描 去重并保留已登记和同类不同位置的 NPC", CampNpcScanTests.SavedScansKeepEarlierSitesAndDistinctSpawns),
             ("整备飞行比较距离兼容旧配置", HuntTests.MaintenanceTaxiDefaults),
+            ("整备飞行 莫沙彻悬停只记录本站", () => HuntTests.TaxiLearnsOriginAsync().GetAwaiter().GetResult()),
+            ("整备飞行 莫沙彻刷新飞行师与返程", HuntTests.MojacheTaxi),
             ("整备飞行 葬影村和奥格瑞玛双向规划", HuntTests.ShadowpreyTaxiIsAvailableInBothDirections),
             ("整备飞行往返与购票后短读", () => HuntTests.MaintenanceTaxiRoundTripAsync(true).GetAwaiter().GetResult()),
             ("整备飞行航点不可用时走地面", () => HuntTests.MaintenanceTaxiRoundTripAsync(false).GetAwaiter().GetResult()),

@@ -12,7 +12,8 @@ using Wow.Infrastructure.Paths;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, DeviceProbeGuard guard, string executable,
-    IAppLogger logger, Func<string> readClientDirectory, INavigationRadarStore radarMaps, NavigationMeshCache navigationCache)
+    IAppLogger logger, Func<string> readClientDirectory, INavigationRadarStore radarMaps, NavigationMeshCache navigationCache,
+    string? npcFile = null)
 {
     private const double ManualMerchantReach = 2.75;
 
@@ -42,7 +43,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 if (window.BlockingPopup || window.Held != MerchantCursorItem.Empty)
                     throw new InvalidOperationException("请先处理游戏弹窗或放下鼠标携带的物品。");
                 using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
-                    navigationCache, logger);
+                    navigationCache, logger, npcFile: npcFile);
                 var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
                     logger: logger, pointMouseMovement: account.PointMouseMovement);
                 if (window.Merchant == Guid.Empty)

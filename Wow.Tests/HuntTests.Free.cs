@@ -1263,6 +1263,7 @@ internal static partial class HuntTests
 
     internal sealed class FakeHuntNavigation : IHuntNavigation
     {
+        public ITaxiDirectory? Taxis { get; init; }
         internal int StartCalls;
         internal int RecoveryCalls;
         internal Func<RoutePosition, HuntRoutePoint, CoordinateRoute?> Start = (position, target) => GroundRoute(position, target);

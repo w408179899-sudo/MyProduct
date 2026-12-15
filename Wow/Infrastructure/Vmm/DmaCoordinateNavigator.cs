@@ -14,7 +14,7 @@ using Wow.Infrastructure.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, DmaRouteExecutor executor, IAppLogger? logger = null,
-    INavigationRadarStore? radarMaps = null, NavigationMeshCache? cache = null)
+    INavigationRadarStore? radarMaps = null, NavigationMeshCache? cache = null, string? npcFile = null)
 {
     private static readonly TimeSpan PositionProgressInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan InitialPositionBudget = TimeSpan.FromSeconds(8);
@@ -55,7 +55,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         var movementProgress = new NavigationMovementProgress(progress, point => lastWaypoint = point);
         var log = logger ?? NoOpAppLogger.Instance;
         using var navigation = new DmaHuntNavigation(() => request.ClientDirectory, radarMaps, account.Automation.Obstacle,
-            cache, log, request.RadarDoors);
+            cache, log, request.RadarDoors, npcFile);
         logger?.Info("coordinate_navigation.started", LogFields());
         try
         {

@@ -21,7 +21,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     private const int TaxiBoardingRetries = 2;
 
     public async Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token, ITaxiDirectory? directory = null)
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
         var boardingAttempt = 1;
@@ -161,6 +161,38 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     (long)Stopwatch.GetElapsedTime(buttonsWaitStarted).TotalMilliseconds, waitFor: "buttons");
                 return buttons.Failure == "window_timeout" ? ("flight_map", "buttons") : null;
             }
+
+            if (directory is not null)
+            {
+                // Learn the origin only from the current-station tooltip. Never click a discovery candidate.
+                var slot = from.Slot;
+                var label = from.ChineseName;
+                if (slot == 0)
+                {
+                    var known = TaxiStation.Catalog.Where(s => s.MapId == from.MapId).Select(s => s.Slot).ToHashSet();
+                    foreach (var buttonToCheck in ready.Buttons.OrderBy(b => known.Contains(b.Slot)).Take(24))
+                    {
+                        if (!await IsSafeAsync(token).ConfigureAwait(false)) return null;
+                        await MoveCursorAsync(buttonToCheck.Bounds, _ => { }).ConfigureAwait(false);
+                        var hint = await WaitForWindowAsync(ui => ui.Buttons.Contains(buttonToCheck) &&
+                            buttonToCheck.Bounds.Contains(ui.Cursor.Position) && !string.IsNullOrWhiteSpace(ui.Label) &&
+                            (IsCurrent(ui.Detail) || TaxiWindow.TryReadFare(ui.Detail, out _)),
+                            TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
+                        if (hint is not { Window: { } tooltip, Failure: null }) continue;
+                        ready = tooltip;
+                        logger?.Info("taxi.station.tooltip", new Dictionary<string, object?>
+                        {
+                            ["slot"] = buttonToCheck.Slot, ["label"] = tooltip.Label, ["detail"] = tooltip.Detail
+                        });
+                        if (!IsCurrent(tooltip.Detail)) continue;
+                        slot = buttonToCheck.Slot;
+                        label = tooltip.Label;
+                        break;
+                    }
+                }
+                directory.Observe(from, expected.Session.Player, ready.Buttons.Select(b => b.Slot).ToArray(), slot, label);
+            }
+            static bool IsCurrent(string text) => text.Trim().TrimEnd('.', '。') is "你在这里" or "You are here" or "You Are Here";
 
             var destination = await FindDestinationAsync(ready, settleDelayMs).ConfigureAwait(false);
             if (destination is not { Button: { } button, Window: { } hovered } ||
