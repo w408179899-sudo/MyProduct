@@ -41,6 +41,8 @@ internal sealed partial class AccountSettingsForm
     private FreeHuntStart? _freeStart;
     private readonly NumericUpDown _lockDistance = Number("targetAcquireDistance", 1, 500, 1);
     private readonly CheckBox _loot = Check(UiText.Get("拾取物品"), "enableLoot");
+    private readonly RadioButton _holdRight = new() { Name = "holdRightAlways", Text = UiText.Get("始终按住"), AutoSize = true };
+    private readonly RadioButton _holdRightMoving = new() { Name = "holdRightMoving", Text = UiText.Get("仅移动或转向时按住"), AutoSize = true };
     private readonly CheckBox _autoEquip = Check(UiText.Get("自动穿装（猎人）"), "autoEquipEnabled");
     private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
@@ -104,8 +106,10 @@ internal sealed partial class AccountSettingsForm
                 "原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。",
                 "路径打怪的到点距离填 2 米，走到离路线点约 2 米就可以接着走下一点。"
             ], Row(_loot, _preferAggressive, _counter),
+            Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
             Row(_contest), stationary, returnAfterCombat, stalled, reach);
+        _holdRight.CheckedChanged += (_, _) => MarkDirty();
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
         _mode.SelectedIndexChanged += (_, _) =>
@@ -250,6 +254,8 @@ internal sealed partial class AccountSettingsForm
         _pathRadius.Value = settings.PathRadius;
         _lockDistance.Value = settings.TargetAcquireDistance;
         _loot.Checked = settings.EnableLoot;
+        _holdRight.Checked = settings.KeepRightMouseDown;
+        _holdRightMoving.Checked = !settings.KeepRightMouseDown;
         _autoEquip.Checked = settings.AutoEquip.Enabled;
         _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
         _contest.Checked = settings.ContestMonster;
@@ -312,6 +318,7 @@ internal sealed partial class AccountSettingsForm
         PathRadius = _pathRadius.Value,
         TargetAcquireDistance = _lockDistance.Value,
         EnableLoot = _loot.Checked,
+        KeepRightMouseDown = _holdRight.Checked,
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
         ContestMonster = _contest.Checked,
         CounterEnemyRace = _counter.Checked,

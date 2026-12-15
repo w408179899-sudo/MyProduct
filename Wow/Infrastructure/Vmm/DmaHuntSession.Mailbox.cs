@@ -15,6 +15,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
     public async Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
         Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken)
     {
+        await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
         if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
         using var visit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         visit.CancelAfter(MailVisitLimit);

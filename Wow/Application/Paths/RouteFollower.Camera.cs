@@ -9,16 +9,14 @@ internal sealed class CameraFeedbackTimeoutException() : TimeoutException("æ²¡æœ
 
 internal sealed class RouteCameraInputState
 {
+    internal bool KeepRightDown { get; init; }
     internal bool RightDown { get; set; }
     internal int TurnsWithoutChange { get; set; }
-    internal double? YawPixelsPerDegree { get; set; }
-    internal double? PitchPixelsPerDegree { get; set; }
 
     internal void Clear()
     {
         RightDown = false;
         TurnsWithoutChange = 0;
-        YawPixelsPerDegree = PitchPixelsPerDegree = null;
     }
 }
 
@@ -52,16 +50,14 @@ internal sealed partial class RouteFollower
                 map = pose.Position.MapId;
                 ValidatePose(pose, map);
                 var aligned = WithinTurnTolerance(AngleErrors(pose, target, routeMovement: false), tolerance);
-                if (!precise || !aligned)
-                {
+                if (!aligned || (!precise && _cameraInput.KeepRightDown))
                     await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
-                    if (!aligned)
-                        aligned = (await AlignAsync(target, map, tolerance, fixedMove: false, token, routeMovement: false)
-                            .ConfigureAwait(false)).Aligned;
-                }
+                if (!aligned)
+                    aligned = (await AlignAsync(target, map, tolerance, fixedMove: false, token, routeMovement: false)
+                        .ConfigureAwait(false)).Aligned;
                 if (!precise) return aligned;
             }
-            finally { await ReleaseAsync(releaseSharedCamera: precise).ConfigureAwait(false); }
+            finally { await ReleaseAsync(forceRightUp: precise).ConfigureAwait(false); }
 
             await DelayMs(_drag.AngleChangeSettleMs, token).ConfigureAwait(false);
             var released = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
@@ -99,8 +95,8 @@ internal sealed partial class RouteFollower
             }
 
             var wow = _drag.UseWowCameraFeedback;
-            var yawGain = YawGain(before.Yaw);
-            var pitchGain = PitchGain(before.Pitch);
+            var yawGain = _drag.YawPixelsPerDegree;
+            var pitchGain = _drag.PitchPixelsPerDegree;
             // Keep each drag batch below a half turn so the camera readback can measure its signed response.
             var yaw = wow ? Math.Clamp(before.Yaw, -100, 100) : before.Yaw;
             var pitch = wow ? Math.Clamp(before.Pitch, -30, 30) : before.Pitch;
@@ -120,7 +116,6 @@ internal sealed partial class RouteFollower
                 throw;
             }
             var after = observed is null ? before : AngleErrors(observed, target, routeMovement);
-            if (wow && observed is not null) LearnCameraResponse(pose.Camera, observed.Camera, dx, dy);
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
             {
                 ["pass"] = pass, ["fixed"] = fixedMove, ["yawTolerance"] = yawTolerance,
@@ -260,32 +255,6 @@ internal sealed partial class RouteFollower
         }
         await PressRightMouseAsync(token).ConfigureAwait(false);
         await DelayMs(80, token).ConfigureAwait(false);
-    }
-
-    private double YawGain(double error) => EffectiveGain(_drag.YawPixelsPerDegree, _cameraInput.YawPixelsPerDegree, error);
-    private double PitchGain(double error) => EffectiveGain(_drag.PitchPixelsPerDegree, _cameraInput.PitchPixelsPerDegree, error);
-
-    private double EffectiveGain(double initial, double? measured, double error)
-    {
-        if (!_drag.UseWowCameraFeedback || measured is not { } gain) return initial;
-        return Math.Abs(error) < 20 ? Math.Min(gain, initial) : gain;
-    }
-
-    private void LearnCameraResponse(RouteCamera before, RouteCamera after, int dx, int dy)
-    {
-        if (_drag.LearnYawGain)
-            _cameraInput.YawPixelsPerDegree = ObserveGain(_cameraInput.YawPixelsPerDegree, -dx,
-                ShortestYaw(after.Yaw - before.Yaw));
-        if (_drag.LearnPitchGain)
-            _cameraInput.PitchPixelsPerDegree = ObserveGain(_cameraInput.PitchPixelsPerDegree, _drag.InvertPitch ? -dy : dy,
-                after.PitchDown - before.PitchDown);
-
-        static double? ObserveGain(double? previous, int counts, double degrees)
-        {
-            if (Math.Abs(counts) < 24 || Math.Abs(degrees) < 1 || counts * degrees <= 0) return previous;
-            var measured = counts / degrees;
-            return measured is >= .5 and <= 50 ? measured * .96 : previous;
-        }
     }
 
     private (double Yaw, double Pitch) AngleErrors(RouteFollowPose pose, HuntRoutePoint target, bool routeMovement = true)

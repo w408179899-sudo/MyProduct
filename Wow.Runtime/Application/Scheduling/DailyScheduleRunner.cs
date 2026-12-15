@@ -41,7 +41,8 @@ public sealed class DailyScheduleRunner
         var current = settings.Normalize();
         var signature = Signature(current);
         var now = _time.GetUtcNow();
-        var outsideWindow = current.OnlineEnabled && !DailySchedule.Window(current, now).Online;
+        var window = current.OnlineEnabled ? DailySchedule.Window(current, now) : default;
+        var outsideWindow = current.OnlineEnabled && !window.Online;
         CancelActive(active => signature != active.Signature || (outsideWindow && active.Action != DailyScheduleAction.Exit));
         if (!await _gate.WaitAsync(0, token).ConfigureAwait(false)) return;
         try
@@ -51,7 +52,8 @@ public sealed class DailyScheduleRunner
             _observedAt = now;
             var due = DailySchedule.Decide(current, _saved!.State, observed, now);
             if (due?.Action == DailyScheduleAction.Restart) _pendingRestart = due;
-            if (outsideWindow) _pendingRestart = null;
+            if (outsideWindow || current.OnlineEnabled && _pendingRestart?.Occurrence < window.Boundary)
+                _pendingRestart = null;
             var paused = _saved.State.ManualResumeAt is { } until && until > now;
             var decision = current.Enabled && !paused ? _pendingRestart ?? due : null;
             if (decision is null || decision == _retryDecision && now < _retryAt) return;
@@ -71,6 +73,7 @@ public sealed class DailyScheduleRunner
             await ApplySettingsAsync(current, Signature(current), now, token).ConfigureAwait(false);
             var state = Copy(_saved!.State);
             state.ManualResumeAt = pause ? DailySchedule.NextResume(current, now) : null;
+            if (pause && state.LastOnlineStart == DateTimeOffset.MinValue) state.LastOnlineStart = null;
             try { await SaveAsync(_saved.Signature, state, token).ConfigureAwait(false); }
             catch (Exception error) when (pause && error is IOException or UnauthorizedAccessException)
             {

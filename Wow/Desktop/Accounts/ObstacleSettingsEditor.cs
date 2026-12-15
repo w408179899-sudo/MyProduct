@@ -101,6 +101,8 @@ internal sealed class ObstacleSettingsEditor : UserControl
         RefreshPreview();
     }
 
+    public void SetAvoidanceEnabled(bool enabled) => _enabled.Checked = enabled;
+
     public event EventHandler? SettingsChanged;
 
     public void LoadSettings(ObstacleSettings settings)

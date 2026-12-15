@@ -243,6 +243,48 @@ internal static class AutoEquipTests
         }
     }
 
+    internal static async Task OnlyInspectAdditions()
+    {
+        var scope = new SkillGameSession(5, 0x10000, 0x24000, Guid.NewGuid(), 1);
+        var boots = new BagGear(Guid.NewGuid(), "粗糙的皮靴", 0, 11, ItemQuality.Poor, HunterGearKind.Leather);
+        var extra = boots with { Id = Guid.NewGuid(), Slot = 10 };
+        var worn = new EquippedGear(Guid.NewGuid(), boots.Name, HunterGearSlot.Feet);
+        var inventory = new EquipmentInventory(scope, 2, true, [boots], [worn]);
+        var left = new Rectangle(10, 20, 36, 36);
+        var right = new Rectangle(210, 20, 36, 36);
+        var feet = new Rectangle(110, 20, 36, 36);
+        var ui = new EquipmentUi(scope, new(new Point(128, 38), new Rectangle(0, 0, 320, 220)), false,
+            [new(0, 11, 1, left), new(0, 10, 1, right)], true,
+            new Dictionary<HunterGearSlot, Rectangle> { [HunterGearSlot.Feet] = feet },
+            [new(boots.Name), new("脚", "皮甲"), new("16点护甲")]);
+        var source = new Source(scope, inventory, ui);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var input = new HuntTests.RecordingInput();
+        var positions = new List<Point>();
+        input.OnMouseMove = (x, y) =>
+        {
+            var position = source.Ui.Cursor.Position + new Size(x, y);
+            positions.Add(position);
+            source.Ui = source.Ui with { Cursor = source.Ui.Cursor with { Position = position } };
+        };
+        var session = new DmaHuntSession(provider, input, input);
+        var world = new HuntWorld(scope, new(scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, 2);
+        var settings = new AutoEquipSettings { Enabled = true };
+        Check(!await session.TryUpgradeEquipmentAsync(world, settings, default) && positions.Any(left.Contains),
+            "首次比较背包中的旧鞋。");
+        positions.Clear();
+        source.Items = inventory with { Candidates = [extra, boots] };
+        Check(!await session.TryUpgradeEquipmentAsync(world, settings, default) &&
+            positions.Any(right.Contains) && !positions.Any(left.Contains), "同名新鞋入包时只比较新鞋。");
+        positions.Clear();
+        Check(!await session.TryUpgradeEquipmentAsync(world, settings, default) && positions.Count == 0,
+            "比较完成后整批跳过。");
+        source.Items = source.Items with { Level = 3 };
+        Check(!await session.TryUpgradeEquipmentAsync(world with { PlayerLevel = 3 }, settings, default) &&
+            positions.Any(left.Contains) && positions.Any(right.Contains), "升级后仍按原逻辑重新比较。");
+    }
+
     internal static async Task DoesNotReplayUnconfirmedInput()
     {
         var scope = new SkillGameSession(5, 0x10000, 0x24000, Guid.NewGuid(), 1);

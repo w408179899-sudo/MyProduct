@@ -11,7 +11,7 @@ internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
     IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null,
     SkillGameSession? Owner = null, bool RevivalCoverageComplete = false, MonsterSlotReadIssue? SlotReadIssue = null,
-    bool TraversalVerified = false);
+    bool TraversalVerified = false, HuntRoutePoint[]? EnemyPlayers = null);
 
 internal static class MonsterSnapshotFields
 {

@@ -342,6 +342,109 @@ internal static partial class HuntTests
         game.World = game.World with { Life = HuntLife.Alive, Position = Position(position) };
     }
 
+    internal static async Task MonsterDoesNotSpendRecoveryAsync()
+    {
+        var goal = new HuntRoutePoint(980, 0, 0);
+        var settings = Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, goal) } };
+        var game = FreeGame(FreeMonster("危险怪", 25, 100, aggressive: true));
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation();
+        var bot = FreeBot(game, clock, nav, settings);
+        for (var i = 0; i < 4; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3100);
+        }
+        Check(nav.StartCalls > 0 && nav.RecoveryCalls == 0 && game.Moves.Count == 0,
+            "危险圈挡路时不能执行忽略怪物算出的路线，也不能消耗地形脱困。");
+        game.Monsters = new(Scope, []);
+        nav.Start = (_, _) => null;
+        for (var i = 0; i < 3; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3100);
+        }
+        Check(nav.RecoveryCalls == 3, "怪物离开后仍有完整的地形脱困次数。");
+        nav.Start = (position, target) => GroundRoute(position, target);
+        await bot.TickAsync(default);
+        Check(game.World.Position.Point == goal, "怪物离开后原路可走。");
+    }
+
+    internal static void BlockMemoryLifetime()
+    {
+        var memory = new HuntBlockMemory();
+        var goal = new HuntRoutePoint(80, 0, 0);
+        var empty = HuntMonsterObstacles.Empty;
+        void Block()
+        {
+            for (var i = 1; i <= 3; i++)
+                Check(memory.Record(Start, goal, goal, Now) == i, "卡点应按实际受阻次数累计。");
+        }
+        Block();
+        var obstacles = memory.Apply(empty, Now);
+        Check(!memory.CoolingDown(new(0, 0, 5), Now), "同一水平坐标的其他楼层不受冷却影响。");
+        Check(memory.Apply(empty, Now.AddSeconds(59)).Blocks(Start, goal), "到期前仍要避开原地。");
+        Check(obstacles.Blocks(Start, goal) && !obstacles.Blocks(Start, new HuntRoutePoint(-5, 0, 0)) &&
+            !obstacles.Blocks(Start with { Z = 5 }, goal with { Z = 5 }) && !obstacles.CoversDanger(Start) &&
+            !empty.Blocks(Start, goal), "临时圈只挡同层前路，允许退回，不污染怪物快照。");
+        memory.ObserveWalk(new(-11, 0, 0));
+        memory.ObserveWalk(Start);
+        Check(memory.Apply(empty, Now).Blocks(Start, goal), "短暂离开又折返不能重置。");
+        memory.ObserveWalk(new(-10, 0, 0));
+        memory.ObserveWalk(new(-13, 0, 0));
+        Check(!memory.Apply(empty, Now).Blocks(Start, goal), "正常绕路持续远离卡点时应解除限制。");
+        Block();
+        memory.Arrived(goal);
+        Check(memory.Apply(empty, Now) == empty, "到达应清除本次卡点。");
+        Block();
+        memory.Clear();
+        Check(memory.Apply(empty, Now) == empty, "会话切换不能沿用卡点。");
+        Check(memory.Record(Start, goal, null, Now) == 1 && memory.Record(new(2, 0, 0), goal, goal, Now) == 2 &&
+            memory.Record(Start, goal, null, Now) == 3 && memory.Record(Start, goal, null, Now) > 3,
+            "无路和走不通交替出现时共用次数。");
+        Check(memory.Apply(empty, Now) == empty, "单纯算不出路线不能生成禁行圈。");
+    }
+
+    internal static async Task RememberRepeatedBlockAsync()
+    {
+        var goal = new HuntRoutePoint(980, 0, 0);
+        var settings = Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, goal) } };
+        var game = FreeGame();
+        var clock = new Clock();
+        var directions = new List<HuntRoutePoint?>();
+        var nav = new FakeHuntNavigation
+        {
+            Recover = (position, direction, _) =>
+            {
+                directions.Add(direction);
+                return GroundRoute(position, position.Point with { Y = 3 });
+            }
+        };
+        game.FollowMovement = (request, _, _) =>
+        {
+            var end = request.Route.Points[^1];
+            if (end == goal)
+            {
+                game.World = game.World with { Position = Position(Start) };
+                throw new RouteWalkBlockedException("blocked") { BlockedWaypoint = goal };
+            }
+            game.World = game.World with { Position = Position(end) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+        var bot = FreeBot(game, clock, nav, settings);
+        for (var i = 0; i < 9; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(3100);
+        }
+        Check(nav.RecoveryCalls == 3 && game.Moves.Count <= 7, "成功规划后反复撞回原点，三次短步后应停止重复撞墙。");
+        Check(directions is [{ Y: > 0 }, { Y: < 0 }, { X: < 0 }], "连续受阻依次优先向两侧和后方寻找安全落脚点。");
+        clock.Advance(61000);
+        game.FollowMovement = null;
+        await bot.TickAsync(default);
+        Check(game.World.Position.Point == goal, "临时避让到期后原路应重新可走。");
+    }
+
     internal static async Task FreeStartBoundsRecoveryAsync()
     {
         var goal = new HuntRoutePoint(980, 0, 0);

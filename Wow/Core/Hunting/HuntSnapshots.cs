@@ -6,7 +6,8 @@ namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
 internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning }
-internal enum HuntLootAction { Loot, Skin }
+internal enum HuntLootAction { Loot, Skin, StepAway }
+internal sealed record LootPossessionLimit(uint EntryId, long Carried, int Maximum);
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, bool awaitingFirstPublication = false)
     : TimeoutException($"等待挂机快照 {channel} 超时。")
@@ -23,7 +24,7 @@ internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
     TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked, Care,
-    HearthstoneReturn, SpiritHealer, TravelToAuction, AuctionMaintenance
+    HearthstoneReturn, SpiritHealer, TravelToAuction, AuctionMaintenance, Resting, TravelToRest
 }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,
@@ -97,6 +98,10 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
     bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
 {
     internal const decimal Reach = 3;
+    internal LootPossessionLimit? Limit { get; init; }
+    internal bool CanStepAway => WindowOpen && OwnWindow && !Busy && !Skinning && CorpseWithinReach &&
+        Life == HuntLife.Alive && (Selected == Guid.Empty || Selected == Id) &&
+        Limit is { EntryId: > 0, Maximum: > 0 } limit && limit.Carried >= limit.Maximum;
     internal bool TargetAlive { get; init; }
     internal bool CorpseWithinReach => Corpse is { } corpse &&
         PathRecordingBuffer.Distance(Position.Point, corpse.Position) <= (double)Reach;
@@ -136,7 +141,7 @@ internal interface IHuntNavigation
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
-        IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token) => PlanNear(start, corpse, approachReach, token);
+        IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null) => PlanNear(start, corpse, approachReach, token, exclusions);
     CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,

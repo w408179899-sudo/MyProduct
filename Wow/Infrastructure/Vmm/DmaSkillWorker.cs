@@ -16,7 +16,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
     Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null, string? npcFile = null,
-    IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null)
+    IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
+    Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -26,6 +27,15 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
             async lease =>
             {
                 var recoveryCharacter = loginCharacter.Trim();
+                var actions = automation.AutoHuntEnabled
+                    ? new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared), readRhythm: readRhythm) : null;
+                if (actions is not null)
+                    logger.Info("hunt.actions.selected", new Dictionary<string, object?>
+                    {
+                        ["randomJumps"] = actions.JumpsEnabled,
+                        ["first"] = actions.Panels.First.ToString(),
+                        ["second"] = actions.Panels.Second?.ToString() ?? "Bags"
+                    });
                 return await new DmaReadRecovery(logger).RunAsync(RunConnectionAsync, lease).ConfigureAwait(false);
 
                 async Task<bool> RunConnectionAsync(Action reconnect, CancellationToken exclusive)
@@ -140,7 +150,9 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 var game = new DmaHuntSession(session, keyboard, keyboard,
                                     radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
-                                    monsterAvoidance: runAutomation.EffectiveMonsterAvoidance);
+                                    monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
+                                    keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
+                                    actions: actions);
                                 if (!runAutomation.AutoHuntEnabled)
                                 {
                                     await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken)
@@ -151,7 +163,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     await game.ReconcileTradeOnStartAsync(ReleaseForTransitionAsync, cancellationToken).ConfigureAwait(false);
                                 using var huntNavigation = createHuntNavigation?.Invoke();
                                 await new HuntController(runAutomation, game, logger, excludedNames, priorities,
-                                        navigation: huntNavigation, maintenance: game, bagExpansion: game,
+                                        navigation: huntNavigation, actions: actions, maintenance: game, bagExpansion: game,
                                         onKillConfirmed: () =>
                                         {
                                             stall.Observe(TimeSpan.Zero, progressed: true);

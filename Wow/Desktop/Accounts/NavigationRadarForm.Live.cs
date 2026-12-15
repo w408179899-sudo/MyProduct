@@ -91,11 +91,23 @@ internal sealed partial class NavigationRadarForm
         }
     }
 
+    private DateTimeOffset? _displayedUnits;
+
+    private void DisplayRadarUnits(RadarUnits? units)
+    {
+        if (_displayedUnits == units?.CapturedAt) return;
+        _displayedUnits = units?.CapturedAt;
+        _canvas.Monsters = units?.Monsters ?? [];
+        _canvas.EnemyPlayers = units?.EnemyPlayers ?? [];
+        _canvas.Invalidate();
+    }
+
     private void ApplyLivePosition(RoutePosition? sample)
     {
         if (sample is null)
         {
             UpdateActiveRoute(null);
+            DisplayRadarUnits(null);
             UpdatePlayerMarker(null);
             _livePosition.Text = UiText.Get("正在等待实时坐标…");
             return;
@@ -105,6 +117,7 @@ internal sealed partial class NavigationRadarForm
             UpdateActiveRoute(null);
             if (HasChanges || _operation is not null)
             {
+                DisplayRadarUnits(null);
                 UpdatePlayerMarker(null);
                 _livePosition.Text = UiText.Get(HasChanges ? "角色已换地图，请先保存当前的雷达地图。" : "正在等待实时坐标…");
                 return;
@@ -117,6 +130,7 @@ internal sealed partial class NavigationRadarForm
             UpdatePlayerMarker(sample.Point);
             FollowFloor(sample.Point);
         }
+        DisplayRadarUnits(sample.RadarUnits);
         UpdateActiveRoute(sample.ActiveRoute);
         var point = sample.Point;
         _livePosition.Text = UiText.Get("角色") + $" X {point.X:F2}  Y {point.Y:F2}  Z {point.Z:F2}";

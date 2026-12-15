@@ -8,7 +8,7 @@ internal sealed class FactionTemplateUnavailableException(string message) : IOEx
 // This instance is owned by one MonsterSession. Only static DB2 data is retained across captures.
 internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, byte[]> read)
 {
-    private const uint TemplatesRva = 0x7E52B40; // UnitReaction faction template storage.
+    private const uint TemplatesRva = 0x80E2980; // UnitReaction faction template storage.
     private const int PageSize = 0x1000;
     private const int IndexStride = 2 * sizeof(ushort);
     private const int RowStride = 7;
@@ -144,25 +144,36 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
             var length = (int)Math.Min(end - page, PageSize - page % PageSize);
             address += (uint)length;
             if (table.IndexPages.Contains(page)) continue;
-            byte[] bytes;
-            try { bytes = Read(page, length); }
+            Dictionary<uint, int> entries;
+            try { entries = ReadIndexPage(table, page, length); }
             catch (Exception error) when (IsReadIssue(error))
             {
                 var firstRow = (page - table.IndexAddress) / IndexStride + 1;
-                table.IndexIssue ??= $"阵营模板索引第 {firstRow}/{table.IndexCount} 项起的 {length} 字节未能读取。{error.Message}";
+                table.IndexIssue ??= $"阵营模板索引第 {firstRow}/{table.IndexCount} 项起的 {length} 字节未通过校验。{error.Message}";
                 continue;
             }
-            for (var offset = 0; offset < bytes.Length; offset += IndexStride)
-            {
-                var id = table.FirstId + ReadUInt16LittleEndian(bytes.AsSpan(offset));
-                var record = ReadUInt16LittleEndian(bytes.AsSpan(offset + sizeof(ushort)));
-                Require(id <= table.LastId, "阵营模板编号超出范围。");
-                // The client uses a separate record store for special rows.
-                if (record < table.RecordCount) Require(table.Index.TryAdd(id, record), "阵营模板编号重复。");
-            }
+            // A conflict between two otherwise valid pages is still ambiguous. Reject the table.
+            foreach (var (id, record) in entries)
+                Require(table.Index.TryAdd(id, record), "阵营模板编号重复。");
             table.IndexPages.Add(page);
         }
         table.IndexComplete = table.IndexIssue is null;
+    }
+
+    private Dictionary<uint, int> ReadIndexPage(Table table, ulong page, int length)
+    {
+        // Even a full-length page can contain invalid data. Validate it before touching the session cache.
+        var bytes = Read(page, length);
+        var entries = new Dictionary<uint, int>(length / IndexStride);
+        for (var offset = 0; offset < length; offset += IndexStride)
+        {
+            var id = table.FirstId + ReadUInt16LittleEndian(bytes.AsSpan(offset));
+            var record = ReadUInt16LittleEndian(bytes.AsSpan(offset + sizeof(ushort)));
+            Require(id <= table.LastId, "阵营模板编号超出范围。");
+            // The client uses a separate record store for special rows.
+            if (record < table.RecordCount) Require(entries.TryAdd(id, record), "阵营模板编号重复。");
+        }
+        return entries;
     }
 
     private void Confirm(Table table)

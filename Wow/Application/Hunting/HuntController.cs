@@ -14,7 +14,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     IHuntNavigation? navigation = null, IHuntMaintenanceSession? maintenance = null,
     IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
     HuntProgressMonitor? progressMonitor = null,
-    Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null)
+    Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null,
+    HuntActionEngine? actions = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -32,6 +33,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private readonly MonsterAvoidanceSettings _monsterAvoidance = settings.EffectiveMonsterAvoidance;
     private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
     private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
+    private readonly Dictionary<string, int> _monsterRanks = MonsterSelection.NormalizeNames(priorities)
+        .Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, MonsterSelection.Names);
     private readonly Dictionary<Guid, DateTimeOffset> _skipped = [];
     private CancellationTokenSource? _stepDeadline;
     private (uint Pid, ulong Module, Guid Player)? _actor;
@@ -138,6 +141,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private async Task TickCoreAsync(CancellationToken token)
     {
+        _blockedHeading = null;
         TrackStartup("world");
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         var actor = (frame.Session.ProcessId, frame.Session.Module, frame.Session.Player);
@@ -166,16 +170,18 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 _patrolFinished = false;
                 _revivePoint = 0;
             }
+            if (_scope is not null) CancelBreak();
             _scope = frame.Session;
             _restored = false;
             _clearedLowAggressor = Guid.Empty;
             _recentExploration.Clear();
             _recentRecoverySteps.Clear();
+            _blocks.Clear();
             _nextNavigationRecovery = default;
             ResetReviveRouteRetry();
             _nextExploration = default;
             _nextFreeCenterRetry = default;
-            _freeCenterRecoveryAttempts = 0;
+
             _freeCenterLanding = null;
             _reportedPetCandidate = null;
             ResetPetRecovery();
@@ -192,6 +198,15 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         RestoreWorkflow(frame);
+        if (frame.Life != HuntLife.Alive)
+        {
+            CancelBreak();
+            _breakAfter = _clock.GetUtcNow().AddMinutes(2);
+        }
+        if (game is IHuntPanels panels)
+            await panels.UpdatePanelsAsync(frame, frame.Life == HuntLife.Alive && _maintenanceTrip is null &&
+                (_pointTaxi is null || frame.OnTaxi == true) && _hearthstoneAttempt is null && _huntLoot.Active is null &&
+                _huntLoot.Pending.Count == 0, token).ConfigureAwait(false);
         if (frame.Life != HuntLife.Alive)
         {
             TrackStartup("revive");
@@ -256,9 +271,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             !await CloseMerchantForDefenseAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickDefenseAsync(frame, nearby, token, monsterObstacles).ConfigureAwait(false)) return;
+        if (game is IHuntPanels { ViewingBags: true } && actions?.BreakActive != true) return;
         var travelingForMaintenance = _recoveryState is null && _maintenanceTrip is { IsTraveling: true };
         if (_maintenanceTrip is not { Phase: MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close } &&
-            !travelingForMaintenance &&
+            !travelingForMaintenance && actions?.BreakActive != true &&
             await TryLeaveDangerCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
         if (_recoveryState == HuntState.ReviveReturn)
         {
@@ -281,6 +297,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         TrackStartup("loot");
         if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
         if (await TickCareAsync(frame, allowRecovery: true, token).ConfigureAwait(false)) return;
+        if (actions is not null && await TickBreakAsync(frame, survey, token).ConfigureAwait(false)) return;
 
         if (IsFreeHunt)
         {
@@ -808,8 +825,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private async Task<HuntMove> MoveAsync(HuntWorld frame, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token,
-        Action<HuntRoutePoint>? onBlockedWaypoint = null)
+        Action<HuntRoutePoint>? onBlockedWaypoint = null, bool recoveryStep = false)
     {
+        _blockedHeading = null;
         // A precise route with its own progress deadline can outlast a controller tick.
         var hasWalkingBudget = request.PreciseNavigation &&
             (request.RefreshRoute is null || request.PreciseProgressTimeout is not null);
@@ -824,6 +842,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         catch (RouteWalkBlockedException error) when (!token.IsCancellationRequested)
         {
+            _blockedHeading = error.BlockedWaypoint ?? error.StalledHeading;
             if (error.BlockedWaypoint is { } waypoint) onBlockedWaypoint?.Invoke(waypoint);
             logger.Warn("hunt.navigation.blocked", new Dictionary<string, object?> { ["state"] = State, ["reason"] = error.Message });
             return HuntMove.Blocked;
@@ -832,11 +851,20 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         return result;
 
-        async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation) =>
-            (!IsCombatMovement() || !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false)) &&
-            await keepMoving(next, cancellation).ConfigureAwait(false) &&
-            (_mendPetRules.Length == 0 && (!_hasCombatCare || !IsCombatMovement()) ||
-             !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !IsCombatMovement()).ConfigureAwait(false));
+        async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation)
+        {
+            if (next.Session == frame.Session && next.Life == frame.Life && !recoveryStep &&
+                State is HuntState.TravelToStart or HuntState.ReturnHome or HuntState.Patrol or HuntState.Explore or
+                    HuntState.ReachCorpse or HuntState.ReviveReturn or HuntState.TravelToMerchant or
+                    HuntState.TravelToAuction or HuntState.MaintenanceReturn)
+            {
+                _blocks.ObserveWalk(next.Position.Point);
+            }
+            return (!IsCombatMovement() || !await ShouldDefendAsync(next, _engaged, cancellation).ConfigureAwait(false)) &&
+                await keepMoving(next, cancellation).ConfigureAwait(false) &&
+                (_mendPetRules.Length == 0 && (!_hasCombatCare || !IsCombatMovement()) ||
+                 !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !IsCombatMovement()).ConfigureAwait(false));
+        }
     }
 
     private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>

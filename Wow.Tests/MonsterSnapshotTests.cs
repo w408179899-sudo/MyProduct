@@ -98,8 +98,8 @@ internal static class MonsterSnapshotTests
         "MZ"u8.CopyTo(header);
         WriteInt32LittleEndian(header.AsSpan(0x3C), 0x100);
         "PE\0\0"u8.CopyTo(header.AsSpan(0x100));
-        WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B176C11);
-        WriteUInt32LittleEndian(header.AsSpan(0x150), 0x8799000);
+        WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B1B5CB7);
+        WriteUInt32LittleEndian(header.AsSpan(0x150), 0x8A29000);
         var readMap = new Dictionary<ulong, byte[]> { [module] = header };
         foreach (var signature in WowClientOffsets.Current.CodeSignatures)
         {
@@ -108,13 +108,13 @@ internal static class MonsterSnapshotTests
             if (!readMap.TryGetValue(address, out var existing) || entry.Length > existing.Length)
                 readMap[address] = entry;
         }
-        readMap[module + 0x1F70F8B] = Convert.FromHexString("4C8968D84C8BEA488B15EF1218064C8970D0E8EE810000488D5590");
-        readMap[module + 0x2EAB8B9] = Convert.FromHexString("8B4A08488D15CD8F24020FB64624850C820F8495000000");
-        readMap[module + 0x2EAD045] = Convert.FromHexString("488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E88CFDFFFF");
+        readMap[module + 0x212CCDB] = Convert.FromHexString("4C8968D84C8BEA488B15DF5325064C8970D0E8AE8F0000488D5590");
+        readMap[module + 0x30951E9] = Convert.FromHexString("8B4A08488D15EDD824020FB64624850C820F8495000000");
+        readMap[module + 0x3096975] = Convert.FromHexString("488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E88CFDFFFF");
         var layout = WowMonsterLayout.Resolve(module, Read);
-        Check(layout is { ObjectManagerRva: 0x80F2288, TypeTableRva: 0x50F4890, HealthOffset: 0x1E28,
+        Check(layout is { ObjectManagerRva: 0x83820C8, TypeTableRva: 0x52E2AE0, HealthOffset: 0x1E28,
             MaxHealthOffset: 0x1E30, DeathFlagsOffset: 0x1E60, DeadMask: 0x2000, NpcFlagsOffset: 0x1D04 });
-        readMap[module + 0x1F70F8B][0] ^= 1;
+        readMap[module + 0x212CCDB][0] ^= 1;
         Expect<InvalidDataException>();
         WriteUInt32LittleEndian(header.AsSpan(0x108), 0x6B063011);
         WriteUInt32LittleEndian(header.AsSpan(0x150), 0x889B000);
@@ -167,6 +167,75 @@ internal static class MonsterSnapshotTests
 
     internal static void FactionIndexPageRecovery() => CheckFactionData(missingTailPage: true);
 
+    internal static void FactionIndexCorruptTailRecovery() => WithFactionData((module, read) =>
+    {
+        // 71427: the first 403 entries fit on one page. The remaining 51 returned all
+        // 204 bytes but contained a conflicting mapping, out-of-range IDs and zeroes.
+        const ulong ids = 0x1109B4, tail = 0x111000;
+        int prefixReads = 0, tailReads = 0;
+        byte[] Read(ulong address, int size)
+        {
+            if (address == 0x100600)
+            {
+                var storage = read(address, size);
+                WriteUInt32LittleEndian(storage.AsSpan(0x40), 1);
+                WriteUInt32LittleEndian(storage.AsSpan(0x44), 3682);
+                WriteUInt64LittleEndian(storage.AsSpan(0xB0), ids);
+                WriteUInt64LittleEndian(storage.AsSpan(0xB8), 454);
+                return storage;
+            }
+            // The shared fixture uses the other faction. Match the human player's group mask here.
+            if (address == 0x100800 && size == 7) return BitConverter.GetBytes(1UL | (3UL << 27))[..7];
+            if (address == 0x100800 + 3 * 7 && size == 7) return BitConverter.GetBytes(7UL)[..7];
+            if (address != ids && address != tail) return read(address, size);
+            var bytes = new byte[size];
+            for (var i = 0; i < size; i += 4)
+                WriteUInt32LittleEndian(bytes.AsSpan(i), 0xFFFF0000u + (uint)((address - ids + (uint)i) / 4 + 1000));
+            if (address == ids)
+            {
+                Check(size == 1612);
+                prefixReads++;
+                WriteUInt32LittleEndian(bytes.AsSpan(317 * 4), 0); // Player template 1, row 0.
+                WriteUInt32LittleEndian(bytes.AsSpan(342 * 4), (3u << 16) | 6); // Template 7, neutral.
+                WriteUInt32LittleEndian(bytes.AsSpan(344 * 4), (1u << 16) | 34); // Friendly.
+                return bytes;
+            }
+            Check(size == 204);
+            if (++tailReads == 1)
+            {
+                Array.Clear(bytes);
+                WriteUInt32LittleEndian(bytes, 6);
+                WriteUInt32LittleEndian(bytes.AsSpan(4), 40690);
+                return bytes;
+            }
+            WriteUInt32LittleEndian(bytes, (2u << 16) | 13); // Hostile template 14.
+            if (tailReads == 2) WriteUInt32LittleEndian(bytes.AsSpan(4), 13); // Duplicate within this page.
+            if (tailReads == 4) WriteUInt32LittleEndian(bytes.AsSpan(4), 6); // Only conflicts across pages.
+            return bytes;
+        }
+
+        var cache = new WowMonsterFactionTemplates(module, Read);
+        var player = new WowMonsterPlayerFaction(1, 0, 0, new byte[256]);
+        for (var i = 1; i <= 4; i++)
+        {
+            var table = new WowMonsterFactionTable(module, Read, cache);
+            Check(table.AllowsTarget(player, 7) && !table.IsHostileToPlayer(player, 7));
+            Check(!table.AllowsTarget(player, 35));
+            if (i < 3)
+            {
+                try { _ = table.AllowsTarget(player, 14); throw new Exception("未核实的索引页不能提供模板。"); }
+                catch (FactionTemplateUnavailableException) { }
+            }
+            else Check(table.AllowsTarget(player, 14) && table.IsHostileToPlayer(player, 14));
+            table.Confirm();
+            Check(prefixReads == 1 && tailReads == Math.Min(i, 3));
+        }
+        var ambiguous = new WowMonsterFactionTable(module, Read);
+        try { _ = ambiguous.AllowsTarget(player, 7); }
+        catch (FactionTemplateUnavailableException error) when (error.Message.Contains("重复")) { return; }
+        throw new InvalidOperationException("两页各自有效但模板编号冲突时不能任选一条。");
+    });
+
     internal static void FactionTemplateStorageChangesOnlyInRuntimeFields() =>
         CheckFactionData(missingTailPage: false, changingStorage: true);
 
@@ -180,9 +249,9 @@ internal static class MonsterSnapshotTests
         Action<ulong, Func<ulong, int, byte[]>>? test = null)
     {
         const ulong module = 0x140000000;
-        const ulong table = module + 0x7E52B40;
-        const ulong faction = module + 0x7E52910;
-        const ulong reputation = module + 0x810BAC0;
+        const ulong table = module + 0x80E2980;
+        const ulong faction = module + 0x80E2750;
+        const ulong reputation = module + 0x839B900;
         const ulong metadata = 0x100100;
         const ulong name = 0x100200;
         const ulong fields = 0x100300;
@@ -278,8 +347,8 @@ internal static class MonsterSnapshotTests
             for (var b = 0; b < 7; b++) payload[row * 7 + b] = (byte)(packed >> (b * 8));
         }
 
-        Convert.FromHexString("488D0D6C954005E8D7B8B8FD4885C0741F488D4808BA02000000")
-            .CopyTo(Add(module + 0x2A4939D, 26));
+        Convert.FromHexString("488D0DBC9F4B05E827779BFD4885C0741F488D4808BA02000000")
+            .CopyTo(Add(module + 0x2C2878D, 26));
         var factionHeader = Add(faction, 0x168);
         WriteUInt64LittleEndian(factionHeader[8..], factionMetadata);
         WriteUInt64LittleEndian(factionHeader[0x10..], factionFields);

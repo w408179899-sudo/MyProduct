@@ -8,6 +8,35 @@ namespace Wow.Tests;
 
 internal static class DailyScheduleRunnerTests
 {
+    public static async Task MultipleWindowsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-schedule-windows-");
+        try
+        {
+            var clock = new TestClock("2026-11-29T08:00:00+08:00");
+            var runtime = new Runtime();
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "TestHunter", null)
+            {
+                Schedule = new DailyScheduleSettings
+                {
+                    OnlineEnabled = true, OnlineEnd = "10:00",
+                    AdditionalWindows = [new("10:00","12:00"), new("14:00","16:00")],
+                    RestartEnabled = true, RestartTimes = ["13:00","15:00"]
+                }
+            };
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            foreach (var hour in new[] { 8, 10, 12, 13, 14, 15, 16 })
+            {
+                clock.Set($"2026-11-29T{hour:00}:00:00+08:00");
+                await schedules.TickAsync([profile], CancellationToken.None);
+            }
+            Require(runtime.Lifecycle.SequenceEqual(["login", "start", "stop", "exit",
+                "login", "start", "stop", "exit", "login", "start", "stop", "exit"]),
+                "Adjacent windows run continuously and only the afternoon restart is eligible.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     public static async Task ScheduleRunsGameLifecycleAsync()
     {
         var root = Directory.CreateTempSubdirectory("wow-schedule-game-");

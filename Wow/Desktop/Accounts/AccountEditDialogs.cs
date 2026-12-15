@@ -13,8 +13,10 @@ internal static class AccountEditDialogs
         using var dialog = new EditDialog(UiText.Get("后台任务计划"), "accountScheduleDialog") { MinimumSize = new Size(470, 0) };
         var window = new CheckBox { Text = UiText.Get("启用每日运行窗口"), Name = "dailyWindowEnabled", Checked = settings.OnlineEnabled,
             AutoSize = true };
-        var start = new TextBox { Name = "dailyWindowStart", Text = settings.OnlineStart, MaxLength = 5 };
-        var end = new TextBox { Name = "dailyWindowEnd", Text = settings.OnlineEnd, MaxLength = 5 };
+        var windows = new AccountSettingsForm.WindowEditor(settings);
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        scroll.Controls.Add(windows);
+        dialog.MinimumSize = new Size(620, 0);
         var restart = new CheckBox { Text = UiText.Get("启用每日重启"), Name = "dailyRestartEnabled", Checked = settings.RestartEnabled,
             AutoSize = true };
         var slots = new TextBox { Name = "dailyRestartTimes", Text = string.Join(", ", settings.RestartTimes ?? []),
@@ -25,22 +27,23 @@ internal static class AccountEditDialogs
             Value = Math.Clamp((decimal)settings.UtcOffset.TotalMinutes, -840, 840), Width = 100
         };
         dialog.AddField("", window);
-        dialog.AddField(UiText.Get("开始 HH:mm"), start);
-        dialog.AddField(UiText.Get("结束 HH:mm"), end);
+        dialog.AddField("", windows.AddButton);
+        dialog.AddField("", scroll, 144);
         dialog.AddField("", restart);
         dialog.AddField(UiText.Get("重启时间"), slots);
         dialog.AddField(UiText.Get("UTC 分钟"), offset);
-        window.CheckedChanged += (_, _) => start.Enabled = end.Enabled = window.Checked;
+        window.CheckedChanged += (_, _) => windows.Enabled = windows.AddButton.Enabled = window.Checked;
         restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
-        start.Enabled = end.Enabled = window.Checked;
+        windows.Enabled = windows.AddButton.Enabled = window.Checked;
         slots.Enabled = restart.Checked;
         dialog.SetSave(() =>
         {
             var draft = new DailyScheduleSettings
             {
                 OnlineEnabled = window.Checked,
-                OnlineStart = start.Text,
-                OnlineEnd = end.Text,
+                OnlineStart = windows.First.Start,
+                OnlineEnd = windows.First.End,
+                AdditionalWindows = windows.Additional,
                 RestartEnabled = restart.Checked,
                 RestartTimes = SplitRestartTimes(slots.Text),
                 UtcOffset = TimeSpan.FromMinutes(decimal.ToInt32(offset.Value))

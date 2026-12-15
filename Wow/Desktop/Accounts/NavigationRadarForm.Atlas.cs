@@ -118,6 +118,7 @@ internal sealed partial class NavigationRadarForm
         _floorMode.SelectedIndexChanged += (_, _) =>
         {
             _canvas.Overlay = _floorMode.SelectedIndex == 1;
+            _canvas.ManualUnitFloor = _floorMode.SelectedIndex == 2;
             if (_floorMode.SelectedIndex == 0 && _position is { } pos) FollowFloor(pos.Point);
             _canvas.Invalidate();
         };
@@ -178,6 +179,8 @@ internal sealed partial class NavigationRadarForm
             _sceneLoaded = null;
             _canvas.Atlas = null;
             _canvas.Monsters = [];
+            _canvas.EnemyPlayers = [];
+            _displayedUnits = null;
             _loadedAtlas = null;
             _matches.Items.Clear();
             _floorMode.SelectedIndex = 2;
@@ -307,10 +310,8 @@ internal sealed partial class NavigationRadarForm
         if (!mark.Place && CanScan) _previewMode.SelectedIndex = (int)RadarPreviewKind.ClientMesh;
     }
 
-    private bool ChooseLevel(HuntRoutePoint point)
+    private void ChooseLevel(HuntRoutePoint point, decimal[] heights)
     {
-        var heights = RadarFloors.At(_canvas.Scene, point);
-        if (heights.Length < 2) return false;
         var menu = new ContextMenuStrip();
         foreach (var height in heights)
             menu.Items.Add($"目标 Z {height:F2}", null, (_, _) =>
@@ -325,6 +326,5 @@ internal sealed partial class NavigationRadarForm
             });
         menu.Closed += (_, _) => { if (!IsDisposed && IsHandleCreated) BeginInvoke(menu.Dispose); };
         menu.Show(Cursor.Position);
-        return true;
     }
 }

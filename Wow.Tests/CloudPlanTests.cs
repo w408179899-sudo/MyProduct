@@ -254,7 +254,9 @@ internal static class CloudPlanTests
             Check(content.Automation.CleanupRoute.CleanupNpc?.EntryId == 55 &&
                 content.Automation.Skills.Opening[0].SpellId == 101 &&
                 content.Automation.Obstacle.Segments.Count == 1 && content.ManagerDefaults?.LogRetentionHours == 18 &&
-                content.Schedule?.OnlineStart == "08:00" && content.RadarMaps.Single().Walls.Length == 1,
+                content.Schedule?.OnlineStart == "08:00" &&
+                content.Schedule.AdditionalWindows is [{ Start: "23:00", End: "02:00" }] &&
+                content.RadarMaps.Single().Walls.Length == 1,
                 "A complete settings package did not round trip.");
 
             var routes = new JsonSharedRouteStore(pathsA.SharedRoutes);
@@ -356,7 +358,7 @@ internal static class CloudPlanTests
         },
         ExcludedMonsters = ["云端屏蔽"],
         RevivePriorities = ["云端优先"],
-        Schedule = new DailyScheduleSettings { OnlineEnabled = true },
+        Schedule = new DailyScheduleSettings { OnlineEnabled = true, AdditionalWindows = [new("23:00", "02:00")] },
         EnableFileLogging = true,
         ManagerDefaults = new ManagerSettings { LogRetentionHours = 18 },
         RadarMaps = [new(0, 1, [new RadarWall(new(1, 2, 3), new(4, 5, 6))], [], Guid.NewGuid())]

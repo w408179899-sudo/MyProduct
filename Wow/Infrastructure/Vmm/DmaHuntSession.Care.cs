@@ -10,6 +10,7 @@ internal sealed partial class DmaHuntSession
 {
     private async Task<bool> TryUseCareBagItemAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (!expected.CanUseBagItem(rule)) return false;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));

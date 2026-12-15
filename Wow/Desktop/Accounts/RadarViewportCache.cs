@@ -38,7 +38,8 @@ internal sealed class RadarViewportCache
 
     internal void Remember(RadarSource source, RadarTerrainScene terrain) => Remember(new(source, terrain, null));
 
-    internal void Remember(RadarSource source, RadarSceneView view, RadarScene scene) => Remember(new(source, null, new(view, scene)));
+    internal void Remember(RadarSource source, RadarSceneView view, RadarScene scene) =>
+        Remember(new(source, null, new(view, scene, HasDetailMesh: true)));
 
     internal void ForgetScene(RadarSource source, RadarSceneView view)
     {
@@ -133,18 +134,22 @@ internal sealed class RadarViewportCache
         const int entryOverhead = 256;
         if (entry.Terrain is { Coverage: not null, Triangles: not null } terrain)
             return entryOverhead + 16 * terrain.Coverage.LongLength + 40 * terrain.Triangles.LongLength;
-        if (entry.Scene is { View.Doors: not null, Scene: { Polygons: not null, Collision: not null, Candidates: not null, Route: not null } scene } saved &&
-            scene.MapId == saved.View.MapId && scene.Polygons.All(polygon => polygon?.Boundary is not null))
+        if (entry.Scene is { HasDetailMesh: true, View.Doors: not null, Scene: { Polygons: not null, Collision: not null, Candidates: not null, Route: not null } scene } saved &&
+            scene.MapId == saved.View.MapId && scene.Polygons.All(polygon =>
+                polygon is { Boundary: not null, Samples: not null, Triangles: not null } &&
+                polygon.Triangles.Length % 3 == 0 &&
+                polygon.Triangles.All(index => index < polygon.Boundary.Length + polygon.Samples.Length)))
             return entryOverhead + 104 * saved.View.Doors.LongLength + 96 * scene.Collision.LongLength +
                 192 * scene.Candidates.LongLength + 48 * scene.Route.LongLength +
-                scene.Polygons.Sum(polygon => 80 + 48 * polygon.Boundary.LongLength);
+                scene.Polygons.Sum(polygon => 144 + 48 * (polygon.Boundary.LongLength + polygon.Samples.LongLength)
+                    + polygon.Triangles.LongLength);
         return 0;
     }
 
     private sealed record Entry(RadarSource Source, RadarTerrainScene? Terrain, RadarViewportScene? Scene);
 }
 
-internal sealed record RadarViewportScene(RadarSceneView View, RadarScene Scene);
+internal sealed record RadarViewportScene(RadarSceneView View, RadarScene Scene, bool HasDetailMesh);
 
 internal readonly record struct RadarSource(string? Path, long Length, DateTime ModifiedUtc)
 {

@@ -207,9 +207,11 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             throw new InvalidOperationException("清包商人不在当前地图。");
         if (start.Life != HuntLife.Alive)
             throw new InvalidOperationException("角色死亡，地面寻路已停止。");
-        var reach = reachOverride ?? (auctioneerDestination ? CleanupNpcBinding.AuctionApproachReach : ManualMerchantReach);
-        var arrivalReach = auctioneerDestination ? reach : MerchantInteraction.Reach;
-        if (AtDestination(start.Position.Point, reach)) return start;
+        var arrival = auctioneerDestination ? RouteArrival.Auctioneer : RouteArrival.Ground(ManualMerchantReach);
+        if (reachOverride is { } radiusOverride) arrival = arrival with { Radius = radiusOverride };
+        var reach = arrival.Radius;
+        var interaction = auctioneerDestination ? arrival : RouteArrival.Ground(MerchantInteraction.Reach);
+        if (arrival.Contains(start.Position.Point, destination)) return start;
 
         var route = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination)
             ? null : navigation.PlanTravelLeg(start.Position, destination, reach, token);
@@ -217,18 +219,18 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         if (game is IHuntTaxiSession taxi)
         {
             departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
-                game, taxi, navigation, start, destination, (decimal)reach, taxiThreshold, route,
+                game, taxi, navigation, start, destination, arrival, taxiThreshold, route,
                 logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
             if (departure.OnTaxi == true)
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
-            if (AtDestination(departure.Position.Point, reach)) return departure;
+            if (arrival.Contains(departure.Position.Point, destination)) return departure;
             if (departure.Position.Point != start.Position.Point)
                 route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
         }
 
         for (var attempt = 0; ; attempt++)
         {
-            if (route is not { Waypoints.Count: > 0 } || route.MapId != npc.MapId || !AtDestination(route.Waypoints[^1], reach))
+            if (route is not { Waypoints.Count: > 0 } || route.MapId != npc.MapId || !arrival.Contains(route.Waypoints[^1], destination))
                 throw new InvalidOperationException(auctioneerDestination ? "找不到前往拍卖师的可走路线。" : "找不到前往清包商人的可走路线。");
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (!SameLivingSession(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5)
@@ -251,7 +253,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             {
                 departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
                 if (!SameLivingSession(departure)) throw new InvalidOperationException("角色状态或会话已变化。");
-                if (AtDestination(departure.Position.Point, reach)) return departure;
+                if (arrival.Contains(departure.Position.Point, destination)) return departure;
                 if (blockedWaypoint is { } blocked &&
                     navigation.PlanBlockedSideStep(departure.Position, blocked, token) is { Waypoints.Count: 1 } step)
                 {
@@ -279,13 +281,11 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             if (moved != HuntMove.Arrived)
                 throw new InvalidOperationException(auctioneerDestination ? "前往拍卖师的路线已中断。" : "前往清包商人的路线已中断。");
             var arrived = await game.ReadWorldAsync(token).ConfigureAwait(false);
-            if (!SameLivingSession(arrived) || !AtDestination(arrived.Position.Point, arrivalReach))
+            if (!SameLivingSession(arrived) || !interaction.Contains(arrived.Position.Point, destination))
                 throw new InvalidOperationException(auctioneerDestination ? "未确认抵达拍卖师附近。" : "未确认抵达清包商人，整备已停止。");
             return arrived;
         }
 
-        bool AtDestination(HuntRoutePoint point, double radius) => Math.Abs(point.Z - destination.Z) <= 2.5m &&
-            PathRecordingBuffer.Distance(point, destination) <= radius;
         bool SameLivingSession(HuntWorld world) =>
             world.Session == start.Session && world.Position.MapId == npc.MapId && world.Life == HuntLife.Alive &&
             (!auctioneerDestination || world.OnTaxi == false);

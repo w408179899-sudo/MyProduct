@@ -37,6 +37,7 @@ internal sealed partial class DmaHuntSession
             var candidates = inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray();
             if (candidates.Length == 0) return BagExpansionResult.Finished;
 
+            await ClosePanelAsync(token).ConfigureAwait(false);
             var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != world.Session) return BagExpansionResult.Deferred;
             await ReleaseCameraAsync().ConfigureAwait(false);

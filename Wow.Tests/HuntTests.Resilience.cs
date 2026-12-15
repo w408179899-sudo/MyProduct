@@ -126,7 +126,7 @@ internal static partial class HuntTests
         var reader = new FakeReader { Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true) };
         var input = new RecordingInput { OnForwardDown = () => reader.SessionMissing = true };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var session = new DmaHuntSession(provider, input, input);
+        var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: true);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         var expected = await session.ReadWorldAsync(deadline.Token);
         var route = GroundRoute(expected.Position, new(20, 0, 0)).ToWalkRequest();

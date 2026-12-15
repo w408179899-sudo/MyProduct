@@ -12,6 +12,8 @@ internal sealed partial class NavigationRadarCanvas
     private bool _centerPlayer;
     private bool _fitRoute;
     private bool _paused;
+    private bool _manuallyPanned;
+    internal event Action? ManualPanStarted;
     private bool _fitted;
 
     private bool TrackingPlayer => !_paused && _centerPlayer && Player.HasValue;
@@ -35,6 +37,8 @@ internal sealed partial class NavigationRadarCanvas
         if (!TrackingPlayer && !_fitted && !_paused) _normalScale = _scale;
         _centerPlayer = center;
         _fitRoute = fit;
+        if (_manuallyPanned && !center) return;
+        _manuallyPanned = false;
         FollowPosition(resume: true);
     }
 
@@ -48,14 +52,15 @@ internal sealed partial class NavigationRadarCanvas
 
     internal void LocatePlayer(HuntRoutePoint point, HuntRoutePoint? goal)
     {
+        _manuallyPanned = false;
         if (!_centerPlayer) Center(point, goal);
-        _normalScale = _centerPlayer ? 7 : _scale;
+        if (!_centerPlayer) _normalScale = _scale;
         FollowPosition(resume: true, immediate: true);
     }
 
     internal void FollowPosition(bool resume = false, bool resized = false, bool immediate = false)
     {
-        if (resume) _paused = false;
+        if (resume && !_manuallyPanned) _paused = false;
         var before = (_x, _y, _scale);
         if (TrackingPlayer)
         {

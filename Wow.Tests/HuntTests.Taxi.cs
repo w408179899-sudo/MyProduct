@@ -43,7 +43,7 @@ internal static partial class HuntTests
             "返程应能核对中英文航点提示。");
 
         PointTaxiRoute? Choose(HuntRoutePoint start, HuntRoutePoint end) => PointTaxiRoute.Choose(
-            navigation, Position(start), end, 6m, 800, null, HuntMonsterObstacles.Empty, default, out _);
+            navigation, Position(start), end, RouteArrival.Auctioneer, 800, null, HuntMonsterObstacles.Empty, default, out _);
     }
 
     internal static async Task AuctionFlightRetriesAsync(bool restart = false)
@@ -141,7 +141,7 @@ internal static partial class HuntTests
         try
         {
             await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, taxi, new FakeHuntNavigation(),
-                game.World, goal, .85m, 10000, GroundRoute(game.World.Position, goal), NoOpAppLogger.Instance, default);
+                game.World, goal, RouteArrival.Coordinate(false), 10000, GroundRoute(game.World.Position, goal), NoOpAppLogger.Instance, default);
         }
         catch (InvalidOperationException) when (taxi.Attempts == 1 && game.Moves.Count == 0)
         {
@@ -905,7 +905,7 @@ internal static partial class HuntTests
         };
 
         await DmaPointTaxi.BeforeGroundWalkAsync("test", game, taxi, navigation, game.World,
-            crossroads.Landing, .85m, 800, null, NoOpAppLogger.Instance, default);
+            crossroads.Landing, RouteArrival.Coordinate(false), 800, null, NoOpAppLogger.Instance, default);
         var retryStart = confirmedObstruction ? game.Moves[1].Route.Points.Single() : blockedAt;
         Check(game.Moves.Count == (confirmedObstruction ? 3 : 2) && plannedStarts[^1] == retryStart && taxi.Attempts == 1,
             "走向飞行管理员受阻时，从最新发布的楼梯坐标重规划一次，抵达后再尝试登机。");
@@ -980,7 +980,7 @@ internal static partial class HuntTests
         bool TimedOut(string stage) => logger.Entries.Count(entry => entry.EventName == "hunt.travel.taxi_confirmation_timeout" &&
             Equals(entry.Fields.GetValueOrDefault("stage"), stage)) == 1;
 
-        Task<HuntMove?> TryTravelAsync() => travel.TryTravelAsync("free_start", game.World, to.Landing, 2, null,
+        Task<HuntMove?> TryTravelAsync() => travel.TryTravelAsync("free_start", game.World, to.Landing, RouteArrival.Ground(2), null,
             HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
             (_, _, _) => throw new InvalidOperationException("该测试从航点出发。"), default, () => flightCallbacks++);
     }
@@ -1356,7 +1356,7 @@ internal static partial class HuntTests
         stairs = 2600;
         Check(Choose(800) is null, "绕路过长且不能节时的航线应被放弃。");
 
-        PointTaxiRoute? Choose(int threshold) => PointTaxiRoute.Choose(planner, start, end, 2.75m,
+        PointTaxiRoute? Choose(int threshold) => PointTaxiRoute.Choose(planner, start, end, RouteArrival.Ground(2.75),
             threshold, ground, obstacles, default, out _);
     }
 
@@ -1383,7 +1383,23 @@ internal static partial class HuntTests
         landingOpen = false;
         Check(Choose(null) is null, "地面不通也不能跳过飞行落点的接驳核验。");
 
-        PointTaxiRoute? Choose(CoordinateRoute? walk) => PointTaxiRoute.Choose(planner, start, goal, 2.75m,
+        decimal stationOffset = 2;
+        planner.Near = (from, to, _) =>
+            (from.Point, to) == (start.Point, camp.Master)
+                ? new(from.MapId, from.Point, [to with { X = to.X + stationOffset }], 15)
+                : (from.Point, to) == (bluff.Landing, goal)
+                    ? new(from.MapId, from.Point, [to with { Z = to.Z + 3 }], 20)
+                    : null;
+        var highGoal = RouteArrival.Coordinate(false) with { Radius = 4 };
+        Check(WithLimit(highGoal) is not null && WithLimit(RouteArrival.Auctioneer) is null,
+            "落地接驳应使用最终目标的高度限制。");
+        stationOffset = 3;
+        Check(WithLimit(highGoal) is null, "放宽目标半径不能放宽起飞点半径。");
+
+        PointTaxiRoute? WithLimit(RouteArrival limit) => PointTaxiRoute.Choose(planner, start, goal, limit,
+            800, null, HuntMonsterObstacles.Empty, default, out _);
+
+        PointTaxiRoute? Choose(CoordinateRoute? walk) => PointTaxiRoute.Choose(planner, start, goal, RouteArrival.Ground(2.75),
             800, walk, HuntMonsterObstacles.Empty, default, out _);
     }
 
@@ -1397,7 +1413,7 @@ internal static partial class HuntTests
         var logger = new InMemoryAppLogger();
         var travel = new TaxiTravel(game, taxi, new FakeHuntNavigation { Near = (_, _, _) => null }, logger, new Clock(), 800);
 
-        var result = await travel.TryTravelAsync("coordinate_navigation", game.World, destination, .85m, null,
+        var result = await travel.TryTravelAsync("coordinate_navigation", game.World, destination, RouteArrival.Coordinate(false), null,
             HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
             (_, _, _) => throw new InvalidOperationException("Should not walk to a flight that cannot finish the trip."), default);
 
@@ -1412,13 +1428,13 @@ internal static partial class HuntTests
     {
         var flags = new Dictionary<uint, byte[]>
         {
-            [0x1D48C3B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
-            [0x2657196] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8E3")
+            [0x1EEFB8B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
+            [0x2827EE6] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8E3")
         };
         byte[] Read(uint rva, int count) => flags[rva][..count];
         var layout = WowTaxiLayout.Resolve(Read);
         Check(layout == new WowTaxiLayout(0x1E58, 0x00100000, 0x1D04, 0x2000), "飞行和管理员的标志须从验证通过的指令解析。");
-        flags[0x1D48C3B][0] ^= 1;
+        flags[0x1EEFB8B][0] ^= 1;
         try { WowTaxiLayout.Resolve(Read); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("飞行指令不匹配时不得沿用旧字段。");

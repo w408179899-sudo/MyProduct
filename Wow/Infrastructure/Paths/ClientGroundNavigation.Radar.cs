@@ -114,7 +114,21 @@ internal static partial class ClientGroundNavigation
                 if (underground)
                     for (var link = polygon.firstLink; link >= 0; link = tile.links[link].next)
                         neighbors.Add((result.Count, tile.links[link].refs));
-                result.Add(new(reference, components.Get(reference), boundary, underground));
+                var detail = tile.data.detailMeshes[polygon.index];
+                var samples = new HuntRoutePoint[detail.vertCount];
+                for (var i = 0; i < samples.Length; i++)
+                {
+                    var offset = (detail.vertBase + i) * 3;
+                    var vertices = tile.data.detailVerts;
+                    samples[i] = ToWorld(new(vertices[offset], vertices[offset + 1], vertices[offset + 2]));
+                }
+                // The fourth value in each Detour triangle holds edge flags.
+                var triangles = new byte[detail.triCount * 3];
+                for (var i = 0; i < detail.triCount; i++)
+                    for (var j = 0; j < 3; j++)
+                        triangles[i * 3 + j] = checked((byte)tile.data.detailTris[(detail.triBase + i) * 4 + j]);
+                result.Add(new(reference, components.Get(reference), boundary, underground)
+                    { Samples = samples, Triangles = triangles });
             }
         }
         var surface = result.Where(p => !p.Underground).Select(p => p.Reference).ToHashSet();

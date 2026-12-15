@@ -6,6 +6,7 @@ namespace Wow.Core.Paths;
 
 internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message)
 {
+    internal HuntRoutePoint? StalledHeading { get; init; }
     internal HuntRoutePoint? BlockedWaypoint { get; init; }
 }
 
@@ -13,7 +14,7 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     CameraTurnCalibration? CameraCalibration = null)
 {
     internal bool Auctioneer { get; init; }
-    internal decimal Reach => Auctioneer ? (decimal)CleanupNpcBinding.AuctionApproachReach : .85m;
+    internal RouteArrival Arrival => RouteArrival.Coordinate(Auctioneer);
     internal uint? ExpectedMapId { get; init; }
     internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }
     internal decimal? WalkDistanceLimit { get; init; }

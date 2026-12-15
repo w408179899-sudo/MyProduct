@@ -36,13 +36,14 @@ internal sealed partial class DmaHuntSession
                 return false;
             foreach (var submission in _equipmentRequests.Values)
                 ObserveEquipmentResult(submission, publication);
-            if (!settings.Allows(level) || Unchanged(inventory)) return false;
-            var candidates = inventory.Candidates.Where(item => !_equipmentRequests.ContainsKey(item.Id)).ToArray();
+            if (!settings.Allows(level)) return false;
+            var candidates = CandidatesToInspect(inventory).Where(item => !_equipmentRequests.ContainsKey(item.Id)).ToArray();
             if (candidates.Length == 0)
             {
                 _scannedEquipment = inventory;
                 return false;
             }
+            await ClosePanelAsync(token).ConfigureAwait(false);
             var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scanToken).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != world.Session) return false;
             await ReleaseCameraAsync().ConfigureAwait(false);
@@ -143,9 +144,20 @@ internal sealed partial class DmaHuntSession
             }
         }
 
-        bool Unchanged(EquipmentInventory next) => _scannedEquipment is { } previous &&
-            next.Level == previous.Level && next.Equipped.SequenceEqual(previous.Equipped) &&
-            next.Candidates.SequenceEqual(previous.Candidates);
+        IEnumerable<BagGear> CandidatesToInspect(EquipmentInventory next)
+        {
+            if (_scannedEquipment is not { } previous || next.Level != previous.Level ||
+                !next.Equipped.SequenceEqual(previous.Equipped))
+                return next.Candidates;
+            if (next.Candidates.SequenceEqual(previous.Candidates)) return [];
+            if (next.Candidates.Length <= previous.Candidates.Length) return next.Candidates;
+
+            // Only reuse a completed scan when every old item is still in its original slot.
+            var scanned = previous.Candidates.ToHashSet();
+            return scanned.IsSubsetOf(next.Candidates)
+                ? next.Candidates.Where(item => !scanned.Contains(item))
+                : next.Candidates;
+        }
 
         Task<bool> Toggle(bool character, bool open, string key, CancellationToken cancellation) =>
             snapshots.TryToggleEquipmentWindowAsync(world.Session, settings, character, open, key, async (command, current) =>

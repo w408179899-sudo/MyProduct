@@ -24,8 +24,7 @@ internal sealed partial class HuntController
     private readonly Queue<(decimal X, decimal Y)> _recentExploration = new();
     private DateTimeOffset _nextExploration;
     private DateTimeOffset _nextFreeCenterRetry;
-    private const int FreeCenterRecoveryLimit = 3;
-    private int _freeCenterRecoveryAttempts;
+
     private HuntRoutePoint? _freeCenterLanding;
     private bool _freeStarted;
     private int _freeSelectAttempts;
@@ -67,6 +66,7 @@ internal sealed partial class HuntController
         if (center.MapId == frame.Position.MapId && (IsAtNavigationPoint(point, center.Point, FreeCenterReach) ||
             _freeCenterLanding is { } landing && IsAtNavigationPoint(point, landing, FreeCenterReach)))
         {
+            _blocks.Arrived(center.Point);
             WaitAtFreeCenter();
             if (!allowFlight && observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
             return;
@@ -82,6 +82,8 @@ internal sealed partial class HuntController
             return;
         }
 
+        var dynamicObstacles = monsterObstacles;
+        monsterObstacles = WithBlocks(monsterObstacles);
         var routeChanged = false;
         var routeProgress = new HuntRouteProgress();
         var keepMoving = HuntTravelMovementGuard((next, observed) =>
@@ -89,35 +91,41 @@ internal sealed partial class HuntController
             routeChanged = routeProgress.Blocks(next, observed);
             return !routeChanged;
         });
-        CoordinateRoute? route = null;
-        if (!allowFlight || !TaxiStation.RequiresOrgrimmarFlight(frame.Position, center.Point))
+        CoordinateRoute? PlanGround(HuntMonsterObstacles obstacles)
         {
-            if (Math.Abs(point.Z - center.Point.Z) > 2.5m)
-                route = FreeNavigation.PlanTravelLeg(frame.Position, center.Point, (double)FreeCenterReach, token, monsterObstacles);
-            route ??= FreeNavigation.PlanStart(frame.Position, center.Point, token, monsterObstacles);
+            if (allowFlight && TaxiStation.RequiresOrgrimmarFlight(frame.Position, center.Point)) return null;
+            if (Math.Abs(point.Z - center.Point.Z) > 2.5m &&
+                FreeNavigation.PlanTravelLeg(frame.Position, center.Point, (double)FreeCenterReach, token, obstacles) is { } leg)
+                return leg;
+            return FreeNavigation.PlanStart(frame.Position, center.Point, token, obstacles);
         }
+        var route = PlanGround(monsterObstacles);
         if (allowFlight && await TryTravelByTaxiAsync("free_start", frame, center.Point, FreeCenterReach, route, monsterObstacles,
                 HuntTravelMovementGuard(), token).ConfigureAwait(false) is not null) return;
         if (route is not null && monsterObstacles.Blocks(route)) route = null;
         if (route is null)
         {
-            var canRecover = _freeCenterRecoveryAttempts < FreeCenterRecoveryLimit;
+            // Probe only after a failed plan. The route without monsters is never executed.
+            var waiting = _blocks.CoolingDown(point, _clock.GetUtcNow()) ||
+                dynamicObstacles.Circles.Count > 0 && PlanGround(WithBlocks(HuntMonsterObstacles.Empty)) is not null;
+            var attempt = waiting || _clock.GetUtcNow() < _nextNavigationRecovery || frame.PlayerCastingOrChanneling ||
+                frame.Target.Defending ? 0 : _blocks.Record(point, center.Point, null, _clock.GetUtcNow());
+            var canRecover = attempt is > 0 and <= HuntBlockMemory.Limit;
             logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?>
             {
-                ["mapId"] = center.MapId, ["recoveryAttempts"] = _freeCenterRecoveryAttempts,
+                ["mapId"] = center.MapId, ["recoveryAttempts"] = Math.Clamp(attempt - 1, 0, HuntBlockMemory.Limit),
                 ["retryOnly"] = !canRecover
             });
             // A short step can get us back onto the mesh. It does not prove the destination is connected.
             if (canRecover)
             {
-                _freeCenterRecoveryAttempts++;
                 await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token,
                     recoverStart: !allowFlight).ConfigureAwait(false);
             }
             _nextFreeCenterRetry = _clock.GetUtcNow() + ExplorationRetry;
             return;
         }
-        _freeCenterRecoveryAttempts = 0;
+
         var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
         if (moved == HuntMove.Blocked)
@@ -134,6 +142,7 @@ internal sealed partial class HuntController
         }
 
         _freeCenterLanding = route.ProjectedGoal;
+        _blocks.Arrived(center.Point);
         WaitAtFreeCenter();
         logger.Info("hunt.free.start_reached", new Dictionary<string, object?> { ["mapId"] = center.MapId });
     }
@@ -144,7 +153,7 @@ internal sealed partial class HuntController
         FinishTaxiLeg("free_start");
         _freeStarted = true;
         _nextFreeCenterRetry = default;
-        _freeCenterRecoveryAttempts = 0;
+
         SetState(HuntState.Acquire);
     }
 
@@ -217,8 +226,11 @@ internal sealed partial class HuntController
     {
         var groups = units.Where(unit => frame.IsDefenseTarget(unit) || !_skipped.ContainsKey(unit.Id))
             .OrderBy(unit => PathRecordingBuffer.Distance(frame.Position.Point, unit.Position!.Value)).ThenBy(unit => unit.Id)
-            .GroupBy(unit => (Priority: frame.CombatPriority(unit), Aggressive: settings.PreferAggressiveMonster && unit.Aggressive))
-            .OrderByDescending(group => group.Key.Priority).ThenByDescending(group => group.Key.Aggressive);
+            .GroupBy(unit => (Priority: frame.CombatPriority(unit),
+                Rank: defense ? 0 : _monsterRanks.GetValueOrDefault(unit.Name, int.MaxValue),
+                Aggressive: settings.PreferAggressiveMonster && unit.Aggressive))
+            .OrderByDescending(group => group.Key.Priority).ThenBy(group => group.Key.Rank)
+            .ThenByDescending(group => group.Key.Aggressive);
         foreach (var group in groups)
         {
             var retained = group.FirstOrDefault(unit => unit.Id == _nominated);
@@ -716,6 +728,7 @@ internal sealed partial class HuntController
             where !_recentExploration.Contains(cell)
             select new HuntRoutePoint((cell.X + .5m) * ExplorationCellSize, (cell.Y + .5m) * ExplorationCellSize,
                 frame.Position.Point.Z)).ToArray();
+        monsterObstacles = WithBlocks(monsterObstacles);
         var options = FreeNavigation.PlanLocal(frame.Position, destinations, projectGround: true, token, monsterObstacles);
         var nextScan = _clock.GetUtcNow() + MovingScanInterval;
         HuntRouteProgress? routeProgress = null;
@@ -726,12 +739,14 @@ internal sealed partial class HuntController
         {
             _nextExploration = _clock.GetUtcNow() + ExplorationRetry;
             if (_recentExploration.Count > 1) _recentExploration.Dequeue();
-            await TryRecoverNavigationAsync(frame, null, KeepExploringAsync, token).ConfigureAwait(false);
+            if (!_blocks.CoolingDown(frame.Position.Point, _clock.GetUtcNow()))
+                await TryRecoverNavigationAsync(frame, null, KeepExploringAsync, token).ConfigureAwait(false);
             return;
         }
 
         routeProgress = new();
         var result = await FollowFreeRouteAsync(frame, route, KeepExploringAsync, token, routeProgress: routeProgress).ConfigureAwait(false);
+        if (result == HuntMove.Arrived) _blocks.Arrived(route.Waypoints[^1]);
         if (result is HuntMove.Arrived or HuntMove.Blocked)
             RememberExploration(ExplorationCell(route.Waypoints[^1]));
         if (result == HuntMove.Blocked)

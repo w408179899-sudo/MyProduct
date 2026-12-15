@@ -20,14 +20,38 @@ public static class DailySchedule
     private static DateTimeOffset At(DateTimeOffset day, TimeOnly time) =>
         new(day.Year, day.Month, day.Day, time.Hour, time.Minute, 0, day.Offset);
 
+    // On a validated schedule, matching start/end edges are continuous play.
+    private static Dictionary<TimeOnly, bool> Edges(DailyScheduleSettings settings)
+    {
+        var edges = new Dictionary<TimeOnly, bool>();
+        Add(settings.OnlineStart, true);
+        Add(settings.OnlineEnd, false);
+        if (settings.AdditionalWindows is { } windows)
+            foreach (var window in windows)
+            {
+                Add(window.Start, true);
+                Add(window.End, false);
+            }
+        return edges;
+
+        void Add(string text, bool online)
+        {
+            var time = DailyScheduleSettings.Parse(text);
+            if (!edges.TryAdd(time, online)) edges.Remove(time);
+        }
+    }
+
     public static (bool Online, DateTimeOffset Boundary) Window(DailyScheduleSettings settings, DateTimeOffset now)
     {
         now = now.ToOffset(settings.UtcOffset);
-        var start = At(now, DailyScheduleSettings.Parse(settings.OnlineStart));
-        var end = At(now, DailyScheduleSettings.Parse(settings.OnlineEnd));
-        if (end <= start) end = end.AddDays(1);
-        if (now < start) { start = start.AddDays(-1); end = end.AddDays(-1); }
-        return now < end ? (true, start) : (false, end);
+        (bool Online, DateTimeOffset Boundary) latest = (true, DateTimeOffset.MinValue);
+        foreach (var (time, online) in Edges(settings))
+        {
+            var at = At(now, time);
+            if (at > now) at = at.AddDays(-1);
+            if (at > latest.Boundary) latest = (online, at);
+        }
+        return latest;
     }
 
     public static DateTimeOffset? NextResume(DailyScheduleSettings settings, DateTimeOffset now)
@@ -35,8 +59,10 @@ public static class DailySchedule
         now = now.ToOffset(settings.UtcOffset);
         if (settings.OnlineEnabled)
         {
-            var next = At(now, DailyScheduleSettings.Parse(settings.OnlineStart));
-            return next > now ? next : next.AddDays(1);
+            var starts = Edges(settings).Where(edge => edge.Value).Select(edge => edge.Key);
+            // For 24-hour coverage, a manual stop lasts until the first configured start.
+            return starts.DefaultIfEmpty(DailyScheduleSettings.Parse(settings.OnlineStart))
+                .Select(time => At(now, time)).Select(at => at > now ? at : at.AddDays(1)).Min();
         }
         if (!settings.RestartEnabled) return null;
         return settings.RestartTimes.Select(DailyScheduleSettings.Parse)
@@ -49,23 +75,26 @@ public static class DailySchedule
         DailyScheduleDecision? next = null;
         if (settings.OnlineEnabled)
         {
-            var online = Window(settings, now).Online;
-            next = new(online ? DailyScheduleAction.Exit : DailyScheduleAction.Start,
-                NextTime(online ? settings.OnlineEnd : settings.OnlineStart));
+            foreach (var (time, online) in Edges(settings))
+            {
+                var at = NextTime(time);
+                if (next is null || at < next.Occurrence)
+                    next = new(online ? DailyScheduleAction.Start : DailyScheduleAction.Exit, at);
+            }
         }
 
         if (settings.RestartEnabled)
             foreach (var slot in settings.RestartTimes)
             {
-                var at = NextTime(slot);
+                var at = NextTime(DailyScheduleSettings.Parse(slot));
                 if ((!settings.OnlineEnabled || Window(settings, at).Online) && (next is null || at <= next.Occurrence))
                     next = new(DailyScheduleAction.Restart, at);
             }
         return next;
 
-        DateTimeOffset NextTime(string text)
+        DateTimeOffset NextTime(TimeOnly time)
         {
-            var today = At(local, DailyScheduleSettings.Parse(text));
+            var today = At(local, time);
             return today > local ? today : today.AddDays(1);
         }
     }
@@ -74,9 +103,9 @@ public static class DailySchedule
         DateTimeOffset observedAt, DateTimeOffset now)
     {
         if (!settings.Enabled || state.ManualResumeAt > now) return null;
+        var window = settings.OnlineEnabled ? Window(settings, now) : default;
         if (settings.OnlineEnabled)
         {
-            var window = Window(settings, now);
             if (!window.Online)
                 return state.LastOfflineStart == window.Boundary ? null : new(DailyScheduleAction.Exit, window.Boundary);
         }
@@ -87,12 +116,12 @@ public static class DailySchedule
             var due = settings.RestartTimes.Select(DailyScheduleSettings.Parse)
                 .SelectMany(t => new[] { At(local, t), At(local.AddDays(-1), t) })
                 .Where(t => t > observedAt && t <= now && (!state.LastRestart.HasValue || t > state.LastRestart.Value))
-                .Where(t => !settings.OnlineEnabled || Window(settings, t).Online)
+                .Where(t => !settings.OnlineEnabled || t >= window.Boundary)
                 .OrderDescending().FirstOrDefault();
             if (due != default) return new(DailyScheduleAction.Restart, due);
         }
-        if (settings.OnlineEnabled && Window(settings, now) is var online && online.Online && state.LastOnlineStart != online.Boundary)
-            return new(DailyScheduleAction.Start, online.Boundary);
+        if (settings.OnlineEnabled && state.LastOnlineStart != window.Boundary)
+            return new(DailyScheduleAction.Start, window.Boundary);
         return null;
     }
 

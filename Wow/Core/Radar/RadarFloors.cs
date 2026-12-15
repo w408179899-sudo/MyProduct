@@ -6,7 +6,7 @@ internal static class RadarFloors
 {
     internal const float WalkableCosine = .7431448f; // 42 degrees in both navigation mesh configurations.
 
-    // Mesh polygons are convex. Interpolate at the cursor instead of using the centre of a ramp.
+    // Use the navigation surface's triangulation, including dips inside a convex boundary.
     internal static decimal[] At(RadarScene? scene, HuntRoutePoint point)
     {
         if (scene is null) return [];
@@ -14,11 +14,14 @@ internal static class RadarFloors
         foreach (var polygon in scene.Polygons)
         {
             var vertices = polygon.Boundary;
-            for (var i = 2; i < vertices.Length; i++)
+            var indices = polygon.Triangles;
+            var count = indices.Length == 0 ? vertices.Length - 2 : indices.Length / 3;
+            HuntRoutePoint Vertex(int index) => index < vertices.Length ? vertices[index] : polygon.Samples[index - vertices.Length];
+            for (var i = 0; i < count; i++)
             {
-                var a = vertices[0];
-                var b = vertices[i - 1];
-                var c = vertices[i];
+                var a = indices.Length == 0 ? vertices[0] : Vertex(indices[i * 3]);
+                var b = indices.Length == 0 ? vertices[i + 1] : Vertex(indices[i * 3 + 1]);
+                var c = indices.Length == 0 ? vertices[i + 2] : Vertex(indices[i * 3 + 2]);
                 if (point.X < Math.Min(a.X, Math.Min(b.X, c.X)) || point.X > Math.Max(a.X, Math.Max(b.X, c.X)) ||
                     point.Y < Math.Min(a.Y, Math.Min(b.Y, c.Y)) || point.Y > Math.Max(a.Y, Math.Max(b.Y, c.Y))) continue;
                 var det = Cross(a, b, c);

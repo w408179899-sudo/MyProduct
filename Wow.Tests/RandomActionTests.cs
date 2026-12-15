@@ -1,0 +1,202 @@
+using Wow.Application.Hunting;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Skills;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class RandomActionTests
+{
+    internal static void Check()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        var worker = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/DmaSkillWorker.cs"));
+        var engine = worker.IndexOf("new HuntActionEngine(", StringComparison.Ordinal);
+        if (engine < 0 || engine >= worker.IndexOf("new DmaReadRecovery(", StringComparison.Ordinal) ||
+            engine != worker.LastIndexOf("new HuntActionEngine(", StringComparison.Ordinal))
+            throw new Exception("Action engine must survive reconnection and relogin");
+        Task.Run(HuntTests.PanelActionsAsync).GetAwaiter().GetResult();
+        var pairs = new HashSet<(int, int, bool)>();
+        var enabled = 0;
+        for (var seed = 0; seed < 4096; seed++)
+        {
+            var policy = new RandomHuntPolicy(new Random(seed));
+            var instance = new HuntActionEngine(policy, selectionRandom: new Random(seed));
+            var pair = instance.Panels;
+            var keys = Enumerable.Range(0, 64).Select(_ =>
+                policy.DecideAsync(new(HuntOpportunity.PanelCheck, Panels: pair), default).Result.Panel).ToHashSet();
+            if (!keys.Contains(pair.First) || keys.Count != (pair.IncludesBags ? 1 : 2) ||
+                keys.Any(key => !pair.Allows(key))) throw new Exception("Panel pool");
+            var second = pair.Second is { } key ? (int)key : 8;
+            pairs.Add((Math.Min((int)pair.First, second), Math.Max((int)pair.First, second), instance.JumpsEnabled));
+            if (instance.JumpsEnabled) enabled++;
+            for (var i = 0; i < 3; i++)
+                if ((instance.StartSegment(90, default) != null) != instance.JumpsEnabled)
+                    throw new Exception("Jump selection must be stable across segments");
+        }
+        if (pairs.Count != 72 || enabled is < 1900 or > 2200) throw new Exception("Missing startup combinations");
+        var count = 0;
+        for (var seed = 0; seed < 100; seed++)
+        {
+            var plan = new HuntActionEngine(new RandomHuntPolicy(new Random(seed)), selectionRandom: new Random(42)).StartSegment(100, default)!;
+            var previous = -100;
+            for (var yard = 0; yard <= 100; yard++)
+            {
+                if (!plan.Take(100 - yard, TimeSpan.FromSeconds(yard / 7.0))) continue;
+                if (yard < 10 || yard > 84 || yard - previous < 7) throw new Exception("Unsafe jump");
+                previous = yard;
+                count++;
+            }
+            if (new HuntActionEngine(new RandomHuntPolicy(new Random(seed)), selectionRandom: new Random(42)).StartSegment(25, default) != null)
+                throw new Exception("Short segment");
+        }
+        if (count < 10) throw new Exception("No variation");
+        var ui = new HuntPanels(default!, false, false, false, "B");
+        if (ui.OpenKey(true) != "B" || ui.OpenKey(false) != "M" ||
+            ui.OpenKey(false, (PanelKey)999) != null ||
+            (ui with { OtherOpen = true }).OpenKey(true) != null ||
+            (ui with { Blocked = true }).OpenKey(false) != null ||
+            (ui with { Map = true }).OpenKey(true) != null ||
+            (ui with { Bags = true }).OpenKey(false) != null) throw new Exception("Panel conflict");
+    }
+}
+
+internal static partial class HuntTests
+{
+    private sealed partial class FakeReader : IWowPanelSource
+    {
+        internal bool MapShown, BagsShown, PartialPanel, OtherShown;
+        internal int MapReads;
+        public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
+        {
+            MapReads++;
+            return new(new(session, MapShown), !PartialPanel);
+        }
+        public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token) =>
+            new(new(session, MapShown, BagsShown, false, "SHIFT-B", OtherShown), !PartialPanel);
+    }
+
+    private sealed class PanelClock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class SelectFirst(PanelKey key) : Random
+    {
+        public override int Next(int maxValue) => maxValue == 2 ? 0 : maxValue == 9 ? (int)key : key == PanelKey.M ? 7 : 0;
+    }
+
+    private sealed class ExamplePolicy(PanelKey key = PanelKey.M) : IHuntActionPolicy
+    {
+        public ValueTask<ActionPlan> DecideAsync(ActionContext context, CancellationToken token) =>
+            ValueTask.FromResult(context.Opportunity switch
+            {
+                HuntOpportunity.LootFinished => new ActionPlan(OptionalAction.Bags, 1500),
+                HuntOpportunity.PanelCheck => new ActionPlan(OptionalAction.Panel, 600000, Panel: key),
+                _ => new ActionPlan(OptionalAction.Jump, Count: 999, FirstYard: -1, Spacing: -5, IntervalMs: 1)
+            });
+    }
+
+    private sealed class InvalidPolicy(bool slow) : IHuntActionPolicy
+    {
+        public async ValueTask<ActionPlan> DecideAsync(ActionContext context, CancellationToken token)
+        {
+            if (slow) await Task.Delay(Timeout.Infinite, token);
+            return new(OptionalAction.Panel, DurationMs: 1000);
+        }
+    }
+
+    private static async Task VerifyPanelAsync(PanelKey key)
+    {
+        var clock = new PanelClock();
+        var engine = new HuntActionEngine(new ExamplePolicy(key), clock, new SelectFirst(key));
+        var source = new FakeReader { OtherShown = true };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input, actions: engine);
+        var world = await game.ReadWorldAsync(default);
+        await game.AfterLootAsync(world, default);
+        Check(!engine.Panels.IncludesBags && input.Keys.Count == 0, "Bags excluded even if policy requests them");
+        input.OnKeyPress = _ => source.OtherShown = !source.OtherShown;
+        clock.Now = clock.Now.AddMinutes(6);
+        await game.UpdatePanelsAsync(world, true, default);
+        Check(input.Keys.Count == 0, "Existing panel must block a second one");
+        source.OtherShown = false;
+        clock.Now = clock.Now.AddMinutes(6);
+        await game.UpdatePanelsAsync(world, true, default);
+        clock.Now = clock.Now.AddMinutes(6);
+        await game.UpdatePanelsAsync(world, true, default);
+        await game.AfterLootAsync(world, default);
+        Check(source.OtherShown && input.Keys.SequenceEqual([key.ToString()]), "Panel exclusive");
+        await game.FaceAsync(world, Start, (_, _) => Task.FromResult(false), default);
+        Check(!source.OtherShown && input.Keys.SequenceEqual([key.ToString(), key.ToString()]), "Close before mouse");
+    }
+
+    internal static async Task PanelActionsAsync()
+    {
+        foreach (var key in Enum.GetValues<PanelKey>().Where(k => k != PanelKey.M))
+            await VerifyPanelAsync(key);
+        var clock = new PanelClock();
+        var engine = new HuntActionEngine(new ExamplePolicy(), clock, new SelectFirst(PanelKey.M));
+        var source = new FakeReader();
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input, actions: engine);
+        var world = await game.ReadWorldAsync(default);
+        foreach (var slow in new[] { false, true })
+        {
+            var invalid = new HuntActionEngine(new InvalidPolicy(slow), clock, new SelectFirst(PanelKey.M));
+            var result = await invalid.PanelAsync(world, HuntOpportunity.LootFinished, default)
+                .WaitAsync(TimeSpan.FromSeconds(2));
+            Check(result.Action == OptionalAction.Skip, "Invalid or late policy must not issue input");
+        }
+        var outside = new HuntActionEngine(new ExamplePolicy(PanelKey.K), clock, new SelectFirst(PanelKey.M));
+        clock.Now = clock.Now.AddMinutes(6);
+        Check((await outside.PanelAsync(world, HuntOpportunity.PanelCheck, default)).Action == OptionalAction.Skip,
+            "Model cannot open a panel outside this run's selection");
+        clock.Now = DateTimeOffset.UnixEpoch;
+        var jumps = engine.StartSegment(60, default)!;
+        Check(!jumps.Take(59, TimeSpan.FromSeconds(3)) &&
+            SpinWait.SpinUntil(() => jumps.Take(45, TimeSpan.FromSeconds(3)), 1000) &&
+            !jumps.Take(40, TimeSpan.FromSeconds(3)) && !jumps.Take(30, TimeSpan.FromMilliseconds(50)) &&
+            !jumps.Take(15, TimeSpan.FromSeconds(5)), "Model cannot bypass segment guards");
+        input.OnKeyPress = key =>
+        {
+            if (key == "M") source.MapShown = !source.MapShown;
+            if (key == "SHIFT-B") source.BagsShown = !source.BagsShown;
+        };
+        await game.UpdatePanelsAsync(world, true, default);
+        Check(input.Keys.Count == 0, "Map cooldown");
+        clock.Now = clock.Now.AddMinutes(6);
+        await game.UpdatePanelsAsync(world, true, default);
+        Check(source.MapShown, "Scheduled map");
+        source.PartialPanel = true;
+        using (var stop = new CancellationTokenSource(600))
+        {
+            try
+            {
+                await game.FaceAsync(world, Start, (_, _) => Task.FromResult(false), stop.Token);
+                throw new Exception("Unverified map allowed movement");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        Check(source.MapReads > 0 && input.CameraButtons.Count == 0 && input.Keys.Count == 1, "No blind toggle");
+        source.PartialPanel = false;
+        var reads = source.MapReads;
+        await game.FaceAsync(world, Start, (_, _) => Task.FromResult(false), default);
+        Check(!source.MapShown && source.MapReads >= reads + 2 && input.Keys.SequenceEqual(["M", "M"]),
+            "Map must close and be verified before camera input");
+        await game.AfterLootAsync(world, default);
+        Check(game.ViewingBags && source.BagsShown, "Bound bag key");
+        await game.UpdatePanelsAsync(world, false, default);
+        await game.AfterLootAsync(world, default);
+        Check(!source.BagsShown && !game.ViewingBags && input.Keys.Count == 4, "Bags closed and cooldown");
+        clock.Now = clock.Now.AddMinutes(6);
+        await game.UpdatePanelsAsync(world, true, default);
+        await game.UpdatePanelsAsync(world with { Session = Scope with { Player = Guid.NewGuid() } }, false, default);
+        Check(input.Keys.Count == 5, "Do not toggle the next character's panel");
+    }
+}

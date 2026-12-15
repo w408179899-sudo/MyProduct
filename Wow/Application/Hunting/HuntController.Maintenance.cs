@@ -551,6 +551,7 @@ internal sealed partial class HuntController
             return moved;
         if (AtMaintenancePoint(current.Position.Point, destination, reach))
         {
+            _blocks.Arrived(destination);
             FinishTaxiLeg("maintenance");
             return HuntMove.Arrived;
         }
@@ -584,6 +585,7 @@ internal sealed partial class HuntController
     {
         if (AtMaintenancePoint(frame.Position.Point, destination, reach))
         {
+            _blocks.Arrived(destination);
             FinishTaxiLeg("maintenance");
             return HuntMove.Arrived;
         }
@@ -593,6 +595,8 @@ internal sealed partial class HuntController
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger: true).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
         var planner = navigation!;
+        var liveObstacles = monsterObstacles;
+        monsterObstacles = WithBlocks(monsterObstacles);
         var observedAt = _clock.GetTimestamp();
         var route = TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null :
             planner.PlanTravelLeg(frame.Position, destination, (double)reach, token, monsterObstacles);
@@ -614,6 +618,12 @@ internal sealed partial class HuntController
             CreatePointWalk(walkRoute, walkGoal, detour is null ? reach : .85m,
                 preciseEnd: detour is not null) is not { } request)
         {
+            if (liveObstacles.Circles.Count > 0 &&
+                planner.PlanTravelLeg(frame.Position, destination, (double)reach, token, WithBlocks(HuntMonsterObstacles.Empty)) is not null)
+            {
+                trip.RetryAt = _clock.GetUtcNow() + ExplorationRetry;
+                return HuntMove.Interrupted;
+            }
             logger.Warn("hunt.maintenance.route_unreachable", new Dictionary<string, object?>
             {
                 ["mapId"] = frame.Position.MapId, ["phase"] = trip.Phase.ToString(),
@@ -659,6 +669,7 @@ internal sealed partial class HuntController
                 ? await TryRecoverMaintenanceNavigationAsync(trip, current, destination, keepWalking, "destination_not_reached", token)
                     .ConfigureAwait(false)
                 : HuntMove.Blocked;
+        _blocks.Arrived(destination);
         FinishTaxiLeg("maintenance");
         return HuntMove.Arrived;
 

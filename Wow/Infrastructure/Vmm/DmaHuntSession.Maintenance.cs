@@ -51,6 +51,7 @@ internal sealed partial class DmaHuntSession
 
     private async Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, bool retrySelection, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         await ReleaseCameraAsync().ConfigureAwait(false);
         var ui = await snapshots.ReadMerchantAsync(token, readSlots: false, forHunt: true).ConfigureAwait(false);
         if (ui.Session != expected.Session || ui.Session.Map != npc.MapId || ui.BlockingPopup ||
@@ -82,6 +83,7 @@ internal sealed partial class DmaHuntSession
     public async Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
         MerchantServices services, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (_maintenanceWindow is not { } opened || opened.Session != expected.Session || opened.EntryId != npc.EntryId)
             throw new InvalidOperationException("没有可验证的整备商人窗口。");
         await ReleaseCameraAsync().ConfigureAwait(false);
@@ -97,6 +99,7 @@ internal sealed partial class DmaHuntSession
     public async Task<AuctionListingResult> ServiceAuctionAsync(HuntWorld expected, CleanupNpcBinding npc,
         BagFilterSettings filter, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         _auctionWindow = null;
         await DmaMerchantSale.FaceAuctioneerAsync(npc, expected, this, token).ConfigureAwait(false);
         if (filter.Auction is not { Count: > 0 }) return new AuctionListingResult(0, 0, 0) { WindowClosed = true };
@@ -130,6 +133,7 @@ internal sealed partial class DmaHuntSession
 
     public async Task<bool> TryCloseAuctionAsync(HuntWorld expected, bool allowInput, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (snapshots.PendingAuctionItem(expected.Session) is not null &&
             (!allowInput || !await TryConfirmPendingAuctionAsync(expected, token).ConfigureAwait(false))) return false;
         var current = await snapshots.ReadAuctionWindowAsync(expected.Session, token).ConfigureAwait(false);
@@ -149,6 +153,7 @@ internal sealed partial class DmaHuntSession
     private async Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MerchantSellUi? opened,
         CancellationToken token, bool allowInput)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         await ReleaseCameraAsync().ConfigureAwait(false);
         var ui = await snapshots.ReadMerchantAsync(token, readSlots: false, forHunt: true).ConfigureAwait(false);
         if (ui.Session != expected.Session || ui.BlockingPopup || ui.Held != MerchantCursorItem.Empty) return false;

@@ -122,6 +122,14 @@ internal sealed partial class WowRecoveryUi
             "交易、邮件或商人面板类型无效。");
         if (trade.Kind == Nil && mail.Kind == Nil && (!includeMerchant || merchant.Kind == Nil)) return false;
 
+        var panels = ReadManagedPanels(globals);
+        Require(Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail &&
+            (!includeMerchant || Get(globals, "MerchantFrame") == merchant), "Panel identity changed");
+        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail || includeMerchant && panel == merchant));
+    }
+
+    private (byte Kind, ulong Address)[] ReadManagedPanels(ulong globals)
+    {
         // GetUIPanel captures the panel manager. Closed windows can have unmapped native pages.
         var function = Get(globals, "GetUIPanel");
         Require(function.Kind == Function, "找不到活动游戏面板入口。");
@@ -136,10 +144,9 @@ internal sealed partial class WowRecoveryUi
         var panels = ManagedPanelSlots.Select(key => Get(manager, key)).ToArray();
         Require(panels.All(panel => panel.Kind == Nil || panel.Kind == TableType && IsPointer(panel.Address)) &&
             panels.SequenceEqual(ManagedPanelSlots.Select(key => Get(manager, key))) && PanelsStable() &&
-            Get(globals, "GetUIPanel") == function && memory.Read(address, ValueSize).AsSpan().SequenceEqual(value) &&
-            Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail &&
-            (!includeMerchant || Get(globals, "MerchantFrame") == merchant), "活动游戏面板在读取期间变化。");
-        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail || includeMerchant && panel == merchant));
+            Get(globals, "GetUIPanel") == function && memory.Read(address, ValueSize).AsSpan().SequenceEqual(value),
+            "Active panels changed during capture");
+        return panels;
 
         bool PanelsStable() => Get(manager, "updatingPanels") is { Kind: Nil } or { Kind: Boolean, Address: 0 };
     }

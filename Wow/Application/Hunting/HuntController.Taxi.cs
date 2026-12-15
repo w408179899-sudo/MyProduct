@@ -19,8 +19,8 @@ internal sealed partial class HuntController
             return Task.FromResult<HuntMove?>(TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination)
                 ? HuntMove.Interrupted : null);
         _pointTaxi ??= NewTaxiTravel();
-        return _pointTaxi.TryTravelAsync(purpose, frame, destination, reach, ground, obstacles, keepMoving,
-            (current, station, cancellation) => MoveToPlannedPointAsync(current, station, TaxiTravel.StationReach,
+        return _pointTaxi.TryTravelAsync(purpose, frame, destination, RouteArrival.Ground((double)reach), ground, obstacles, keepMoving,
+            (current, station, cancellation) => MoveToPlannedPointAsync(current, station, RouteArrival.StationReach,
                 keepApproaching ?? keepMoving, cancellation, useStairNavigation: true, preciseEnd: false,
                 ignoreDanger: ignoreDanger), token, onFlight);
     }
@@ -34,7 +34,6 @@ internal sealed partial class HuntController
 internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHuntNavigation navigation, IAppLogger logger,
     TimeProvider clock, int threshold, Action? checkpoint = null)
 {
-    internal const decimal StationReach = 2.75m;
     private static readonly TimeSpan TaxiConfirmation = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TaxiLandingConfirmation = TimeSpan.FromMinutes(6);
     private static readonly TimeSpan TaxiLandingGrace = TimeSpan.FromMinutes(1);
@@ -76,7 +75,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     }
 
     internal async Task<HuntMove?> TryTravelAsync(string purpose, HuntWorld frame, HuntRoutePoint destination,
-        decimal reach, CoordinateRoute? ground, HuntMonsterObstacles obstacles,
+        RouteArrival arrival, CoordinateRoute? ground, HuntMonsterObstacles obstacles,
         Func<HuntWorld, CancellationToken, Task<bool>> keepSafe,
         Func<HuntWorld, HuntRoutePoint, CancellationToken, Task<HuntMove>> approachStation,
         CancellationToken token, Action? onFlight = null)
@@ -105,7 +104,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             budget.CancelAfter(TimeSpan.FromSeconds(25));
             try
             {
-                _plan = PointTaxiRoute.Choose(navigation, frame.Position, destination, reach, threshold, ground, obstacles, budget.Token, out reason);
+                _plan = PointTaxiRoute.Choose(navigation, frame.Position, destination, arrival, threshold, ground, obstacles, budget.Token, out reason);
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
             {
@@ -183,7 +182,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             return HuntMove.Interrupted;
         }
 
-        bool AtStation(HuntWorld current) => PointTaxiRoute.WithinReach(current.Position.Point, plan.From.Master, (double)StationReach);
+        bool AtStation(HuntWorld current) => RouteArrival.FlightMaster.Contains(current.Position.Point, plan.From.Master);
     }
 
     internal bool WaitForFlight(HuntWorld frame)
@@ -274,7 +273,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
     private const double MinimumSaving = 20;
     private const double BoardingSeconds = 12;
     internal static PointTaxiRoute? Choose(IHuntNavigation navigation, RoutePosition start, HuntRoutePoint destination,
-        decimal reach, int threshold, CoordinateRoute? ground, HuntMonsterObstacles obstacles, CancellationToken token,
+        RouteArrival arrival, int threshold, CoordinateRoute? ground, HuntMonsterObstacles obstacles, CancellationToken token,
         out string reason)
     {
         var required = TaxiStation.RequiresOrgrimmarFlight(start, destination);
@@ -301,10 +300,10 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
             var optimistic = flight + BoardingSeconds + (Distance(start.Point, source.Master) + Distance(target.Landing, destination)) / RunSpeed;
             if (optimistic > maximumSeconds || optimistic >= best?.Seconds) continue;
             if (!departures.TryGetValue(source, out var walkOut))
-                departures[source] = walkOut = Leg(start, source.Master, (double)TaxiTravel.StationReach, obstacles);
+                departures[source] = walkOut = Leg(start, source.Master, RouteArrival.FlightMaster, obstacles);
             if (walkOut is null) continue;
             if (!arrivals.TryGetValue(target, out var walkIn))
-                arrivals[target] = walkIn = Leg(start with { Point = target.Landing }, destination, (double)reach, null);
+                arrivals[target] = walkIn = Leg(start with { Point = target.Landing }, destination, arrival, null);
             if (walkIn is null) continue;
             var seconds = BoardingSeconds + flight + (walkOut.Value + walkIn.Value) / RunSpeed;
             if (seconds <= maximumSeconds && (best is null || seconds < best.Seconds))
@@ -316,21 +315,18 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
             arrivals.Count == 0 ? "departure_walk_unavailable" : "landing_walk_unavailable";
         return best;
 
-        double? Leg(RoutePosition from, HuntRoutePoint to, double reachDistance, HuntMonsterObstacles? avoid)
+        double? Leg(RoutePosition from, HuntRoutePoint to, RouteArrival limit, HuntMonsterObstacles? avoid)
         {
-            if (WithinReach(from.Point, to, reachDistance)) return 0;
-            var found = navigation.PlanTravelLeg(from, to, reachDistance, token, avoid);
+            if (limit.Contains(from.Point, to)) return 0;
+            var found = navigation.PlanTravelLeg(from, to, limit.Radius, token, avoid);
             return found is { Waypoints.Count: > 0 } && found.MapId == from.MapId &&
-                WithinReach(found.Waypoints[^1], to, reachDistance) && avoid?.Blocks(found) != true
+                limit.Contains(found.Waypoints[^1], to) && avoid?.Blocks(found) != true
                 ? found.Length : null;
         }
     }
 
     internal static double GroundDistance(HuntRoutePoint start, HuntRoutePoint destination, CoordinateRoute? ground) =>
         Math.Max(ground?.Length ?? 0, Distance(start, destination));
-
-    internal static bool WithinReach(HuntRoutePoint point, HuntRoutePoint target, double reach) =>
-        Math.Abs(point.Z - target.Z) <= 2.5m && PathRecordingBuffer.Distance(point, target) <= reach;
 
     private static double Distance(HuntRoutePoint a, HuntRoutePoint b)
     {

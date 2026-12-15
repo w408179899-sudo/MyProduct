@@ -263,7 +263,7 @@ internal static class MerchantSaleTests
     internal static void HearthstoneBindingReadsMapAndCoordinates()
     {
         var scope = new SkillGameSession(1, 0x140000000, 1, Guid.NewGuid(), 1);
-        var code = Convert.FromHexString("4883EC388B1502E525054C8D4C24404533C0488D0D77D12203E822F872FD");
+        var code = Convert.FromHexString("4883EC388B15424A30054C8D4C24404533C0488D0D97362D03E8621155FD");
         var record = new byte[24];
         WriteSingleLittleEndian(record.AsSpan(8), -1594.5f);
         WriteSingleLittleEndian(record.AsSpan(12), 3149.25f);
@@ -271,8 +271,8 @@ internal static class MerchantSaleTests
         WriteUInt32LittleEndian(record.AsSpan(20), 2408);
         byte[] Read(uint rva, int size) => rva switch
         {
-            0x2EA5440 when size == code.Length => code,
-            0x8103938 when size == record.Length => record,
+            0x308ED40 when size == code.Length => code,
+            0x8393778 when size == record.Length => record,
             _ => throw new InvalidOperationException($"意外的炉石绑定地址 {rva:X}，长度 {size}。")
         };
 
@@ -1657,16 +1657,16 @@ internal static class MerchantSaleTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2CB8D50] = Convert.FromHexString("48391D89EF46057631488BC30F1F40004869C89800000048030D6AEF4605E81DFCFFFF84C07506FF0573EF4605"),
-            [0x2CBA283] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
-            [0x2CB7F8D] = Convert.FromHexString("458B66104C8BE848897C2478"),
-            [0x2CB818C] = Convert.FromHexString("498B0E0F57C04885C9"),
-            [0x2CB81C2] = Convert.FromHexString("418B46148986B4000000418B5618E85BEBBEFF"),
-            [0xB1984C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
+            [0x2E9E2A0] = Convert.FromHexString("48391D799851057631488BC30F1F40004869C89800000048030D5A985105E81DFCFFFF84C07506FF0563985105"),
+            [0x2E9F793] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
+            [0x2E9D4ED] = Convert.FromHexString("458B66104C8BE848897C2478"),
+            [0x2E9D6EC] = Convert.FromHexString("498B0E0F57C04885C9"),
+            [0x2E9D722] = Convert.FromHexString("418B46148986B4000000418B5618E83B16BEFF"),
+            [0xB5ABCC] = Convert.FromHexString("488B5D40F683580200000F0F954530")
         };
         WowMerchantLayout Resolve() => WowMerchantLayout.Resolve((rva, length) => signatures[rva].AsSpan(0, length).ToArray());
-        Check(Resolve() == new WowMerchantLayout(0x8127CD8, 0x258, 15), "按 71346 指令解析货物表和商人按钮状态。");
-        signatures[0xB1984C][10] = 7;
+        Check(Resolve() == new WowMerchantLayout(0x83B7B18, 0x258, 15), "按 71427 指令解析货物表和商人按钮状态。");
+        signatures[0xB5ABCC][10] = 7;
         var rejected = false;
         try { Resolve(); }
         catch (InvalidDataException) { rejected = true; }

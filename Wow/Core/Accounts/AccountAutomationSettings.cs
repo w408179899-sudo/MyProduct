@@ -27,6 +27,7 @@ internal sealed record AccountAutomationSettings
     public decimal PathRadius { get; init; } = 30;
     public decimal TargetAcquireDistance { get; init; } = 29;
     public bool EnableLoot { get; init; } = true;
+    public bool KeepRightMouseDown { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
@@ -54,6 +55,8 @@ internal sealed record AccountAutomationSettings
     public HuntCareSettings Care { get; init; } = new();
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PortablePlanRules? PortableRules { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? UnboundMonsterPriorities { get; init; }
 
     internal decimal EffectiveStationaryRadius => ReviveRoute.BindStationaryRadius ? ReviveRoute.StationaryRadius
         : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
@@ -79,6 +82,7 @@ internal sealed record AccountAutomationSettings
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
         CameraCalibration = CameraCalibration.Normalize(),
         ReviveRoute = (ReviveRoute ?? new()).Normalize(),
+        UnboundMonsterPriorities = MonsterSelection.NormalizeNames(UnboundMonsterPriorities) is { Length: > 0 } names ? names : null,
         HuntRoute = (HuntRoute ?? new()).Normalize(),
         CleanupRoute = (CleanupRoute ?? new()).Normalize() with { Loop = false, ReverseAtEnd = false },
         Maintenance = (Maintenance ?? new()).Normalize(),

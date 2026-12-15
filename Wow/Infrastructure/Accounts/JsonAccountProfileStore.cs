@@ -13,6 +13,7 @@ internal sealed class JsonAccountProfileStore(string path) : IAccountProfileStor
 
     public static string DefaultPath => WowDataPaths.Current.Accounts;
 
+    internal IReadOnlyList<AccountProfile> ReadPublished() => _file.ReadPublished();
     public IReadOnlyList<AccountProfile> Load() => _file.Load();
     public IReadOnlyList<AccountProfile> Update(
         Func<IReadOnlyList<AccountProfile>, IReadOnlyList<AccountProfile>> apply, Action? rollback = null) =>

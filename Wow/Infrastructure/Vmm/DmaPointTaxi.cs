@@ -10,21 +10,21 @@ namespace Wow.Infrastructure.Vmm;
 internal static class DmaPointTaxi
 {
     internal static async Task<HuntWorld> BeforeGroundWalkAsync(string purpose, IHuntSession game, IHuntTaxiSession taxi,
-        IHuntNavigation navigation, HuntWorld start, HuntRoutePoint destination, decimal reach, int threshold,
+        IHuntNavigation navigation, HuntWorld start, HuntRoutePoint destination, RouteArrival arrival, int threshold,
         CoordinateRoute? ground, IAppLogger logger, CancellationToken token, Action<HuntWorld>? progress = null,
         bool releaseInput = false)
     {
         var required = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination);
         if (required && (start.Life != HuntLife.Alive || start.OnTaxi != false))
             throw new InvalidOperationException("角色当前无法乘机前往奥格瑞玛。");
-        if (start.Life != HuntLife.Alive || start.OnTaxi != false || PointTaxiRoute.WithinReach(start.Position.Point, destination, (double)reach))
+        if (start.Life != HuntLife.Alive || start.OnTaxi != false || arrival.Contains(start.Position.Point, destination))
             return start;
         var nextScan = DateTimeOffset.MinValue;
         var travel = new TaxiTravel(game, taxi, navigation, logger, TimeProvider.System, threshold);
         using var landingDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            await travel.TryTravelAsync(purpose, start, destination, reach, ground, HuntMonsterObstacles.Empty,
+            await travel.TryTravelAsync(purpose, start, destination, arrival, ground, HuntMonsterObstacles.Empty,
                 SafeAsync, WalkToStationAsync, token).ConfigureAwait(false);
             if (required && !travel.AwaitingFlight)
                 throw new InvalidOperationException("未能乘机前往奥格瑞玛，已停止本次移动。");
@@ -73,9 +73,9 @@ internal static class DmaPointTaxi
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var route = navigation.PlanTravelLeg(frame.Position, station, (double)TaxiTravel.StationReach, cancellation);
+                var route = navigation.PlanTravelLeg(frame.Position, station, RouteArrival.FlightMaster.Radius, cancellation);
                 if (route is not { Waypoints.Count: > 0 } || route.MapId != frame.Position.MapId ||
-                    !PointTaxiRoute.WithinReach(route.Waypoints[^1], station, (double)TaxiTravel.StationReach)) return HuntMove.Blocked;
+                    !RouteArrival.FlightMaster.Contains(route.Waypoints[^1], station)) return HuntMove.Blocked;
                 var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
                 if (PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
                     !await SafeAsync(current, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
@@ -91,7 +91,7 @@ internal static class DmaPointTaxi
 
                 frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
                 if (!await SafeAsync(frame, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
-                if (PointTaxiRoute.WithinReach(frame.Position.Point, station, (double)TaxiTravel.StationReach)) return HuntMove.Arrived;
+                if (RouteArrival.FlightMaster.Contains(frame.Position.Point, station)) return HuntMove.Arrived;
                 if (blockedWaypoint is { } blocked && PlanSideStep(frame.Position, blocked, cancellation) is { } step)
                 {
                     try

@@ -313,6 +313,13 @@ internal static partial class HuntTests
         var taken = FreeMonster("有归属的主动怪", 15, 0, aggressive: true) with { Tapped = true, Position = new(0, 31, 0) };
         var excluded = FreeMonster("全局排除", 15, 0, aggressive: true) with { Position = new(0, -32, 0) };
         var game = FreeGame(taken, excluded, passive, pathLong, active);
+        var ranked = FreeGame(taken, excluded, passive, active);
+        var rankedBot = new HuntController(Settings with { Mode = HuntMode.Free, PreferAggressiveMonster = true },
+            ranked, NoOpAppLogger.Instance, [excluded.Name], [excluded.Name, taken.Name, passive.Name, active.Name],
+            new Clock(), new FakeHuntNavigation());
+        await rankedBot.TickAsync(default);
+        Check(ranked.FacedPoints.SequenceEqual([passive.Position!.Value]),
+            "自由挂机先排除过滤和有归属的怪，再按名单顺序选择，优先于主动怪偏好。");
         var nav = new FakeHuntNavigation
         {
             Direct = (_, destination) => destination != pathLong.Position,
@@ -1065,11 +1072,11 @@ internal static partial class HuntTests
         const ulong unit = 0x12340000;
         var bytes = new Dictionary<uint, byte[]>
         {
-            [0x275D960] = Convert.FromHexString("0FB6813C1E0000C3"),
-            [0x2676480] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
+            [0x292FE20] = Convert.FromHexString("0FB6813C1E0000C3"),
+            [0x2847870] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
         };
         var layout = WowUnitLevelLayout.Resolve((rva, _) => bytes[rva]);
-        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71346 特征码提取字段");
+        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71427 特征码提取字段");
         var fields = new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(fields, 15);
         Check(layout.Read(unit, Read) == 15, "没有有效等级覆盖时取原始等级");
@@ -1079,7 +1086,7 @@ internal static partial class HuntTests
         Check(layout.Read(unit, Read) == 12, "有覆盖值时不依赖原始等级");
         BinaryPrimitives.WriteInt32LittleEndian(fields.AsSpan(4), -1);
         Check(Rejects(() => layout.Read(unit, Read)), "无效的等级字段不能进入业务");
-        bytes[0x2676480][5] ^= 0xFF;
+        bytes[0x2847870][5] ^= 0xFF;
         Check(Rejects(() => WowUnitLevelLayout.Resolve((rva, _) => bytes[rva])), "错误版本指令不允许继续解析");
 
         byte[] Read(ulong address, int length)

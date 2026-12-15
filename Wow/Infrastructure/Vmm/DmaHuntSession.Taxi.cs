@@ -23,6 +23,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     public async Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
         Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         var boardingAttempt = 1;
         var interactionKeyAttempted = false;
         bool? interactionKeyAcknowledged = null;

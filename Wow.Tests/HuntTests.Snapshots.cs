@@ -249,6 +249,50 @@ internal static partial class HuntTests
         }, default, action: HuntInput.SelectEnemy, selection: attacker.Id, selectionReach: 45, requireAttacker: true);
     }
 
+    internal static async Task RadarUnitPublicationAsync()
+    {
+        Check(WowMonsterFactionTable.OpposingGroups(3, 5) && WowMonsterFactionTable.OpposingGroups(5, 3) &&
+            !WowMonsterFactionTable.OpposingGroups(3, 3) && !WowMonsterFactionTable.OpposingGroups(0, 5) &&
+            !WowMonsterFactionTable.OpposingGroups(7, 3), "只标出明确的对立阵营。");
+        var world = FrameWorld();
+        var unit = FreeMonster("wolf", 5, 12, aggressive: true);
+        var scans = 0;
+        var idle = new FakeReader
+        {
+            World = world,
+            MonsterRead = () =>
+            {
+                scans++;
+                return new(new(Scope, [unit]), true) { RadarEnemies = [Start] };
+            }
+        };
+        using (var stream = new WowSkillSnapshotProvider(idle, NoOpAppLogger.Instance))
+        {
+            var initial = stream.CaptureIdleRadar(default);
+            var next = stream.CaptureIdleRadar(default);
+            Check(scans == 1 && initial?.RadarUnits?.Monsters.Length == 1 &&
+                initial.RadarUnits == next?.RadarUnits && idle.PositionReads == 2,
+                "空闲雷达更新坐标时复用最近一轮怪物，不按坐标帧率扫描。");
+        }
+        var reader = new FakeReader { World = world, Monsters = new(new(Scope, [unit]), true) { RadarEnemies = [Start] } };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var token = deadline.Token;
+        await provider.ReadWorldAsync(token);
+        await provider.TryReadRadarPositionAsync(token);
+        var survey = await provider.ReadHuntMonstersAsync(token);
+        var frame = await provider.TryReadRadarPositionAsync(token);
+        Check(frame?.RadarUnits is { Monsters: [{ Aggressive: true }], EnemyPlayers.Length: 1 } &&
+            survey.Units.Count == 1 && survey.Contacts.Count == 0, "玩家标记仅在雷达发布。");
+        var copy = System.Text.Json.JsonSerializer.Deserialize<RoutePosition>(System.Text.Json.JsonSerializer.Serialize(frame));
+        Check(copy?.RadarUnits?.Monsters[0] == unit && copy.RadarUnits.EnemyPlayers[0] == Start, "后台传输保留标记。");
+        Check((await provider.ReadPositionAsync(token)).RadarUnits is null, "普通坐标不携带雷达数据。");
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = world with { Session = reader.Scope, Position = world.Position with { CapturedAt = DateTimeOffset.UtcNow } };
+        await provider.ReadWorldAsync(token);
+        Check((await provider.TryReadRadarPositionAsync(token))?.RadarUnits is null, "换角色立即移除上个角色的标记。");
+    }
+
     internal static async Task RadarReusesPublishedPoseWithoutWaitingForCombatAsync()
     {
         var world = FrameWorld();

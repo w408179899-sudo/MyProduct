@@ -146,13 +146,27 @@ internal sealed partial class WowSkillUnits
         return new(result.BagSlots, result.FreeBagSlots);
     }
 
-    private enum InventoryRead { Bags, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion }
+    private WowInventoryLayout? _lootInventoryLayout;
+
+    private LootPossessionLimit? ReadLootLimit(SkillGameSession session, uint entry, CancellationToken token)
+    {
+        var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, lootCountOnly: true);
+        var catalog = new WowInventoryCatalog(memory, layout);
+        var maximum = catalog.PossessionLimit(entry);
+        if (maximum <= 0) return null;
+        var bags = ReadCarriedItems(session, layout, InventoryRead.LootCount, token, lootEntry: entry);
+        Require(catalog.PossessionLimit(entry) == maximum, "物品持有上限在读取期间变化。");
+        catalog.Validate();
+        return new(entry, bags.Inventory.Items.Sum(item => (long)item.Quantity), maximum);
+    }
+
+    private enum InventoryRead { Bags, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion, LootCount }
 
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
         ImmutableHashSet<Guid> UnobservedPrices, RepairInventory Durability,
         int BagSlots, int FreeBagSlots, long BackpackArrows, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
         ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token,
-            Guid transactionItem = default, IReadOnlySet<Guid>? damaged = null)
+            Guid transactionItem = default, IReadOnlySet<Guid>? damaged = null, uint lootEntry = 0)
     {
         const int carriedBagSlots = 5;
         const int ordinaryBagEquipmentSlots = 4;
@@ -165,7 +179,8 @@ internal sealed partial class WowSkillUnits
         var arrowsOnly = kindOfRead == InventoryRead.Quiver;
         var itemOnly = transactionItem != Guid.Empty;
         var transactionRead = itemOnly || damaged is not null;
-        var readCurrent = arrowsOnly || transactionRead;
+        var lootCount = kindOfRead == InventoryRead.LootCount;
+        var readCurrent = arrowsOnly || transactionRead || lootCount;
         var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize, "equipped_bag_guids");
         HashSet<Guid>? neededRows = null;
         if (transactionRead)
@@ -254,11 +269,12 @@ internal sealed partial class WowSkillUnits
                 items.Add(new(id, ReadEntry(container, "item_entry"), null, -1, null, bag + 1, 1));
                 break;
             }
-            var entryId = repair || itemOnly ? 0 : ReadEntry(container, "container_item_id");
-            var kind = repair || itemOnly ? default : catalog.Kind(entryId);
+            var skipKind = repair || itemOnly || lootCount;
+            var entryId = skipKind ? 0 : ReadEntry(container, "container_item_id");
+            var kind = skipKind ? default : catalog.Kind(entryId);
             var arrowBag = kind == (11u, 2u) && (arrowsOnly || allArrows || kindOfRead == InventoryRead.Supplies);
             if (arrowBag) quiverMask |= 1 << bag;
-            if (!repair && !itemOnly && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
+            if (!skipKind && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
             var slots = Capture(container.Object + 0xAC0, 16, transactionRead ? "container_slot_header" : "quiver_slot_header");
             var capacity = ReadInt32LittleEndian(slots);
             Require(capacity is > 0 and <= 128, "随身背包槽位数量无效。");
@@ -353,7 +369,8 @@ internal sealed partial class WowSkillUnits
                     continue;
                 }
                 var entry = ReadEntry(item, itemOnly ? "item_entry" : "quiver_item_id");
-                if (itemOnly)
+                if (lootCount && entry != lootEntry) continue;
+                if (itemOnly || lootCount)
                 {
                     var currentQuantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "submitted_item_quantity"));
                     Require(currentQuantity > 0, "背包物品堆叠数量无效。");

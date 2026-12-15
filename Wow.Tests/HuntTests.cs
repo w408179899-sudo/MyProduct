@@ -589,10 +589,10 @@ internal static partial class HuntTests
         var near = await game.ReadWorldAsync(default);
         reader.Pose = new(new(Scope, new(Position(Point3), new(0, 10, Now), true)), true);
         Check(await game.FaceAsync(near, Point3 with { X = Point3.X + 20 }, (_, _) => Task.FromResult(true), default) == HuntMove.Arrived &&
-            input.CameraButtons.SequenceEqual(["down"]), "模拟跑尸后镜头右键仍被路线跟随器持有");
+            input.CameraButtons.Count == 0, "跑尸后已对准时不按右键");
         Check(await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) && input.Keys.Count == 0 &&
-            input.CameraButtons.SequenceEqual(["down", "up"]) && input.LeftButtons.SequenceEqual(["down", "up", "down", "up"]),
-            "先释放视角右键，再点击已经定位的复活按钮");
+            input.CameraButtons.Count == 0 && input.LeftButtons.SequenceEqual(["down", "up", "down", "up"]),
+            "无视角按键时直接点击已经定位的复活按钮");
         var captures = 0;
         reader.RecoveryUiRead = () => ++captures < 3 ? reader.RecoveryUi : reader.RecoveryUi with { ReclaimCorpse = null };
         Check(!await game.TryInputAsync(near, HuntInput.ReclaimCorpse, default) && input.LeftButtons.Count == 4,
@@ -601,7 +601,7 @@ internal static partial class HuntTests
         Check(input.Releases == 1, "恢复分支确实调用键鼠释放");
     }
 
-    internal static async Task RetainsRightButtonAcrossTurnsAsync()
+    internal static async Task ReleasesRightButtonAfterTurnsAsync()
     {
         var reader = new FakeReader
         {
@@ -613,19 +613,23 @@ internal static partial class HuntTests
         var world = await game.ReadWorldAsync(default);
         var goal = new HuntRoutePoint(20, 0, 0);
         Check(await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
-            await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
-            input.CameraButtons.SequenceEqual(["down"]), "同一挂机会话多次朝向复用右键，无多余松按动作");
-        Check(await game.FaceAsync(world, goal, (_, _) => Task.FromResult(false), default) == HuntMove.Interrupted &&
-            input.CameraButtons.SequenceEqual(["down"]), "同一会话因目标改变中止时保留右键");
-
+            input.CameraButtons.Count == 0, "已对准目标时不按右键");
+        reader.PoseRead = () => new(new(Scope, new(Position(Start),
+            new(input.CameraButtons.LastOrDefault() == "down" ? 0 : 90, 10, Now), false)), true);
+        Check(await game.FaceAsync(world, goal, KeepFacing, default) == HuntMove.Arrived &&
+            input.CameraButtons.SequenceEqual(["down", "up"]), "转向完成后立即松开右键");
+        Check(await game.FaceAsync(world, goal, (_, _) => Task.FromResult(input.CameraButtons.Count == 2), default)
+            == HuntMove.Interrupted && input.CameraButtons.SequenceEqual(["down", "up", "down", "up"]),
+            "转向中目标改变时也松开右键");
+        reader.PoseRead = null;
         var next = Scope with { Player = Guid.NewGuid() };
         reader.Scope = next;
         reader.World = world with { Session = next };
         reader.Pose = new(new(next, new(Position(Start), new(0, 10, Now), false)), true);
         var newWorld = await game.ReadWorldAsync(default);
-        Check(input.CameraButtons.SequenceEqual(["down", "up"]), "切换会话时释放原角色的右键");
+        Check(input.CameraButtons.Count == 4, "切换会话无需重复释放");
         Check(await game.FaceAsync(newWorld, goal, KeepFacing, default) == HuntMove.Arrived &&
-            input.CameraButtons.SequenceEqual(["down", "up", "down"]), "新会话重新接管右键");
+            input.CameraButtons.Count == 4, "新会话已对准时不按右键");
         await game.ReleaseAsync(default);
         Check(input.Releases == 1, "挂机释放输入时清理相机控制");
 
@@ -729,23 +733,48 @@ internal static partial class HuntTests
         reader.Loot = new(skin, true);
         Check(await game.TryLootAsync(skin, HuntLootAction.Skin, default) && input.Keys.SequenceEqual(["F"]),
             "正式软交互对象为原尸体时允许剥皮");
+        var limited = loot with { WindowOpen = true, OwnWindow = true, Limit = new(247834, 1, 1) };
+        foreach (var changed in new[] { loot, limited with { OwnWindow = false }, limited with { Busy = true },
+            limited with { Limit = new(247834, 0, 1) }, limited with { Limit = new(6948, 1, 1) } })
+        {
+            reader.Loot = new(changed, true);
+            Check(!await game.TryLootAsync(limited, HuntLootAction.StepAway, default), "发 W 前复核同尸体、物品及持有量。");
+        }
+        reader.Loot = new(limited, true);
+        reader.Fail = true;
+        Check(!await game.TryLootAsync(limited, HuntLootAction.StepAway, default), "短读不允许按 W。");
+        reader.Fail = false;
+        Check(await game.TryLootAsync(limited, HuntLootAction.StepAway, default) && input.Keys.SequenceEqual(["F", "W"]),
+            "同一尸体仅剩持有到顶的物品时短按一次 W。");
     }
 
     internal static void LootSignatures()
     {
+        var rows = new byte[4 * 0xC0];
+        var book = rows.AsSpan(2 * 0xC0);
+        BinaryPrimitives.WriteUInt32LittleEndian(book[4..], 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(book[8..], 4);
+        BinaryPrimitives.WriteUInt32LittleEndian(book[0x10..], 247834);
+        Check(WowLootLayout.RemainingItem(rows) == 247834, "忽略三个已清空槽。");
+        rows[0] = 1;
+        Check(WowLootLayout.RemainingItem(rows) == 0, "存在其他类型的掉落时不离开。");
+        rows[0] = 0;
+        rows[4] = 1;
+        rows[0x10] = 159;
+        Check(WowLootLayout.RemainingItem(rows) == 0, "存在其他物品时不离开。");
         var code = new Dictionary<uint, string>
         {
-            [0x2E85010] = "488b0d51290803488b0552290803493bcc",
-            [0x2A1A652] = "488b05f7407f030fb6fa4c8bc983f8ff750f4c8b056d397f038b055f397f03eb074c8d0556397f038bc0486bc878",
-            [0x2A1B454] = "488b05fd3e7f0383f8ff0f4405f3327f03660f6ec8",
-            [0x26785A0] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+            [0x306E110] = "488b0d29971203488b052a971203493bcc",
+            [0x2BF90C2] = "488b05a7548a030fb6fa4c8bc983f8ff750f4c8b051d4d8a038b050f4d8a03eb074c8d05064d8a038bc0486bc878",
+            [0x2BF9E64] = "488b050d538a0383f8ff0f440503478a03660f6ec8",
+            [0x2849790] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
         };
         var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { SoftInteract: 0x5F07968, Sources: 0x620DFD0, SourceSelector: 0x620E750,
-            Slots: 0x620E758, SlotSelector: 0x620F358, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+        Check(layout is { SoftInteract: 0x6197840, Sources: 0x649DDF0, SourceSelector: 0x649E570,
+            Slots: 0x649E578, SlotSelector: 0x649F178, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
             SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
-            "解析 71346 的拾取来源、软交互和剥皮标志");
-        code[0x26785A0] = code[0x26785A0].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+            "解析 71427 的拾取来源、软交互和剥皮标志");
+        code[0x2849790] = code[0x2849790].Replace("0000407403", "0000207403", StringComparison.Ordinal);
         try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
@@ -759,8 +788,8 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Pose", "Position", "QuiverArrows", "RangedWeapon", "RecoveryEquipment",
+                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RangedWeapon", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -792,7 +821,7 @@ internal static partial class HuntTests
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
-            "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
+            "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs",
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
@@ -825,7 +854,7 @@ internal static partial class HuntTests
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|CampNpcs|Mail(?:boxes|boxTarget|boxWindow)|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|RangedWeapon|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
+                    @"\.(?:Observe(?:Panels|MapWindow|Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|CampNpcs|Mail(?:boxes|boxTarget|boxWindow)|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|RangedWeapon|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
                     $"必须由快照提供层调用原始采集 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
@@ -869,15 +898,15 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x1D37F24] = "f6848e90480f05407436f680d826000010742d0fb6c3",
-            [0x1D07CBB] = "4885c07412f780581e0000000008007406400fb6c7",
-            [0x1D4271B] = "4885c0740ff68094000000107406400fb6c7",
-            [0x264398D] = "f68194000000047406b801000000c3",
-            [0x108FFD3] = "488d0d864cc104f30f7f45e7e8fcae7301f30f106d97",
-            [0x27CB1E6] = "f20f104340f20f11078b4348894708e9"
+            [0x1EDDBE4] = "f6848ee02a2e05407438f680d826000010742f400fb6c7",
+            [0x1EA9EEB] = "4885c07412f780581e0000000008007406400fb6c7",
+            [0x1EE901B] = "4885c0740ff68094000000107406400fb6c7",
+            [0x281480D] = "f68194000000047406b801000000c3",
+            [0x1135723] = "488d0d46f5df04f30f7f45e7e8cc7e8601f30f106d97",
+            [0x299D906] = "f20f104340f20f11078b4348894708e9"
         };
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5CA4C60, CorpseX: 0x40, CorpseZ: 0x48 },
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5F34C70, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
         var record = new byte[0x4C];
         BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
@@ -889,7 +918,7 @@ internal static partial class HuntTests
         record[0x28] = 1;
         Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
 
-        code[0x1D37F24] = code[0x1D37F24].Replace("10", "20", StringComparison.Ordinal);
+        code[0x1EDDBE4] = code[0x1EDDBE4].Replace("10", "20", StringComparison.Ordinal);
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");

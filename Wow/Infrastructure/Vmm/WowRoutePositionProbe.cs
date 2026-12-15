@@ -26,13 +26,13 @@ internal static class WowRoutePositionProbe
             if (stream)
             {
                 var channel = new RouteFollowSnapshotProvider(capture.ObservePose);
-                var positions = new RoutePositionSnapshotProvider(capture.Observe);
+                using var radar = new WowSkillSnapshotProvider(new WowSkillReader(vmm), Wow.Core.Diagnostics.NoOpAppLogger.Instance);
                 while (Console.ReadLine() is { } command && command is "pose" or "position")
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     Console.WriteLine(command == "pose"
                         ? JsonSerializer.Serialize(channel.ReadAsync(timeout.Token).GetAwaiter().GetResult())
-                        : JsonSerializer.Serialize(positions.ReadCurrentAsync(timeout.Token).GetAwaiter().GetResult()));
+                        : JsonSerializer.Serialize(radar.CaptureIdleRadar(timeout.Token)));
                 }
                 return 0;
             }

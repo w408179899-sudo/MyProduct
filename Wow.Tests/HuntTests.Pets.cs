@@ -395,10 +395,10 @@ internal static partial class HuntTests
             "蓝量短读维持正式快照，发复活键必须本轮读到蓝量。");
 
         reader.World = expected;
-        reader.Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true);
-        Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
-            "模拟复活前需要松开视角右键。");
+        reader.PoseRead = () => new(new(Scope, new(Position(Start), new(input.CameraButtons.Count == 0 ? 90 : 0, 10, Now), false)), true);
         input.OnRightUp = () => reader.World = expected with { PlayerMana = new(479, 600) };
+        Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
+            "转向完成时松开视角右键。");
         Check(!await game.TryRevivePetAsync(expected, reviveKey, default) && input.Keys.Count == 0 &&
             (await game.ReadWorldAsync(default)).PlayerMana == new CareResource(479, 600),
             "松开视角右键后复核到 479/600，立即发布新蓝量并拦截。");
@@ -455,10 +455,10 @@ internal static partial class HuntTests
         reader.World = expected with { Life = HuntLife.Ghost };
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default), "发键前角色死亡时拦截。");
         reader.World = expected;
-        reader.Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true);
-        Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
-            "模拟角色仍按住视角右键。");
+        reader.PoseRead = () => new(new(Scope, new(Position(Start), new(input.CameraButtons.Count == 0 ? 90 : 0, 10, Now), false)), true);
         input.OnRightUp = () => reader.World = expected with { HasActivePet = true };
+        Check(await game.FaceAsync(expected, new(20, 0, 0), (_, _) => Task.FromResult(true), default) == HuntMove.Arrived,
+            "转向完成时松开视角右键。");
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default) && input.CameraButtons.SequenceEqual(["down", "up"]),
             "松开视角右键期间宠物出现时不再按召唤键。");
         input.OnRightUp = null;
@@ -698,9 +698,29 @@ internal static partial class HuntTests
         Check((await provider.ReadWorldAsync(default)).LocalPets.Count == 0, "换角色后宠物关系和怪物目标都不能沿用。");
     }
 
+    internal static void MonsterPreviewPartialFaction() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
+    {
+        var memory = new PetMemory(new(0x839B8C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var missing = true;
+        memory.ConfigureNpcSummon(module, (address, count) =>
+            missing && address == 0x100800 + 3 * 7 ? [] : readFaction(address, count));
+        memory.SetMonsterOwner(Guid.Empty);
+        memory.SetMonsterFaction(189);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var provider = new MonsterSnapshotProvider(_ => memory.ReadMonsterPreview());
+        var first = provider.ReadAsync(deadline.Token).GetAwaiter().GetResult();
+        Check(first.Single().EntryId == 4651, "设置页首轮只发布阵营已核实的单位。");
+        missing = false;
+        var next = provider.ReadAsync(deadline.Token).GetAwaiter().GetResult();
+        Check(next.Length == 2 && next.Any(unit => unit.Id == memory.Monster), "阵营恢复后补入可攻击的中立怪。");
+        memory.SetMonsterFaction(35);
+        Check(provider.ReadAsync(deadline.Token).GetAwaiter().GetResult().Single().EntryId == 4651,
+            "已确认友方的单位不能留在设置页候选中。");
+    });
+
     internal static void NpcSummonNearbyPublication() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x810BA88, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x839B8C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var token = deadline.Token;
@@ -747,7 +767,7 @@ internal static partial class HuntTests
 
     internal static void NpcSummonLockAndCast() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x810BA88, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x839B8C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         memory.SetPetTarget(Guid.Empty);
         memory.SetMonsterTarget(Scope.Player);
@@ -800,7 +820,7 @@ internal static partial class HuntTests
 
     internal static void NpcSummonFreeHunt() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x810BA88, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x839B8C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         memory.SetMonsterPosition(10);
         memory.SetDynamicFlags(0);
@@ -846,14 +866,14 @@ internal static partial class HuntTests
     {
         var bytes = new Dictionary<uint, string>
         {
-            [0x2A274F4] = "48391D95456E057611488B0584456E050F10000F11442420",
-            [0x2A2756A] = "488D8F881D000041B9E55A00004C8D05E2A5AB02BA40000000E8",
-            [0x2E82617] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
-            [0x1D07CC0] = "F780581E0000000008007406400FB6C7"
+            [0x2C06904] = "48391DC54F79057611488B05B44F79050F10000F11442420",
+            [0x2C0697A] = "488D8F881D000041B9E55A00004C8D05A296AC02BA40000000E8",
+            [0x306B727] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
+            [0x1EA9EF0] = "F780581E0000000008007406400FB6C7"
         };
         var layout = WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva]));
-        Check(layout is { ActivePetsRva: 0x810BA88, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
-            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71346 特征解析宠物列表、归属和目标字段。");
+        Check(layout is { ActivePetsRva: 0x839B8C8, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
+            CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71427 特征解析宠物列表、归属和目标字段。");
 
         var memory = new PetMemory(layout);
         Check(memory.World().HasActivePet && memory.World().LocalPets.Single().Target == memory.Monster && memory.AllowsAttacking(),
@@ -909,7 +929,7 @@ internal static partial class HuntTests
         Check(memory.World().Target is { Health: 0, Lootable: false } && !memory.AllowsAttacking(),
             "协战资格不能放行他人归属尸体的拾取。");
 
-        bytes[0x1D07CC0] = bytes[0x1D07CC0].Replace("00000800", "00000400", StringComparison.Ordinal);
+        bytes[0x1EA9EF0] = bytes[0x1EA9EF0].Replace("00000800", "00000400", StringComparison.Ordinal);
         try { WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("不匹配的宠物战斗特征必须拒绝。");
@@ -930,7 +950,7 @@ internal static partial class HuntTests
 
         memory.InvalidManaSignature = false;
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: false, PlayerMana: { Current: 399, Maximum: 500 } },
-            "从 71346 的两处取值和共用索引签名解析职业蓝量槽，读取当前和最大蓝量。");
+            "从 71427 的两处取值和共用索引签名解析职业蓝量槽，读取当前和最大蓝量。");
         memory.SetMana(2, 400, 500);
         Check(memory.World(checkPetSummon: true) is { CanRevivePet: true, PlayerMana: { Current: 400, Maximum: 500 } },
             "同一蓝量槽的新值立即可用。");
@@ -1403,9 +1423,9 @@ internal static partial class HuntTests
         private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
         private static readonly Dictionary<uint, byte[]> ManaCode = new()
         {
-            [0x2EACF69] = Convert.FromHexString("E8E23E7DFF83F8FF740A4898448B8C86C01B0000"),
-            [0x2EAD06D] = Convert.FromHexString("E8DE3D7DFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
-            [0x2680E66] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B05DA35A8054C03C1428B0480C3")
+            [0x3096899] = Convert.FromHexString("E832BF7BFF83F8FF740A4898448B8C86C01B0000"),
+            [0x309699D] = Convert.FromHexString("E82EBE7BFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
+            [0x28527E6] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B059A1AB4054C03C1428B0480C3")
         };
         private readonly byte[] _bytes = new byte[0x50000];
         private const ulong FirstHawkObject = 0x50000;
@@ -1499,7 +1519,7 @@ internal static partial class HuntTests
         internal void SetMonsterFaction(uint faction) => WriteUInt32LittleEndian(At(MonsterObject + 0x1E54, 4), faction);
         internal void SetMonsterPosition(float x) => WriteSingleLittleEndian(At(0x22800 + 0x100 + 0x7C, 4), x);
 
-        internal WowSkillSnapshotProvider NearbySummonProvider()
+        private Func<Guid, ulong, MonsterObservation> NearbyReader(bool hunting)
         {
             var read = typeof(WowMonsterProbe.Capture).GetMethod("ReadMonster", BindingFlags.NonPublic | BindingFlags.Static)!
                 .CreateDelegate<MonsterSnapshotTests.ReadMonsterForTest>();
@@ -1509,14 +1529,34 @@ internal static partial class HuntTests
             var world = _layout.World;
             var layout = new WowMonsterLayout(world.ObjectManagerRva, world.TypeTableRva, 0x1E28, 0x1E30, 0x1E60, 0x2000,
                 world.NpcFlagsOffset);
+            return (id, entity) =>
+            {
+                var guid = id.ToByteArray();
+                var unit = read(memory, Module, entity, guid, id, ReadUInt64LittleEndian(guid.AsSpan(8)), layout, actor,
+                    factions, hunting, hunting ? Levels : null, hunting ? _petLayout : null, null, out var target, out var issue);
+                return new(id, unit, target, FactionObserved: issue is null);
+            };
+        }
+
+        internal MonsterCapture ReadMonsterPreview()
+        {
+            var read = NearbyReader(hunting: false);
+            MonsterObservation[] rows = [read(NpcOwner, 0x22C00), read(Monster, 0x22800)];
+            var session = new MonsterSession(new(Scope.ProcessId, Module), Scope.World, Manager, Scope.Player, Scope.Map);
+            return new(session.Process, session, rows, rows.All(row => row.FactionObserved), TraversalVerified: true);
+        }
+
+        internal WowSkillSnapshotProvider NearbySummonProvider()
+        {
+            var read = NearbyReader(hunting: true);
             var reader = new FakeReader
             {
                 MonsterRead = () =>
                 {
-                    var owner = ReadUnit(NpcOwner, 0x22C00);
+                    var owner = read(NpcOwner, 0x22C00).Value;
                     try
                     {
-                        var units = new[] { owner, ReadUnit(Monster, 0x22800) }.OfType<NearbyMonster>().ToArray();
+                        var units = new[] { owner, read(Monster, 0x22800).Value }.OfType<NearbyMonster>().ToArray();
                         return new(new(Scope, units), true);
                     }
                     catch (WowDmaShortReadException)
@@ -1526,13 +1566,6 @@ internal static partial class HuntTests
                 }
             };
             return new(reader, NoOpAppLogger.Instance);
-
-            NearbyMonster? ReadUnit(Guid id, ulong entity)
-            {
-                var guid = id.ToByteArray();
-                return read(memory, Module, entity, guid, id, ReadUInt64LittleEndian(guid.AsSpan(8)), layout, actor,
-                    factions, true, Levels, _petLayout, null, out _, out _);
-            }
         }
 
         internal WowSkillSnapshotProvider SummonCombatProvider(RecordingInput input) => new(new FakeReader
@@ -1794,7 +1827,7 @@ internal static partial class HuntTests
             }
             if (ManaCode.TryGetValue(rva, out var code))
                 return InvalidManaSignature ? new byte[count] : code;
-            if (rva == 0x8104458)
+            if (rva == 0x8394298)
             {
                 var pointer = new byte[sizeof(ulong)];
                 WriteUInt64LittleEndian(pointer, ManaIndexTable);

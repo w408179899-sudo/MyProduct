@@ -116,12 +116,20 @@ internal static partial class Program
             {
                 var standard = Find<RadioButton>(dialog, "pointMouseStandard");
                 var planned = Find<RadioButton>(dialog, "pointMouseSegmented");
+                var hold = Find<RadioButton>(dialog, "holdRightAlways");
+                var moving = Find<RadioButton>(dialog, "holdRightMoving");
+                Require(hold.Visible && moving.Visible && hold.Checked == !segmented && moving.Checked == segmented);
+                (segmented ? hold : moving).PerformClick();
+                Require(hold.Checked == segmented && moving.Checked == !segmented);
                 Require(standard.Visible && planned.Visible && standard.Enabled && planned.Enabled && standard.Parent == planned.Parent);
                 Require(standard.Checked == !segmented && planned.Checked == segmented);
                 (segmented ? standard : planned).PerformClick();
                 Require(standard.Checked == segmented && planned.Checked == !segmented);
+                Require(hold.Checked == segmented && moving.Checked == !segmented);
+                Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
+                Require(schemes.Load().Single().Settings.KeepRightMouseDown == segmented);
             });
         }
     }
@@ -213,6 +221,15 @@ internal static partial class Program
                     slots.Text = "23:30, 02:10";
                     var preview = Find<Label>(dialog, "nextAccountSchedule");
                     Require(preview.Visible && preview.Text.Length > 0);
+                    Find<Button>(dialog, "addDailyWindow").PerformClick();
+                    var second = Find<TextBox>(dialog, "dailyWindowStart2");
+                    second.Text = "05:00";
+                    Find<TextBox>(dialog, "dailyWindowEnd2").Text = "10:00";
+                    Require(preview.Text.Contains("重叠") || preview.Text.Contains("overlap"));
+                    second.Text = "08:00";
+                    Find<Button>(dialog, "addDailyWindow").PerformClick();
+                    Find<Button>(dialog, "removeDailyWindow3").PerformClick();
+                    Require(second.Visible && second.CanSelect);
                     var card = Find<Control>(dialog, "accountDailySchedule");
                     foreach (var field in new[] { start, end, slots })
                     {
@@ -225,6 +242,7 @@ internal static partial class Program
                 });
                 var saved = accounts.Load().Single().Schedule;
                 Require(saved is { OnlineEnabled: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
+                    saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
             }
             catch (Exception error) { failure = error; }
@@ -288,7 +306,8 @@ internal static partial class Program
                 using var form = new AccountSettingsForm(account with
                     {
                         Automation = new() { HunterEnabled = true },
-                        Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true }
+                        Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true,
+                            AdditionalWindows = [new("23:00", "01:00")] }
                     },
                     accounts, schemes, maintenanceSchemes: maintenanceSchemes,
                     freeHuntPoints: new JsonFreeHuntPointStore(paths.FreeHuntPoints));
@@ -297,6 +316,12 @@ internal static partial class Program
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
                     var standardMouse = Find<RadioButton>(dialog, "pointMouseStandard");
                     var segmentedMouse = Find<RadioButton>(dialog, "pointMouseSegmented");
+                    var hold = Find<RadioButton>(dialog, "holdRightAlways");
+                    var moving = Find<RadioButton>(dialog, "holdRightMoving");
+                    Require(hold.Text == (language == UiText.English ? "Always hold" : "始终按住") &&
+                        moving.Text == (language == UiText.English ? "Only while moving or turning" : "仅移动或转向时按住") &&
+                        hold.Right <= moving.Left && moving.Right <= moving.Parent!.ClientSize.Width &&
+                        VisualBounds(Find<TabPage>(dialog, "basicHuntSettingsPage")).Contains(VisualBounds(moving)));
                     Require(standardMouse.Text == (language == UiText.English ? "Standard" : "现有移动") &&
                         segmentedMouse.Text == (language == UiText.English ? "Segmented" : "分段移动") &&
                         standardMouse.Right <= segmentedMouse.Left &&
@@ -304,9 +329,11 @@ internal static partial class Program
                     Aligned("savedAccountSchemes", "loadAccountScheme");
                     Aligned("hangupMode", "targetAcquireDistance");
                     Aligned("dailyWindowStart", "dailyWindowEnd");
+                    Aligned("dailyWindowStart2", "dailyWindowEnd2");
                     var scheduleCard = Find<Control>(dialog, "accountDailySchedule");
                     var scheduleBounds = scheduleCard.RectangleToScreen(scheduleCard.ClientRectangle);
-                    foreach (var scheduleField in new[] { "dailyWindowStart", "dailyWindowEnd", "dailyRestartTimes", "nextAccountSchedule" })
+                    foreach (var scheduleField in new[] { "dailyWindowStart", "dailyWindowEnd", "dailyRestartTimes", "nextAccountSchedule",
+                        "dailyWindowStart2", "dailyWindowEnd2", "addDailyWindow", "removeDailyWindow2" })
                         Require(scheduleBounds.Contains(VisualBounds(Find<Control>(dialog, scheduleField))));
                     tabs.SelectTab("maintenanceSettingsPage");
                     Aligned("maintenanceSchemeName", "saveNewMaintenanceScheme");

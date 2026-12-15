@@ -106,7 +106,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
                 ? null : FindGround(start.Position, exclusive);
             var reportedFlight = false;
             var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
-                request.Destination, request.Reach, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
+                request.Destination, request.Arrival, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
                 initial, log, exclusive, ReportFlight, releaseInput: true).ConfigureAwait(false);
             if (end.Position.Point == start.Position.Point)
             {
@@ -253,7 +253,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var route = known ?? FindGround(position, cancellation) ??
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             var end = route.Waypoints.LastOrDefault(route.Start);
-            if (route.MapId != position.MapId || !PointTaxiRoute.WithinReach(end, request.Destination, (double)request.Reach))
+            if (route.MapId != position.MapId || !request.Arrival.Contains(end, request.Destination))
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             fields["planElapsedMs"] = planning.ElapsedMilliseconds;
             fields["waypointCount"] = route.Waypoints.Count;
@@ -272,7 +272,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(PlanningBudget);
-            try { return navigation.PlanTravelLeg(position, request.Destination, (double)request.Reach, deadline.Token); }
+            try { return navigation.PlanTravelLeg(position, request.Destination, request.Arrival.Radius, deadline.Token); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
             { throw new TimeoutException("点对点寻路超时，移动已停止。"); }
         }

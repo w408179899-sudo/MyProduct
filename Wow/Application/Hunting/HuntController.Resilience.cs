@@ -24,6 +24,8 @@ internal sealed partial class HuntController
 
     private async Task TickWithRecoveryAsync(CancellationToken token)
     {
+        if (!_restedLastTick) actions?.Breaks.Pause();
+        _restedLastTick = false;
         var now = _clock.GetUtcNow();
         if (now < _nextTickRecovery) return;
         if (_inputReleasePending)

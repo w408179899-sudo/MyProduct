@@ -16,6 +16,36 @@ namespace Wow.Tests;
 
 internal static class NavigationRadarTests
 {
+    public static void LiveUnitColors()
+    {
+        using var canvas = new NavigationRadarCanvas
+        {
+            Size = new(630, 300), Floor = 10,
+            Monsters = [new(Guid.NewGuid(), 1, "passive", new(0, 10, 10)),
+                new(Guid.NewGuid(), 2, "active", new(0, 0, 10), Aggressive: true),
+                new(Guid.NewGuid(), 3, "upstairs", new(0, -20, 50)), new(Guid.NewGuid(), 4, "outside", new(0, -30, 50.01m))],
+            EnemyPlayers = [new(0, -10, 10)]
+        };
+        canvas.Center(new(0, 0, 10), null);
+        using var image = new Bitmap(canvas.Width, canvas.Height);
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        bool Is(int x, Color color) => image.GetPixel(x, 150).ToArgb() == color.ToArgb();
+        Check(Is(245, NavigationRadarCanvas.PassiveColor) && Is(315, NavigationRadarCanvas.AggressiveColor) &&
+            Is(385, NavigationRadarCanvas.EnemyColor), "被动绿、主动红、敌对玩家深红。");
+        Check(Is(525, NavigationRadarCanvas.PassiveColor), "自动楼层不受手动高度限制。");
+        canvas.ManualUnitFloor = true;
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        Check(Is(389, NavigationRadarCanvas.EnemyColor) && !Is(319, NavigationRadarCanvas.AggressiveColor) &&
+            Is(455, NavigationRadarCanvas.PassiveColor) && !Is(525, NavigationRadarCanvas.PassiveColor),
+            "敌对玩家图标更大，手动楼层显示上方 40 码以内的怪物。");
+        Check(canvas.UnitVisible(new(0, 0, -30)) && !canvas.UnitVisible(new(0, 0, -30.01m)),
+            "手动楼层包含下方 40 码边界，超出则隐藏。");
+        canvas.Layers &= ~RadarLayer.Monsters;
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        Check(!Is(245, NavigationRadarCanvas.PassiveColor) && !Is(385, NavigationRadarCanvas.EnemyColor),
+            "关闭图层时怪物和敌方玩家同时隐藏。");
+    }
+
     public static void DetourAndGap()
     {
         var start = new HuntRoutePoint(-5, 0, 20);
@@ -628,6 +658,11 @@ internal static class NavigationRadarTests
         Check(canvas.Player != position.Point, "暂停时不消费后续位置。");
         live.Checked = true;
         Wait(() => active == 1 && canvas.Player == position.Point);
+        var liveUnits = new RadarUnits(DateTimeOffset.UtcNow, [new(Guid.NewGuid(), 7, "wolf", position.Point)], [position.Point]);
+        samples.Writer.TryWrite(position with { CapturedAt = DateTimeOffset.UtcNow, RadarUnits = liveUnits });
+        Wait(() => canvas.Monsters.Length == 1 && canvas.EnemyPlayers.Length == 1);
+        samples.Writer.TryWrite(position with { CapturedAt = DateTimeOffset.UtcNow });
+        Wait(() => canvas.Monsters.Length == 0 && canvas.EnemyPlayers.Length == 0);
         Find<Button>("radarReadMonsters").PerformClick();
         Wait(() => monsterReads == 1 && oneShotReads == 1 && active == 1);
         radar.Close();
@@ -699,7 +734,7 @@ internal static class NavigationRadarTests
                 areas.Add(area!.Value);
                 return Task.FromResult(new RadarScene(origin.MapId, [], [], [], [], false));
             }, null, "fixture", new(), RadarPreviewKind.ClientMesh,
-            watchPosition: token => samples.Reader.ReadAllAsync(token));
+            setFreeStart: _ => { }, watchPosition: token => samples.Reader.ReadAllAsync(token));
         radar.Show();
         var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
         var project = typeof(NavigationRadarCanvas).GetMethod("Project", BindingFlags.Instance | BindingFlags.NonPublic,
@@ -716,6 +751,11 @@ internal static class NavigationRadarTests
             "远距离全显时仍只扫描角色附近，保留精细碰撞。");
         var center = (CheckBox)radar.Controls.Find("radarCenterPlayer", true).Single();
         var fit = (CheckBox)radar.Controls.Find("radarFitRoute", true).Single();
+        var avoidance = (CheckBox)radar.Controls.Find("radarObstacleEnabled", true).Single();
+        Check(avoidance.Visible && avoidance.Right <= avoidance.Parent!.ClientSize.Width &&
+            (radar.DeviceDpi != 96 || UiText.Language != UiText.Chinese ||
+                (avoidance.Top == fit.Top && avoidance.Left >= fit.Right)),
+            $"Radar toolbar: fit={fit.Bounds}, avoidance={avoidance.Bounds}, width={fit.Parent!.ClientSize.Width}");
         Check(center.Checked && fit.Checked, "两个开关默认开启。");
         var far = canvas.VisibleTerrain.Bounds.Width;
         var scans = areas.Count;
@@ -745,6 +785,22 @@ internal static class NavigationRadarTests
         Check(Centered() && zoom < normal, "滚轮以角色为中心缩放。");
         fit.Checked = true;
         Check(Centered() && Fits(detour), "重新开启全显立即适配。");
+        var anchor = new Point(canvas.Width / 2, canvas.Height / 2);
+        var dragged = new Point(anchor.X + 85, anchor.Y - 42);
+        var picked = false;
+        canvas.PointPicked += _ => picked = true;
+        SendMessage(canvas.Handle, 0x0201, 1, (anchor.Y << 16) | anchor.X);
+        SendMessage(canvas.Handle, 0x0200, 1, (dragged.Y << 16) | dragged.X);
+        SendMessage(canvas.Handle, 0x0202, 0, (dragged.Y << 16) | dragged.X);
+        Check(Point.Round(Pixel(start)) == dragged && !picked && !center.Checked, "居中和紫线全显时也能左键拖图，松手不选点。");
+        var manual = canvas.VisibleTerrain;
+        Publish(moved, new(Guid.NewGuid(), moved, [end], 0));
+        Check(!Centered() && canvas.VisibleTerrain == manual, "角色移动及紫线重算都不能抢回手动视野。");
+        var locate = (Button)radar.Controls.Find("radarReadPosition", true).Single();
+        locate.PerformClick();
+        Wait(() => center.Checked && Centered());
+        Publish(start, route);
+        Check(Centered(), "点击定位后继续跟随角色。");
         Publish(moved, null);
         Wait(() => Math.Abs(canvas.PickRadius - zoom) < .001, "结束后恢复用户缩放比例。");
         Check(Centered(), "结束后仍跟随角色。");
@@ -842,10 +898,20 @@ internal static class NavigationRadarTests
             })
             {
                 UiText.Language = language;
+                var enabled = language == UiText.English;
+                bool? updated = null;
                 using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71139, []),
                     _ => throw new InvalidOperationException("Unexpected position read."),
-                    null, null, "fixture", new(), RadarPreviewKind.ClientMesh, setDestination: _ => { },
-                    navigate: (_, _, _) => Task.CompletedTask);
+                    null, null, "fixture", new() { Enabled = enabled }, RadarPreviewKind.ClientMesh, setDestination: _ => { },
+                    navigate: (_, _, _) => Task.CompletedTask, setObstacleEnabled: value => updated = value);
+                var avoidance = (CheckBox)radar.Controls.Find("radarObstacleEnabled", true).Single();
+                var fit = radar.Controls.Find("radarFitRoute", true).Single();
+                var actions = fit.Parent!.Controls;
+                Check(actions.IndexOf(avoidance) == actions.IndexOf(fit) + 1 &&
+                    avoidance.Text == (language == UiText.Chinese ? "启用绕障" : "Enable Obstacle Avoidance") &&
+                    avoidance.Checked == enabled && updated is null, "雷达绕障紧跟紫线全显并读取账号开关。");
+                avoidance.Checked = !enabled;
+                Check(updated == !enabled, "雷达绕障同步账号开关。");
                 Check(radar.Controls.Find("radarWalk", true).Single().Text == walk, "雷达走路按钮使用简明文案。");
                 Check(radar.Controls.Find("radarCenterPlayer", true).Single().Text == (language == UiText.Chinese ? "角色居中" : "Center on Player") &&
                     radar.Controls.Find("radarFitRoute", true).Single().Text == (language == UiText.Chinese ? "紫线全显" : "Fit Active Route"),
@@ -863,6 +929,123 @@ internal static class NavigationRadarTests
 
         static IEnumerable<string> ComboItems(Control parent) => parent.Controls.Cast<Control>().SelectMany(control =>
             control is ComboBox combo ? combo.Items.Cast<string>() : ComboItems(control));
+    }
+
+    public static void ArrivalLimits()
+    {
+        var target = new HuntRoutePoint(0, 0, 0);
+        var request = new CoordinateNavigationRequest("fixture", target, true);
+        var auction = request with { Auctioneer = true };
+        Check(request.Arrival.MaxHeight is null && auction.Arrival == RouteArrival.Auctioneer,
+            "Coordinate and auction arrivals must use their own rules.");
+        var relaxed = request.Arrival with { Radius = 4 };
+        Check(relaxed.Contains(new(0, 0, 3), target) && !auction.Arrival.Contains(new(0, 0, 3), target) &&
+            !RouteArrival.FlightMaster.Contains(new(0, 0, 3), target), "Independent coordinate height policy.");
+        bool Radar(HuntRoutePoint p) => request.Arrival.Contains(p, target);
+        bool Auction(HuntRoutePoint p) => auction.Arrival.Contains(p, target);
+        bool Station(HuntRoutePoint p) => RouteArrival.FlightMaster.Contains(p, target);
+        Check(Radar(new(0, 0, .85m)) && !Radar(new(.7m, 0, .5m)), "普通坐标按三维 0.85 码验收。");
+        Check(Station(new(2.75m, 0, 0)) && !Station(new(2.76m, 0, 0)) && !Radar(new(2, 0, 0)),
+            "飞行管理员半径独立于坐标目标。");
+        Check(Auction(new(6, 0, 0)) && !Auction(new(6.01m, 0, 0)) && !Station(new(6, 0, 0)),
+            "拍卖师半径独立于飞行管理员。");
+        Check(Station(new(0, 0, 2.5m)) && Auction(new(0, 0, 2.5m)) &&
+            !Station(new(0, 0, 2.51m)) && !Auction(new(0, 0, 2.51m)), "NPC 同层高度边界。");
+    }
+
+    public static void DetailSurface()
+    {
+        var lower = new RadarPolygon(1, 1, [new(0, 0, 10), new(8, 0, 10), new(8, 8, 10), new(0, 8, 10)])
+        {
+            Samples = [new(4, 4, 8)],
+            Triangles = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4]
+        };
+        var upper = new RadarPolygon(2, 2, [new(0, 0, 15), new(16, 0, 15), new(0, 16, 15)]);
+        var scene = new RadarScene(1, [lower, upper], [], [], [], false);
+        Check(RadarFloors.At(scene, new(4, 4, 15)).SequenceEqual([8m, 15m]), "内凹地面与上层应分别保留");
+        Check(RadarFloors.At(scene, new(6, 4, 8)).SequenceEqual([9m, 15m]), "内部采样点与边界之间应插值");
+        using var temp = new TemporaryRadarDirectory();
+        var file = Path.Combine(temp.Path, "detail.json");
+        var cache = new RadarViewportCache(file);
+        var source = RadarSource.Open(temp.Path);
+        var view = new RadarSceneView(1, 10, new(0, 0, 8, 8), []);
+        cache.Remember(source, view, scene);
+        var save = cache.SaveAsync();
+        Wait(() => save.IsCompleted);
+        save.GetAwaiter().GetResult();
+        var restored = new RadarViewportCache(file);
+        var restore = restored.RestoreAsync();
+        Wait(() => restore.IsCompleted);
+        restore.GetAwaiter().GetResult();
+        Check(RadarFloors.At(restored.FindScene(source, view)?.Scene, new(4, 4, 10)).SequenceEqual([8m, 15m]),
+            "重启后保留详细地面");
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+        legacy[0]!["Scene"]!.AsObject().Remove("HasDetailMesh");
+        File.WriteAllText(file, legacy.ToJsonString());
+        var oldCache = new RadarViewportCache(file);
+        var load = oldCache.RestoreAsync();
+        Wait(() => load.IsCompleted);
+        load.GetAwaiter().GetResult();
+        Check(oldCache.FindScene(source, view) is null, "旧视野没有详细地面标记，应重新扫描");
+        Check(SubmitWalk(new(1, new(0, 0, 10), DateTimeOffset.UtcNow),
+            scene with { Polygons = [lower] }, new(4, 4, 10)).Z == 8, "走路请求使用内部采样高度");
+        if (Environment.GetEnvironmentVariable("WOW_SLOPE_MAP") is { } map)
+        {
+            var origin = new RoutePosition(1, new(-4482.99m, 233.95m, 48.34m), DateTimeOffset.UtcNow);
+            var click = new HuntRoutePoint(-4471.01m, 306.28m, 48.34m);
+            var local = ClientGroundNavigation.Inspect(map, origin, click.Z, null, [], default);
+            var goal = SubmitWalk(origin, local, click);
+            var mesh = new NavigationMeshCache(Path.Combine(temp.Path, "mesh"));
+            var preview = Wow.Infrastructure.Vmm.DmaHuntNavigation.PreviewRadar(map, origin, goal,
+                new(1, 71427, [], []), new(), mesh, Wow.Core.Diagnostics.NoOpAppLogger.Instance, default);
+            using var navigation = new Wow.Infrastructure.Vmm.DmaHuntNavigation(() => map, null, new(), mesh,
+                Wow.Core.Diagnostics.NoOpAppLogger.Instance);
+            var arrival = RouteArrival.Coordinate(false);
+            var route = navigation.PlanTravelLeg(origin, goal, arrival.Radius, default);
+            Console.WriteLine($"Mojache goal={goal.Z} end={route?.Waypoints.Last().Z} length={route?.Length}");
+            Check(preview.Reached && arrival.Contains(preview.Route.Last(), goal), "莫沙彻预览无法到达");
+            Check(route is not null && arrival.Contains(route.Waypoints.Last(), goal), "莫沙彻绕行终点未通过普通坐标验收");
+        }
+    }
+
+    public static void WalkOnSlope()
+    {
+        var start = new RoutePosition(0, new(-9415.188m, 24.07376m, 58.28784m), DateTimeOffset.UtcNow);
+        var directory = Environment.GetEnvironmentVariable("WOW_SLOPE_MAP");
+        var scene = directory is null ? new RadarScene(0, [
+            new(1, 1, [new(-9420, 15, 58), new(-9400, 15, 60), new(-9420, 35, 58)])
+        ], [], [], [], false) : ClientGroundNavigation.Inspect(directory, start, 57.61m, null, [], default);
+        foreach (var point in new HuntRoutePoint[] { new(-9412.387m, 21.888m, 57.61m), new(-9409.895m, 19.463m, 57.61m) })
+        {
+            var height = RadarFloors.At(scene, point).Single();
+            var goal = SubmitWalk(start, scene, point);
+            if (directory != null)
+            {
+                var end = ClientGroundNavigation.Plan(directory, start, goal, default).Waypoints[^1];
+                Console.WriteLine($"click={point} height={height} end={end}");
+                Check(PathRecordingBuffer.Distance(end, goal) <= .85, "终点超出走路容差");
+            }
+            Check(goal == point with { Z = height }, $"点击处地面 {height}，走路目标 {goal.Z}");
+        }
+    }
+
+    private static HuntRoutePoint SubmitWalk(RoutePosition start, RadarScene scene, HuntRoutePoint point)
+    {
+        CoordinateNavigationRequest? submitted = null;
+        using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71427, []), _ => Task.FromResult(start),
+            (_, _, _, _, _, _, _) => Task.FromResult(scene), null, "fixture", new(), RadarPreviewKind.ClientMesh,
+            navigate: (request, _, _) => { submitted = request; return Task.CompletedTask; })
+            { ShowInTaskbar = false, Opacity = 0 };
+        radar.Show();
+        var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
+        var walk = (Button)radar.Controls.Find("radarWalk", true).Single();
+        Wait(() => canvas.Player.HasValue);
+        canvas.Scene = scene;
+        var pick = typeof(NavigationRadarForm).GetMethod("PickAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        ((Task)pick.Invoke(radar, [point, CancellationToken.None])!).GetAwaiter().GetResult();
+        walk.PerformClick();
+        Wait(() => submitted != null && walk.Enabled);
+        return submitted!.Destination;
     }
 
     public static void WalkUsesConfigurableDistanceLimit()

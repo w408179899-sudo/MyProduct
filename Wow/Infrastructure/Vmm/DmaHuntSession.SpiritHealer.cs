@@ -29,6 +29,7 @@ internal sealed partial class DmaHuntSession
     public async Task<SpiritHealerProgress> TryAdvanceSpiritHealerAsync(HuntWorld expected, HuntSpiritHealer healer,
         SpiritHealerProgress previous, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (!healer.InReach(expected) || previous == SpiritHealerProgress.ResurrectionRequested) return SpiritHealerProgress.None;
         var ui = await snapshots.TryReadSpiritHealerUiAsync(expected.Session, token).ConfigureAwait(false);
         if (ui?.Session != expected.Session) return SpiritHealerProgress.None;

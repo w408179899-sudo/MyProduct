@@ -154,7 +154,7 @@ internal static partial class HuntTests
         Check(game.Moves.Count == 2 && game.Spells.Count == 1, "怪退到 35 码才重新追，起手未确认也不越界补发。");
     }
 
-    internal static async Task LockedTargetCastsThroughMovementSessionAsync()
+    internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight)
     {
         var enemy = FreeMonster("真实移动入口的模拟目标", 15, 36);
         var reader = new FakeReader
@@ -175,14 +175,25 @@ internal static partial class HuntTests
         };
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var session = new DmaHuntSession(provider, input, input);
-        var bot = new HuntController(Settings, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
+        var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: keepRight);
+        var bot = new HuntController(Settings with { KeepRightMouseDown = keepRight }, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await bot.TickAsync(deadline.Token);
         Check(input.Keys.SequenceEqual(["D1"]) && forwardReleasesAtCast == 0 && input.ForwardUps == 1 &&
-            input.CameraButtons.SequenceEqual(["down"]),
-            "正式移动入口要在 34.9 码持 W 发起手，到 32 码松开 W，并沿用挂机会话的右键状态。");
+            input.CameraButtons.SequenceEqual(keepRight ? new[] { "down" } : ["down", "up"]),
+            "34.9 码持 W 发起手，到 32 码松开 W，并按账号设置处理右键。");
+        if (keepRight)
+        {
+            var world = await session.ReadWorldAsync(deadline.Token);
+            Check(await session.FaceAsync(world, enemy.Position!.Value, (_, _) => Task.FromResult(true), deadline.Token)
+                == HuntMove.Arrived && input.CameraButtons.SequenceEqual(["down"]), "站定后继续复用已按下的右键");
+            var next = Scope with { Player = Guid.NewGuid() };
+            reader.Scope = next;
+            reader.World = world with { Session = next };
+            await session.ReadWorldAsync(deadline.Token);
+            Check(input.CameraButtons.SequenceEqual(["down", "up"]), "切换角色时释放持续持有的右键");
+        }
 
         void ObservePosition(decimal x)
         {

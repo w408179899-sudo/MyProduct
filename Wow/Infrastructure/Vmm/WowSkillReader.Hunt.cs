@@ -12,6 +12,8 @@ internal interface IWowHuntObservationSource
     SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token);
     SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
     SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntMonsters> ObserveRadarMonsters(SkillGameSession session, CancellationToken token) =>
+        ObserveHuntMonsters(session, token);
     SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token);
     SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token);
     SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token);
@@ -70,9 +72,15 @@ internal sealed partial class WowSkillReader
         return _hunt;
     }
 
-    public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token)
+    public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
+        ObserveMonsters(session, token, radar: false);
+
+    public SkillObservation<HuntMonsters> ObserveRadarMonsters(SkillGameSession session, CancellationToken token) =>
+        ObserveMonsters(session, token, radar: true);
+
+    private SkillObservation<HuntMonsters> ObserveMonsters(SkillGameSession session, CancellationToken token, bool radar)
     {
-        var capture = _huntMonsters.Observe(token);
+        var capture = _huntMonsters.Observe(token, radar);
         if (capture.Observations is null && capture.Issue is { } issue)
         {
             if (capture.SlotReadIssue is { } slots) throw new MonsterSlotReadException(issue, slots);
@@ -85,6 +93,7 @@ internal sealed partial class WowSkillReader
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
                 .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
         {
+            RadarEnemies = capture.EnemyPlayers,
             TraversalVerified = capture.TraversalVerified,
             RevivalCoverageVerified = capture.RevivalCoverageComplete,
             Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),

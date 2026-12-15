@@ -51,7 +51,8 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
                 HuntRoute = automation.HuntRoute.WithSharedStationaryRadius(hunt?.BoundStationaryRadius)
             };
         }
-        return new(automation, (filters?.Load() ?? []).ToArray(), revive?.MonsterKillPriorities ?? [], null);
+        return new(automation, (filters?.Load() ?? []).ToArray(),
+            revive?.MonsterKillPriorities ?? automation.UnboundMonsterPriorities ?? [], null);
     }
 
     private static AccountAutomationSettings ApplyMaintenanceScheme(AccountAutomationSettings automation, IMaintenanceSchemeStore? schemes) =>

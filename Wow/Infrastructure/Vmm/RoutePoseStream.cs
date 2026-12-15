@@ -31,7 +31,7 @@ internal sealed class RoutePoseStream : IAsyncDisposable
     private async Task<T?> ReadAsync<T>(string command, CancellationToken token) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(_receivedSample ? 850 : 8000));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(!_receivedSample ? 8000 : command == "position" ? 5500 : 850));
         try
         {
             await _process.StandardInput.WriteLineAsync(command.AsMemory(), deadline.Token).ConfigureAwait(false);

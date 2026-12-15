@@ -9,6 +9,7 @@ internal sealed partial class DmaHuntSession
 {
     public async Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (expected.Life != HuntLife.Alive) return HearthstoneUseResult.Deferred;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(5));

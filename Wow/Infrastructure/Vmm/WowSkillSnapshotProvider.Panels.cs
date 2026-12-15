@@ -1,0 +1,122 @@
+using Wow.Application.Hunting;
+using Wow.Core.Hunting;
+using Wow.Core.Skills;
+using static System.Buffers.Binary.BinaryPrimitives;
+using static Wow.Infrastructure.Vmm.WowSkillMemory;
+
+namespace Wow.Infrastructure.Vmm;
+
+internal sealed record HuntPanels(SkillGameSession Session, bool Map, bool Bags, bool Blocked, string? BagKey, bool OtherOpen = false)
+{
+    internal string? OpenKey(bool bags, PanelKey key = PanelKey.M) =>
+        Blocked || Map || Bags || OtherOpen || !Enum.IsDefined(key) ? null : bags ? BagKey : key.ToString();
+}
+
+internal sealed record MapWindow(SkillGameSession Session, bool Shown);
+
+internal sealed partial class WowRecoveryUi
+{
+    internal MapWindow ReadMapWindow(SkillGameSession session)
+    {
+        var (state, globals) = ReadFrameScript();
+        var shown = PanelShown(globals, "WorldMapFrame");
+        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "Panel state changed");
+        return new(session, shown);
+    }
+
+    private bool PanelShown(ulong globals, string key)
+    {
+        var frame = Get(globals, key);
+        Require(frame.Kind is Nil or TableType, "Unexpected panel type");
+        return frame.Kind == TableType && FrameShown(Native(Table(frame)));
+    }
+
+    // Several shortcuts share a parent window or select different tabs in the same frame.
+    private static readonly string[] ShortcutFrames =
+    [
+        "QuestLogFrame", "SpellBookFrame", "PlayerSpellsFrame", "FriendsFrame",
+        "GuildFrame", "CommunitiesFrame", "CharacterFrame", "PVPFrame", "PVPUIFrame",
+        "PVEFrame", "LFGParentFrame", "PlayerTalentFrame", "TalentFrame", "EncounterJournal"
+    ];
+
+    internal HuntPanels ReadPanels(SkillGameSession session)
+    {
+        var (state, globals) = ReadFrameScript();
+        bool Visible(string key) => PanelShown(globals, key);
+        var map = Visible("WorldMapFrame");
+        var active = ReadManagedPanels(globals).Where(panel => panel.Kind == TableType).ToHashSet();
+        var other = !map && active.Count != 0 && ShortcutFrames.Any(key => active.Contains(Get(globals, key)));
+        var bags = !map && !other && (Visible("ContainerFrameCombinedBags") ||
+            Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
+        var blocked = !map && !bags && !other && (active.Count != 0 || ShownDialogs(globals).Length != 0 ||
+            EquipmentBlockingFrames.Any(Visible) || Visible("TaxiFrame"));
+        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "Panel state changed");
+        return new(session, map, bags, blocked, null, other);
+    }
+}
+
+internal interface IWowPanelSource
+{
+    SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session);
+    SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token);
+}
+
+internal sealed partial class WowSkillReader : IWowPanelSource
+{
+    public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
+    {
+        var memory = EquipmentMemory(session);
+        return new((_equipmentUi ??= new(memory)).ReadMapWindow(session), true);
+    }
+
+    public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token)
+    {
+        var memory = EquipmentMemory(session);
+        var panels = (_equipmentUi ??= new(memory)).ReadPanels(session);
+        if (!panels.Blocked && !panels.Map && !panels.Bags && !panels.OtherOpen)
+            panels = panels with { BagKey = _equipmentBindings.ObserveCommandKey("OPENALLBAGS", "SHIFT-B", token).Key ??
+                _equipmentBindings.ObserveCommandKey("TOGGLEBACKPACK", "B", token).Key };
+        return new(panels, true);
+    }
+}
+
+internal sealed partial class WowSkillSnapshotProvider
+{
+    private static readonly Channel<MapWindow> MapUi = new("hunt.map_window",
+        (source, session, _, _) => ((IWowPanelSource)source).ObserveMapWindow(session));
+
+    internal async Task<bool> CheckMapAsync(SkillGameSession session,
+        Func<CancellationToken, Task> close, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var map = Capture(MapUi, token, requireComplete: true);
+            if (map?.Session != session) return false;
+            if (!map.Shown) return true;
+            token.ThrowIfCancellationRequested();
+            await close(token).ConfigureAwait(false);
+            return false;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static readonly Channel<HuntPanels> Panels = new("hunt.panels",
+        (source, session, _, token) => ((IWowPanelSource)source).ObservePanels(session, token));
+
+    internal async Task<bool> TryPanelActionAsync(SkillGameSession session, bool opening,
+        Func<HuntPanels, CancellationToken, Task<bool>> action, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (opening && (CaptureInputPublication(World, token, default, out _)?.Value is not
+                { Life: HuntLife.Alive, Session: var current } || current != session)) return false;
+            var ui = Capture(Panels, token, requireComplete: true);
+            if (ui?.Session != session) return false;
+            token.ThrowIfCancellationRequested();
+            return await action(ui, token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+}

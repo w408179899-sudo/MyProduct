@@ -6,6 +6,22 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task LootPossessionLimitAsync()
+    {
+        var (game, _, bot, log, loot) = await StartLootInteractionAsync(openWindow: true);
+        var limited = loot with { Limit = new(247834, 1, 1) };
+        game.Loot = limited with { Busy = true };
+        await bot.TickAsync(default);
+        game.Loot = limited with { Limit = new(247834, 1, 2) };
+        await bot.TickAsync(default);
+        Check(game.LootActions.Count == 1, "忙碌或未达到持有上限时不移动。");
+        game.Loot = limited;
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot, HuntLootAction.StepAway]) &&
+            log.Entries.All(e => e.EventName != "hunt.loot.confirmed"), "达到持有上限时立即短按一次 W，不记成功。");
+    }
+
     internal static async Task LootWindowDeadlineContinuesHuntingAsync()
     {
         var (game, clock, bot, logger, loot) = await StartLootInteractionAsync(openWindow: true);

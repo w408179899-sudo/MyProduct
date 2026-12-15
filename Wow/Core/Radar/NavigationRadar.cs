@@ -19,7 +19,12 @@ internal readonly record struct RadarWall(HuntRoutePoint Start, HuntRoutePoint E
 internal readonly record struct RadarDoor(HuntRoutePoint Outside, HuntRoutePoint Inside, bool Bidirectional = true);
 internal sealed record RadarDoorCandidate(uint ModelId, uint PlacementId, int PortalIndex,
     HuntRoutePoint Center, RadarDoor? WalkablePassage, bool Bridges = false);
-internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoint[] Boundary, bool Underground = false, bool Transition = false);
+internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoint[] Boundary, bool Underground = false, bool Transition = false)
+{
+    // Detour triangle indices address boundary vertices first, then interior samples.
+    public HuntRoutePoint[] Samples { get; init; } = [];
+    public byte[] Triangles { get; init; } = [];
+}
 internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall[] Collision,
     RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached);
 

@@ -303,9 +303,10 @@ internal static class Program
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
                         ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
+                    var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
-                        attempt => Volatile.Write(ref requestedWorldRestart, attempt));
+                        attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
                         account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));

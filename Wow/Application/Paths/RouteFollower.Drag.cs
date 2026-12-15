@@ -4,7 +4,7 @@ using Wow.Core.Accounts;
 namespace Wow.Application.Paths;
 
 internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradient = false, int MaxStep = 20,
-    int StepDelayMs = 1, int RecoveryX = 640, int RecoveryY = 360,
+    int StepDelayMs = 1, int RecoveryX = 200, int RecoveryY = 200,
     double YawPixelsPerDegree = 11, double PitchPixelsPerDegree = 13, bool InvertPitch = false,
     int MinCorrectionPixels = 20, int MaxPasses = 2, int SettleMs = 20, int DurationMs = 0,
     int HoldAfterMoveMs = 0, int AngleChangeSettleMs = 20, int AngleChangeTimeoutMs = 900,
@@ -13,7 +13,7 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
     double MovingYawTolerance = 1.5, double TurnYawTolerance = 2.5, double PitchTolerance = 5,
     double RestartYawThreshold = 15, double DisableMovingAdjustmentDistance = 15,
     bool UseWorldPitch = true, double TargetPitch = 20, double MinTargetPitch = -65, double MaxTargetPitch = 85,
-    bool UseWowCameraFeedback = false, bool LearnYawGain = true, bool LearnPitchGain = true)
+    bool UseWowCameraFeedback = false)
 {
     public static RouteDragOptions ForCamera(CameraTurnCalibration calibration)
     {
@@ -22,9 +22,7 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
         return options with
         {
             YawPixelsPerDegree = (double?)normalized.YawPixelsPerDegree ?? options.YawPixelsPerDegree,
-            PitchPixelsPerDegree = (double?)normalized.PitchPixelsPerDegree ?? options.PitchPixelsPerDegree,
-            LearnYawGain = normalized.YawPixelsPerDegree is null,
-            LearnPitchGain = normalized.PitchPixelsPerDegree is null
+            PitchPixelsPerDegree = (double?)normalized.PitchPixelsPerDegree ?? options.PitchPixelsPerDegree
         };
     }
 
@@ -35,8 +33,8 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
             is "gradient" or "legacy",
         MaxStep: ReadInt("AION_FACE_TARGET_DRAG_STEP_PX", 20, 1, 500, "WOWWOW_PATH_DRAG_STEP_COUNTS", absolute: true),
         StepDelayMs: ReadInt("AION_FACE_TARGET_DRAG_STEP_DELAY_MS", 1, 0, 50, "WOWWOW_PATH_DRAG_STEP_DELAY_MS"),
-        RecoveryX: ReadInt("WOWWOW_PATH_RECOVERY_X", 640, 0, short.MaxValue),
-        RecoveryY: ReadInt("WOWWOW_PATH_RECOVERY_Y", 360, 0, short.MaxValue),
+        RecoveryX: ReadInt("WOWWOW_PATH_RECOVERY_X", 200, 0, short.MaxValue),
+        RecoveryY: ReadInt("WOWWOW_PATH_RECOVERY_Y", 200, 0, short.MaxValue),
         YawPixelsPerDegree: ReadGain("WOWWOW_PATH_YAW_PIXELS_PER_DEGREE", "AION_FACE_TARGET_PIXELS_PER_DEG_ABS",
             "AION_FACE_TARGET_PIXELS_PER_DEG", 5.8),
         PitchPixelsPerDegree: ReadGain("WOWWOW_PATH_PITCH_PIXELS_PER_DEGREE", "AION_CAMERA_PITCH_PIXELS_PER_DEG_ABS",

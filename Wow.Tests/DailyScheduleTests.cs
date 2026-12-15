@@ -16,6 +16,27 @@ internal static class DailyScheduleTests
 
     internal static Task WindowsAndMidnightAsync()
     {
+        var multi = new DailyScheduleSettings
+        {
+            OnlineEnabled = true, OnlineEnd = "12:00",
+            AdditionalWindows = [new("22:00", "02:00"), new("12:00", "14:00"), new("02:00", "03:00")]
+        }.Normalize();
+        DateTimeOffset Today(string time) => At("2026-10-30T" + time);
+        Check(DailySchedule.Window(multi, Today("12:00")) == (true, Today("08:00")), "adjacent windows stay online");
+        Check(DailySchedule.Window(multi, Today("02:30")) == (true, Today("22:00").AddDays(-1)), "overnight chain");
+        Check(DailySchedule.Window(multi, Today("14:00")) == (false, Today("14:00")), "gap");
+        Check(DailySchedule.NextResume(multi, Today("10:00")) == Today("22:00"), "resume skips shared edges");
+        Check(DailySchedule.NextOccurrence(multi, Today("23:00"))?.Occurrence == Today("03:00").AddDays(1), "next day exit");
+        foreach (var extra in new DailyWindow[] { new("01:00","05:00"), new("07:00","15:00"), new("08:00","12:00") })
+        {
+            var bad = multi.Clone();
+            bad.AdditionalWindows!.Add(extra);
+            try { bad.Normalize(); throw new InvalidOperationException("overlap accepted"); }
+            catch (FormatException) { }
+        }
+        var full = new DailyScheduleSettings { OnlineEnabled = true, AdditionalWindows = [new("22:00", "08:00")] }.Normalize();
+        Check(DailySchedule.NextOccurrence(full, Today("09:00")) is null &&
+            DailySchedule.Window(full, Today("09:00")) == DailySchedule.Window(full, Today("23:00")), "continuous day");
         var settings = new DailyScheduleSettings { OnlineEnabled = true };
         foreach (var (time, online) in new[] { ("07:59:59", false), ("08:00:00", true), ("21:59:59", true), ("22:00:00", false) })
             Check(DailySchedule.Window(settings, At("2026-10-30T" + time)).Online == online, "daytime boundary " + time);

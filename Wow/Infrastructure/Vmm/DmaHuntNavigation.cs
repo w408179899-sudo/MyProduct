@@ -34,12 +34,12 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         => PlanRoute("near", start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
 
     public CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
-        IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token)
+        IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null)
     {
         const float corpseHeightTolerance = 12;
         var distance = RouteDistance(start.Point, corpse);
         return PlanRoute("corpse", start, corpse, token, Math.Max(0, Math.Max(approachReach, searchReach) - .85),
-            monsterObstacles: null, retryDetailed: distance <= DetailedTravelDistance,
+            monsterObstacles: exclusions, retryDetailed: distance <= DetailedTravelDistance,
             expandDetailedArea: distance > LocalTravelDistance, goalHeightTolerance: corpseHeightTolerance,
             acceptLanding: point => RouteDistance(start.Point, point) > 1.5 && tried.All(seen => RouteDistance(seen, point) > 1.5));
     }
@@ -55,9 +55,10 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         var watch = Stopwatch.StartNew();
         try
         {
-            var reach = auctioneer ? CleanupNpcBinding.AuctionApproachReach : .85;
+            var arrival = RouteArrival.Coordinate(auctioneer);
+            var reach = arrival.Radius;
             var route = navigation.PlanTravelLeg(position, goal, reach, deadline.Token);
-            if (route is not null && !PointTaxiRoute.WithinReach(route.Waypoints.LastOrDefault(route.Start), goal, reach))
+            if (route is not null && !arrival.Contains(route.Waypoints.LastOrDefault(route.Start), goal))
                 route = null;
             logger.Info("radar.preview.planned", new Dictionary<string, object?> {
                 ["map"] = position.MapId, ["startZ"] = position.Point.Z, ["goalZ"] = goal.Z,

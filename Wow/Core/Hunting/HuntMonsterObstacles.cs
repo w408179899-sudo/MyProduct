@@ -21,11 +21,39 @@ internal sealed class HuntMonsterObstacles
 
     internal static HuntMonsterObstacles Empty { get; } = new([], []);
     internal IReadOnlyList<HuntMonsterCircle> Circles { get; }
+    internal HuntMonsterObstacles WithTerrainExclusion(HuntRoutePoint point) =>
+        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)]);
+
     internal bool Contains(Guid id) => _grouped.Contains(id);
     internal bool CoversDanger(HuntRoutePoint point) => BlocksDanger(point, point);
     internal bool BlocksTarget(Guid id, HuntRoutePoint? position) => Contains(id) || position is { } point && CoversDanger(point);
     internal bool BlocksDanger(HuntRoutePoint start, HuntRoutePoint end) => Blocks(start, end, dangerOnly: true);
     internal bool BlocksDanger(CoordinateRoute route) => Blocks(route.Start, route.Waypoints, 0, dangerOnly: true);
+
+    internal double Clearance(HuntRoutePoint point)
+    {
+        var minimum = double.PositiveInfinity;
+        foreach (var circle in Circles)
+        {
+            if (Math.Abs(point.Z - circle.Center.Z) > circle.HalfHeight) continue;
+            var distance = Math.Sqrt((double)HorizontalSquared(point, circle.Center));
+            minimum = Math.Min(minimum, distance - (double)circle.Radius);
+        }
+        return minimum;
+    }
+
+    internal static HuntMonsterObstacles? ForBreak(HuntMonsters survey)
+    {
+        var circles = new HashSet<HuntMonsterCircle>();
+        foreach (var unit in survey.Units)
+        {
+            if (!unit.Aggressive && !unit.IsElite && unit.Target != survey.Session.Player) continue;
+            if (unit.Position is not { } point) return null;
+            circles.Add(new(point, unit.IsElite ? 50 : 40, 10, true));
+        }
+        foreach (var contact in survey.Contacts) circles.Add(new(contact.Position, 50, 10, true));
+        return circles.Count == 0 ? Empty : new([], circles.ToArray());
+    }
 
     internal static HuntMonsterObstacles From(IReadOnlyList<NearbyMonster> units, int? playerLevel = null,
         bool includeAggressiveGroups = true, MonsterAvoidanceSettings? settings = null, bool includeDanger = true)

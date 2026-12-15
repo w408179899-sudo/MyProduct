@@ -3,10 +3,14 @@ using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
+internal sealed record RadarUnits(DateTimeOffset CapturedAt, NearbyMonster[] Monsters, HuntRoutePoint[] EnemyPlayers);
+
 internal sealed record RoutePosition(uint MapId, HuntRoutePoint Point, DateTimeOffset CapturedAt)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RadarActiveRoute? ActiveRoute { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RadarUnits? RadarUnits { get; init; }
 }
 
 internal enum RecordPointResult { Added, TooClose, DifferentMap }

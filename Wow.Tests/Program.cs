@@ -91,7 +91,12 @@ internal static partial class Program
             ("雷达地图 正式快照约束 共享资料隔离采集器", RadarAtlasTests.Boundaries),
             ("雷达地图 拍卖师与飞行师实测点去重及刷新", RadarAtlasTests.Services),
             ("雷达地图 旧资料导入和损坏隔离", RadarAtlasTests.Migration),
+            ("雷达标记 三色、尺寸和楼层", NavigationRadarTests.LiveUnitColors),
+            ("雷达标记 玩家隔离与会话清除", () => Task.Run(HuntTests.RadarUnitPublicationAsync).GetAwaiter().GetResult()),
             ("雷达地图 图层控制", RadarAtlasTests.Controls),
+            ("雷达与飞行、拍卖师的到达边界", NavigationRadarTests.ArrivalLimits),
+            ("雷达走过去 单层斜坡使用点击处地面高度", NavigationRadarTests.WalkOnSlope),
+            ("雷达详细地面、多层选点、缓存与莫沙彻绕行预览", NavigationRadarTests.DetailSurface),
             ("雷达地图 多层高度与斜坡", RadarAtlasTests.Floors),
             ("雷达地图 中文地名与服务分类", RadarAtlasTests.Catalog),
             ("雷达地图 跨账号共享与被动更新", RadarAtlasTests.Sharing),
@@ -187,6 +192,8 @@ internal static partial class Program
             ("公共读取恢复 只读目标阵营的声望索引", MonsterSnapshotTests.ReputationOnlyReadsRequestedFaction),
             ("敌方 NPC 召唤物发布为附近怪物并核对归属变化", HuntTests.NpcSummonNearbyPublication),
             ("阵营索引 1692/1816 短读后复用已核实页并恢复缺页", MonsterSnapshotTests.FactionIndexPageRecovery),
+            ("阵营索引 1612+204 尾页内容损坏时保留已核实页并重试", MonsterSnapshotTests.FactionIndexCorruptTailRecovery),
+            ("怪物设置刷新 阵营局部缺失时先发布已核实单位，恢复后补入", HuntTests.MonsterPreviewPartialFaction),
             ("阵营存储运行时字段变化时复用模板，索引切换时重新校验", MonsterSnapshotTests.FactionTemplateStorageChangesOnlyInRuntimeFields),
             ("阵营存储运行时字段变化时仍保留已核实索引页", MonsterSnapshotTests.FactionIndexPageRecoveryWithChangingStorage),
             ("怪物阵营短读按身份保留已确认资格，更新其他有效字段", () => HuntTests.FactionContactsPublishAndResolveAsync().GetAwaiter().GetResult()),
@@ -533,7 +540,7 @@ internal static partial class Program
             ("路径转向 Roadhog 精确 A* 起步与大角度停步逐步像素", () => RouteExecutionTests.MatchesRoadhogPreciseTurnAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 行走双轴微调与新回读逐步像素", () => RouteExecutionTests.MatchesRoadhogMovingStepsAsync().GetAwaiter().GetResult()),
             ("路径转向 行进中单独调整俯仰，到点才松开 W", () => RouteExecutionTests.AdjustsPitchWithoutReleasingForwardAsync().GetAwaiter().GetResult()),
-            ("路径转向 Roadhog 挂机会话保留右键及换角色释放", () => HuntTests.RetainsRightButtonAcrossTurnsAsync().GetAwaiter().GetResult()),
+            ("路径转向 挂机转向结束或中断松开右键，已对准不按", () => HuntTests.ReleasesRightButtonAfterTurnsAsync().GetAwaiter().GetResult()),
             ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("路径转向 奥格瑞玛拍卖必达 原地复位再转向", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(false).GetAwaiter().GetResult()),
             ("路径转向 奥格瑞玛拍卖必达 原地重试可取消", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(true).GetAwaiter().GetResult()),
@@ -715,6 +722,7 @@ internal static partial class Program
             ("防守切换后的原怪 关闭拾取仍统计已确认死亡", () => HuntTests.HuntsLootAfterDefenseInterruptsTargetLossAsync(enableLoot: false, originalDead: true).GetAwaiter().GetResult()),
             ("拾取开窗时限 发键后等开窗最多 2 秒，剥皮等待 10 秒", () => HuntTests.LootAndSkinTimeoutsAsync().GetAwaiter().GetResult()),
             ("拾取开窗时限 到期时取消快照等待并继续选怪", () => HuntTests.LootOpenDeadlineCancelsSnapshotWaitAsync().GetAwaiter().GetResult()),
+            ("拾取仅剩已达持有上限物品时短按 W", () => HuntTests.LootPossessionLimitAsync().GetAwaiter().GetResult()),
             ("拾取无需 Esc 窗口持续打开到时限后继续选怪", () => HuntTests.LootWindowDeadlineContinuesHuntingAsync().GetAwaiter().GetResult()),
             ("拾取无需 Esc 等到窗口自然关闭才确认", () => HuntTests.LootWindowNaturalCloseConfirmsLootAsync().GetAwaiter().GetResult()),
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
@@ -846,7 +854,8 @@ internal static partial class Program
             ("锁怪追击 35 码内移动施放起手与第一技能", () => HuntTests.LockedTargetCastsTheFirstTwoSkillsWhileMovingAsync(shorterRange: false).GetAwaiter().GetResult()),
             ("锁怪追击 移动施法仍按实际 33 码射程", () => HuntTests.LockedTargetCastsTheFirstTwoSkillsWhileMovingAsync(shorterRange: true).GetAwaiter().GetResult()),
             ("锁怪追击 32 码停步后怪退到 34 码仍站着打", () => HuntTests.LockedTargetStaysStoppedInsideFiringRangeAsync().GetAwaiter().GetResult()),
-            ("锁怪追击 正式移动入口在松开 W 前发技能", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 正式移动入口在松开 W 前发技能，停步松开右键", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(false).GetAwaiter().GetResult()),
+            ("锁怪追击 始终按住右键，切换角色释放", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true).GetAwaiter().GetResult()),
             ("锁定活怪 A* 无路时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(false).GetAwaiter().GetResult()),
             ("锁定活怪 A* 行走受阻时直线接近原目标", () => HuntTests.LockedTargetUsesStraightApproachWhenRouteIsBlockedAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 锁定活怪长时间不前进时退让", () => HuntTests.BlockedApproachRecoversFromStallAsync().GetAwaiter().GetResult()),
@@ -866,7 +875,7 @@ internal static partial class Program
             ("拾取无需 Esc 清完攻击本人与宝宝的怪再恢复同一尸体拾取", () => HuntTests.ClearsLocalThreatsBeforeReturningToLootAsync().GetAwaiter().GetResult()),
             ("防守抢占雷达起点和未确认拾取并保留原请求", () => HuntTests.DefenseInterruptsTravelAndPendingLootAsync().GetAwaiter().GetResult()),
             ("宝宝协战快照短读、合法空目标及换角色隔离", () => HuntTests.PetCombatSnapshotFaultsAsync().GetAwaiter().GetResult()),
-            ("宝宝协战 71139 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
+            ("宝宝协战 71427 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
             ("敌方 NPC 召唤物锁定、防守及攻击发键复核", HuntTests.NpcSummonLockAndCast),
             ("敌方 NPC 召唤物普通选怪、成组避让及越级防守", HuntTests.NpcSummonFreeHunt),
             ("宝宝协战发技能前短读及换目标复核", () => HuntTests.PetCombatDispatchRechecksOwnershipAsync().GetAwaiter().GetResult()),
@@ -938,6 +947,7 @@ internal static partial class Program
             ("自由打怪账号、方案与旧配置兼容", AccountConfigurationTests.FreeHuntSettingsPersistence),
             ("自动穿装设置、等级边界和旧配置兼容", AutoEquipTests.SettingsRoundTrip),
             ("自动穿装猎人类型和单次伤害选择", AutoEquipTests.SingleHitUpgrade),
+            ("自动穿装仅新增候选时只比较新物品", () => AutoEquipTests.OnlyInspectAdditions().GetAwaiter().GetResult()),
             ("自动穿装防具输出持平时按护甲比较和选取", AutoEquipTests.ArmorBreaksOutputTies),
             ("自动穿装点击前复核槽位、等级、弹窗和会话", () => AutoEquipTests.DispatchRequiresFreshData().GetAwaiter().GetResult()),
             ("自动穿装装绑绿裤可右键并等待绑定确认", () => AutoEquipTests.StartsBindOnEquipPants().GetAwaiter().GetResult()),
@@ -957,6 +967,10 @@ internal static partial class Program
             ("寻路回归 A* 扩展细网格找到远侧窄路并保留避怪", NavigationBundleTests.TravelSearchWidensToNarrowGroundDetour),
             ("分层寻路 双向窄口和远途绕行", NavigationBundleTests.MixedGroundTravel),
             ("分层寻路 远端窄桥扩大细网格", NavigationBundleTests.ExtendedGroundTravel),
+            ("卡点记忆 怪物离开后仍有完整次数", () => HuntTests.MonsterDoesNotSpendRecoveryAsync().GetAwaiter().GetResult()),
+            ("卡点记忆 A* 绕行并恢复原路", NavigationBundleTests.GroundRouteAvoidsRememberedCollision),
+            ("卡点记忆 同层绕行和清除", HuntTests.BlockMemoryLifetime),
+            ("卡点记忆 重规划成功又撞回原点", () => HuntTests.RememberRepeatedBlockAsync().GetAwaiter().GetResult()),
             ("分层寻路 连续无路限制短步并恢复", () => HuntTests.FreeStartBoundsRecoveryAsync().GetAwaiter().GetResult()),
             ("寻路回归 近程整备跨层绕行扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: true)),
             ("寻路回归 近程整备同层窄桥扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: false)),
@@ -992,6 +1006,9 @@ internal static partial class Program
             ("WinForms 键位选择器和三态表头", InputCapabilityTests.WinFormsSelectors)
         ];
         tests = [..tests, .. MigratedTests(),
+            ("RandomActions", RandomActionTests.Check),
+            ("Rhythm engine", () => Task.Run(HuntTests.RhythmAsync).GetAwaiter().GetResult()),
+            ("Rhythm settings", RhythmSettings),
             ("邮箱 注册正式快照通道", HuntTests.RegistersMailboxChannels),
             ("邮箱 只按当前邮箱身份和已核验按钮发键", () => HuntTests.MailboxActionsUseCurrentTargetsAndControlsAsync().GetAwaiter().GetResult()),
             ("邮箱 找不到时交回拍卖流程", () => HuntTests.MailboxFailureLeavesAuctionFreeToContinueAsync(false).GetAwaiter().GetResult()),
@@ -2083,6 +2100,7 @@ internal static partial class Program
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(settings, "pathSettingsTabs").SelectTab("obstaclePage");
         CheckRadar(Find<Button>(settings, "obstacleOpenRadar"));
+        Require(Find<CheckBox>(settings, "obstacleEnabled").Checked);
         tabs.SelectTab("huntSettingsPage");
         var mode = Find<ComboBox>(settings, "hangupMode");
         var routeLink = Find<Button>(settings, "openReviveRoute");
@@ -2127,6 +2145,7 @@ internal static partial class Program
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
             PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
             Require(scannedDirectory == globalDirectory);
+            Require(Find<CheckBox>(dialog, "radarObstacleEnabled").Checked);
             var apply = Find<Button>(dialog, "radarApplyGoal");
             var walk = Find<Button>(dialog, "radarWalk");
             Require(!apply.Enabled && walk.Visible && !walk.Enabled);
@@ -2152,7 +2171,7 @@ internal static partial class Program
         save.PerformClick();
         PumpUntil(() => settings.HasSaved && save.Enabled);
         Require(accounts.Load().Single(account => account.Id == accountId).Automation is
-            { Mode: HuntMode.Free, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start, ReviveRoute: { } revive } &&
+            { Mode: HuntMode.Free, Obstacle.Enabled: true, FreeHunt.LevelsBelow: 1, FreeHunt.Start: { } start, ReviveRoute: { } revive } &&
             start.MapId == location.MapId && start.Point == selectedPoint && revive.Name == retainedRoute.Name &&
             revive.Points.SequenceEqual(retainedRoute.Points));
         mode.SelectedIndex = (int)HuntMode.Path;
@@ -2174,6 +2193,7 @@ internal static partial class Program
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
             PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
+            Find<CheckBox>(dialog, "radarObstacleEnabled").Checked = true;
             Require(canvas.Walls.SequenceEqual(new[] { wall }) && canvas.Player == location.Point &&
                 scannedDirectory == globalDirectory);
         });
@@ -2407,14 +2427,42 @@ internal static partial class Program
             var current = Find<ComboBox>(dialog, "currentMonsters");
             Find<Button>(dialog, "refreshCurrentMonsters").PerformClick();
             PumpUntil(() => current.Items.Count == 3);
-            Require(!Find<Button>(dialog, "addMonsterPriority").Enabled);
+            PumpUntil(() => Find<Button>(dialog, "addMonsterPriority").Enabled);
             current.SelectedItem = "甲怪";
             PumpUntil(() => Find<Button>(dialog, "addMonsterFilter").Enabled);
             Find<Button>(dialog, "addMonsterFilter").PerformClick();
             WaitForEdit(dialog);
             Require(filters.Load().SequenceEqual(["甲怪"]));
 
+            Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            WaitForEdit(dialog);
+            Require(Find<Label>(dialog, "currentMonsterStatus").Text.Contains("已被过滤"));
+            current.SelectedItem = "乙怪";
+            Find<Button>(dialog, "addMonsterPriority").PerformClick();
+            WaitForEdit(dialog);
+            Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+            Find<TextBox>(dialog, "accountSchemeName").Text = "自由优先";
+            Find<Button>(dialog, "saveAccountSettings").PerformClick();
+            PumpUntil(() => ((AccountSettingsForm)dialog).HasSaved);
+            WaitForEdit(dialog);
+            var saved = accounts.Load().Single(account => account.Id == id).Automation;
+            var run = AccountRunConfiguration.FromLocal(saved, routes, filters);
+            Require(saved.Mode == HuntMode.Free && run.RevivePriorities.SequenceEqual(["甲怪", "乙怪"]));
+            Require(new JsonAccountSchemeStore(paths.AccountSchemes).Load().Single().Settings.UnboundMonsterPriorities!
+                .SequenceEqual(["甲怪", "乙怪"]));
+            Require(run.ExcludedMonsters.SequenceEqual(["甲怪"]));
+            Require(routes.Load().All(route => route.MonsterKillPriorities.Length == 0));
+        });
+
+        InSettings(id, dialog =>
+        {
+            PumpUntil(() => Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 2);
+            Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Stationary;
+            var current = Find<ComboBox>(dialog, "currentMonsters");
+            Find<Button>(dialog, "refreshCurrentMonsters").PerformClick();
+            PumpUntil(() => current.Items.Count == 3);
             SetRoute(dialog, north.Name);
+            Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 0);
             current.SelectedItem = "乙怪";
             Find<Button>(dialog, "addMonsterPriority").PerformClick();
             WaitForEdit(dialog);
@@ -2437,6 +2485,7 @@ internal static partial class Program
             var excluded = Find<ListBox>(dialog, "monsterFilters");
             PumpUntil(() => excluded.Items.Count == 1);
             Require(excluded.Items.Cast<string>().SequenceEqual(["甲怪"]));
+            Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 0);
             SetRoute(dialog, "南线");
             Require(Find<ListBox>(dialog, "monsterKillPriorities").Items.Count == 0);
             SetRoute(dialog, north.Name);

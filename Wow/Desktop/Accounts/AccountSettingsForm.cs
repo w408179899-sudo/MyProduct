@@ -278,7 +278,7 @@ internal sealed partial class AccountSettingsForm : Form
                 using (var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
                     directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
                     terrain is null ? null : terrain.ReadAsync, watchRadarPosition, views, navigateWithCalibration,
-                    workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs))
+                    workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs, SetObstacleEnabled))
                     OwnedDialogs.Show(radar, this);
                 if (views is not null) await views.SaveAsync();
             }
@@ -287,6 +287,19 @@ internal sealed partial class AccountSettingsForm : Form
                 _status.Text = UiText.Get(error.Message);
             }
         }
+    }
+
+    private void SetObstacleEnabled(bool enabled)
+    {
+        if (_obstacle is not null)
+        {
+            _obstacle.SetAvoidanceEnabled(enabled);
+            return;
+        }
+
+        // The path tab is created only when first selected.
+        _settings = _settings with { Obstacle = _settings.Obstacle with { Enabled = enabled } };
+        MarkDirty();
     }
 
     private void BuildOnSelection(TabControl tabs, TabPage page, Action build)
@@ -319,6 +332,7 @@ internal sealed partial class AccountSettingsForm : Form
         var targets = Page(UiText.Get("打哪些怪"), "targetSettingsPage");
         var avoidance = CreateMonsterAvoidancePage();
         tabs.TabPages.AddRange([CreateBasicPage(), targets, avoidance]);
+        if (_cloudDraft is null) tabs.TabPages.Add(CreateRhythmPage());
         BuildOnSelection(tabs, targets, () =>
         {
             if (_cloudDraft is null) PopulateTargetsPage(targets);
@@ -384,12 +398,12 @@ internal sealed partial class AccountSettingsForm : Form
         _cameraPitch.PlaceholderText = defaults.PitchPixelsPerDegree.ToString(CultureInfo.InvariantCulture);
         var body = Stack();
         Section(body, UiText.Get("镜头校准"), Row(Caption(UiText.Get("水平")), _cameraYaw,
-            Caption(UiText.Get("俯仰")), _cameraPitch, Caption(UiText.Get("计数/度，留空自动校准"))));
+            Caption(UiText.Get("俯仰")), _cameraPitch, Caption(UiText.Get("计数/度，留空用默认值"))));
         return body;
     }
 
     private CameraTurnCalibration ReadCameraCalibration() => TryReadCameraCalibration(out var calibration) ? calibration :
-        throw new ArgumentException(UiText.Get("镜头校准请输入 0.1 至 100 之间的数值，或留空使用自动校准。"));
+        throw new ArgumentException(UiText.Get("镜头校准请输入 0.1 至 100 之间的数值，或留空使用默认值。"));
 
     private bool TryReadCameraCalibration(out CameraTurnCalibration calibration)
     {
@@ -442,6 +456,7 @@ internal sealed partial class AccountSettingsForm : Form
         MonsterAvoidance = ReadMonsterAvoidance().NormalizeOverride(),
         CameraCalibration = ReadCameraCalibration(),
         ReviveRoute = CurrentReviveRoute,
+        UnboundMonsterPriorities = _settings.UnboundMonsterPriorities,
         HuntRoute = CurrentHuntRoute,
         CleanupRoute = CurrentCleanupRoute,
         Maintenance = ReadMaintenanceSettings(),

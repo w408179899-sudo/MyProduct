@@ -1069,8 +1069,8 @@
   <data name="已有更新器正在运行。" xml:space="preserve">
     <value>An updater is already running.</value>
   </data>
-  <data name="已标出 {0} 个怪物。点击粉色标记可预览过去的路线。" xml:space="preserve">
-    <value>Marked {0} mobs. Click a pink marker to preview a route to it.</value>
+  <data name="已标出 {0} 个怪物。点击怪物标记可预览路线。" xml:space="preserve">
+    <value>Marked {0} mobs. Click a mob marker to preview a route to it.</value>
   </data>
   <data name="已标记双向门口。保存后，寻路时会尝试连接门口两侧。" xml:space="preserve">
     <value>Two-way doorway marked. After you save, route planning will try to connect both sides.</value>
@@ -1296,6 +1296,15 @@
   </data>
   <data name="战斗行为" xml:space="preserve">
     <value>Combat Behavior</value>
+  </data>
+  <data name="鼠标右键" xml:space="preserve">
+    <value>Right mouse button</value>
+  </data>
+  <data name="始终按住" xml:space="preserve">
+    <value>Always hold</value>
+  </data>
+  <data name="仅移动或转向时按住" xml:space="preserve">
+    <value>Only while moving or turning</value>
   </data>
   <data name="所选 DMA 当前不可识别，请刷新设备列表。" xml:space="preserve">
     <value>The selected DMA device could not be identified. Refresh the device list.</value>
@@ -1846,11 +1855,11 @@
   <data name="俯仰" xml:space="preserve">
     <value>Pitch</value>
   </data>
-  <data name="计数/度，留空自动校准" xml:space="preserve">
-    <value>Counts per degree. Leave blank for automatic calibration.</value>
+  <data name="计数/度，留空用默认值" xml:space="preserve">
+    <value>Counts per degree. Leave blank to use the default.</value>
   </data>
-  <data name="镜头校准请输入 0.1 至 100 之间的数值，或留空使用自动校准。" xml:space="preserve">
-    <value>Enter a camera calibration value from 0.1 to 100, or leave it blank for automatic calibration.</value>
+  <data name="镜头校准请输入 0.1 至 100 之间的数值，或留空使用默认值。" xml:space="preserve">
+    <value>Enter a camera calibration value from 0.1 to 100, or leave it blank to use the default.</value>
   </data>
   <data name="本地授权凭证已损坏。" xml:space="preserve">
     <value>The local license credential is corrupted.</value>
@@ -2536,8 +2545,11 @@
   <data name="请选择包含 .build.info 的魔兽世界客户端安装目录。" xml:space="preserve">
     <value>Select a World of Warcraft client folder containing .build.info.</value>
   </data>
-  <data name="请选择已保存的复活路径" xml:space="preserve">
-    <value>Select a saved revive route</value>
+  <data name="未绑定复活路径，点击「保存账号设置」保存此名单。" xml:space="preserve">
+    <value>No revive route linked. Click Save Account Settings to save this list.</value>
+  </data>
+  <data name="「{0}」已被过滤，需从左侧过滤名单移除后才会优先攻击。" xml:space="preserve">
+    <value>“{0}” is excluded. Remove it from the filter list on the left to prioritize it.</value>
   </data>
   <data name="请选择要绑定的 DMA 设备。" xml:space="preserve">
     <value>Select a DMA device to bind.</value>
@@ -3098,4 +3110,12 @@
   <data name="起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。" xml:space="preserve"><value>Opening skills go at the start of a fight. Skill order is for ongoing combat. Put your favorites at the top.</value></data>
   <data name="比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。" xml:space="preserve"><value>For example, open with a mark. Put your main attack first in Skill order. While it cools down, the system checks the skills below it.</value></data>
   <data name="在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。" xml:space="preserve"><value>Use Refresh Action Bar to see new abilities or keys. Use Refresh Configured Skills to update the skills already in your lists.</value></data>
+  <data name="被动怪" xml:space="preserve"><value>Passive</value></data>
+  <data name="主动怪" xml:space="preserve"><value>Aggressive</value></data>
+  <data name="敌对玩家" xml:space="preserve"><value>Enemy player</value></data>
+  <data name="＋ 添加挂机区间" xml:space="preserve"><value>+ Add time window</value></data>
+  <data name="删除区间" xml:space="preserve"><value>Remove</value></data>
+  <data name="全天挂机" xml:space="preserve"><value>Online all day</value></data>
+  <data name="挂机区间重叠，请调整上线或下线时间。" xml:space="preserve"><value>Time windows overlap. Adjust the start or end time.</value></data>
+  <data name="可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。" xml:space="preserve"><value>Add multiple windows. Adjacent windows like 08:00–12:00 and 12:00–16:00 run continuously. Windows must not overlap, even across midnight.</value></data>
 </root>

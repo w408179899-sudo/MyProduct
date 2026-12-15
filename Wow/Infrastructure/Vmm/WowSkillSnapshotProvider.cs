@@ -21,6 +21,7 @@ internal sealed record PublishedWowSnapshot<T>(WowSnapshotStamp Stamp, T Value) 
 
 internal sealed record SkillObservation<T>(T Value, bool Complete) where T : class
 {
+    internal HuntRoutePoint[]? RadarEnemies { get; init; }
     public ImmutableArray<Guid> Removed { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterFactions { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
@@ -231,6 +232,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     public async Task<RoutePosition?> TryReadRadarPositionAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        Volatile.Write(ref _radarRequestedUntil, Environment.TickCount64 + 1500);
         if (CurrentRadarPosition() is { } current) return WithActiveRadarRoute(current);
         if (!await _gate.WaitAsync(0, token).ConfigureAwait(false))
             return WithActiveRadarRoute(Volatile.Read(ref _radarPosition));
@@ -615,6 +617,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (session is not { } scope) return null;
             if (ReferenceEquals(channel, StartupCatalog) && !reader.NeedsCombatBindings &&
                 GetPublication(channel) is { } startup) return startup;
+            var radarSurvey = input is null && ReferenceEquals(channel, Nearby) && RadarSurveyDue;
             SkillObservation<T> observed;
             try
             {
@@ -635,6 +638,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                         repair.Trace.Stamp.Generation != _publicationGeneration) return null;
                     observed = (SkillObservation<T>)(object)((IWowTransactionObservationSource)reader).ObserveRepairResult(scope, repair.Ids, token);
                 }
+                else if (radarSurvey)
+                    observed = (SkillObservation<T>)(object)((IWowHuntObservationSource)reader).ObserveRadarMonsters(scope, token);
                 else if (reader is IWowInventoryAccessSource &&
                     (ReferenceEquals(channel, EquipmentItems) || ReferenceEquals(channel, BagExpansion)))
                 {
@@ -749,6 +754,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (radarSurvey && publication.Value is HuntMonsters nearby)
+                PublishRadarUnits(nearby, observed.RadarEnemies);
             if (observeMerchant is not null && publication.Value is MerchantInteraction
                 { Alive: true, Npc: { Position: { } location } npc } merchant && merchant.Target != Guid.Empty && npc.MapId == scope.Map)
             {
@@ -823,6 +830,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         HuntLoot loot => loot.Session == session && loot.Position.MapId == session.Map && loot.Id == partition,
         HuntPoseObservation pose => pose.Session == session && pose.Fields.Position.MapId == session.Map,
         RoutePosition position => position.MapId == session.Map,
+        MapWindow window => window.Session == session,
+        HuntPanels panels => panels.Session == session,
         HuntRecoveryUi recovery => recovery.Session == session,
         GameUiReloadState ui => ui.Session == session,
         RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
@@ -1019,6 +1028,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _lastCombatBindingsAttempt = Environment.TickCount64 - 1000;
         Volatile.Write(ref _radarWalk, null);
         Volatile.Write(ref _radarPosition, null);
+        Volatile.Write(ref _radarUnits, null);
         // Keep the last successful timestamp for diagnostics while offline. A new session
         // starts with no read history, even when reconnecting to the same character.
         if (current.HasValue) _lastHuntRead.Clear();

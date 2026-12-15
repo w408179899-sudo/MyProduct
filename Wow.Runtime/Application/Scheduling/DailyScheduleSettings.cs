@@ -2,12 +2,16 @@ using System.Globalization;
 
 namespace Wow.Application.Scheduling;
 
-/// <summary>A fixed UTC offset, daily active window, and optional daily restart times.</summary>
+public sealed record DailyWindow(string Start, string End);
+
+/// <summary>A fixed UTC offset, daily active windows, and optional daily restart times.</summary>
 public sealed class DailyScheduleSettings
 {
     public bool OnlineEnabled { get; set; }
     public string OnlineStart { get; set; } = "08:00";
     public string OnlineEnd { get; set; } = "22:00";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<DailyWindow>? AdditionalWindows { get; set; }
     public bool RestartEnabled { get; set; }
     public List<string> RestartTimes { get; set; } = ["22:00"];
     public TimeSpan UtcOffset { get; set; } = DailySchedule.Offset;
@@ -16,6 +20,7 @@ public sealed class DailyScheduleSettings
     public DailyScheduleSettings Clone() => new()
     {
         OnlineEnabled = OnlineEnabled, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
+        AdditionalWindows = AdditionalWindows?.ToList(),
         RestartEnabled = RestartEnabled, RestartTimes = RestartTimes?.ToList() ?? [], UtcOffset = UtcOffset
     };
 
@@ -25,10 +30,32 @@ public sealed class DailyScheduleSettings
         if (UtcOffset < TimeSpan.FromHours(-14) || UtcOffset > TimeSpan.FromHours(14) ||
             UtcOffset.Ticks % TimeSpan.TicksPerMinute != 0)
             throw new FormatException("UTC 偏移量必须介于 −14:00 和 +14:00 之间，精确到分钟。");
-        if (OnlineEnabled)
+        if (OnlineEnabled || copy.AdditionalWindows is { Count: > 0 })
         {
-            copy.OnlineStart = Format(Parse(OnlineStart)); copy.OnlineEnd = Format(Parse(OnlineEnd));
-            if (copy.OnlineStart == copy.OnlineEnd) throw new FormatException("每日运行窗口的开始和结束时间不能相同。");
+            var ranges = new List<(TimeSpan Start, TimeSpan End)>();
+            var first = Validate(new(OnlineStart, OnlineEnd));
+            copy.OnlineStart = first.Start;
+            copy.OnlineEnd = first.End;
+            copy.AdditionalWindows = copy.AdditionalWindows?.Select(Validate).ToList();
+            ranges.Sort();
+            for (int i = 1; i < ranges.Count; i++)
+                if (ranges[i].Start < ranges[i - 1].End)
+                    throw new FormatException("挂机区间重叠，请调整上线或下线时间。");
+
+            DailyWindow Validate(DailyWindow window)
+            {
+                if (window is null) throw new FormatException("定时时间必须为 HH:mm（00:00 至 23:59）。");
+                var start = Parse(window.Start);
+                var end = Parse(window.End);
+                if (start == end) throw new FormatException("每日运行窗口的开始和结束时间不能相同。");
+                if (start < end) ranges.Add((start.ToTimeSpan(), end.ToTimeSpan()));
+                else
+                {
+                    ranges.Add((start.ToTimeSpan(), TimeSpan.FromDays(1)));
+                    if (end != TimeOnly.MinValue) ranges.Add((TimeSpan.Zero, end.ToTimeSpan()));
+                }
+                return new(Format(start), Format(end));
+            }
         }
         if (RestartEnabled)
         {

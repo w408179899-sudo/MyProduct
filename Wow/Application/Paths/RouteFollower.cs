@@ -1,3 +1,4 @@
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Diagnostics;
@@ -13,7 +14,8 @@ internal sealed partial class RouteFollower(
     TimeProvider? clock = null,
     RouteDragOptions? dragOptions = null,
     RouteCameraInputState? cameraInput = null,
-    IAppLogger? logger = null, Action? onCameraInput = null, Action? onRouteTurn = null)
+    IAppLogger? logger = null, Action? onCameraInput = null, Action? onRouteTurn = null,
+    Func<HuntRoutePoint, double, CancellationToken, Task>? randomJump = null, HuntActionEngine? actions = null)
 {
     private TimeSpan PollInterval => TimeSpan.FromMilliseconds(_drag.PathPollMs);
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
@@ -48,6 +50,8 @@ internal sealed partial class RouteFollower(
                 var reach = (double)(index == points.Length - 1 ? request.ReachDistance :
                     activeWalk.CornerReachOverride?.Invoke(index) ?? activeWalk.CornerReachDistance ?? request.ReachDistance);
                 var bestDistance = Distance(pose.Position.Point, target);
+                var jumps = randomJump is not null && !activeWalk.JumpWaypoints.Contains(index)
+                    ? actions?.StartSegment(bestDistance - reach, token) : null;
                 var lastAdvance = _clock.GetTimestamp();
                 var progressPoint = pose.Position.Point;
                 var lastProgress = _clock.GetTimestamp();
@@ -157,6 +161,12 @@ internal sealed partial class RouteFollower(
                             progressPoint = current;
                             lastProgress = now;
                             jumpsWithoutProgress = 0;
+                            if (jumps is not null && Math.Abs(AngleErrors(pose, target).Yaw) <= _drag.MovingYawTolerance &&
+                                jumps.Take(Distance(current, target) - reach, _clock.GetElapsedTime(lastJump, now)))
+                            {
+                                await randomJump!(target, reach, token).ConfigureAwait(false);
+                                lastJump = now;
+                            }
                         }
                         if (_clock.GetElapsedTime(lastProgress, now) >= forwardProgressTimeout &&
                             _clock.GetElapsedTime(lastJump, now) >= forwardProgressTimeout)
@@ -190,7 +200,11 @@ internal sealed partial class RouteFollower(
                             ["precise"] = precise, ["jumps"] = jumpsWithoutProgress
                         });
                     }
-                    return new RouteWalkBlockedException(message) { BlockedWaypoint = reason == "no_forward_progress" ? target : null };
+                    return new RouteWalkBlockedException(message)
+                    {
+                        BlockedWaypoint = reason == "no_forward_progress" ? target : null,
+                        StalledHeading = reason is "jump_recovery_exhausted" or "waypoint_not_approached" ? target : null
+                    };
                 }
 
                 if (replacement is not null)
@@ -241,18 +255,19 @@ internal sealed partial class RouteFollower(
     private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
         double reach, uint map, bool precise, CancellationToken token)
     {
+        const int maxStepCounts = 3;
         var errors = AngleErrors(pose, target);
         var remainingX = Math.Abs(errors.Yaw) > _drag.MovingYawTolerance
-            ? Math.Abs(DragX(errors.Yaw / 2, YawGain(errors.Yaw), false)) : 0;
+            ? Math.Abs(DragX(errors.Yaw / 2, _drag.YawPixelsPerDegree, false)) : 0;
         var remainingY = Math.Abs(errors.Pitch) > _drag.PitchTolerance
-            ? Math.Abs(DragY(errors.Pitch / 2, PitchGain(errors.Pitch), false, invert: _drag.InvertPitch)) : 0;
+            ? Math.Abs(DragY(errors.Pitch / 2, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) : 0;
         while (remainingX > 0 || remainingY > 0)
         {
             if (!CanAdjust()) break;
             var moved = false;
             if (remainingX > 0 && Math.Abs(errors.Yaw) > _drag.MovingYawTolerance)
             {
-                var dx = Math.Sign(DragX(errors.Yaw, YawGain(errors.Yaw), false)) * Math.Min(2, remainingX);
+                var dx = Math.Sign(DragX(errors.Yaw, _drag.YawPixelsPerDegree, false)) * Math.Min(maxStepCounts, remainingX);
                 if (await SendAndReadAsync(dx, 0).ConfigureAwait(false)) return (pose, true);
                 remainingX -= Math.Abs(dx);
                 moved = true;
@@ -261,8 +276,8 @@ internal sealed partial class RouteFollower(
             if (!CanAdjust()) break;
             if (remainingY > 0 && Math.Abs(errors.Pitch) > _drag.PitchTolerance)
             {
-                var dy = Math.Sign(DragY(errors.Pitch, PitchGain(errors.Pitch), false, invert: _drag.InvertPitch)) *
-                    Math.Min(2, remainingY);
+                var dy = Math.Sign(DragY(errors.Pitch, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) *
+                    Math.Min(maxStepCounts, remainingY);
                 if (await SendAndReadAsync(0, dy).ConfigureAwait(false)) return (pose, true);
                 remainingY -= Math.Abs(dy);
                 moved = true;
@@ -304,9 +319,9 @@ internal sealed partial class RouteFollower(
         if (reason is not null) logger?.Info("route.forward.up", new Dictionary<string, object?> { ["reason"] = reason });
     }
 
-    private async Task ReleaseAsync(string? forwardReason = null, bool releaseSharedCamera = false)
+    private async Task ReleaseAsync(string? forwardReason = null, bool forceRightUp = false)
     {
-        var ownsRight = (cameraInput is null || releaseSharedCamera) && _cameraInput.RightDown;
+        var ownsRight = _cameraInput.RightDown && (forceRightUp || !_cameraInput.KeepRightDown);
         if (!_forward && !ownsRight) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         try

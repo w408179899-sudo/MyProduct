@@ -207,6 +207,13 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         }
     }
 
+    internal int PossessionLimit(uint id)
+    {
+        var row = SparseRow(id);
+        // 71427 expanded ItemSparse: Stackable at EC, MaxCount at F0.
+        return row == 0 ? 0 : ReadInt32LittleEndian(memory.Read(row + 0xF0, 4));
+    }
+
     private ulong SparseRow(uint id)
     {
         if (_sparseRows.TryGetValue(id, out var record)) return record;

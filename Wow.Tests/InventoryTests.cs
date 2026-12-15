@@ -31,10 +31,10 @@ internal static class InventoryTests
         var state = Allocate(0x100);
         var render = Allocate(0x50);
         var cursor = Allocate(0xE40);
-        Code(0x6BBA40, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
-        Code(0x19B2E62, "488B15", "488D45E833DB488945E8", 0x2010);
-        Code(0x149236E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
-        Code(0x129F0C7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        Code(0x6C97D0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x1B0DF12, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x1586A4E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x136E0F7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
         instructions[module + 0x2000] = BitConverter.GetBytes(state);
         instructions[module + 0x2010] = BitConverter.GetBytes(render);
         instructions[module + 0x2020] = BitConverter.GetBytes(cursor);
@@ -82,14 +82,14 @@ internal static class InventoryTests
 
         if (repairOnly)
         {
-            Code(0x2CB7480, "4883EC28E8", "C744243005000000C644243401", 0x3000);
+            Code(0x2E9C9E0, "4883EC28E8", "C744243005000000C644243401", 0x3000);
             Code(0x3020, "488D05", "4883C428C3", 0x2038);
             var guid = new byte[16];
             WriteUInt64LittleEndian(guid.AsSpan(8), (8UL << 58) | (3488UL << 6));
             instructions[module + 0x2048] = guid;
-            instructions[module + 0x98BE6C] = Convert.FromHexString("488B5D408B8348010000894538");
-            instructions[module + 0x99DA4C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
-            instructions[module + 0xB1984C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
+            instructions[module + 0x9AB57C] = Convert.FromHexString("488B5D408B8348010000894538");
+            instructions[module + 0x9BE97C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+            instructions[module + 0xB5ABCC] = Convert.FromHexString("488B5D40F683580200000F0F954530");
             var merchant = Table(Frame());
             Set(merchant, "selectedTab", 3, BitConverter.DoubleToUInt64Bits(1));
             Set(merchant, "page", 3, BitConverter.DoubleToUInt64Bits(1));

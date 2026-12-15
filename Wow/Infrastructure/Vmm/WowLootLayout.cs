@@ -8,13 +8,13 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
 {
     internal static WowLootLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint softCode = 0x2E85010;
-        const uint sourceCode = 0x2A1A652;
-        const uint slotCode = 0x2A1B454;
+        const uint softCode = 0x306E110;
+        const uint sourceCode = 0x2BF90C2;
+        const uint slotCode = 0x2BF9E64;
         var soft = Match(softCode, "48 8B 0D ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 49 3B CC");
         var source = Match(sourceCode, "48 8B 05 ?? ?? ?? ?? 0F B6 FA 4C 8B C9 83 F8 FF 75 ?? 4C 8B 05 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? EB ?? 4C 8D 05 ?? ?? ?? ?? 8B C0 48 6B C8 78");
         var slot = Match(slotCode, "48 8B 05 ?? ?? ?? ?? 83 F8 FF 0F 44 05 ?? ?? ?? ?? 66 0F 6E C8");
-        var skin = Match(0x26785A0, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
+        var skin = Match(0x2849790, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
         var softId = Rip(softCode, soft, 3);
         var sources = Rip(sourceCode, source, 27);
         var slots = Rip(slotCode, slot, 13);
@@ -38,7 +38,23 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
         }
     }
 
-    internal (bool Open, bool OwnSource) ReadWindow(WowSkillMemory memory, Guid id)
+    internal static uint RemainingItem(ReadOnlySpan<byte> slots)
+    {
+        uint remaining = 0;
+        if (slots.Length % 0xC0 != 0) return 0;
+        for (; !slots.IsEmpty; slots = slots[0xC0..])
+        {
+            if (slots[0] != 0 || slots[1] != 0) return 0;
+            var entry = ReadUInt32LittleEndian(slots[0x10..]);
+            var count = ReadUInt32LittleEndian(slots[4..]);
+            if (entry == 0 && count == 0) continue;
+            if (entry == 0 || count == 0 || remaining != 0 && remaining != entry) return 0;
+            remaining = entry;
+        }
+        return remaining;
+    }
+
+    internal (bool Open, bool OwnSource, uint Remaining) ReadWindow(WowSkillMemory memory, Guid id)
     {
         var sources = ReadArray(Sources, SourceSelector, 0x78);
         var slots = ReadArray(Slots, SlotSelector, 0xC0);
@@ -48,7 +64,8 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
             var source = new Guid(sources.AsSpan(i + 0x10, 16));
             ownSource |= source == id;
         }
-        return (sources.Length != 0 || slots.Length != 0, ownSource);
+        return (sources.Length != 0 || slots.Length != 0, ownSource,
+            ownSource && sources.Length == 0x78 ? RemainingItem(slots) : 0u);
 
         byte[] ReadArray(uint inline, uint selector, int stride)
         {

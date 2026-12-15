@@ -177,6 +177,9 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         });
     }
 
+    internal void SaveRhythm(Guid id, HuntRhythm value) =>
+        Edit(id, (account, _) => account with { Rhythm = value.Normalize() });
+
     public void SaveSchedule(Guid id, DailyScheduleSettings settings)
     {
         Edit(id, (account, _) => ApplySchedule(account, settings));

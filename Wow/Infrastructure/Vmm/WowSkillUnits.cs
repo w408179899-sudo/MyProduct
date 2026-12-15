@@ -138,7 +138,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var softId = new Guid(soft);
         var cast = SpellAt(memory.Layout.CastSpellOffset);
         var channel = SpellAt(memory.Layout.ChannelSpellOffset);
-        var (windowOpen, ownSource) = loot.ReadWindow(memory, id);
+        var (windowOpen, ownSource, remaining) = loot.ReadWindow(memory, id);
         var unit = Find(ref _lootCorpse, manager, 0x88, id, token);
         var health = unit is null ? default : Health(unit.Object);
         HuntLootCorpse? corpse = null;
@@ -152,6 +152,13 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             Require(memory.Read(unit.Object + loot.DynamicFlags, 1)[0] == flags,
                 "拾取目标在读取期间变化。");
         }
+        LootPossessionLimit? limit = null;
+        if (remaining != 0 && corpse != null && cast == 0 && channel == 0 && life == HuntLife.Alive)
+        {
+            limit = ReadLootLimit(session, remaining, token);
+            if (limit != null)
+                Require(loot.ReadWindow(memory, id).Remaining == remaining, "拾取窗口在核对持有上限期间变化。");
+        }
         var position = new RoutePosition(session.Map, ToPoint(Position(player)), DateTimeOffset.UtcNow);
         Require(Valid(player) && (unit is null || Valid(unit)) && Life(player, hunt) == life &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
@@ -160,7 +167,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             SpellAt(memory.Layout.CastSpellOffset) == cast && SpellAt(memory.Layout.ChannelSpellOffset) == channel,
             "拾取角色、目标或读条在读取期间变化。");
         var result = new HuntLoot(session, position, life, id, selected, softId, corpse, windowOpen, ownSource,
-            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)) { TargetAlive = health.Alive };
+            cast != 0 || channel != 0, IsSkinning(cast) || IsSkinning(channel)) { TargetAlive = health.Alive, Limit = limit };
         return new(result, true);
 
         uint SpellAt(uint offset) => ReadUInt32LittleEndian(memory.Read(player.Object + offset, 4));

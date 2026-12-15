@@ -58,7 +58,9 @@ internal static class WowMonsterProbe
         private WowMonsterFactionTemplates? _factionTemplates;
         private string? _lastIssue;
 
-        public MonsterCapture Observe(CancellationToken token)
+        public MonsterCapture Observe(CancellationToken token) => Observe(token, radar: false);
+
+        internal MonsterCapture Observe(CancellationToken token, bool radar)
         {
             var process = vmm.Process(Image);
             if (process is null || !process.IsValid) return new(null);
@@ -163,6 +165,12 @@ internal static class WowMonsterProbe
                         issue ??= error.Message;
                     }
                 }
+                HuntRoutePoint[]? enemies = null;
+                if (radar)
+                {
+                    try { enemies = ReadEnemyPlayers(memory, initial, actor, factions, token); }
+                    catch (Exception error) when (IsReadIssue(error)) { /* Player markers are optional. */ }
+                }
                 var confirmed = ReadSession(memory, identity, layout, ref owner);
                 if (confirmed != initial || process.GetModuleBase(Image) != module)
                     return new(identity, confirmed, Invalidated: true);
@@ -188,7 +196,7 @@ internal static class WowMonsterProbe
                     .Select(result => result.Observation).ToArray();
                 Report(issue);
                 return new(identity, initial, observed, Complete: issue is null, Issue: issue, Owner: owner,
-                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue, TraversalVerified: traversalVerified);
+                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue, TraversalVerified: traversalVerified, EnemyPlayers: enemies);
             }
             catch (MonsterWorldUnavailableException) { return new(identity, Invalidated: true); }
             catch (Exception error) when (IsReadIssue(error))
@@ -293,8 +301,9 @@ internal static class WowMonsterProbe
                     aggressive = hunting && factions.IsHostileToPlayer(actor, factionId);
                 }
             }
-            catch (FactionTemplateUnavailableException error) when (hunting)
+            catch (FactionTemplateUnavailableException error)
             {
+                // Both preview and hunt providers merge faction eligibility per unit.
                 factionIssue = error.Message;
             }
 
@@ -347,7 +356,58 @@ internal static class WowMonsterProbe
             return (unitFlags & (blocked | playerControlled)) != 0 || (flags3 & 0x100) != 0 || (dynamicFlags & 3) == 1;
         }
 
-        private static (WowMonsterPlayerFaction Faction, ulong Object, ulong Slot) ReadPlayerFaction(
+        private readonly record struct PlayerTable(WowMonsterPlayerFaction Faction, ulong Object, ulong Slot,
+            byte[] Header, byte[] Rows, ulong Address);
+
+        private static HuntRoutePoint[]? ReadEnemyPlayers(MonsterMemory memory, MonsterSession session, PlayerTable players,
+            WowMonsterFactionTable factions, CancellationToken token)
+        {
+            var points = new Dictionary<Guid, HuntRoutePoint>();
+            var stride = (int)Offset(World, "ObjectTableSlotStride");
+            var seen = new HashSet<Guid>();
+            for (var i = 0; i < players.Rows.Length; i += stride)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = players.Rows.AsSpan(i, stride);
+                var id = new Guid(row[..16]);
+                if (id == session.Actor || id == Guid.Empty ||
+                    ReadUInt64LittleEndian(row[8..]) >> (int)Offset(World, "GuidTypeShift") != Offset(World, "PlayerGuidType")) continue;
+                if (!seen.Add(id)) { points.Remove(id); continue; }
+                try
+                {
+                    var entity = Pointer(ReadUInt64LittleEndian(row[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
+                    if (memory.Read(entity + Offset(Entities, "EntityInactiveOffset"), 1)[0] != 0) continue;
+                    var archetype = ReadPointer(memory, entity + Offset(World, "TypeTablePointerOffset"));
+                    var descriptor = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
+                    if (descriptor == -1) continue;
+                    var slot = ObjectSlot(memory, entity, archetype, descriptor);
+                    var obj = ReadPointer(memory, slot, aligned: false);
+                    var identity = memory.Read(obj + Offset(World, "ObjectEntityTaggedPointerOffset"), 24);
+                    if ((ReadUInt64LittleEndian(identity) & ~Offset(World, "ObjectEntityPointerTagMask")) != entity ||
+                        new Guid(identity.AsSpan(8)) != id) continue;
+                    var template = ReadUInt32LittleEndian(memory.Read(obj + FactionTemplateOffset, 4));
+                    if (!factions.OpposingPlayers(players.Faction.TemplateId, template)) continue;
+                    var layout = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
+                    if (layout == -1) continue;
+                    var bytes = memory.Read(ObjectSlot(memory, entity, archetype, layout), 0x88);
+                    if ((ReadUInt32LittleEndian(bytes.AsSpan(0x20)) & 0x40) != 0) continue;
+                    var point = WowHuntLayout.ReadPoint(bytes.AsSpan(0x7C));
+                    if (ReadPointer(memory, slot, aligned: false, fresh: true) == obj &&
+                        new Guid(memory.Read(obj + Offset(World, "ObjectGuidOffset"), 16, fresh: true)) == id &&
+                        ReadUInt32LittleEndian(memory.Read(obj + FactionTemplateOffset, 4, fresh: true)) == template &&
+                        row.SequenceEqual(memory.Read(players.Address + (uint)i, stride, fresh: true)))
+                        points[id] = point;
+                }
+                catch (Exception error) when (IsReadIssue(error))
+                {
+                    // Unverified players must never become hostile markers or hunt candidates.
+                }
+            }
+            return memory.Read(session.Manager + Offset(World, "PlayerTableOffset"), 16, fresh: true)
+                .AsSpan().SequenceEqual(players.Header) ? points.Values.ToArray() : null;
+        }
+
+        private static PlayerTable ReadPlayerFaction(
             MonsterMemory memory, MonsterSession session)
         {
             var table = session.Manager + Offset(World, "PlayerTableOffset");
@@ -378,7 +438,7 @@ internal static class WowMonsterProbe
                 new Guid(identity.AsSpan(8, 16)) == session.Actor &&
                 memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header) &&
                 memory.Read(rowsAddress + (uint)match, stride, fresh: true).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
-            return (faction, obj, slot);
+            return new(faction, obj, slot, header, rows, rowsAddress);
         }
 
         private static ulong ObjectSlot(MonsterMemory memory, ulong entity, ulong archetype, int descriptor)

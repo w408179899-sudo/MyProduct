@@ -19,13 +19,14 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     INavigationRadarStore? radarMaps = null, ObstacleSettings? obstacles = null, IAppLogger? logger = null,
     CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
-    MonsterAvoidanceSettings? monsterAvoidance = null) :
+    MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
+    bool keepRightMouseDown = false) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
-    private readonly RouteCameraInputState _cameraInput = new();
+    private readonly RouteCameraInputState _cameraInput = new() { KeepRightDown = keepRightMouseDown };
     private SkillGameSession? _cameraSession;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
@@ -130,6 +131,14 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
         snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>
         {
+            if (action == HuntLootAction.StepAway)
+            {
+                if (!expected.CanStepAway || !now.CanStepAway || now.Limit != expected.Limit) return false;
+                // Do not repeat a movement request if the input acknowledgement is lost.
+                _lootSubmitted = submitted;
+                await input.PressKeyAsync("W", Tap, cancellation).ConfigureAwait(false);
+                return true;
+            }
             if (now is not { Corpse: { } corpse, Busy: false, WindowOpen: false } ||
                 !now.CanDirectInteraction(action) ||
                 !now.CorpseWithinReach ||
@@ -233,13 +242,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private async Task<HuntMove> RunMovementAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         RouteFollower? follower = null;
         ResetMovementFeedback();
         try
         {
             follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
                 cameraInput: _cameraInput, logger: logger, onCameraInput: stall is null ? null : RecordCameraInput,
-                onRouteTurn: stall is null ? null : ObserveRouteTurn);
+                onRouteTurn: stall is null ? null : ObserveRouteTurn,
+                randomJump: actions is not null && expected.Life == HuntLife.Alive ? JumpAsync : null, actions: actions);
             return await move(follower, token).ConfigureAwait(false);
         }
         catch (CameraFeedbackTimeoutException)
@@ -265,6 +276,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             throw;
         }
         finally { ResetMovementFeedback(); }
+
+        async Task JumpAsync(HuntRoutePoint target, double reach, CancellationToken cancellation)
+        {
+            if (follower is not { HasForwardInput: true }) return;
+            if (await snapshots.TryHuntInputAsync(expected, async (world, ct) =>
+                world.OnTaxi != true && RouteFollower.Distance(world.Position.Point, target) >= reach + 16 &&
+                (await input.PressKeyAsync("Space", Tap, ct).ConfigureAwait(false)).Success, cancellation).ConfigureAwait(false))
+                logger?.Info("hunt.navigation.random_jump_sent");
+        }
 
         async Task<RouteFollowPose> ReadMovementPoseAsync(CancellationToken cancellation)
         {
@@ -314,6 +334,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private async Task<bool> ClickResurrectionPopupAsync(HuntWorld expected, HuntInput action, CancellationToken token,
         HuntSpiritHealer? healer = null)
     {
+        await ClosePanelAsync(token).ConfigureAwait(false);
         if (!CanClick(expected)) return false;
         var ui = await ReadUiAsync(token).ConfigureAwait(false);
         if (ui?.Session != expected.Session || ui.Button(action) is not { } target) return false;

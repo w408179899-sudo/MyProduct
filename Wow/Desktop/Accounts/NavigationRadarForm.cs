@@ -36,7 +36,11 @@ internal sealed partial class NavigationRadarForm : Form
         Minimum = 1, Maximum = 100_000, Value = 3_000, Increment = 100, Width = 66
     };
     private readonly INavigationRadarStore _store;
-    private readonly ObstacleSettings _obstacle;
+    private ObstacleSettings _obstacle;
+    private readonly CheckBox _avoidObstacles = new()
+    {
+        Name = "radarObstacleEnabled", Text = UiText.Get("启用绕障"), AutoSize = true, Anchor = AnchorStyles.Left
+    };
     private readonly Func<CancellationToken, Task<RoutePosition>> _readPosition;
     private readonly Func<CancellationToken, Task<NearbyMonster[]>>? _readMonsters;
     private readonly InspectNavigationRadar? _inspect;
@@ -75,7 +79,7 @@ internal sealed partial class NavigationRadarForm : Form
         ReadRadarTerrain? readTerrain = null, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchPosition = null,
         RadarViewportCache? viewportCache = null, NavigateToCoordinate? navigate = null,
         string? npcFile = null, IAppLogger? logger = null, NavigationMeshCache? navigationCache = null,
-        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null, Action<bool>? setObstacleEnabled = null)
     {
         _navigationCache = navigationCache;
         _npcFile = npcFile;
@@ -92,6 +96,14 @@ internal sealed partial class NavigationRadarForm : Form
         _viewportCache = viewportCache ?? new();
         _radarSource = RadarSource.Open(clientDirectory);
         _obstacle = obstacle;
+        _avoidObstacles.Checked = obstacle.Enabled;
+        _avoidObstacles.CheckedChanged += (_, _) =>
+        {
+            _obstacle = _obstacle with { Enabled = _avoidObstacles.Checked };
+            setObstacleEnabled?.Invoke(_obstacle.Enabled);
+            InvalidatePreview();
+            _status.Text = UiText.Get("配置已更新，点击保存账号设置。");
+        };
         _target = target;
         _setDestination = setDestination;
         Name = "navigationRadarForm";
@@ -130,13 +142,15 @@ internal sealed partial class NavigationRadarForm : Form
         _walk.Visible = navigate is not null;
         var tracking = watchPosition is not null || navigate is not null;
         _centerPlayer.Visible = _fitRoute.Visible = tracking;
-        var actions = Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _centerPlayer, _fitRoute, _walk);
+        _undo.MinimumSize = new Size(54, _undo.MinimumSize.Height);
+        var actions = Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _centerPlayer, _fitRoute, _avoidObstacles, _walk);
         foreach (Control action in actions.Controls)
-            action.Margin = new Padding(2, 3, 2, 3);
+            action.Margin = new Padding(1, 3, 1, 3);
         root.Controls.Add(actions, 0, 1);
         if (tracking)
         {
             void Track() => _canvas.SetTracking(_centerPlayer.Checked, _fitRoute.Checked);
+            _canvas.ManualPanStarted += () => _centerPlayer.Checked = false;
             _centerPlayer.CheckedChanged += (_, _) => Track();
             _fitRoute.CheckedChanged += (_, _) => Track();
             Track();
@@ -175,9 +189,11 @@ internal sealed partial class NavigationRadarForm : Form
         };
         _reload.Click += async (_, _) =>
         {
+            if (tracking) _centerPlayer.Checked = true;
             if (PublishedLivePosition() is { } position)
                 await RunAsync(_ => { ApplyLocatedPosition(position, center: true); return Task.CompletedTask; });
             else await RunAsync(token => LocateAsync(true, token), pauseLive: true);
+            if (_watchPosition is not null && !IsDisposed) _live.Checked = true;
         };
         _record.Click += async (_, _) =>
         {
@@ -223,12 +239,33 @@ internal sealed partial class NavigationRadarForm : Form
         {
             _status.Text = UiText.Get("正在读取附近怪物…");
             var mapId = _map!.MapId;
-            var nearby = await _readMonsters!(token);
-            await LocateAsync(false, token);
-            if (_map.MapId != mapId || IsDisposed) return;
-            _canvas.Monsters = nearby.Where(monster => monster.Position.HasValue).ToArray();
+            var units = _position?.MapId == mapId && _position.RadarUnits is { } cached &&
+                DateTimeOffset.UtcNow - cached.CapturedAt < TimeSpan.FromSeconds(2) ? cached : null;
+            if (units is null && !_live.Checked && _watchPosition is not null)
+            {
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+                limit.CancelAfter(TimeSpan.FromSeconds(8));
+                await foreach (var sample in _watchPosition(limit.Token).WithCancellation(limit.Token))
+                {
+                    if (sample?.RadarUnits is not { } fresh) continue;
+                    if (sample.MapId != mapId || IsDisposed) return;
+                    ApplyLocatedPosition(sample, center: false);
+                    units = fresh;
+                    break;
+                }
+            }
+            if (units is not null) DisplayRadarUnits(units);
+            else
+            {
+                var nearby = await _readMonsters!(token);
+                await LocateAsync(false, token);
+                if (_map.MapId != mapId || IsDisposed) return;
+                DisplayRadarUnits(null);
+                _canvas.Monsters = nearby.Where(monster => monster.Position.HasValue).ToArray();
+                _canvas.Invalidate();
+            }
             _tools.SelectedIndex = (int)Tool.Goal;
-            _status.Text = UiText.Format("已标出 {0} 个怪物。点击粉色标记可预览过去的路线。", _canvas.Monsters.Length);
+            _status.Text = UiText.Format("已标出 {0} 个怪物。点击怪物标记可预览路线。", _canvas.Monsters.Length);
         }, pauseLive: true);
         _tools.SelectedIndexChanged += (_, _) => ClearSelection(ToolHint());
         _previewMode.SelectedIndexChanged += (_, _) => InvalidatePreview();
@@ -319,6 +356,8 @@ internal sealed partial class NavigationRadarForm : Form
             _canvas.Scene = null;
             _canvas.Terrain = null;
             _canvas.Monsters = [];
+            _canvas.EnemyPlayers = [];
+            _displayedUnits = null;
             _canvas.Atlas = null;
             _matches.Items.Clear();
             _loadedAtlas = null;
@@ -475,12 +514,17 @@ internal sealed partial class NavigationRadarForm : Form
                     _status.Text = mark.ToString();
                     break;
                 }
-                if (ChooseLevel(point)) return;
+                var heights = RadarFloors.At(_canvas.Scene, point);
+                if (heights.Length > 1)
+                {
+                    ChooseLevel(point, heights);
+                    return;
+                }
                 var monster = _canvas.Monsters.Where(monster => monster.Position is { } nearby &&
-                    Math.Abs(nearby.Z - _floor.Value) <= 2.5m && Distance(point, nearby) <= _canvas.PickRadius)
+                    _canvas.UnitVisible(nearby) && Distance(point, nearby) <= _canvas.PickRadius)
                     .MinBy(monster => Distance(point, monster.Position!.Value));
                 _auctioneer = false;
-                _target = monster?.Position ?? point;
+                _target = monster?.Position ?? (heights is [var ground] ? point with { Z = ground } : point);
                 InvalidatePreview();
                 var destination = _target.Value;
                 _status.Text = UiText.Format("目标 {0} · X {1:F2}  Y {2:F2}  Z {3:F2}", monster?.Name ?? UiText.Get("坐标"), destination.X, destination.Y, destination.Z);
@@ -707,7 +751,7 @@ internal sealed partial class NavigationRadarForm : Form
     {
         var idle = _operation is null;
         var ready = idle && _map is not null;
-        _reload.Enabled = idle;
+        _reload.Enabled = _avoidObstacles.Enabled = idle;
         _canvas.Enabled = _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
         _refreshNpcs.Enabled = !_browsing && ready && _position is not null;
         _monsters.Enabled = !_browsing && ready && _readMonsters is not null;

@@ -139,8 +139,8 @@ internal static class RouteExecutionTests
         }, input, reports);
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, CancellationToken.None);
-        Check(input.Moves.Single() == (2, 0) && input.Events.SequenceEqual(new[] { "right-down", "w-down", "move", "w-up", "right-up" }),
-            "Moving adjustment is a two-count step and arrival interrupts the remaining correction");
+        Check(input.Moves.Single() == (3, 0) && input.Events.SequenceEqual(new[] { "right-down", "w-down", "move", "w-up", "right-up" }),
+            "Arrival interrupts the remaining correction after one three-count step");
 
         var reorienting = new SimulatedInput(90, 10);
         var changed = false;
@@ -401,7 +401,7 @@ internal static class RouteExecutionTests
         foreach (var alwaysDrifts in new[] { false, true })
         {
             var input = new SimulatedInput(19, 22) { YawDegreesPerCount = 1d / 5.8, PitchDegreesPerCount = 1d / 8.4 };
-            var camera = new RouteCameraInputState();
+            var camera = new RouteCameraInputState { KeepRightDown = true };
             var releases = 0;
             var options = new RouteDragOptions(StepDelayMs: 0, SettleMs: 0, AngleChangeSettleMs: 0, AngleStableMs: 0,
                 YawPixelsPerDegree: 5.8, PitchPixelsPerDegree: 8.4, UseWowCameraFeedback: true);
@@ -477,8 +477,8 @@ internal static class RouteExecutionTests
             input, clock: clock, dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (640, 360) }),
-            "Right-button recovery resets the cursor to (640, 360) before pressing again");
+        Check(input.CursorMoves.SequenceEqual(new[] { (-2000, -2000), (-2000, -2000), (200, 200) }),
+            "Right-button recovery resets the cursor to (200, 200) before pressing again");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
             input.UnchangedCameraMoves == 26,
@@ -562,10 +562,10 @@ internal static class RouteExecutionTests
             }
             var pose = Pose(input.Moves.Count == 4 ? goal : new(0, 6, 0), input);
             return Task.FromResult(pose with { Camera = pose.Camera with { Yaw = 92, PitchDown = 4 } });
-        }, input, dragOptions: new(YawPixelsPerDegree: 3, PitchPixelsPerDegree: 1));
+        }, input, dragOptions: new(YawPixelsPerDegree: 4, PitchPixelsPerDegree: 1.5));
         await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, default);
-        Check(staleReturned && input.Moves.SequenceEqual([(2, 0), (0, 2), (1, 0), (0, 1)]),
-            "Moving correction reads the updated pitch direction after X and spends exact two-count steps and one-count remainders");
+        Check(staleReturned && input.Moves.SequenceEqual([(3, 0), (0, 3), (1, 0), (0, 2)]),
+            "Moving correction rechecks pitch after X and limits both axes to three counts with exact remainders");
     }
 
     public static async Task AdjustsPitchWithoutReleasingForwardAsync()
@@ -671,9 +671,10 @@ internal static class RouteExecutionTests
         await follower.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [goal] } }, stop.Token);
         var first = input.Moves.Take(13).ToArray();
         Check(first.SequenceEqual(RouteFollower.Chunks(-580).Select(x => (x, 0))) &&
-            input.Moves.Count <= 26 && input.Moves.All(move => move is { X: < 0, Y: 0 }) &&
+            input.Moves.Skip(13).Take(13).Sum(move => move.X) == -536 &&
+            input.Moves.Count <= 39 && input.Moves.All(move => move is { X: < 0, Y: 0 }) &&
             Math.Abs(RouteFollower.ShortestYaw(input.Yaw)) <= 10 && input.Starts == 1,
-            "Measured WoW gains correct a half turn without reversing, and the stable pitch receives no commands.");
+            "Fixed WoW gains correct a half turn without reversing, and the stable pitch receives no commands.");
     }
 
     public static async Task WowRouteKeepsGroundedPitchAsync()
@@ -700,14 +701,20 @@ internal static class RouteExecutionTests
 
     public static async Task ManualCameraCalibrationControlsDragAsync()
     {
-        var automatic = RouteDragOptions.ForCamera(default);
+        var defaults = RouteDragOptions.ForCamera(default);
         var partial = RouteDragOptions.ForCamera(new(8, null));
-        Check(!partial.LearnYawGain && partial.LearnPitchGain && partial.PitchPixelsPerDegree == automatic.PitchPixelsPerDegree,
-            "Leaving one field blank keeps automatic calibration on that axis.");
+        Check(partial.YawPixelsPerDegree == 8 && partial.PitchPixelsPerDegree == defaults.PitchPixelsPerDegree,
+            "Leaving one field blank keeps the fixed default on that axis.");
 
+        await CheckFixedDragAsync(RouteDragOptions.ForCamera(new(8, 7.5m)));
+        await CheckFixedDragAsync(defaults with { YawPixelsPerDegree = 8, PitchPixelsPerDegree = 7.5 });
+    }
+
+    private static async Task CheckFixedDragAsync(RouteDragOptions calibration)
+    {
         var goal = new HuntRoutePoint(30, 0, 0);
         var input = new SimulatedInput(180, -20) { YawDegreesPerCount = .115, PitchDegreesPerCount = .08 };
-        var options = RouteDragOptions.ForCamera(new(8, 7.5m)) with
+        var options = calibration with
         {
             Prime = 3, Tail = 0, Gradient = false, StepDelayMs = 0, AngleStableMs = 0, MaxPasses = 2,
             UseWorldPitch = false, TargetPitch = 10, InvertPitch = false, PathYawTolerance = 10, PitchTolerance = 5

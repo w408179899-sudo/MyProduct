@@ -46,6 +46,14 @@ internal sealed partial class NavigationRadarCanvas : Control
     public RadarWall[] LegacyWalls { get; set; } = [];
     public RadarDoor[] Doors { get; set; } = [];
     public NearbyMonster[] Monsters { get; set; } = [];
+    internal bool ManualUnitFloor { get; set; }
+    internal bool UnitVisible(HuntRoutePoint point) =>
+        EnabledLayer(RadarLayer.Monsters) && (!ManualUnitFloor || Math.Abs(point.Z - Floor) <= 40m);
+
+    internal HuntRoutePoint[] EnemyPlayers { get; set; } = [];
+    internal static readonly Color PassiveColor = Color.FromArgb(48, 220, 112);
+    internal static readonly Color AggressiveColor = Color.FromArgb(255, 58, 58);
+    internal static readonly Color EnemyColor = Color.FromArgb(151, 0, 26);
     public HuntRoutePoint[] Route { get; set; } = [];
     public HuntRoutePoint? RouteStart { get; set; }
     public RadarActiveRoute? ActiveRoute { get; set; }
@@ -156,12 +164,7 @@ internal sealed partial class NavigationRadarCanvas : Control
             Dot(pen.Color, marked.Outside, 3);
             Dot(pen.Color, marked.Inside, 3);
         }
-        if (EnabledLayer(RadarLayer.Monsters)) foreach (var monster in Monsters)
-        {
-            if (monster.Position is not { } point || Math.Abs(point.Z - Floor) > 2.5m) continue;
-            Dot(Color.FromArgb(240, 85, 80), point, 3);
-            if (_scale >= 9) Label(monster.Name, point);
-        }
+
         if (EnabledLayer(RadarLayer.Preview) && Route.Length > 0 && (RouteStart ?? Player) is { } routeStart)
             DrawRoute(Reached ? preview : incomplete, routeStart, Route);
         if (EnabledLayer(RadarLayer.Routes) && ActiveRoute is { Waypoints.Count: > 0 } active)
@@ -173,6 +176,17 @@ internal sealed partial class NavigationRadarCanvas : Control
                 g.DrawLines(walkedPen, active.Waypoints.Take(next).Prepend(active.Start).Select(Project).ToArray());
             DrawRoute(activePen, from, active.Waypoints.Skip(next));
             Dot(activePen.Color, active.Waypoints[^1], 4);
+        }
+        if (EnabledLayer(RadarLayer.Monsters))
+        {
+            foreach (var monster in Monsters)
+            {
+                if (monster.Position is not { } point || !UnitVisible(point)) continue;
+                UnitMarker(point, monster.Aggressive ? AggressiveColor : PassiveColor, 4);
+                if (_scale >= 9) Label(monster.Name, point);
+            }
+            foreach (var enemy in EnemyPlayers)
+                if (UnitVisible(enemy)) UnitMarker(enemy, EnemyColor, 6);
         }
         if (EnabledLayer(RadarLayer.Player) && Player is { } player)
         {
@@ -199,6 +213,44 @@ internal sealed partial class NavigationRadarCanvas : Control
         if (status.Length != 0)
             TextRenderer.DrawText(g, status, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
                 ForeColor, BackColor, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+
+        if (EnabledLayer(RadarLayer.Monsters) && (Monsters.Length > 0 || EnemyPlayers.Length > 0))
+        {
+            var right = Width - 10;
+            foreach (var (name, color) in new[] { ("敌对玩家", EnemyColor), ("主动怪", AggressiveColor), ("被动怪", PassiveColor) })
+            {
+                var text = UiText.Get(name);
+                var width = TextRenderer.MeasureText(text, Font).Width + 24;
+                right -= width;
+                if (right < 10) break;
+                using var bg = new SolidBrush(BackColor);
+                g.FillRectangle(bg, right, 8, width, 23);
+                Marker(new(right + 11, 19), color, color == EnemyColor ? 6 : 4);
+                TextRenderer.DrawText(g, text, Font, new Rectangle(right + 20, 8, width - 20, 23), ForeColor,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+        }
+
+        void UnitMarker(HuntRoutePoint point, Color color, int radius)
+        {
+            var p = Project(point);
+            Marker(p, color, radius);
+            if (Math.Abs(point.Z - Floor) <= 2.5m) return;
+            var direction = point.Z > Floor ? -1 : 1;
+            var y = p.Y + direction * (radius + 2);
+            PointF[] arrow = [new(p.X - 3, y), new(p.X, y + direction * 3), new(p.X + 3, y)];
+            using var edge = new Pen(Color.FromArgb(29, 40, 49), 3) { LineJoin = LineJoin.Round };
+            g.DrawLines(edge, arrow);
+            g.DrawLines(Pens.White, arrow);
+        }
+
+        void Marker(PointF p, Color color, int radius)
+        {
+            using var fill = new SolidBrush(color);
+            using var outline = new Pen(color == EnemyColor ? Color.White : Color.FromArgb(29, 40, 49), 1.3f);
+            g.FillEllipse(fill, p.X - radius, p.Y - radius, radius * 2, radius * 2);
+            g.DrawEllipse(outline, p.X - radius, p.Y - radius, radius * 2, radius * 2);
+        }
 
         void DrawRoute(Pen pen, HuntRoutePoint from, IEnumerable<HuntRoutePoint> waypoints)
         {
@@ -285,7 +337,12 @@ internal sealed partial class NavigationRadarCanvas : Control
             _panning = true;
             Cursor = Cursors.Hand;
         }
-        if (TrackingPlayer || TrackingRoute) return;
+        if (!_manuallyPanned)
+        {
+            _manuallyPanned = true;
+            PauseTracking();
+            ManualPanStarted?.Invoke();
+        }
         _zoomTimer.Stop();
         var (worldX, worldY) = WorldOffset(dx, dy);
         _x -= worldX;

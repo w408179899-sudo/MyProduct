@@ -130,6 +130,7 @@ internal sealed partial class HuntController
 
     private async Task ReclaimAtLandingAsync(HuntWorld frame, CancellationToken token)
     {
+        if (frame.Corpse is { } reached) _blocks.Arrived(reached.Point);
         SetRecoveryPhase(HuntState.ReclaimCorpse);
         _reclaimSubmitted = await game.TryInputAsync(frame, HuntInput.ReclaimCorpse, token).ConfigureAwait(false);
         if (_reclaimSubmitted) logger.Info("hunt.revive.request");
@@ -144,7 +145,7 @@ internal sealed partial class HuntController
         var nextDistantPopupRead = _clock.GetUtcNow() + DistantPopupPoll;
         _nextCorpsePlan = _clock.GetUtcNow() + ReviveRetry;
         var route = hazards is null ? navigation?.PlanCorpseApproach(frame.Position, corpse.Point, CorpseApproachReach,
-            CorpseSearchRange, _triedReviveLandings, token)
+            CorpseSearchRange, _triedReviveLandings, token, WithBlocks(HuntMonsterObstacles.Empty))
             : PlanReviveLanding(frame.Position, corpse.Point, hazards, token);
         if (route is null || route.Waypoints.Count == 0 || route.MapId != corpse.MapId)
         {
@@ -237,7 +238,7 @@ internal sealed partial class HuntController
                 if (IsLandingCandidate(point)) candidates.Add(point);
             }
         }
-        return navigation.PlanLocal(start, candidates, projectGround: true, token).OfType<CoordinateRoute>()
+        return navigation.PlanLocal(start, candidates, projectGround: true, token, WithBlocks(HuntMonsterObstacles.Empty)).OfType<CoordinateRoute>()
             .Where(route => route.MapId == start.MapId && route.Waypoints.Count > 0 && IsLandingCandidate(route.Waypoints[^1]))
             .OrderByDescending(route => Math.Min(15, HuntReviveArea.Clearance(route.Waypoints[^1], hazards, _monsterAvoidance)))
             .ThenBy(route => route.Length)
@@ -310,13 +311,15 @@ internal sealed partial class HuntController
         var reach = settings.PathReachDistance;
         var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (obstacles is null) return HuntMove.Interrupted;
+        var liveObstacles = obstacles;
+        obstacles = WithBlocks(obstacles);
         var route = TaxiStation.RequiresOrgrimmarFlight(frame.Position, point) ? null :
             navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
         if (await TryTravelByTaxiAsync("revive_return", frame, point, reach, route, obstacles, keepMoving, token)
                 .ConfigureAwait(false) is { } flight) return flight;
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
         {
-            if (DangerBlocksGroundRoute(frame, point, reach, obstacles, route, token))
+            if (MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, travel: true))
             {
                 _nextReviveRouteAttempt = _clock.GetUtcNow() + ExplorationRetry;
                 return HuntMove.Interrupted;
@@ -338,7 +341,11 @@ internal sealed partial class HuntController
 
         var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (after.Session != current.Session || after.Life != HuntLife.Alive) return HuntMove.Interrupted;
-        if (moved == HuntMove.Arrived && IsAtNavigationPoint(after.Position.Point, point, reach)) return HuntMove.Arrived;
+        if (moved == HuntMove.Arrived && IsAtNavigationPoint(after.Position.Point, point, reach))
+        {
+            _blocks.Arrived(point);
+            return HuntMove.Arrived;
+        }
         return await RetryReviveRoutePointAsync(after, point, keepMoving, "route_blocked", token).ConfigureAwait(false);
     }
 

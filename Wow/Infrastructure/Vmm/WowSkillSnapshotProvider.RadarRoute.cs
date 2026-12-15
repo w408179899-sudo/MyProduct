@@ -8,6 +8,31 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillSnapshotProvider
 {
     private RadarWalk? _radarWalk;
+    private long _radarRequestedUntil;
+    private long _nextIdleRadarScan;
+    private RadarUnitPublication? _radarUnits;
+    private sealed record RadarUnitPublication(SkillGameSession Session, Guid Generation, RadarUnits Units, long NextScan);
+
+    private bool RadarSurveyDue => Environment.TickCount64 < Volatile.Read(ref _radarRequestedUntil) &&
+        (_radarUnits is not { } last || Environment.TickCount64 >= last.NextScan);
+
+    private void PublishRadarUnits(HuntMonsters survey, HuntRoutePoint[]? enemies)
+    {
+        var units = new RadarUnits(DateTimeOffset.UtcNow, survey.Units.Where(m => m.Position.HasValue).ToArray(), enemies ?? []);
+        Volatile.Write(ref _radarUnits, new(survey.Session, _publicationGeneration, units, Environment.TickCount64 + 900));
+    }
+
+    // The idle position stream owns its provider. A running worker instead reuses its normal nearby scans.
+    internal RoutePosition? CaptureIdleRadar(CancellationToken token)
+    {
+        Volatile.Write(ref _radarRequestedUntil, Environment.TickCount64 + 1500);
+        if (RadarSurveyDue && Environment.TickCount64 >= _nextIdleRadarScan)
+        {
+            _nextIdleRadarScan = Environment.TickCount64 + 900;
+            Capture(Nearby, token);
+        }
+        return Capture(Position, token) is null ? null : WithActiveRadarRoute(_radarPosition);
+    }
 
     internal async Task ExecuteRadarRouteAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<RouteExecutionRequest, CancellationToken, Task> execute, CancellationToken token)
@@ -51,8 +76,12 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         if (position is null) return null;
         var walk = Volatile.Read(ref _radarWalk);
+        var units = Volatile.Read(ref _radarUnits);
+        var sample = units is not null && units.Generation == position.Generation && units.Session == position.Session &&
+            Environment.TickCount64 < units.NextScan + 2500
+            ? position.Position with { RadarUnits = units.Units } : position.Position;
         return walk is not null && walk.Session == position.Session && walk.Generation == position.Generation &&
-            Volatile.Read(ref walk.Route) is { } route ? position.Position with { ActiveRoute = route } : position.Position;
+            Volatile.Read(ref walk.Route) is { } route ? sample with { ActiveRoute = route } : sample;
     }
 
     private sealed record RadarPositionPublication(SkillGameSession Session, Guid Generation, RoutePosition Position);
