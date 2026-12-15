@@ -101,20 +101,9 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             }
         }
 
-        async Task<BagInventory> InventoryAsync()
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(12));
-            try
-            {
-                return await snapshots.ReadAuctionInventoryAsync(arrived.Session, deadline.Token).ConfigureAwait(false) ??
-                    throw new InvalidOperationException("拍卖行操作期间角色会话已变化。");
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
-            {
-                throw new TimeoutException("限时内未能确认拍卖背包。");
-            }
-        }
+        async Task<BagInventory> InventoryAsync() =>
+            await snapshots.ReadListingInventoryAsync(arrived.Session, token).ConfigureAwait(false) ??
+                throw new InvalidOperationException("拍卖行操作期间角色会话已变化。");
 
         async Task<bool> RecoverAsync(bool opening)
         {

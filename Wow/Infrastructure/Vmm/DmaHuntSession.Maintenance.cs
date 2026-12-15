@@ -29,6 +29,13 @@ internal sealed partial class DmaHuntSession
         }
     }
 
+    public async Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token)
+    {
+        var equipment = await snapshots.ReadHuntEquipmentDurabilityAsync(token).ConfigureAwait(false);
+        if (equipment.Session != expected.Session) throw new IOException("核对装备耐久时角色会话已变化。");
+        return equipment.NeedsRepair;
+    }
+
     public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
         snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true);
 

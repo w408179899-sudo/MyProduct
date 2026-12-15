@@ -8,10 +8,8 @@ internal sealed class OnlineRest(TimeProvider? time = null)
 {
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
     private DateTimeOffset _retryAt;
-    private DateTimeOffset _castUntil;
     private DateTimeOffset? _jumpAt;
-    internal bool Arrived { get; private set; }
-    internal bool WaitingForJump => Arrived && _clock.GetUtcNow() < _jumpAt;
+    internal bool Arrived => _jumpAt.HasValue;
 
     internal static async Task RunAsync(Func<DailyScheduleAction> scheduledAction, Func<bool> authorized,
         Func<CancellationToken, Task> work, Func<CancellationToken, Task> rest,
@@ -46,27 +44,24 @@ internal sealed class OnlineRest(TimeProvider? time = null)
         }
     }
 
-    internal async Task TickAsync(Func<Task<HearthstoneUseResult>> hearthstone, Func<Task<bool>> jump, IAppLogger logger)
+    internal async Task TryHearthstoneAsync(Func<Task<HearthstoneUseResult>> hearthstone, IAppLogger logger)
+    {
+        if (Arrived || _clock.GetUtcNow() < _retryAt) return;
+        var result = await hearthstone().ConfigureAwait(false);
+        if (result == HearthstoneUseResult.AtBindPoint) _jumpAt = NextJump(_clock.GetUtcNow());
+        _retryAt = _clock.GetUtcNow().AddSeconds(result switch
+        {
+            HearthstoneUseResult.Deferred => 3,
+            HearthstoneUseResult.Sent => 30,
+            _ => 60
+        });
+        logger.Info("schedule.rest.hearthstone", new Dictionary<string, object?> { ["result"] = result.ToString() });
+    }
+
+    internal async Task JumpIfDueAsync(Func<Task<bool>> jump, IAppLogger logger)
     {
         var now = _clock.GetUtcNow();
-        _jumpAt ??= NextJump(now);
-        if (!Arrived && now >= _retryAt)
-        {
-            var result = await hearthstone().ConfigureAwait(false);
-            now = _clock.GetUtcNow();
-            Arrived = result == HearthstoneUseResult.AtBindPoint;
-            _retryAt = now.AddSeconds(result switch
-            {
-                HearthstoneUseResult.Deferred => 3,
-                HearthstoneUseResult.Sent => 30,
-                _ => 60
-            });
-            if (result == HearthstoneUseResult.Sent) _castUntil = now.AddSeconds(20);
-            logger.Info("schedule.rest.hearthstone", new Dictionary<string, object?> { ["result"] = result.ToString() });
-            if (Arrived) _jumpAt = NextJump(now);
-            if (result == HearthstoneUseResult.Sent || Arrived) return;
-        }
-        if (now < _jumpAt || !Arrived && now < _castUntil) return;
+        if (_jumpAt is not { } due || now < due) return;
         if (await jump().ConfigureAwait(false))
         {
             logger.Info("schedule.rest.jump");

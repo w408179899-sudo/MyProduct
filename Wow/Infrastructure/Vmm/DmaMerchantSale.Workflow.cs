@@ -18,8 +18,8 @@ internal sealed partial class DmaMerchantSale
     {
         var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
         using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
-        open.CancelAfter(TimeSpan.FromSeconds(8));
-        var ui = await snapshots.ReadMerchantAsync(open.Token, readSlots: false).ConfigureAwait(false);
+        open.CancelAfter(snapshots.SalePreparationTimeout);
+        var ui = await snapshots.ReadSaleWindowAsync(open.Token, readSlots: false).ConfigureAwait(false);
         if (ui.BlockingPopup) throw new InvalidOperationException("请先处理游戏中的弹窗。");
         if (expectedWindow is not null && !CurrentMerchant(expectedWindow, ui))
             throw new InvalidOperationException("开始整备前商人窗口已变化。");
@@ -36,7 +36,7 @@ internal sealed partial class DmaMerchantSale
                 do
                 {
                     await Task.Delay(80, open.Token).ConfigureAwait(false);
-                    ui = await snapshots.ReadMerchantAsync(open.Token, readSlots: false).ConfigureAwait(false);
+                    ui = await snapshots.ReadSaleWindowAsync(open.Token, readSlots: false).ConfigureAwait(false);
                 }
                 while (ui.Merchant == Guid.Empty && !ui.BlockingPopup);
             }
@@ -69,9 +69,9 @@ internal sealed partial class DmaMerchantSale
         }
         var resumedCount = sold.Count;
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
-        opening.CancelAfter(TimeSpan.FromSeconds(8));
+        opening.CancelAfter(snapshots.SalePreparationTimeout);
         var open = opening.Token;
-        var inventory = await snapshots.ReadBagInventoryAsync(open).ConfigureAwait(false);
+        var inventory = await snapshots.ReadSaleInventoryAsync(open).ConfigureAwait(false);
         var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
             .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
@@ -91,7 +91,7 @@ internal sealed partial class DmaMerchantSale
                 return new(candidateCount, sold.ToArray(), noValue, null);
             }
 
-            var ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+            var ui = await snapshots.ReadSaleWindowAsync(open).ConfigureAwait(false);
             visibleSlots = ui.Slots.Length;
             if (CurrentMerchant(merchant, ui) && visibleSlots == 0)
             {
@@ -101,7 +101,7 @@ internal sealed partial class DmaMerchantSale
                 do
                 {
                     await Task.Delay(80, open).ConfigureAwait(false);
-                    ui = await snapshots.ReadMerchantAsync(open).ConfigureAwait(false);
+                    ui = await snapshots.ReadSaleWindowAsync(open).ConfigureAwait(false);
                     visibleSlots = ui.Slots.Length;
                 }
                 while (CurrentMerchant(merchant, ui) && visibleSlots == 0);
@@ -111,7 +111,7 @@ internal sealed partial class DmaMerchantSale
             foreach (var item in candidates)
             {
                 if (item.HasNoVendorValue == true) continue;
-                ui = await snapshots.ReadMerchantAsync(token).ConfigureAwait(false);
+                ui = await snapshots.ReadSaleWindowAsync(token).ConfigureAwait(false);
                 visibleSlots = ui.Slots.Length;
                 if (!CurrentMerchant(merchant, ui))
                 {
@@ -189,7 +189,7 @@ internal sealed partial class DmaMerchantSale
         var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
         return new FeedbackMouseMover(input, async cancellation =>
         {
-            var current = await snapshots.ReadMerchantAsync(cancellation, readSlots: false).ConfigureAwait(false);
+            var current = await snapshots.ReadSaleWindowAsync(cancellation, readSlots: false).ConfigureAwait(false);
             if (!CurrentMerchant(merchant, current)) throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
             return current.Cursor;
         }, movementMode: pointMouseMovement).MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);

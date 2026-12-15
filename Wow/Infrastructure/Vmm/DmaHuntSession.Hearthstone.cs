@@ -13,9 +13,11 @@ internal sealed partial class DmaHuntSession
     internal Task<HearthstoneUseResult> RestHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
         UseHearthstoneAsync(expected, token, onlineRest: true);
 
-    internal Task<bool> RestJumpAsync(HuntWorld expected, CancellationToken token) =>
-        snapshots.TryRestJumpAsync(expected.Session, async ct =>
-            (await input.PressKeyAsync("Space", Tap, ct).ConfigureAwait(false)).Success, token);
+    internal async Task<bool> RestJumpAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return (await input.PressKeyAsync("Space", Tap, token).ConfigureAwait(false)).Success;
+    }
 
     private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest)
     {

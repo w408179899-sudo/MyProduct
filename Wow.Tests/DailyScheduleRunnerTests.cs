@@ -41,25 +41,35 @@ internal static class DailyScheduleRunnerTests
         var rest = new OnlineRest(clock);
         var uses = 0;
         var jumps = 0;
-        Task Tick() => rest.TickAsync(() => Task.FromResult(++uses == 1 ? HearthstoneUseResult.Sent :
-            HearthstoneUseResult.AtBindPoint), () => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
+        async Task Tick()
+        {
+            await rest.JumpIfDueAsync(() => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
+            await rest.TryHearthstoneAsync(() => Task.FromResult(++uses == 1 ? HearthstoneUseResult.Sent :
+                HearthstoneUseResult.AtBindPoint), NoOpAppLogger.Instance);
+        }
         await Tick();
         clock.Set("2026-12-15T12:00:29+08:00");
         await Tick();
         Require(uses == 1 && !rest.Arrived, "A click alone cannot confirm arrival or trigger a second click.");
-        clock.Set("2026-12-15T12:00:30+08:00");
+        clock.Set("2026-12-15T12:06:00+08:00");
         await Tick();
+        Require(jumps == 0, "A sent hearthstone must not enable jumps before arrival.");
         Require(rest.Arrived, "Confirm the bind point.");
-        clock.Set("2026-12-15T12:04:29+08:00");
+        clock.Set("2026-12-15T12:09:59+08:00");
         await Tick();
         Require(jumps == 0, "No early jump.");
-        clock.Set("2026-12-15T12:05:30+08:00");
+        clock.Set("2026-12-15T12:11:00+08:00");
         await Tick();
         await Tick();
         Require(jumps == 1 && uses == 2, "One jump per interval, no repeated hearth.");
-        clock.Set("2026-12-15T12:10:30+08:00");
+        clock.Set("2026-12-15T12:16:00+08:00");
         await Tick();
         Require(jumps == 2, "Reschedule every jump.");
+
+        rest = new OnlineRest(clock);
+        clock.Set("2026-12-15T12:22:00+08:00");
+        await rest.JumpIfDueAsync(() => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
+        Require(jumps == 2 && !rest.Arrived, "A new rest needs its own arrival confirmation.");
     }
 
     public static Task RestValidationAsync()

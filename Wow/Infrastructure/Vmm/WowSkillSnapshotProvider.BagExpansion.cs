@@ -25,7 +25,7 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, session, _, token) => ((IWowBagExpansionObservationSource)source).ObserveBagExpansion(session, token));
 
     internal Task<PublishedWowSnapshot<BagExpansionInventory>?> TryReadBagExpansionPublicationAsync(SkillGameSession session, CancellationToken token) =>
-        ReadPublishedAsync(BagExpansion, token, expectedSession: session);
+        TryScanInventoryAsync(BagExpansion, session, token);
 
     internal Task<bool> TryToggleBagExpansionWindowAsync(SkillGameSession session, bool open, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token) =>

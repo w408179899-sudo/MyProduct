@@ -15,7 +15,7 @@ internal static class WowHuntProbe
         {
             using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(endpoint).ToString());
             var output = new ProbeLogger();
-            using var snapshots = new WowSkillSnapshotProvider(new WowSkillReader(vmm), output);
+            using var snapshots = WowSkillSnapshotProvider.Create(vmm, output);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             var world = snapshots.ReadWorldAsync(deadline.Token).GetAwaiter().GetResult();
             var monsters = snapshots.ReadMonstersAsync(deadline.Token).GetAwaiter().GetResult();

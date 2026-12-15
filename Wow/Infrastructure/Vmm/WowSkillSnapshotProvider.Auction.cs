@@ -84,6 +84,18 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<AuctionBagUi?> ReadAuctionBagAsync(SkillGameSession session, AuctionBagLocation location, CancellationToken token) =>
         ReadAuctionStepAsync(AuctionBag, session, token, location.Partition);
 
+    internal Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token) =>
+        ReadTradePreparationAsync("auction.inventory", async () =>
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(12));
+            try { return await ReadAuctionInventoryAsync(session, deadline.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException("限时内未能确认拍卖背包。");
+            }
+        }, token);
+
     internal Task<BagInventory?> ReadAuctionInventoryAsync(SkillGameSession session, CancellationToken token) =>
         ReadAuctionStepAsync(Inventory, session, token);
 

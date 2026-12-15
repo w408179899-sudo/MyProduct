@@ -789,7 +789,7 @@ internal static partial class HuntTests
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RangedWeapon", "RecoveryEquipment",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -822,14 +822,25 @@ internal static partial class HuntTests
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
             "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
-            "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs",
+            "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs", "WowSkillSnapshotProvider.Transactions.cs",
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
             "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
         };
-        var compositions = new[] { "DmaSkillWorker.cs", "DmaMerchantSale.cs", "DmaScheduledGame.cs", "DmaCoordinateNavigator.cs",
-            "WowSkillProbe.cs", "WowHuntProbe.cs" };
+        // Discover new typed collectors automatically, including default interface methods.
+        var readerType = typeof(WowSkillReader);
+        var captureNames = readerType.GetInterfaces().Append(readerType)
+            .SelectMany(type => type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+            .Where(method => !method.IsPrivate && (method.Name.StartsWith("Observe", StringComparison.Ordinal) ||
+                method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(SkillObservation<>)))
+            .Select(method => method.Name)
+            .Concat(new[] { "GetSession", "ReadGameProcesses", "ReadForeground", "ReadLauncherForegroundWindow",
+                "ReadLauncherHeader", "ReadWindows", "ReadCursor", "ObserveGameExit", "ObserveLoginScreen" })
+            .Distinct(StringComparer.Ordinal).Select(System.Text.RegularExpressions.Regex.Escape);
+        var captureCall = new System.Text.RegularExpressions.Regex(
+            @"\.\s*(?:" + string.Join("|", captureNames) + @")\s*\(");
+        var compositions = new[] { "DmaSkillWorker.cs", "DmaScheduledGame.cs", "WowSkillProbe.cs", "WowSkillSnapshotProvider.cs" };
         var projects = new[] { "Wow", "Wow.Runtime", "Wow.Cloud.Server", "Wow.Cloud.Contracts", "Wow.Updater", "Wow.Tools",
             "Hardware.Dma", "Hardware.KmBox", "SkillScheduling" };
         foreach (var project in projects)
@@ -853,9 +864,7 @@ internal static partial class HuntTests
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
             if (!providerDirectory || !collectors.Contains(name))
-                Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
-                    @"\.(?:Observe(?:Panels|MapWindow|Hunt\w+|Care(?:Input)?|Character|CharacterSelection|Combat|Catalog|Position|CleanupNpc|CampNpcs|Mail(?:boxes|boxTarget|boxWindow)|Merchant\w*|Auction|RepairInventory|BagInventory|BagExpansion|InventoryAccess|QuiverArrowStock|CarriedArrows|RangedWeapon|MaintenanceSupplies|HearthstoneBinding|RecoveryUi|RecoveryEquipment|SpiritHealer\w*|Status|Wallet|Equipment\w+|Taxi\w+|UiReload|GameExit)|Read(?:Foreground|LauncherForegroundWindow|LauncherHeader|Windows|Cursor))\s*\("),
-                    $"必须由快照提供层调用原始采集 · {path}");
+                Check(!captureCall.IsMatch(content), $"必须由快照提供层调用原始采集和实时会话核验 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
                 Check(!content.Contains("new WowSkillReader(", StringComparison.Ordinal), $"必须在快照组合入口创建采集器 · {path}");
             var parts = path.Split('/');
@@ -876,6 +885,10 @@ internal static partial class HuntTests
     {
         var providerMethods = typeof(WowSkillSnapshotProvider).GetMethods(BindingFlags.Instance |
             BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        var radar = providerMethods.Single(method => method.Name == "CacheRadarUnits");
+        Check(radar.GetParameters().Select(p => p.ParameterType).SequenceEqual(
+            new[] { typeof(SkillGameSession), typeof(PublishedWowSnapshot<RadarUnits>) }),
+            "雷达缓存只能接收正式标记快照");
         var violations = providerMethods.Where(method => method.GetParameters().Any(parameter =>
         {
             var type = parameter.ParameterType;
@@ -1233,7 +1246,7 @@ internal static partial class HuntTests
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<HuntRecoveryUi>(RecoveryUiRead?.Invoke() ?? RecoveryUi, RecoveryUiComplete));
         public SkillObservation<RecoveryEquipmentObservation> ObserveRecoveryEquipment(SkillGameSession session, CancellationToken token) =>
-            Observe(new SkillObservation<RecoveryEquipmentObservation>(new(session, false), true));
+            Observe(new SkillObservation<RecoveryEquipmentObservation>(new(session, false, false), true));
         public SkillObservation<SpiritHealerObservation> ObserveSpiritHealer(SkillGameSession session, CancellationToken token) =>
             Observe(new SkillObservation<SpiritHealerObservation>(new(session, Healer), true) { SpiritHealers = HealerCandidates });
         public SkillObservation<HuntRecoveryUi> ObserveSpiritHealerUi(SkillGameSession session, CancellationToken token) =>

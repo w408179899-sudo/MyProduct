@@ -142,20 +142,20 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 while (authorized())
                                 {
                                     ct.ThrowIfCancellationRequested();
-                                    if (rest.WaitingForJump)
+                                    await rest.JumpIfDueAsync(() => game.RestJumpAsync(ct), logger).ConfigureAwait(false);
+                                    if (rest.Arrived)
                                     {
                                         await Task.Delay(500, ct).ConfigureAwait(false);
                                         continue;
                                     }
                                     var frame = await game.ReadWorldAsync(ct).ConfigureAwait(false);
                                     if (frame.Life == HuntLife.Alive && frame.OnTaxi != true && !frame.PlayerCastingOrChanneling &&
-                                        (!automation.AutoHuntEnabled || rest.Arrived ||
+                                        (!automation.AutoHuntEnabled ||
                                          !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
                                     {
-                                        await rest.TickAsync(() => game.RestHearthstoneAsync(frame, ct),
-                                            () => game.RestJumpAsync(frame, ct), logger).ConfigureAwait(false);
+                                        await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger).ConfigureAwait(false);
                                     }
-                                    await Task.Delay(rest.Arrived ? 1000 : 300, ct).ConfigureAwait(false);
+                                    await Task.Delay(300, ct).ConfigureAwait(false);
                                 }
                             }
 

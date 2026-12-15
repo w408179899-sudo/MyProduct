@@ -274,12 +274,14 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         var count = ReadUInt16LittleEndian(storage.AsSpan(0x48));
         Require(min <= max && count > 0 && stride is >= 2 and <= 128, "物品表记录布局无效。");
         var packed = new Dictionary<uint, ushort>();
-        var rows = ReadIndex(storage, 0xB0, 8);
-        for (var offset = 0; offset < rows.Length; offset += 8)
+        foreach (var rows in ReadPackedIndex(storage))
         {
-            var id = min + (ulong)ReadUInt32LittleEndian(rows.AsSpan(offset));
-            var row = ReadUInt16LittleEndian(rows.AsSpan(offset + 4));
-            if (id <= max && row < count) packed[(uint)id] = row;
+            for (var offset = 0; offset < rows.Length; offset += 8)
+            {
+                var id = min + (ulong)ReadUInt32LittleEndian(rows.AsSpan(offset));
+                var row = ReadUInt16LittleEndian(rows.AsSpan(offset + 4));
+                if (id <= max && row < count) packed[(uint)id] = row;
+            }
         }
         return new(table, packed, memory.Read(Pointer(table.Header.AsSpan(0x10)), 48),
             memory.Read(Pointer(table.Header.AsSpan(0x28)), 48));
@@ -300,10 +302,31 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
             "背包客户端数据索引在读取期间变化。");
     }
 
-    private byte[] ReadIndex(byte[] storage, int offset, int stride)
+    private IEnumerable<byte[]> ReadPackedIndex(byte[] storage)
     {
-        var count = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(offset + 8)), 500000);
-        return count == 0 ? [] : memory.Read(Pointer(storage.AsSpan(offset)), count * stride);
+        const int stride = 8;
+        var count = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 500000);
+        if (count == 0) yield break;
+        var address = Pointer(storage.AsSpan(0xB0));
+        // Never parse a short buffer. Split only failed ranges, keeping whole records together.
+        var pending = new Stack<(ulong Address, int Length)>();
+        pending.Push((address, count * stride));
+        while (pending.TryPop(out var range))
+        {
+            byte[] rows;
+            try { rows = memory.Read(range.Address, range.Length); }
+            catch (WowDmaShortReadException)
+            {
+                var pageRemaining = 4096 - (int)(range.Address & 4095);
+                if (range.Length <= pageRemaining || range.Length == stride) continue;
+                var split = pageRemaining + ((range.Length - pageRemaining) / 8192) * 4096;
+                split = Math.Max(stride, split / stride * stride);
+                pending.Push((range.Address + (uint)split, range.Length - split));
+                pending.Push((range.Address, split));
+                continue;
+            }
+            yield return rows;
+        }
     }
 
     private sealed record Table(uint Rva, byte[] Header, ulong Address, byte[] Storage);

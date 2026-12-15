@@ -160,6 +160,7 @@ internal static partial class HuntTests
         Check(root is not null, "Source tree required for the snapshot boundary audit.");
         var prohibited = new Dictionary<string, string[]>
         {
+            ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.cs"] = ["var radarPosition = value switch", "if (value is HuntWorld publishedWorld)"],
             ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
             ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<", "HawkSummonReadings", "ReadHawkSummons("],
             ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
@@ -274,14 +275,17 @@ internal static partial class HuntTests
                 initial.RadarUnits == next?.RadarUnits && idle.PositionReads == 2,
                 "空闲雷达更新坐标时复用最近一轮怪物，不按坐标帧率扫描。");
         }
-        var reader = new FakeReader { World = world, Monsters = new(new(Scope, [unit]), true) { RadarEnemies = [Start] } };
+        var enemyPositions = new[] { Start };
+        var reader = new FakeReader { World = world, Monsters = new(new(Scope, [unit]), true) { RadarEnemies = enemyPositions } };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var token = deadline.Token;
         await provider.ReadWorldAsync(token);
         await provider.TryReadRadarPositionAsync(token);
         var survey = await provider.ReadHuntMonstersAsync(token);
+        enemyPositions[0] = Start with { X = Start.X + 20 };
         var frame = await provider.TryReadRadarPositionAsync(token);
+        Check(frame?.RadarUnits?.EnemyPlayers.Single() == Start, "采集缓冲区复用不能改变正式雷达快照");
         Check(frame?.RadarUnits is { Monsters: [{ Aggressive: true }], EnemyPlayers.Length: 1 } &&
             survey.Units.Count == 1 && survey.Contacts.Count == 0, "玩家标记仅在雷达发布。");
         var copy = System.Text.Json.JsonSerializer.Deserialize<RoutePosition>(System.Text.Json.JsonSerializer.Serialize(frame));

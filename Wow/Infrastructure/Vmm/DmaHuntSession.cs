@@ -28,6 +28,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
     private readonly RouteCameraInputState _cameraInput = new() { KeepRightDown = keepRightMouseDown };
     private SkillGameSession? _cameraSession;
+    private CameraFeedbackBoundary? _cameraRetryAfter;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
     private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
@@ -244,6 +245,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
         RouteFollower? follower = null;
+        CameraFeedbackBoundary? lastPose = null;
         ResetMovementFeedback();
         try
         {
@@ -255,6 +257,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }
         catch (CameraFeedbackTimeoutException)
         {
+            // Keep the boundary across route replans and right-button resets.
+            _cameraRetryAfter = lastPose ?? _cameraRetryAfter;
             await ReleaseCameraAsync().ConfigureAwait(false);
             return HuntMove.Interrupted;
         }
@@ -298,7 +302,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (world.Life != expected.Life || !walking && !await keepMoving(world, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
 
-            var (scope, pose, stamp) = await snapshots.ReadHuntPosePublicationAsync(cancellation).ConfigureAwait(false);
+            var (scope, pose, stamp) = await snapshots.ReadHuntPosePublicationAsync(
+                _cameraRetryAfter, _dragOptions.AngleChangeTimeoutMs, cancellation).ConfigureAwait(false)
+                ?? throw new CameraFeedbackTimeoutException();
+            lastPose = new(stamp, pose.Camera.CapturedAt);
+            _cameraRetryAfter = null;
             if (scope != expected.Session)
             {
                 await ReleaseCameraAsync().ConfigureAwait(false);

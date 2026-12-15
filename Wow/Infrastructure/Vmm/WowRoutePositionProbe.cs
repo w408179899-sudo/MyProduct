@@ -26,7 +26,7 @@ internal static class WowRoutePositionProbe
             if (stream)
             {
                 var channel = new RouteFollowSnapshotProvider(capture.ObservePose);
-                using var radar = new WowSkillSnapshotProvider(new WowSkillReader(vmm), Wow.Core.Diagnostics.NoOpAppLogger.Instance);
+                using var radar = WowSkillSnapshotProvider.Create(vmm, Wow.Core.Diagnostics.NoOpAppLogger.Instance);
                 while (Console.ReadLine() is { } command && command is "pose" or "position")
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

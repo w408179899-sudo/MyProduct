@@ -31,6 +31,9 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<RecoveryEquipmentObservation?> TryReadRecoveryEquipmentAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(RecoveryEquipment, session, token);
 
+    internal Task<RecoveryEquipmentObservation> ReadHuntEquipmentDurabilityAsync(CancellationToken token) =>
+        ReadForHuntAsync(RecoveryEquipment, token);
+
     internal Task<SpiritHealerObservation?> TryReadSpiritHealerAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(SpiritHealer, session, token);
 

@@ -320,16 +320,51 @@ internal static class AutoEquipTests
             input.CameraButtons.SequenceEqual(["down", "up"]), "下一轮的正式穿戴快照补确认一次，原右键不会重发。");
     }
 
-    private sealed class Source(SkillGameSession scope, EquipmentInventory items, EquipmentUi ui)
-        : IWowSkillObservationSource, IWowEquipmentObservationSource
+    internal static async Task EquipmentColdStartAllowsMaintenance(bool expand = false)
     {
+        var scope = new SkillGameSession(5, 0x10000, 0x24000, Guid.NewGuid(), 0);
+        var inventory = new EquipmentInventory(scope, 9, true, [], []);
+        var source = new Source(scope, inventory, null!) { FailIndex = true };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var input = new HuntTests.RecordingInput();
+        var session = new DmaHuntSession(provider, input, input);
+        var world = new HuntWorld(scope, new(0, default, DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Guid.Empty, 0, false, false), null, 9);
+        await provider.RunHuntStepAsync(async token =>
+        {
+            if (expand)
+                Check(await session.TryExpandBagsAsync(world, token) == BagExpansionResult.Deferred, "缺少背包数据不能扩容");
+            else
+                Check(!await session.TryUpgradeEquipmentAsync(world, new() { Enabled = true }, token), "缺少装备数据不能发键");
+            Check((await session.ReadSuppliesAsync(token)).NeedsRepair, "同一轮仍能获取独立的低耐久快照");
+        }, deadline.Token);
+        Check(input.CameraButtons.Count == 0 && input.LeftButtons.Count == 0, "短读时不能尝试换装");
+        source.FailIndex = false;
+        if (expand)
+            Check((await provider.TryReadBagExpansionPublicationAsync(scope, deadline.Token))?.Value.CanEquip == true,
+                "恢复后可发布背包快照");
+        else
+            Check((await provider.TryReadEquipmentPublicationAsync(scope, deadline.Token))?.Value == inventory,
+                "恢复后可发布装备快照");
+    }
+
+    private sealed class Source(SkillGameSession scope, EquipmentInventory items, EquipmentUi ui)
+        : IWowSkillObservationSource, IWowEquipmentObservationSource, IWowMaintenanceSuppliesSource, IWowBagExpansionObservationSource
+    {
+        internal bool FailIndex;
+        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) =>
+            FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new(session, true, 16, [], []), true);
+        public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token) =>
+            new(new(session, new(16, 5), new(100, 4, 2), true, false), true);
         internal SkillGameSession Scope = scope;
         internal EquipmentInventory Items = items;
         internal EquipmentUi Ui = ui;
         internal bool Complete = true;
         public SkillGameSession? GetSession() => Scope;
         public void PrepareSession(SkillGameSession session) { }
-        public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) => new(Items, Complete);
+        public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) =>
+            FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(Items, Complete);
         public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token) => new(Ui, true);
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(Ui.Session, Ui.Cursor), true);

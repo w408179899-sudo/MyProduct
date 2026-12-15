@@ -425,6 +425,30 @@ internal static class InventoryTests
             U64(0x17208UL + (uint)i * 16, kindIndex[i].Address);
         }
 
+        // An unreadable middle page must not hide a verified packed record on the final page.
+        U64(0x160B0, 0x58000);
+        U64(0x160B8, 1025);
+        U32(0x5A000, 4495);
+        U64(0x16008, 0x5B000);
+        for (uint field = 0; field < 2; field++)
+        {
+            U32(0x17008 + field * 24, 3);
+            U32(0x17010 + field * 24, 1);
+            U64(0x17100 + field * 24, 0x5B100 + field * 4);
+        }
+        U32(0x5B100, 1);
+        U32(0x59000, 9998);
+        var catalog = new WowInventoryCatalog(new WowSkillMemory(module, skill, (address, size) =>
+            address < 0x5A000 && address + (uint)size > 0x59000
+                ? throw new WowDmaShortReadException("missing page", address, size, 0, null)
+                : Read(address, size)), layout);
+        Check(catalog.Kind(4496) == (1u, 0u), "物品索引短读后应能核对完整页的背包类型");
+        var missingRejected = false;
+        try { catalog.Kind(9999); }
+        catch (InvalidDataException) { missingRejected = true; }
+        Check(missingRejected, "不能用缺失页上的未核实记录推断物品类型");
+        catalog.Validate();
+        U64(0x160B8, 0);
         Table(layout.ItemSparseTable, "ItemSparse", 0x18000, 0x19000);
         U64(0x19080, 0x19200);
         U64(0x19088, 3);

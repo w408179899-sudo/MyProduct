@@ -18,6 +18,7 @@ internal readonly record struct WowSnapshotStamp(string Channel, Guid Partition,
 }
 
 internal sealed record PublishedWowSnapshot<T>(WowSnapshotStamp Stamp, T Value) where T : class;
+internal readonly record struct CameraFeedbackBoundary(WowSnapshotStamp Stamp, DateTimeOffset CapturedAt);
 
 internal sealed record SkillObservation<T>(T Value, bool Complete) where T : class
 {
@@ -108,6 +109,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     Action<CampNpc>? observeMerchant = null)
     : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
+    internal static WowSkillSnapshotProvider Create(WowReadOnlyVmm device, IAppLogger log) =>
+        new(new WowSkillReader(device), log);
+
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
     private static readonly Channel<SkillCatalog> StartupCatalog = new("catalog.startup",
@@ -269,11 +273,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return (value.Session, ToRoutePose(value));
     }
 
-    internal async Task<(SkillGameSession Session, RouteFollowPose Pose, WowSnapshotStamp Stamp)> ReadHuntPosePublicationAsync(
-        CancellationToken token)
+    internal async Task<(SkillGameSession Session, RouteFollowPose Pose, WowSnapshotStamp Stamp)?> ReadHuntPosePublicationAsync(
+        CameraFeedbackBoundary? retryAfter, int timeoutMs, CancellationToken token)
     {
-        var publication = (await ReadForHuntPublicationAsync(Pose, token, Guid.Empty).ConfigureAwait(false))!;
-        return (publication.Value.Session, ToRoutePose(publication.Value), publication.Stamp);
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var publication = (await ReadForHuntPublicationAsync(Pose, token, Guid.Empty).ConfigureAwait(false))!;
+            var pose = ToRoutePose(publication.Value);
+            // A position-only publication can advance the stamp while retaining the old camera.
+            if (retryAfter is not { } prior || publication.Stamp.Generation != prior.Stamp.Generation ||
+                (publication.Stamp.IsAfter(prior.Stamp) && pose.Camera.CapturedAt > prior.CapturedAt))
+                return (publication.Value.Session, pose, publication.Stamp);
+            if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= timeoutMs) return null;
+            await Task.Delay(Pose.RetryDelayMs, token).ConfigureAwait(false);
+        }
     }
 
     private static RouteFollowPose ToRoutePose(HuntPoseObservation value)
@@ -289,6 +303,18 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private Task<PublishedWowSnapshot<T>?> ReadForHuntPublicationAsync<T>(Channel<T> channel, CancellationToken token,
         Guid partition, WowSnapshotStamp? after = null, int minimumSampleMs = 0) where T : class =>
         ReadPublishedAsync(channel, token, partition, after, minimumSampleMs: minimumSampleMs, forHunt: true);
+
+    // Only a background scan may yield on timeout. Keep cancellation and submission checks intact.
+    private async Task<PublishedWowSnapshot<T>?> TryScanInventoryAsync<T>(Channel<T> channel,
+        SkillGameSession session, CancellationToken token) where T : class
+    {
+        try { return await ReadPublishedAsync(channel, token, expectedSession: session).ConfigureAwait(false); }
+        catch (HuntSnapshotTimeoutException error) when (error.Channel == channel.Name)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
 
     private async Task<PublishedWowSnapshot<T>?> ReadPublishedAsync<T>(Channel<T> channel, CancellationToken token,
         Guid partition = default, WowSnapshotStamp? after = null, SkillGameSession? expectedSession = null,
@@ -691,9 +717,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var publishedBindings = Publish(StartupBindings, Guid.Empty, bindings);
                 reader.AcceptStartupBindings(publishedBindings);
                 if (!bindingCatalog.Complete && (!bindingCatalog.PlayerBookComplete || bindingCatalog.UnobservedSkillKeys.IsEmpty ||
-                    !bindings.Confirmed.Values.Any(slots => slots.Any(slot => !slot.Keys.IsDefaultOrEmpty))))
+                    !publishedBindings.Value.Confirmed.Values.Any(slots => slots.Any(slot => !slot.Keys.IsDefaultOrEmpty))))
                     return null;
-                value = (T)(object)(bindingCatalog.Value with { StartupRanks = bindings.ResolveRankCandidates(bindingCatalog.Value.Learned) });
+                value = (T)(object)(bindingCatalog.Value with { StartupRanks = publishedBindings.Value.ResolveRankCandidates(bindingCatalog.Value.Learned) });
                 observed = observed with { Value = value };
             }
             var key = (channel, partition);
@@ -754,8 +780,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
-            if (radarSurvey && publication.Value is HuntMonsters nearby)
-                PublishRadarUnits(nearby, observed.RadarEnemies);
+            if (radarSurvey && publication is PublishedWowSnapshot<HuntMonsters> surveyPublication)
+            {
+                var markers = Publish(RadarMarkers, Guid.Empty, new RadarUnits(DateTimeOffset.UtcNow,
+                    surveyPublication.Value.Units.Where(m => m.Position.HasValue).ToArray(),
+                    observed.RadarEnemies?.ToArray() ?? []));
+                CacheRadarUnits(scope, markers);
+            }
             if (observeMerchant is not null && publication.Value is MerchantInteraction
                 { Alive: true, Npc: { Position: { } location } npc } merchant && merchant.Target != Guid.Empty && npc.MapId == scope.Map)
             {
@@ -766,7 +797,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (channel.UiReloadFailure is not null) _uiReadFailures.Remove(channel.Name);
             if (publication is PublishedWowSnapshot<TaxiWindow> taxi)
                 LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip, observed.TaxiFrame);
-            var radarPosition = value switch
+            var radarPosition = publication.Value switch
             {
                 HuntWorld frame => frame.Position,
                 HuntPoseObservation pose => pose.Fields.Position,
@@ -774,10 +805,10 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 _ => null
             };
             if (radarPosition is not null)
-                Volatile.Write(ref _radarPosition, new(scope, _publicationGeneration, radarPosition));
-            if (value is HuntWorld publishedWorld)
+                Volatile.Write(ref _radarPosition, new(scope, publication.Stamp.Generation, radarPosition));
+            if (publication.Value is HuntWorld publishedWorld)
                 observePlayerLife?.Invoke(scope, publishedWorld.Life);
-            else if (value is SkillCombatFrame { PlayerLife: { } life })
+            else if (publication.Value is SkillCombatFrame { PlayerLife: { } life })
                 observePlayerLife?.Invoke(scope, life);
             if (input is { } subject) inputFields = VerifyInputFields(observed, subject);
             return requireComplete && !observed.Complete ? null : publication;

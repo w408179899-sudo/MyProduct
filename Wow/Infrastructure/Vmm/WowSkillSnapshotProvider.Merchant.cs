@@ -61,6 +61,61 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<MerchantInteraction> MerchantFriendlyTarget = new("maintenance.friendly_target",
         (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token, true));
 
+    internal TimeSpan SalePreparationTimeout => TimeSpan.FromSeconds(_huntStep.Value ? 10 : 8);
+
+    // Only repeat the requested publication. Never restart a trade or replay an input.
+    private async Task<T> ReadTradePreparationAsync<T>(string channel, Func<Task<T>> read,
+        CancellationToken token)
+    {
+        const int retries = 3;
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return await read().ConfigureAwait(false); }
+            catch (TimeoutException) when (_huntStep.Value && attempt < retries &&
+                !token.IsCancellationRequested && !HasPendingTrade())
+            {
+                logger.Info("maintenance.trade.read_retry", new Dictionary<string, object?>
+                {
+                    ["channel"] = channel, ["retry"] = attempt + 1, ["limit"] = retries
+                });
+                await Task.Delay(250, token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    internal Task<BagInventory> ReadSaleInventoryAsync(CancellationToken token) =>
+        ReadTradePreparationAsync(Inventory.Name, () => ReadBagInventoryAsync(token), token);
+
+    internal Task<MerchantSellUi> ReadSaleWindowAsync(CancellationToken token, bool readSlots = true) =>
+        ReadTradePreparationAsync((readSlots ? Merchant : MerchantCursor).Name, () => ReadMerchantAsync(token, readSlots), token);
+
+    // The service deadline applies to each read, not to all retries combined.
+    private Task<T?> ReadServiceAsync<T>(Channel<T> channel, Func<CancellationToken, Task<T>> read,
+        CancellationToken token) where T : class =>
+        ReadTradePreparationAsync(channel.Name, async () =>
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            try { return await read(deadline.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                return null;
+            }
+        }, token);
+
+    internal Task<QuiverArrowStock?> ReadPurchaseStockAsync(CancellationToken token) =>
+        ReadServiceAsync(QuiverArrows, ReadQuiverArrowStockAsync, token);
+
+    internal Task<CarriedArrowStock?> ReadPurchaseCarriedAsync(CancellationToken token) =>
+        ReadServiceAsync(CarriedArrows, ReadCarriedArrowsAsync, token);
+
+    internal Task<MerchantSellUi?> ReadPurchaseShopAsync(CancellationToken token) =>
+        ReadServiceAsync(MerchantShop, ReadMerchantServicesAsync, token);
+
+    internal Task<MerchantSellUi?> ReadRepairWindowAsync(CancellationToken token) =>
+        ReadServiceAsync(MerchantRepair, ReadMerchantRepairAsync, token);
+
     internal Task<MerchantSellUi> ReadMerchantAsync(CancellationToken token, bool readSlots = true, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(readSlots ? Merchant : MerchantCursor, token) :
             readSlots ? ReadAsync(Merchant, token) : ReadManualMerchantWindowAsync(token);
@@ -79,7 +134,8 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal Task<MerchantSellUi> ReadMerchantServicesAsync(CancellationToken token) => ReadAsync(MerchantShop, token);
+    internal Task<MerchantSellUi> ReadMerchantServicesAsync(CancellationToken token) =>
+        ReadAsync(MerchantShop, token);
 
     internal Task<MerchantSellUi> ReadMerchantRepairAsync(CancellationToken token) =>
         ReadAsync(MerchantRepair, token);
@@ -212,8 +268,8 @@ internal sealed partial class WowSkillSnapshotProvider
     internal static bool SameMerchant(MerchantSellUi expected, MerchantSellUi? current) =>
         current is not null && expected.Merchant != Guid.Empty && current.Session == expected.Session && current.Merchant == expected.Merchant;
 
-    internal Task<RepairInventory> ReadRepairInventoryAsync(CancellationToken token) =>
-        ReadAsync(RepairItems, token);
+    internal Task<RepairInventory?> ReadRepairInventoryAsync(CancellationToken token) =>
+        ReadServiceAsync(RepairItems, ct => ReadAsync(RepairItems, ct), token);
 
     internal async Task<PublishedWowSnapshot<RepairInventory>?> TryRepairAllAsync(MerchantSellUi expected, Rectangle target,
         Func<CancellationToken, Task> dispatch, CancellationToken token)

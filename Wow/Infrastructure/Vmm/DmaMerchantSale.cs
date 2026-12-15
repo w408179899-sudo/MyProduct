@@ -28,7 +28,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         async Task<MerchantSaleResult> RunAsync(CancellationToken exclusive)
         {
             using var vmm = new WowReadOnlyVmm(hardware.DmaReadEndpoint);
-            using var snapshots = new WowSkillSnapshotProvider(new WowSkillReader(vmm), logger);
+            using var snapshots = WowSkillSnapshotProvider.Create(vmm, logger);
             var address = hardware.KmBox;
             using var input = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
             {

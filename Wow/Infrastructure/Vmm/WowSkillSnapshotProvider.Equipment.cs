@@ -107,6 +107,9 @@ internal sealed partial class WowSkillSnapshotProvider
             (SkillObservation<T>)(object)new SkillObservation<BagExpansionInventory>(new(current.Session, false, 0, [], []), true);
     }
 
+    internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryScanEquipmentAsync(SkillGameSession session, CancellationToken token) =>
+        TryScanInventoryAsync(EquipmentItems, session, token);
+
     internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryReadEquipmentPublicationAsync(SkillGameSession session, CancellationToken token) =>
         ReadPublishedAsync(EquipmentItems, token, expectedSession: session);
     internal Task<EquipmentUi?> TryReadEquipmentUiAsync(SkillGameSession session, CancellationToken token) =>

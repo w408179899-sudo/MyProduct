@@ -204,19 +204,19 @@ internal static class MerchantSaleTests
                 input.Keys.Count == 0, "Intact gear cannot trigger a repair return.");
             var frame = source.World;
             source.World = frame with { PlayerCastingOrChanneling = true };
-            Check(!await session.RestJumpAsync(frame, timeout.Token) &&
+            Check(await session.RestJumpAsync(timeout.Token) &&
                 await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
-                clicks == 0 && input.Keys.Count == 0, "Busy player cannot jump or hearth.");
+                clicks == 0 && input.Keys.SequenceEqual(["Space"]), "Casting only blocks the hearthstone.");
             source.World = frame;
             source.InCombat = true;
-            Check(!await session.RestJumpAsync(frame, timeout.Token) &&
+            Check(await session.RestJumpAsync(timeout.Token) &&
                 await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
-                clicks == 0 && input.Keys.Count == 0, "Combat blocks both rest actions.");
+                clicks == 0 && input.Keys.SequenceEqual(["Space", "Space"]), "Combat only blocks the hearthstone.");
             source.InCombat = false;
             Check(await session.RestHearthstoneAsync(frame, timeout.Token) == HearthstoneUseResult.Sent &&
                 clicks == 1, "Rest can hearth without broken gear.");
-            Check(await session.RestJumpAsync(frame, timeout.Token) && input.Keys.Last() == "Space",
-                "Rest dispatches one Space after verification.");
+            Check(await session.RestJumpAsync(timeout.Token) && input.Keys.Last() == "Space",
+                "Rest dispatches one Space.");
             return;
         }
 
@@ -459,6 +459,53 @@ internal static class MerchantSaleTests
             Check(followsSelectedMode && input.Clicks == 1 && result.Sold.SequenceEqual([item]),
                 "商人出售使用选定的移动方式，到位后只发送一次点击并确认出售结果。");
         }
+    }
+
+    internal static async Task TradePreparationRetryAsync(MerchantServices service)
+    {
+        var (npc, source, input) = ServiceFixture();
+        source.Bags = source.Bags.Take(1).ToArray();
+        var logger = new InMemoryAppLogger();
+        const int expectedRetries = 3;
+        bool Waiting() => logger.Entries.Count(e => e.EventName == "skill.snapshot.wait_timeout") < expectedRetries;
+        if (service == MerchantServices.Sale) source.FailSlotRead = Waiting;
+        else source.FailControlRead = requested => requested == service && Waiting();
+        using var provider = new WowSkillSnapshotProvider(source, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await provider.RunHuntStepAsync(async token =>
+        {
+            var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, logger, token, service);
+            Check(service switch
+            {
+                MerchantServices.Sale => result.Sold.Length == 1 && input.Actions.SequenceEqual(["sell"]),
+                MerchantServices.Repair => result.Repair == RepairOutcome.Repaired && input.Actions.SequenceEqual(["repair"]),
+                _ => result.ArrowPurchases == 1 && input.Actions.SequenceEqual(["buy:2512"])
+            }, "交易准备超时恢复后只执行并确认所需操作。");
+        }, stop.Token);
+        Check(logger.Entries.Count(e => e.EventName == "maintenance.trade.read_retry") == expectedRetries, "应记录每次交易准备重试。");
+    }
+
+    internal static async Task SaleRetryStopsAsync(bool cancel)
+    {
+        var (npc, source, input) = ServiceFixture();
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        source.FailSlotRead = () =>
+        {
+            if (cancel && logger.Entries.Any(e => e.EventName == "maintenance.trade.read_retry")) stop.Cancel();
+            return true;
+        };
+        try
+        {
+            await provider.RunHuntStepAsync(token => DmaMerchantSale.SellAsync(new() { CleanupNpc = npc },
+                provider, input, logger, token, MerchantServices.Sale), stop.Token);
+            throw new InvalidOperationException("持续无法读取格位时不能报告交易完成。");
+        }
+        catch (OperationCanceledException) when (cancel && stop.IsCancellationRequested) { }
+        catch (HuntSnapshotTimeoutException error) when (!cancel && error.Channel == "maintenance.merchant") { }
+        Check(input.Actions.Count == 0 && logger.Entries.Count(e => e.EventName == "maintenance.trade.read_retry") ==
+            (cancel ? 1 : 3), "取消或重试耗尽后不得点击交易。");
     }
 
     internal static async Task LogsReasonsForZeroSalesAsync()
@@ -1425,7 +1472,7 @@ internal static class MerchantSaleTests
         if (scenario == "late") source.Bags = [first, second with { Name = null }];
         var logger = new InMemoryAppLogger();
         using var snapshots = new WowSkillSnapshotProvider(source, logger);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(scenario == "inventory" ? 55 : 35));
         var token = deadline.Token;
         var input = new Input(source);
         var rejects = 0;
@@ -1444,7 +1491,7 @@ internal static class MerchantSaleTests
         source.RecheckSlot = item =>
         {
             if (item.Id != second.Id || !Source.Hit(item.Slot).Contains(source.Cursor) ||
-                scenario is "preopen" or "stale" or "late") return true;
+                scenario is "preopen" or "stale" or "late" or "inventory") return true;
             if (scenario == "missing") source.Bags = [];
             if (scenario == "cancel") deadline.Cancel();
             if (scenario == "transient" && rejects >= 2 || scenario != "limit" && reloads != 0) return true;
@@ -1496,7 +1543,19 @@ internal static class MerchantSaleTests
         };
         var game = new DmaHuntSession(snapshots, input, input, logger: logger);
         AuctionListingResult result;
-        try { result = await game.ServiceAuctionAsync(source.World, npc, filter, _ => Task.FromResult(true), token); }
+        try
+        {
+            if (scenario == "inventory")
+            {
+                source.FailUnrelatedInventoryAfterSale = () => logger.Entries.Count(e => e.EventName == "maintenance.trade.read_retry") < 3;
+                AuctionListingResult? completed = null;
+                await snapshots.RunHuntStepAsync(async ct =>
+                    completed = await game.ServiceAuctionAsync(source.World, npc, filter, _ => Task.FromResult(true), ct), token);
+                result = completed!;
+                Check(logger.Entries.Count(e => e.EventName == "maintenance.trade.read_retry") == 3, "应重试三次拍卖背包读取。");
+            }
+            else result = await game.ServiceAuctionAsync(source.World, npc, filter, _ => Task.FromResult(true), token);
+        }
         catch (OperationCanceledException) when (scenario == "cancel" && rejects == 1 && token.IsCancellationRequested)
         {
             Check(input.Keys.SequenceEqual(["F"]) && posts.SequenceEqual([2]), "停止后没有额外输入。");
@@ -1812,6 +1871,7 @@ internal static class MerchantSaleTests
         internal Func<bool>? FailUnrelatedInventoryAfterSale;
         internal Func<bool>? FailUnrelatedDurabilityAfterRepair;
         internal Func<bool>? FailMerchantRead;
+        internal Func<bool>? FailSlotRead;
         internal bool FailServices;
         internal bool FailCarriedArrows;
         internal bool FailQuiver;
@@ -1881,6 +1941,7 @@ internal static class MerchantSaleTests
         public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token)
         {
             if (FailMerchantRead?.Invoke() == true) throw new IOException("商人面板短读。");
+            if (readSlots && FailSlotRead?.Invoke() == true) throw new IOException("商人格位短读");
             var slots = readSlots && BagsOpen
                 ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, SlotQuantity?.Invoke(item) ?? item.Quantity,
                     Hit(item.Slot))).ToArray()

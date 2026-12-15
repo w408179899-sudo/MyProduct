@@ -92,7 +92,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         {
             stage = "flight_comparison";
             using var vmm = new WowReadOnlyVmm(binding.DmaReadEndpoint);
-            using var provider = new WowSkillSnapshotProvider(new WowSkillReader(vmm), log);
+            using var provider = WowSkillSnapshotProvider.Create(vmm, log);
             var address = binding.KmBox;
             using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
             var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,

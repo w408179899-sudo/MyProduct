@@ -83,23 +83,6 @@ internal sealed partial class WowSkillSnapshotProvider
             { Life: HuntLife.Alive, InCombat: false, Casting: false } access &&
         access.Session == session && !HoldsDefense(access.Selected);
 
-    internal async Task<bool> TryRestJumpAsync(SkillGameSession session, Func<CancellationToken, Task<bool>> jump,
-        CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            if (!CanRest(session, token) ||
-                CaptureInputPublication(World, token, default, out _)?.Value is not
-                    { Life: HuntLife.Alive, PlayerCastingOrChanneling: false, OnTaxi: not true } world ||
-                world.Session != session || Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != session)
-                return false;
-            token.ThrowIfCancellationRequested();
-            return await jump(token).ConfigureAwait(false);
-        }
-        finally { _gate.Release(); }
-    }
-
     private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token, bool onlineRest)
     {
         if (item is not { EntryId: HearthstoneEntryId, Quantity: 1 }) return false;

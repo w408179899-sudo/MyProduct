@@ -36,7 +36,7 @@ internal sealed partial class DmaMerchantSale
         var resumed = await snapshots.ConfirmPendingArrowPurchaseAsync(token, RecheckTradingAsync).ConfigureAwait(false);
         var stock = resumed?.Stock;
         if (resumed is { Stock: null }) return Finish(ArrowSupplyOutcome.Unconfirmed);
-        stock ??= await WithServiceDeadlineAsync(snapshots.ReadQuiverArrowStockAsync, token).ConfigureAwait(false);
+        stock ??= await snapshots.ReadPurchaseStockAsync(token).ConfigureAwait(false);
         if (stock is null) return Finish(ArrowSupplyOutcome.Unavailable, "quiver_read");
         if (stock.SlotCount == 0) return result;
         if (stock.FreeSlots == 0) return FinishStocked(stock);
@@ -57,7 +57,7 @@ internal sealed partial class DmaMerchantSale
             lowestPriceCopper = controls.ArrowOffers.Select(offer => (int?)offer.Copper).Min();
             if (limitStarterStock)
             {
-                var carried = await WithServiceDeadlineAsync(snapshots.ReadCarriedArrowsAsync, token).ConfigureAwait(false);
+                var carried = await snapshots.ReadPurchaseCarriedAsync(token).ConfigureAwait(false);
                 if (carried is null) return Finish(ArrowSupplyOutcome.Unavailable, "carried_arrows_read");
                 if (carried.Session != merchant.Session) return Finish(ArrowSupplyOutcome.Interrupted);
                 stock = carried.Quiver;
@@ -115,13 +115,13 @@ internal sealed partial class DmaMerchantSale
         return Finish(ArrowSupplyOutcome.Interrupted);
 
         Task<MerchantSellUi?> ReadShopAsync() =>
-            WithServiceDeadlineAsync(snapshots.ReadMerchantServicesAsync, token);
+            snapshots.ReadPurchaseShopAsync(token);
 
         Task RecheckTradingAsync(CancellationToken cancellation) => CheckTradingAsync(keepTrading, cancellation);
 
         async Task<RepairOutcome> RepairAtMerchantAsync()
         {
-            var repairUi = await WithServiceDeadlineAsync(snapshots.ReadMerchantRepairAsync, token).ConfigureAwait(false);
+            var repairUi = await snapshots.ReadRepairWindowAsync(token).ConfigureAwait(false);
             if (repairUi is null) return RepairOutcome.Unavailable;
             return CurrentMerchant(merchant, repairUi)
                 ? await RepairAsync(repairUi, snapshots, input, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
@@ -154,7 +154,7 @@ internal sealed partial class DmaMerchantSale
         CancellationToken token)
     {
         if (ui.Controls is not { RepairAll.IsEmpty: false } controls) return RepairOutcome.Skipped;
-        var inventory = await WithServiceDeadlineAsync(snapshots.ReadRepairInventoryAsync, token).ConfigureAwait(false);
+        var inventory = await snapshots.ReadRepairInventoryAsync(token).ConfigureAwait(false);
         if (inventory is null) return RepairOutcome.Unavailable;
         if (!inventory.Damaged.Any()) return RepairOutcome.Skipped;
 

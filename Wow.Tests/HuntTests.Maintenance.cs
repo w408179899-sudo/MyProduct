@@ -11,6 +11,27 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task WaitForMaintenanceBeforeHuntAsync()
+    {
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        game.World = game.World with { PlayerLevel = 9 };
+        var service = new MaintenanceFake(game) { SupplyTimeout = true };
+        var log = new InMemoryAppLogger();
+        var settings = Settings with { Maintenance = new() { RepairNpc = Merchant(3488, 60) } };
+        var bot = new HuntController(settings, game, log, [], [], clock, new FakeHuntNavigation(), service);
+        await bot.TickAsync(default);
+        clock.Advance(500);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.MaintenanceBlocked && !log.Entries.Any(e => e.EventName == "hunt.startup.ready"),
+            "维修快照超时和重试间隔内都不能开始找怪");
+        service.SupplyTimeout = false;
+        service.Supplies = service.Supplies with { NeedsRepair = true };
+        clock.Advance(2500);
+        await bot.TickAsync(default);
+        Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.started"), "耐久恢复可读后应先去维修");
+    }
+
     internal static async Task PatrolWorkflowAsync()
     {
         var folder = Directory.CreateTempSubdirectory();
@@ -985,7 +1006,7 @@ internal static partial class HuntTests
                 Check(game.Moves.Count == 0 && service.Events.Count == 0,
                     $"{mode} 的等级 {level?.ToString() ?? "未确认"} 即使满包、缺箭、低耐久也不前往商人。");
             }
-            Check(game.Inputs.Contains(HuntInput.SelectEnemy), $"{mode} 的低级角色仍会选怪。");
+            Check(!game.Inputs.Contains(HuntInput.SelectEnemy), $"{mode} 的低级角色耐久不足不能选怪。");
 
             game.World = game.World with { PlayerLevel = 3 };
             game.Monsters = new(Scope, []);
@@ -1556,6 +1577,41 @@ internal static partial class HuntTests
         Check(service.Work.Count == 1 && !service.WindowOpen, "窗口恢复后自动返程，已经执行的整备不能重发。");
     }
 
+    internal static async Task LowDurabilityWithoutVendorAsync()
+    {
+        var game = FreeGame(FreeMonster("新手怪", 9, 5));
+        game.World = game.World with { PlayerLevel = 9 };
+        var clock = new Clock();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(5, 1000) with { NeedsRepair = true } };
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free }, game, NoOpAppLogger.Instance,
+            [], [], clock, new FakeHuntNavigation(), service);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.MaintenanceBlocked && !game.Inputs.Contains(HuntInput.SelectEnemy),
+            "未配置商人时也不能带着低耐久主动选怪");
+        service.Supplies = service.Supplies with { NeedsRepair = false };
+        clock.Advance(3000);
+        await bot.TickAsync(default);
+        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "确认耐久正常后应恢复选怪");
+    }
+
+    internal static async Task LowDurabilityRouteRetryAsync()
+    {
+        var game = FreeGame(FreeMonster("新手怪", 9, 5));
+        game.World = game.World with { PlayerLevel = 9 };
+        var clock = new Clock();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(5, 1000) with { NeedsRepair = true } };
+        var nav = new FakeHuntNavigation { Start = (_, _) => null };
+        var settings = Settings with { Mode = HuntMode.Free, Maintenance = new() { RepairNpc = Merchant(3488, 60) } };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, nav, service);
+        for (var i = 0; i < 12; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(1000);
+        }
+        Check(!game.Inputs.Contains(HuntInput.SelectEnemy) && service.Events.Count == 0 &&
+            bot.State == HuntState.MaintenanceBlocked, "维修不可达时重试间隔及推迟期间禁止主动打怪");
+    }
+
     internal static async Task MaintenanceDefersUnreadableMerchantServicesAsync(bool noArrows)
     {
         var game = FreeGame();
@@ -1575,8 +1631,11 @@ internal static partial class HuntTests
                     Arrows = ArrowSupplyOutcome.Unavailable });
         };
 
-        await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed") &&
-            game.World.Position.Point == Start);
+        if (noArrows)
+            await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed") &&
+                game.World.Position.Point == Start);
+        else
+            await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.supplies_deferred"));
         Check(!service.WindowOpen && service.Events.SequenceEqual(
                 ["open:3488", "service:3488", "close:3488", "open:3488", "service:3488", "close:3488"]) &&
             service.Work.SequenceEqual([MerchantServices.Sale | MerchantServices.Repair | MerchantServices.Arrows, MerchantServices.Arrows]),
@@ -1587,6 +1646,9 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
         }
         Check(service.Work.Count == 2 && !service.WindowOpen, "补给恢复等待期间不应立即重进商人窗口。");
+        if (!noArrows)
+            Check(bot.State == HuntState.MaintenanceBlocked && !logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"),
+                "修理不可用且耐久不足时禁止恢复打猎");
     }
 
     internal static async Task MaintenanceDefenseAndSessionAsync()
@@ -1914,7 +1976,12 @@ internal static partial class HuntTests
         internal bool AuctionPostConfirmed;
         internal int AuctionConfirmationChecks;
 
-        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => Task.FromResult(Supplies);
+        internal bool SupplyTimeout;
+        public Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token) =>
+            Task.FromResult(Supplies.NeedsRepair);
+        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => SupplyTimeout
+            ? throw new HuntSnapshotTimeoutException("inventory.maintenance_supplies", Guid.Empty)
+            : Task.FromResult(Supplies);
         public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
             Task.FromResult(HearthstoneUseResult.Unavailable);
         public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
