@@ -646,8 +646,8 @@
     <value>Refresh Bags</value>
   </data>
   <data name="出售并整备" xml:space="preserve"><value>Sell and Resupply</value></data>
-  <data name="每行一个关键字，按物品名称包含匹配。保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>Matches part of the item name. Keep, Discard, and Auction House override Sell.</value></data>
-  <data name="输入关键字" xml:space="preserve"><value>Enter a keyword</value></data>
+  <data name="每行一个物品全名，精确匹配。保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>Exact names only. Keep, Discard, and Auction House override Sell.</value></data>
+  <data name="输入物品全名" xml:space="preserve"><value>Full item name</value></data>
   <data name="正在前往清包商人并整备…" xml:space="preserve"><value>Traveling to the vendor for maintenance…</value></data>
   <data name="请先绑定清包商人。" xml:space="preserve"><value>Bind the cleanup vendor first.</value></data>
   <data name="请先处理游戏弹窗或放下鼠标携带的物品。" xml:space="preserve"><value>Dismiss the game dialog or put down the item on the cursor first.</value></data>
@@ -3103,8 +3103,8 @@
   <data name="比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。" xml:space="preserve"><value>Set 22:00 to go online and 06:00 to go offline to run from that evening until the next morning. Keep the main window running.</value></data>
   <data name="定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。" xml:space="preserve"><value>A relog exits the game and signs in again. Enter 23:30, 02:00 for two daily relogs. If you set online hours, relogs only happen within those hours.</value></data>
   <data name="默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。" xml:space="preserve"><value>The default time zone is Beijing time. To change it, open Time zone and enter the difference from UTC in minutes. For example, use 540 for UTC+9.</value></data>
-  <data name="关键字只要出现在物品名字里就会匹配。比如填「亚麻布」，「亚麻布卷」也会匹配。只想处理少数物品时，尽量把名字填完整。" xml:space="preserve"><value>Linen Cloth also matches Bolt of Linen Cloth. Enter more of the name to narrow the match.</value></data>
-  <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「亚麻布」在出售名单里，「亚麻布卷」在保留名单里，亚麻布卷会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If you Sell Linen Cloth and Keep Bolt of Linen Cloth, the bolt stays in your bag.</value></data>
+  <data name="请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。" xml:space="preserve"><value>Enter the full item name. Matching ignores case. Linen Cloth will not match Bolt of Linen Cloth.</value></data>
+  <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If Linen Cloth appears under both Keep and Sell, it stays in your bag.</value></data>
   <data name="「出售」是卖给商人。「丢弃」会把物品从背包扔掉。添加前可以在「背包物品」里先核对名字。" xml:space="preserve"><value>Sell goes to a vendor. Discard throws the item away. Check the name under Bag items before adding it.</value></data>
   <data name="比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。" xml:space="preserve"><value>If you set health to sit below 40% and stand at 90%, ending a fight at 35% triggers sitting. At 90%, your health is ready for standing.</value></data>
   <data name="只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。" xml:space="preserve"><value>Set Sit below to 0 for any row you want to ignore, such as mana or pet health.</value></data>

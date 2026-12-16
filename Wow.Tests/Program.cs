@@ -356,7 +356,7 @@ internal static partial class Program
                 () => ManualMaintenanceShowsPartialResult(1, new("萨苏恩"), "已到达拍卖师「萨苏恩」附近")),
             ("手动整备拍卖行 展示寻路失败并保留商人结果",
                 () => ManualMaintenanceShowsPartialResult(1, new("萨苏恩", "找不到前往拍卖师的可走路线。"), "前往拍卖师「萨苏恩」未完成")),
-            ("整备名单关键字包含匹配与保留丢弃优先", MerchantSaleTests.BagKeywords),
+            ("整备名单全名匹配与保留丢弃优先", MerchantSaleTests.BagExactNames),
             ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
             ("维护技能键位待确认时仍可执行其他已核实的规则", () => HuntTests.CareWithPendingSkillKeyAsync().GetAwaiter().GetResult()),
@@ -2773,7 +2773,7 @@ internal static partial class Program
                 Require(vendorPrice.HeaderText == "商店售价" && vendorPrice.ReadOnly &&
                     vendorPrice.DisplayIndex == grid.Columns["item"].DisplayIndex + 1);
                 var keyword = dialog.Controls.Find("maintenanceBagKeyword", true).OfType<TextBox>().SingleOrDefault()
-                    ?? throw new InvalidOperationException("整备页缺少关键字输入框。");
+                    ?? throw new InvalidOperationException("整备页缺少物品全名输入框。");
                 var addKeyword = Find<Button>(dialog, "maintenanceAddBagKeyword");
                 Require(left.Right <= right.Left && Math.Abs(left.Top - right.Top) <= 2 &&
                     left.Contains(Find<TextBox>(dialog, "maintenanceCleanupNpc")) &&
@@ -2992,7 +2992,7 @@ internal static partial class Program
                 Require(saleSettings?.CleanupNpc == merchant && saleSettings.BagFilter.SellWhiteEquipment &&
                     saleSettings.BagFilter.Keep.Contains("轻皮") &&
                     status.Text.Contains("已出售 1 格") && status.Text.Contains("已修理装备") && status.Text.Contains("400/400"));
-                VerifyKeywordMatches(saleSettings!.BagFilter);
+                VerifyExactMatches(saleSettings!.BagFilter);
                 var save = Find<Button>(dialog, "saveAccountSettings");
                 save.PerformClick();
                 PumpUntil(() => form.HasSaved && save.Enabled);
@@ -3070,17 +3070,17 @@ internal static partial class Program
                 modes.GetProperty("厚皮").GetString() == "SearchThenEnter" &&
                 modes.GetProperty("未设置").GetString() == "LowestAuction" &&
                 modes.GetProperty("赤鳞迅猛龙的羽毛").GetString() == "LowestAuction");
-            VerifyKeywordMatches(saved.BagFilter);
+            VerifyExactMatches(saved.BagFilter);
         }
 
-        void VerifyKeywordMatches(BagFilterSettings rules)
+        void VerifyExactMatches(BagFilterSettings rules)
         {
-            var sample = bagItems.Items[0] with { Name = "Soft CLOTH Roll" };
-            Require(rules.CanSell(sample) && !rules.CanSell(sample with { Name = "Soft Rope" }) &&
-                !rules.CanSell(sample with { Name = "精制 Cloth", Quality = ItemQuality.Poor }) &&
-                !rules.CanSell(sample with { Name = "AUCTION ROLL Cloth", Quality = ItemQuality.Poor }) &&
-                !rules.CanSell(sample with { Name = "Auction Roll Vest", IsEquipment = true }) &&
-                !rules.CanSell(sample with { Name = "破损 Cloth", Quality = ItemQuality.Poor }));
+            var sample = bagItems.Items[0] with { Name = "CLOTH" };
+            Require(rules.CanSell(sample) && !rules.CanSell(sample with { Name = "Soft Cloth Roll" }) &&
+                !rules.CanSell(sample with { Name = "精制", Quality = ItemQuality.Poor }) &&
+                !rules.CanSell(sample with { Name = "AUCTION ROLL", Quality = ItemQuality.Poor }) &&
+                rules.CanSell(sample with { Name = "Auction Roll Vest", IsEquipment = true }) &&
+                !rules.CanSell(sample with { Name = "破损", Quality = ItemQuality.Poor }));
         }
     }
 

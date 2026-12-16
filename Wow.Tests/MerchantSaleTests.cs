@@ -400,7 +400,7 @@ internal static class MerchantSaleTests
         Check(await provider.ConfirmPendingSaleAsync(timeout.Token) is { Confirmed: true }, "核对第一笔完成后再验证绿装。");
 
         var greenRules = System.Text.Json.JsonSerializer.Deserialize<BagFilterSettings>(
-            """{"SellGreenEquipment":true,"Keep":["保留"],"Discard":["丢弃"]}""")!;
+            """{"SellGreenEquipment":true,"Keep":["保留装备"],"Discard":["丢弃装备"]}""")!;
         var greenMaterial = green with { Id = Guid.NewGuid(), Name = "绿色材料", Slot = 2, IsEquipment = false };
         var greenUnknown = green with { Id = Guid.NewGuid(), Name = "类型未知的绿色物品", Slot = 3, IsEquipment = null };
         var rare = green with { Id = Guid.NewGuid(), Name = "蓝色护甲", Slot = 5, Quality = ItemQuality.Rare };
@@ -425,20 +425,26 @@ internal static class MerchantSaleTests
             "右键前当前品质失去确认时，绿装规则必须停止出售。");
     }
 
-    internal static void BagKeywords()
+    internal static void BagExactNames()
     {
         var rules = new BagFilterSettings
         {
-            Keep = [" 精制 ", "locked"], Sell = ["皮", "ClOtH", " "], Discard = ["破损"]
+            Keep = [" 精制 "], Sell = ["皮", "ClOtH", " "], Discard = ["破损"], Auction = ["厚皮", "皮"],
+            AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["皮"] = AuctionPriceMode.Manual }
         };
-        Check(rules.CanSell(Item("厚皮碎片", ItemQuality.Common, 1)) &&
-            rules.CanSell(Item("Soft cloth roll", ItemQuality.Common, 2)), "出售关键字按名称包含匹配，忽略英文大小写。");
-        Check(!rules.CanSell(Item("精制厚皮", ItemQuality.Poor, 3)) &&
-            !rules.CanSell(Item("LOCKED Cloth", ItemQuality.Common, 4)) &&
-            !rules.CanSell(Item("破损的厚皮", ItemQuality.Poor, 5)), "保留与丢弃关键字优先阻止出售，包括自动出售灰色。");
-        Check(!rules.CanSell(Item("普通绳索", ItemQuality.Common, 6)) &&
-            !rules.CanSell(Item("厚皮", ItemQuality.Common, 7) with { HasNoVendorValue = true }),
-            "空关键字不匹配，零售价物品不出售。");
+        var leather = Item("厚皮", ItemQuality.Common, 1);
+        var hat = Item("厚皮帽", ItemQuality.Poor, 2);
+        Check(rules.CanAuctionAtLowestPrice(leather) && !rules.CanSell(leather) &&
+            !rules.CanAuctionAtLowestPrice(hat) && rules.CanSell(hat) && rules.MatchListedRule(hat.Name!) is null,
+            "厚皮按最低价拍卖，灰色厚皮帽仍可出售，皮的手动定价不影响厚皮。");
+        Check(!rules.CanAuctionAtLowestPrice(leather with { Name = "皮" }) &&
+            rules.CanSell(leather with { Name = "cloth" }) && !rules.CanSell(leather with { Name = "Soft cloth roll" }),
+            "全名匹配忽略英文大小写，手动定价物品不自动上架。");
+        Check(!rules.CanSell(hat with { Name = "精制" }) && !rules.CanSell(hat with { Name = "破损" }) &&
+            rules.CanSell(hat with { Name = "精制厚皮" }) && rules.CanSell(hat with { Name = "破损厚皮" }),
+            "保留与丢弃只阻止同名灰色物品出售。");
+        Check(rules.MatchListedRule("") is null && !rules.CanSell(leather with { Name = "cloth", HasNoVendorValue = true }),
+            "空名称不匹配，零售价物品不出售。");
     }
 
     internal static async Task SellWithSelectedMouseModeAsync()
@@ -562,7 +568,7 @@ internal static class MerchantSaleTests
             CleanupNpc = npc,
             BagFilter = new BagFilterSettings
             {
-                Keep = ["保留"], Sell = ["登记", conflict.Name!, noValue.Name!], Discard = ["丢弃", conflict.Name!]
+                Keep = [keep.Name!], Sell = [listed.Name!, conflict.Name!, noValue.Name!], Discard = [discard.Name!, conflict.Name!]
             }.Normalize()
         };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));

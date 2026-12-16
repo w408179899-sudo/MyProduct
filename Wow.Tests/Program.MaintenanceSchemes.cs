@@ -130,7 +130,7 @@ internal static partial class Program
             var choices = Find<ComboBox>(form, "maintenanceSchemeChoices");
             PumpUntil(() => choices.Items.Count == 2 && choices.Enabled);
             VerifyCenteredInput("maintenanceSchemeName", "整备方案名");
-            VerifyCenteredInput("maintenanceBagKeyword", "输入关键字");
+            VerifyCenteredInput("maintenanceBagKeyword", "输入物品全名");
             var frame = SettingsFieldFrame(choices);
             var header = frame.Parent!;
             var title = header.Controls.OfType<Label>().Single();

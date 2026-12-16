@@ -67,13 +67,13 @@ internal sealed record BagFilterSettings
         var modes = new Dictionary<string, AuctionPriceMode>(Names);
         if (AuctionPriceModes is { } configured)
         {
-            foreach (var (keyword, mode) in configured)
+            foreach (var (itemName, mode) in configured)
             {
-                if (Enum.IsDefined(mode)) modes.TryAdd(keyword.Trim(), mode);
+                if (Enum.IsDefined(mode)) modes.TryAdd(itemName.Trim(), mode);
             }
         }
-        return auction.ToDictionary(keyword => keyword,
-            keyword => modes.GetValueOrDefault(keyword, AuctionPriceMode.LowestAuction), Names);
+        return auction.ToDictionary(itemName => itemName,
+            itemName => modes.GetValueOrDefault(itemName, AuctionPriceMode.LowestAuction), Names);
     }
 
     internal bool CanSell(BagItem item) => item.HasNoVendorValue != true && MatchesSaleRule(item);
@@ -82,25 +82,25 @@ internal sealed record BagFilterSettings
         MatchSaleExclusion(name) is null &&
         (item.Quality == ItemQuality.Poor || SellWhiteEquipment && item is { Quality: ItemQuality.Common, IsEquipment: true } ||
             SellGreenEquipment && item is { Quality: ItemQuality.Uncommon, IsEquipment: true } ||
-            MatchesKeyword(name, Sell));
+            MatchesName(name, Sell));
 
     internal bool CanAuctionAtLowestPrice(BagItem item) => item.Name is { } name &&
         MatchSaleExclusion(name) == BagRuleKind.Auction && (AuctionPriceModes is null || !AuctionPriceModes.Any(mode =>
-            mode.Value != AuctionPriceMode.LowestAuction && name.Contains(mode.Key, StringComparison.OrdinalIgnoreCase)));
+            mode.Value != AuctionPriceMode.LowestAuction && Names.Equals(name, mode.Key.Trim())));
 
     internal BagRuleKind? MatchListedRule(string name) => MatchSaleExclusion(name) ??
-        (MatchesKeyword(name, Sell) ? BagRuleKind.Sell : null);
+        (MatchesName(name, Sell) ? BagRuleKind.Sell : null);
 
     private BagRuleKind? MatchSaleExclusion(string name)
     {
-        if (MatchesKeyword(name, Keep)) return BagRuleKind.Keep;
-        if (MatchesKeyword(name, Discard)) return BagRuleKind.Discard;
-        if (MatchesKeyword(name, Auction)) return BagRuleKind.Auction;
+        if (MatchesName(name, Keep)) return BagRuleKind.Keep;
+        if (MatchesName(name, Discard)) return BagRuleKind.Discard;
+        if (MatchesName(name, Auction)) return BagRuleKind.Auction;
         return null;
     }
 
-    private static bool MatchesKeyword(string name, IEnumerable<string>? keywords) =>
-        NonemptyNames(keywords).Any(keyword => name.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    private static bool MatchesName(string name, IEnumerable<string>? itemNames) =>
+        NonemptyNames(itemNames).Contains(name, Names);
 
     private static IEnumerable<string> NonemptyNames(IEnumerable<string>? names) =>
         (names ?? []).Select(name => name?.Trim()).OfType<string>().Where(name => name.Length > 0);

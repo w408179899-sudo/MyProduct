@@ -27,7 +27,7 @@ internal static partial class Program
                 {
                     BagFilter = new()
                     {
-                        Keep = ["精制"], Sell = [" cloth ", "皮"], Discard = ["破损"], Auction = ["重皮"],
+                        Keep = ["精制重皮"], Sell = [" soft cloth roll ", "皮"], Discard = ["破损重皮"], Auction = ["重皮"],
                         AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["重皮"] = AuctionPriceMode.Manual }
                     }
                 }
@@ -35,7 +35,7 @@ internal static partial class Program
         };
         var inventory = new BagInventory([
             Item(1, "精制重皮"), Item(2, "Soft CLOTH Roll"), Item(3, "破损重皮"), Item(4, "重皮"),
-            Item(5, "破旧手套"), Item(6, null)
+            Item(5, "重皮帽"), Item(6, null)
         ]);
         using var form = new AccountSettingsForm(account, accounts, schemes, readInventory: _ => Task.FromResult(inventory));
         DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
@@ -55,7 +55,7 @@ internal static partial class Program
 
             Find<RadioButton>(dialog, "maintenanceBagAuctionMode").PerformClick();
             Find<DataGridView>(dialog, "maintenanceBagAuction").Rows.RemoveAt(0);
-            PumpUntil(() => bag.Rows[3].DefaultCellStyle.BackColor == colors[1]);
+            PumpUntil(() => bag.Rows[3].DefaultCellStyle.BackColor.IsEmpty);
             bag.Rows[4].Cells["checked"].Value = true;
             Find<Button>(dialog, "maintenanceAddKeep").PerformClick();
             PumpUntil(() => bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
