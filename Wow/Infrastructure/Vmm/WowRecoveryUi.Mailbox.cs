@@ -20,46 +20,93 @@ internal sealed record MailboxWindow(SkillGameSession Session, CursorSnapshot Cu
     };
 }
 
+internal sealed class MailboxWindowReadException(string step, bool verifying, bool? visible, Exception inner)
+    : IOException(inner.Message, inner)
+{
+    internal string Step { get; } = step;
+    internal bool Verifying { get; } = verifying;
+    internal bool? Visible { get; } = visible;
+}
+
 internal sealed partial class WowRecoveryUi
 {
     internal MailboxWindow ReadMailboxWindow(SkillGameSession session)
     {
-        var (state, globals, viewport) = ReadViewport();
-        var frame = Get(globals, "MailFrame");
-        var bounds = VisibleFrame(viewport, frame);
-        var blocked = ReadBlocked();
-        var details = ReadDetails();
-        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
-            Get(globals, "MailFrame") == frame && VisibleFrame(viewport, frame) == bounds &&
-            ReadBlocked() == blocked && details == ReadDetails(), "读取期间邮箱界面发生变化。");
-        return new(session, viewport.Cursor, frame.Address, bounds, blocked, details.Loading, details.Collecting,
-            details.All, details.Close);
-
-        bool ReadBlocked()
+        var step = "viewport";
+        var verifying = false;
+        bool? visible = null;
+        try
         {
-            _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
-            return ShownDialogs(globals).Length != 0 || memory.Relative(_merchantCursorMode.Value, 1)[0] != 0;
+            var (state, globals, viewport) = ReadViewport();
+            step = "MailFrame.lookup";
+            var frame = Get(globals, "MailFrame");
+            step = "MailFrame.visible";
+            var bounds = VisibleFrame(viewport, frame);
+            visible = !bounds.IsEmpty;
+            var blocked = ReadBlocked();
+            var details = ReadDetails();
+            verifying = true;
+            const string changed = "读取期间邮箱界面发生变化。";
+            step = "script";
+            Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, changed);
+            step = "MailFrame.lookup";
+            Require(Get(globals, "MailFrame") == frame, changed);
+            step = "MailFrame.visible";
+            Require(VisibleFrame(viewport, frame) == bounds, changed);
+            var checkedBlocked = ReadBlocked();
+            step = "blocked.compare";
+            Require(checkedBlocked == blocked, changed);
+            var checkedDetails = ReadDetails();
+            step = "details.compare";
+            Require(details == checkedDetails, changed);
+            return new(session, viewport.Cursor, frame.Address, bounds, blocked, details.Loading, details.Collecting,
+                details.All, details.Close);
+
+            bool ReadBlocked()
+            {
+                step = "cursor.resolve";
+                _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
+                step = "dialogs";
+                if (ShownDialogs(globals).Length != 0) return true;
+                step = "cursor.mode";
+                return memory.Relative(_merchantCursorMode.Value, 1)[0] != 0;
+            }
+
+            (bool Loading, bool Collecting, Rectangle All, Rectangle Close) ReadDetails()
+            {
+                if (bounds.IsEmpty || blocked) return default;
+                step = "MailFrame.table";
+                var container = Table(frame);
+                step = "InboxFrame.lookup";
+                var inbox = Get(globals, "InboxFrame");
+                step = "CloseButton";
+                var close = Rectangle.Intersect(bounds, EnabledAuctionButton(viewport, Get(container, "CloseButton")));
+                step = "InboxFrame.visible";
+                if (inbox.Kind != TableType || VisibleFrame(viewport, inbox).IsEmpty)
+                    return (false, false, default, close);
+                step = "InboxFrame.table";
+                var table = Table(inbox);
+                step = "OpenAllMail.lookup";
+                var all = Get(table, "OpenAllMail");
+                step = "OpenAllMail.timeUntilNextRetrieval";
+                var collecting = all.Kind == TableType && Get(Table(all), "timeUntilNextRetrieval").Kind == Number;
+                step = "inboxBeingChecked";
+                var loading = MailFlag(Get(container, "inboxBeingChecked"));
+                step = "refreshQueued";
+                loading = loading || MailFlag(Get(container, "refreshQueued"));
+                step = "OpenAllMail.button";
+                return (loading, collecting, Hit(all), close);
+            }
+
+            Rectangle Hit((byte Kind, ulong Address) value)
+            {
+                var button = EnabledAuctionButton(viewport, value);
+                return bounds.Contains(button) ? button : Rectangle.Empty;
+            }
         }
-
-        (bool Loading, bool Collecting, Rectangle All, Rectangle Close) ReadDetails()
+        catch (Exception error) when (IsReadIssue(error))
         {
-            if (bounds.IsEmpty || blocked) return default;
-            var container = Table(frame);
-            var inbox = Get(globals, "InboxFrame");
-            var close = Rectangle.Intersect(bounds, EnabledAuctionButton(viewport, Get(container, "CloseButton")));
-            if (inbox.Kind != TableType || VisibleFrame(viewport, inbox).IsEmpty)
-                return (false, false, default, close);
-            var table = Table(inbox);
-            var all = Get(table, "OpenAllMail");
-            var collecting = all.Kind == TableType && Get(Table(all), "timeUntilNextRetrieval").Kind == Number;
-            var loading = MailFlag(Get(container, "inboxBeingChecked")) || MailFlag(Get(container, "refreshQueued"));
-            return (loading, collecting, Hit(all), close);
-        }
-
-        Rectangle Hit((byte Kind, ulong Address) value)
-        {
-            var button = EnabledAuctionButton(viewport, value);
-            return bounds.Contains(button) ? button : Rectangle.Empty;
+            throw new MailboxWindowReadException(step, verifying, visible, error);
         }
     }
 

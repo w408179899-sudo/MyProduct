@@ -18,6 +18,8 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
         if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
         using var visit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var started = Environment.TickCount64;
+        var phase = "scan";
         visit.CancelAfter(MailVisitLimit);
         var token = visit.Token;
         MailboxObject? chosen = null;
@@ -28,6 +30,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         {
             for (var attempt = 1; attempt <= 3; attempt++)
             {
+                phase = "scan";
                 token.ThrowIfCancellationRequested();
                 var frame = await ReadWorldAsync(token).ConfigureAwait(false);
                 if (!CanContinue(frame) || !await keepGoing(token).ConfigureAwait(false))
@@ -43,6 +46,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 foreach (var box in candidates)
                 {
                     chosen = box;
+                    phase = "approach";
                     frame = await ReadWorldAsync(token).ConfigureAwait(false);
                     if (!CanContinue(frame)) throw new InvalidOperationException("邮箱行程期间角色状态已变化。");
                     if (!await ApproachAsync(frame, box).ConfigureAwait(false)) continue;
@@ -53,12 +57,14 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 await Task.Delay(350, token).ConfigureAwait(false);
             }
             if (opened is null) return;
+            phase = "collect";
             result = await CollectAsync(opened).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && visit.IsCancellationRequested)
         {
             result = "visit_timeout";
-            Log("mailbox.visit_timeout", ("seconds", (int)MailVisitLimit.TotalSeconds));
+            Log("mailbox.visit_timeout", ("seconds", (int)MailVisitLimit.TotalSeconds),
+                ("phase", phase), ("elapsedMs", Environment.TickCount64 - started));
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
             error is InvalidOperationException or IOException or InvalidDataException or TimeoutException)
@@ -128,28 +134,35 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         async Task<MailboxWindow?> OpenAsync(MailboxObject box, int attempt)
         {
             using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var openStarted = Environment.TickCount64;
+            phase = "before_input";
+            WowSnapshotStamp? stamp = null;
             open.CancelAfter(TimeSpan.FromSeconds(4));
             try
             {
-                WowSnapshotStamp? stamp;
                 do
                 {
                     if (!await keepGoing(open.Token).ConfigureAwait(false)) return null;
                     stamp = await snapshots.TryOpenMailboxAsync(expected.Session, box, async cancellation =>
                     {
+                        phase = "sending_input";
                         openDispatched = true;
                         var receipt = await input.PressKeyAsync(HuntWorld.InteractionKey, Tap, cancellation).ConfigureAwait(false);
                         Log("mailbox.open_sent", ("attempt", attempt), ("acknowledged", receipt.Success));
                     }, open.Token).ConfigureAwait(false);
                     if (stamp is null) await Task.Delay(120, open.Token).ConfigureAwait(false);
                 } while (stamp is null);
+                phase = "confirm_open";
+                Log("mailbox.open_wait", ("attempt", attempt), ("sessionGeneration", stamp.Value.Generation),
+                    ("boundaryVersion", stamp.Value.Version), ("elapsedMs", Environment.TickCount64 - openStarted));
                 var ui = await WaitAsync(stamp, sample => sample.Open, open.Token).ConfigureAwait(false);
                 if (ui is not null) Log("mailbox.opened", ("attempt", attempt));
                 return ui;
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && open.IsCancellationRequested)
             {
-                Log("mailbox.open_not_confirmed", ("attempt", attempt));
+                Log("mailbox.open_not_confirmed", ("attempt", attempt), ("phase", phase),
+                    ("boundaryVersion", stamp?.Version), ("elapsedMs", Environment.TickCount64 - openStarted));
                 return null;
             }
         }

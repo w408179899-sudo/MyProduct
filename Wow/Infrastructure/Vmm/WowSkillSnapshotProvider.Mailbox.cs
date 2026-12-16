@@ -15,6 +15,26 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<MailboxWindow> MailboxWindow = new("maintenance.mail_window",
         (source, session, _, _) => ((IWowMailboxObservationSource)source).ObserveMailboxWindow(session));
 
+    private (Guid Generation, MailboxWindow Window)? _lastLoggedMail;
+
+    private void LogPublishedMailbox(PublishedWowSnapshot<MailboxWindow> publication)
+    {
+        var ui = publication.Value;
+        var stamp = publication.Stamp;
+        // Ignore mouse movement while tracking changes to the window and its controls.
+        var state = (stamp.Generation, ui with { Cursor = default! });
+        if (_lastLoggedMail == state) return;
+        _lastLoggedMail = state;
+        logger.Info("skill.snapshot.mail_window_state", new Dictionary<string, object?>
+        {
+            ["processId"] = ui.Session.ProcessId, ["sessionGeneration"] = stamp.Generation,
+            ["snapshotVersion"] = stamp.Version, ["mailFrame"] = $"0x{ui.Frame:X}",
+            ["open"] = ui.Open, ["blocked"] = ui.Blocked, ["loading"] = ui.Loading,
+            ["collecting"] = ui.Collecting, ["bounds"] = ui.Bounds.ToString(),
+            ["openAllBounds"] = ui.OpenAll.ToString(), ["closeBounds"] = ui.Close.ToString()
+        });
+    }
+
     internal Task<MailboxSurvey?> ReadMailboxesAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(MailboxObjects, session, token);
 
@@ -32,6 +52,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 PathRecordingBuffer.Distance(box.Position, target.Position) > MailboxObject.Reach) return null;
             var boundary = PublicationBoundary(MailboxWindow);
             await send(token).ConfigureAwait(false);
+            _lastLoggedMail = null;
             return boundary;
         }
         finally { _gate.Release(); }
@@ -49,6 +70,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 ui.Button(control) != button || !button.Contains(ui.Cursor.Position)) return null;
             var boundary = PublicationBoundary(MailboxWindow);
             await send(token).ConfigureAwait(false);
+            _lastLoggedMail = null;
             return boundary;
         }
         finally { _gate.Release(); }

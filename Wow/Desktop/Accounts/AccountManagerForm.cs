@@ -32,6 +32,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly ValidateRadarDoor? _validateRadarDoor;
     private const string CheckedColumn = "checked";
     private const string WorkerToggleColumn = "workerToggle";
+    private const string WalletColumn = "wallet";
     private const string KillCountColumn = "killCount";
     private const string KillsPerHourColumn = "killsPerHour";
     private const string RunDurationColumn = "runDuration";
@@ -191,10 +192,11 @@ internal sealed partial class AccountManagerForm : Form
         };
         _grid.Columns.Add(checkedColumn);
         _selectionHeader = new GridSelectionHeader(checkedColumn) { Name = "selectAllAccounts" };
-        AddText("account", 110);
-        AddText("role", 122);
-        AddText("endpoint", 108);
-        AddText("state", 78);
+        AddText("account", 92);
+        AddText("role", 135);
+        AddText("endpoint", 124);
+        AddText("state", 84);
+        AddStatistic(WalletColumn, 138);
         AddStatistic(KillCountColumn, 92);
         AddStatistic(KillsPerHourColumn, 86);
         AddStatistic(RunDurationColumn, 94);
@@ -263,6 +265,7 @@ internal sealed partial class AccountManagerForm : Form
         SetColumnText("role", "角色");
         SetColumnText("endpoint", "读取编号");
         SetColumnText("state", "状态");
+        SetColumnText(WalletColumn, "背包金币");
         SetColumnText(KillCountColumn, "累计击杀");
         SetColumnText(KillsPerHourColumn, "杀怪/h");
         SetColumnText(RunDurationColumn, "运行时长");

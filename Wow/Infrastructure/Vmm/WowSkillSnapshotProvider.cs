@@ -199,6 +199,29 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     }
 
     public Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
+
+    async Task<CharacterIdentity> IWorkerSnapshotSource.ReadCharacterAsync(CancellationToken token)
+    {
+        // Only the account list needs the wallet. Keep login, exit and character probes independent.
+        while (true)
+        {
+            var character = await ReadCharacterAsync(token).ConfigureAwait(false);
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(TimeSpan.FromMilliseconds(120));
+            try
+            {
+                var wallet = await ReadPublishedAsync(Wallet, budget.Token, expectedSession: character.Session)
+                    .ConfigureAwait(false);
+                if (wallet is not null) return character with { WalletCopper = wallet.Value.Copper };
+                // The session changed between publications. Read the new character before pairing.
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
+            {
+                return character;
+            }
+        }
+    }
+
     internal Task<CharacterIdentity?> ReadCharacterInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Character, session, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
@@ -797,6 +820,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (channel.UiReloadFailure is not null) _uiReadFailures.Remove(channel.Name);
             if (publication is PublishedWowSnapshot<TaxiWindow> taxi)
                 LogPublishedTaxiWindow(taxi, observed.TaxiButtons, observed.TaxiGossip, observed.TaxiFrame);
+            if (publication is PublishedWowSnapshot<MailboxWindow> mail) LogPublishedMailbox(mail);
             var radarPosition = publication.Value switch
             {
                 HuntWorld frame => frame.Position,
@@ -895,6 +919,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         var merchantItem = (merchantRead?.InnerException ?? error) as MerchantGoodsItemReadException;
         error = merchantItem?.InnerException ?? merchantRead?.InnerException ?? error;
         var itemKind = error as WowItemKindRangeException;
+        var mailRead = error as MailboxWindowReadException;
+        error = mailRead?.InnerException ?? error;
         var taxiRead = error as TaxiWindowReadException;
         error = taxiRead?.InnerException ?? error;
         slots ??= (error as MonsterSlotReadException)?.Issue;
@@ -904,6 +930,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         var diagnostic = statusBinding is { } bindingIssue
             ? $"{bindingIssue.Page}:{bindingIssue.Slot}:{bindingIssue.Lookup}:{operation}:{shortRead?.Address}:{bindingIssue.InnerException?.Message}"
             : sessionIssue?.Reason ?? operation;
+        if (mailRead is not null)
+            diagnostic = $"{mailRead.Step}:{mailRead.Verifying}:{mailRead.Visible}:{shortRead?.Address}:{diagnostic}";
         if (taxiRead is not null) diagnostic = $"{taxiRead.Read.Step}:{taxiRead.Read.FrameState}:{diagnostic}";
         var merchantStep = merchantItem is not null ? "item_kind" : merchantRead?.Step;
         if (merchantStep is not null)
@@ -927,6 +955,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         {
             fields["sessionGeneration"] = _publicationGeneration;
             fields["partitionId"] = transaction;
+        }
+        if (channel == MailboxWindow.Name)
+        {
+            fields["sessionGeneration"] = _publicationGeneration;
+            fields["snapshotVersion"] = GetPublication(MailboxWindow)?.Stamp.Version;
+            fields["mailReadStep"] = mailRead?.Step;
+            fields["mailReadPass"] = mailRead is null ? null : mailRead.Verifying ? "verify" : "initial";
+            fields["observedMailFrameVisible"] = mailRead?.Visible;
         }
         if (channel == TaxiMap.Name)
         {

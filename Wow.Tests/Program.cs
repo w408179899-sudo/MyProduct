@@ -508,6 +508,15 @@ internal static partial class Program
             ("挂机整备交易时限 超过 45 秒仍完成补箭并返程", () => HuntTests.MaintenanceTradeDeadlineAsync(expire: false).GetAwaiter().GetResult()),
             ("挂机整备交易时限 到两分钟才取消交易", () => HuntTests.MaintenanceTradeDeadlineAsync(expire: true).GetAwaiter().GetResult()),
             ("挂机整备受攻击时关闭商店并保护会话边界", () => HuntTests.MaintenanceDefenseAndSessionAsync().GetAwaiter().GetResult()),
+            ("整备去程拾取 满包后腾出空位可以剥皮", () => HuntTests.MaintenanceFullBagLootAsync("skin").GetAwaiter().GetResult()),
+            ("整备去程拾取 有空位去卖货时可以剥皮", () => HuntTests.MaintenanceFullBagLootAsync("sale").GetAwaiter().GetResult()),
+            ("整备去程拾取 满包剥皮产物装不下就放弃", () => HuntTests.MaintenanceFullBagLootAsync("skin_full").GetAwaiter().GetResult()),
+            ("整备返程拾取 拾取复核拒绝不重发", () => HuntTests.MaintenanceReturnLootAsync("loot_rejected").GetAwaiter().GetResult()),
+            ("整备返程拾取 剥皮复核拒绝不重发", () => HuntTests.MaintenanceReturnLootAsync("skin_rejected").GetAwaiter().GetResult()),
+            ("整备返程拾取 软目标不匹配不能剥皮", () => HuntTests.MaintenanceReturnLootAsync("wrong_soft").GetAwaiter().GetResult()),
+            ("整备返程拾取 尸体消失跳过剥皮", () => HuntTests.MaintenanceReturnLootAsync("gone").GetAwaiter().GetResult()),
+            ("整备返程拾取 剥皮超时不重发", () => HuntTests.MaintenanceReturnLootAsync("skin_timeout").GetAwaiter().GetResult()),
+            ("整备返程拾取 剥皮时优先自卫", () => HuntTests.MaintenanceReturnLootAsync("defense").GetAwaiter().GetResult()),
             ("满包整备拾取 出发前先尝试拾取刚击杀的尸体", () => HuntTests.MaintenanceFullBagLootAsync("departure").GetAwaiter().GetResult()),
             ("满包整备拾取 去程自卫后能捡就捡再继续", () => HuntTests.MaintenanceFullBagLootAsync("picked").GetAwaiter().GetResult()),
             ("满包整备拾取 掉落捡不起就放下且不重发", () => HuntTests.MaintenanceFullBagLootAsync("full").GetAwaiter().GetResult()),
@@ -999,6 +1008,7 @@ internal static partial class Program
             ("账号启动失败 区分 DMA 离线、身份、编号和占用", () => RuntimeTests.WorkerStartReportsDmaCauseAsync().GetAwaiter().GetResult()),
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
+            ("背包金币 账号列表只读同会话钱包发布", () => HuntTests.AccountWalletSnapshotAsync().GetAwaiter().GetResult()),
             ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
             ("账号角色列显示等级、职业和名字", AccountCharacterColumn),
             ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
@@ -1024,6 +1034,7 @@ internal static partial class Program
             ("RandomActions", RandomActionTests.Check),
             ("Rhythm engine", () => Task.Run(HuntTests.RhythmAsync).GetAwaiter().GetResult()),
             ("Rhythm settings", RhythmSettings),
+            ("邮箱 记录控件短读并等待新发布", () => HuntTests.MailboxReadDiagnosticsAsync().GetAwaiter().GetResult()),
             ("邮箱 注册正式快照通道", HuntTests.RegistersMailboxChannels),
             ("邮箱 只按当前邮箱身份和已核验按钮发键", () => HuntTests.MailboxActionsUseCurrentTargetsAndControlsAsync().GetAwaiter().GetResult()),
             ("邮箱 找不到时交回拍卖流程", () => HuntTests.MailboxFailureLeavesAuctionFreeToContinueAsync(false).GetAwaiter().GetResult()),
@@ -3528,7 +3539,10 @@ internal static partial class Program
         Require(grid.Columns.Contains("killCount") && grid.Columns.Contains("killsPerHour") &&
             grid.Columns.Contains("runDuration") && grid.Columns.Contains("deathCount"));
         Require(grid.Columns["killCount"].HeaderText == "累计击杀" && grid.Columns["killsPerHour"].HeaderText == "杀怪/h" &&
-            grid.Columns["killCount"].Index == grid.Columns["state"].Index + 1 &&
+            grid.Columns["wallet"].HeaderText == "背包金币" && grid.Columns["wallet"].ReadOnly &&
+            grid.Columns["wallet"].Index == grid.Columns["state"].Index + 1 &&
+            grid.Columns["killCount"].Index == grid.Columns["wallet"].Index + 1 &&
+            Row(first).Cells["wallet"].Value is "—" &&
             grid.Columns["killsPerHour"].Index == grid.Columns["killCount"].Index + 1 &&
             grid.Columns["killCount"].ReadOnly && grid.Columns["killsPerHour"].ReadOnly &&
             Stats(first) == ("—", "—") && Stats(second) == ("—", "—"));
@@ -3540,13 +3554,19 @@ internal static partial class Program
         runtime.SetKills(first, 4, DateTimeOffset.UtcNow.AddMinutes(-30));
         runtime.SetKills(second, 9, DateTimeOffset.UtcNow.AddHours(-1));
         runtime.SetDeaths(second, 3);
+        runtime.SetCharacter(first, new(default, "甲", 46, 3, 1234567));
+        runtime.SetCharacter(second, new(default, "乙", 11, 3, 0));
         PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9") &&
             SessionStats(first).Deaths == "0" && SessionStats(second).Deaths == "3");
+        Require(grid.Columns["wallet"].Width >= Row(first).Cells["wallet"].PreferredSize.Width &&
+            grid.Columns["endpoint"].Width >= TextRenderer.MeasureText("fpga://devindex=1", grid.Font).Width);
+        Require(Row(first).Cells["wallet"].Value is "123金45银67铜" &&
+            Row(second).Cells["wallet"].Value is "0金0银0铜");
         Require(grid.Rows[0].Cells["workerToggle"] is { Visible: true } &&
             grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, 0, false).Right <= grid.ClientSize.Width);
         runtime.StopAsync(first, default).GetAwaiter().GetResult();
         PumpUntil(() => Stats(first) == ("—", "—") && Stats(second) == ("9", "9") &&
-            SessionStats(first) == ("—", "—") && SessionStats(second).Deaths == "3");
+            Row(first).Cells["wallet"].Value is "—" && SessionStats(first) == ("—", "—") && SessionStats(second).Deaths == "3");
         runtime.StartAsync(first, default).GetAwaiter().GetResult();
         PumpUntil(() => Stats(first) == ("0", "0") && Stats(second) == ("9", "9") &&
             SessionStats(first) is { Duration: var duration, Deaths: "0" } &&
@@ -3888,7 +3908,7 @@ internal static partial class Program
         var id = accounts.Add(Profile(1), "测试角色", fixture.Online);
         var runtime = new FakeAccountRuntime();
         runtime.StartAsync(id, CancellationToken.None).GetAwaiter().GetResult();
-        runtime.SetCharacter(id, new(default, "测试角色", 25, 6));
+        runtime.SetCharacter(id, new(default, "测试角色", 25, 6, 10002));
         var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), runtime);
         using var workspaceCleanup = new TestWorkspaceCleanup(workspace);
         using var form = new AccountManagerForm(accounts, fixture.Setup, workspace) { ShowInTaskbar = false, Opacity = 0 };
@@ -3908,6 +3928,8 @@ internal static partial class Program
             ChangeLanguage(expected: 0, select: 1, save: true);
             Require(form.Text == "WOW · Account Manager");
             Require(global.Text == "Global Settings" && grid.Columns["role"].HeaderText == "Character");
+            Require(grid.Columns["wallet"].HeaderText == "Bag Gold" && grid.Rows[0].Cells["wallet"].Value is "1g 0s 2c" &&
+                grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, 0, false).Right <= grid.ClientSize.Width);
             Require(grid.Columns["runDuration"].HeaderText == "Run Time" && grid.Columns["deathCount"].HeaderText == "Deaths");
             Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
                 grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&

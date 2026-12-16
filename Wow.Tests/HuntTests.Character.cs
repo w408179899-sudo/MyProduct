@@ -65,6 +65,35 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task AccountWalletSnapshotAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var token = deadline.Token;
+        var identity = new CharacterIdentity(Scope, "甲", 46, 3);
+        var reads = 0;
+        ulong? copper = 1234567;
+        var reader = new FakeReader
+        {
+            CharacterRead = () => new(identity, true),
+            TaxiWalletRead = session =>
+            {
+                reads++;
+                return copper is { } value ? new(session, value) : throw new IOException("模拟短读");
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        IWorkerSnapshotSource worker = provider;
+        Check(await provider.ReadCharacterAsync(token) == identity && reads == 0, "独立角色资料读取不附加钱包读取。");
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == copper, "账号列表使用正式钱包余额。");
+        copper = null;
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 1234567, "同会话短读保留已发布余额。");
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        identity = new(reader.Scope, "乙", 11, 3);
+        Check(await worker.ReadCharacterAsync(token) == identity, "换角后钱包未发布仍显示新角色，不沿用旧余额。");
+        copper = 0;
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 0, "真实零余额更新。");
+    }
+
     internal static async Task CharacterSnapshotUsesOnlyCurrentSessionAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));

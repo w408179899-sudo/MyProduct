@@ -130,14 +130,8 @@ internal sealed partial class HuntController
         }
 
         var trip = _maintenanceTrip;
-        var travelLoot = trip.Phase switch
-        {
-            MaintenancePhase.Travel when trip.BagsFull => _huntLoot,
-            MaintenancePhase.Return => trip.Loot,
-            _ => null
-        };
         if ((trip.IsTraveling && await TickCareAsync(frame, allowRecovery: true, token, resourcesOnly: true).ConfigureAwait(false)) ||
-            (travelLoot is not null && await TryMaintenanceLootAsync(frame, travelLoot, token).ConfigureAwait(false)))
+            (TravelLoot is { } travelLoot && await TryMaintenanceLootAsync(frame, travelLoot, token).ConfigureAwait(false)))
         {
             trip.Progress?.Pause(_clock.GetTimestamp());
             return true;

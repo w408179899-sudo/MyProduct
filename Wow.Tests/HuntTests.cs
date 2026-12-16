@@ -1050,6 +1050,7 @@ internal static partial class HuntTests
         internal readonly List<string> PetSummonKeys = [];
         internal readonly List<(Guid Target, string Key)> PetAttacks = [];
         internal readonly List<HuntLootAction> LootActions = [];
+        internal HuntLootAction? RejectedLootAction;
         internal readonly List<Guid> LootTargets = [];
         internal readonly List<RouteExecutionRequest> Moves = [];
         internal readonly List<HuntRoutePoint> FacedPoints = [];
@@ -1130,7 +1131,7 @@ internal static partial class HuntTests
         {
             LootActions.Add(action);
             LootTargets.Add(expected.Id);
-            return Task.FromResult(true);
+            return Task.FromResult(action != RejectedLootAction);
         }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
         public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,

@@ -21,6 +21,43 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task MailboxReadDiagnosticsAsync()
+    {
+        var log = new InMemoryAppLogger();
+        var cursor = new CursorSnapshot(new Point(40, 40), new Rectangle(0, 0, 800, 600));
+        var closed = new MailboxWindow(Scope, cursor, 23, default, false, false, false, default, default);
+        var source = new FakeReader { MailWindow = closed, MailTarget = new(Scope, Start, true) };
+        using var provider = new WowSkillSnapshotProvider(source, log);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        await provider.ReadMailboxWindowAsync(Scope, token);
+        await provider.ReadMailboxWindowAsync(Scope, token);
+        var boundary = await provider.TryOpenMailboxAsync(Scope, new(Guid.NewGuid(), 179896, Point1),
+            _ => Task.CompletedTask, token);
+        var reads = 0;
+        source.ReadMailWindow = () => ++reads switch
+        {
+            1 => throw new MailboxWindowReadException("MailFrame.visible", false, null,
+                new WowDmaShortReadException("短读", 0x12345, 1, 0, 0, "FrameShown")),
+            2 => throw new MailboxWindowReadException("InboxFrame.visible", true, true,
+                new WowDmaShortReadException("短读", 0x12345, 1, 0, 0, "FrameShown")),
+            3 => closed,
+            _ => closed with { Bounds = new Rectangle(0, 0, 200, 300) }
+        };
+        var stillClosed = await provider.ReadMailboxWindowAsync(Scope, token, boundary);
+        var result = await provider.ReadMailboxWindowAsync(Scope, token, boundary);
+        var failures = log.Entries.Where(e => e.EventName == "skill.snapshot.read").ToArray();
+        var states = log.Entries.Where(e => e.EventName == "skill.snapshot.mail_window_state").ToArray();
+        Check(failures.Length == 2 && failures[0].Fields["mailReadStep"] is "MailFrame.visible" &&
+            failures[1].Fields["mailReadStep"] is "InboxFrame.visible" && failures[1].Fields["mailReadPass"] is "verify" &&
+            failures[1].Fields["observedMailFrameVisible"] is true && failures[1].Fields["readAddress"] is "0x12345" &&
+            failures[1].Fields["freshBytes"] is 0, "同地址不同控件短读应分别记录并保留原始诊断。");
+        Check(boundary is not null && stillClosed is { Open: false } && result is { Open: true } && states.Length == 3 &&
+            states[0].Fields["open"] is false && states[1].Fields["open"] is false && states[2].Fields["open"] is true &&
+            states[1].Fields["snapshotVersion"] is long version && version > boundary.Value.Version,
+            "重复状态应合并，短读后等待新发布确认开窗。");
+    }
+
     internal static async Task MailboxActionsUseCurrentTargetsAndControlsAsync()
     {
         var id = Guid.NewGuid();

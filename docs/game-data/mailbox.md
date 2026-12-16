@@ -23,3 +23,11 @@
 ## 2026-12-14　拍卖行楼梯续接后的邮箱检查
 
 账号 1「路」71346 会话 PID 3528。16:40:55 至 16:40:57，拍卖区域连续三次扫描候选数为 0，结果 mailbox_unavailable、continueAuction=true。16:41:09 打开萨苏恩的拍卖窗口。未确认收件，本次没有重复访问邮箱。[实机日志](../../artifacts/resume14/resume1.log)
+
+## 2026-12-16　奥格瑞玛邮箱开窗未确认
+
+46 级「路」，PID 6760。08:59:05 距 658919 约 0.97 码，08:59:07 精确朝向通过，F 有回执。maintenance.mail_window 在 WowRecoveryUi.FrameShown 读取 1 字节时新读和缓存均为 0 字节，日志还汇总了 08:59:09 同地址失败。无法区分具体控件，也不能判定游戏是否曾开窗。08:59:11 开窗确认超时，改走 94.48 码路线前往 658923。08:59:32 整趟 35 秒到限，第二处未发 F，全程未提交“全部打开”。09:00:43 确认上架 10 组共 73 件。依据为该账号 workers 日志，未进行重试操作。
+
+### 2026-12-16　开窗诊断（隔离测试）
+
+从 mailbox.open_wait 取 sessionGeneration 和 boundaryVersion，对照同会话的 skill.snapshot.mail_window_state。发键后首次发布即使仍关闭也记录，之后只记录窗口或控件变化。只有版本高于边界的发布才能用于确认。skill.snapshot.read 的 mailReadStep 标识控件或步骤，mailReadPass 区分 initial 和 verify，observedMailFrameVisible 只表示首次采集时观察到的主窗状态，null 表示尚未读出，不能用于业务确认。mailbox.open_not_confirmed 和 mailbox.visit_timeout 记录 phase 及 elapsedMs。模拟同地址不同控件短读、发键后仍关闭再打开通过，待实机复现。

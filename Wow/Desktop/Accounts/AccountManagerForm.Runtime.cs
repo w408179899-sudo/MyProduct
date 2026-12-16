@@ -141,6 +141,9 @@ internal sealed partial class AccountManagerForm
         var name = character?.Name ?? account.CharacterName;
         SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
         SetValue("state", UiText.Get(worker.Status));
+        SetValue(WalletColumn, character?.WalletCopper is { } copper
+            ? UiText.Format("{0}金{1}银{2}铜", copper / 10000, copper / 100 % 100, copper % 100)
+            : "—");
         SetValue(KillCountColumn, kills?.ToString(CultureInfo.InvariantCulture) ?? "—");
         SetValue(KillsPerHourColumn, kills is { } count && elapsed is { TotalHours: > 0 } running
             ? (count / running.TotalHours).ToString("0", CultureInfo.InvariantCulture) : "—");

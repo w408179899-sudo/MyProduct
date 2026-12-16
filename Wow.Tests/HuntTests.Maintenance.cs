@@ -1686,14 +1686,18 @@ internal static partial class HuntTests
         var stoppedAt = outcome == "departure" ? Start : new HuntRoutePoint(45, 0, 0);
         var corpse = stoppedAt with { X = stoppedAt.X + 1 };
         var attacker = new NearbyMonster(Guid.NewGuid(), 111, "威胁", corpse, Target: Scope.Player);
-        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = outcome == "sale" ? Supplies(free: 4, arrows: 2000) with { NeedsRepair = true }
+                : Supplies(free: 0, arrows: 2000)
+        };
         service.OnService = (_, _, _) =>
         {
             service.Supplies = Supplies(free: 5, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
         var bot = new HuntController(Settings with { Maintenance = new() { CleanupNpc = vendor } },
-            game, log, [], [], clock, new FakeHuntNavigation(), service);
+            game, log, [], [], clock, new FakeHuntNavigation(), service, new BagExpansionFake());
         if (outcome != "departure")
         {
             game.FollowMovement = (request, _, _) =>
@@ -1715,8 +1719,8 @@ internal static partial class HuntTests
         game.World = game.World with { Target = new(attacker.Id, 0, false, true, corpse) };
         game.Monsters = new(Scope, []);
         await bot.TickAsync(default);
-        Check(service.Supplies.BagsFull && game.World.Position.Point == stoppedAt &&
-            game.LootTargets.SequenceEqual([attacker.Id]), "背包零空格也先对刚击杀的尸体尝试普通拾取。");
+        Check(game.World.Position.Point == stoppedAt &&
+            game.LootTargets.SequenceEqual([attacker.Id]), "清包去程先对刚击杀的尸体尝试普通拾取。");
 
         if (outcome == "full")
         {
@@ -1727,14 +1731,14 @@ internal static partial class HuntTests
         }
         else
         {
-            game.Corpses[attacker.Id] = new(corpse, false, true);
-            game.World = game.World with { Target = game.World.Target with { Lootable = false } };
-            await bot.TickAsync(default);
+            if (outcome == "skin") service.Supplies = Supplies(free: 2, arrows: 2000);
+            await CheckTravelSkinAsync(bot, game, clock, log, attacker.Id, stoppedAt, corpse, outcome);
         }
 
         await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
-        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]) && service.Work.Count == 1 &&
-            game.World.Position.Point == vendor.Position, "同一具尸体只请求一次，随后继续去原商人完成清包。");
+        Check(game.LootActions.SequenceEqual(outcome != "full"
+            ? [HuntLootAction.Loot, HuntLootAction.Skin] : [HuntLootAction.Loot]) && service.Work.Count == 1 &&
+            game.World.Position.Point == vendor.Position, "同一具尸体的拾取和剥皮各最多一次，随后继续去原商人完成清包。");
         var expected = outcome == "full" ? "hunt.loot.window_skipped" : "hunt.loot.confirmed";
         Check(log.Entries.Any(entry => entry.EventName == expected), "依同一具尸体的窗口和掉落状态记录结果。");
     }
@@ -1760,7 +1764,7 @@ internal static partial class HuntTests
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
         var bot = new HuntController(Settings with { EnableLoot = outcome != "disabled", Maintenance = new() { CleanupNpc = vendor } },
-            game, log, [], [], clock, new FakeHuntNavigation(), service);
+            game, log, [], [], clock, new FakeHuntNavigation(), service, new BagExpansionFake());
         if (outcome == "picked")
         {
             var previous = new NearbyMonster(Guid.NewGuid(), 112, "去程前的怪", Point1, Target: Scope.Player);
@@ -1816,17 +1820,16 @@ internal static partial class HuntTests
             };
         }
 
+        if (outcome == "loot_rejected") game.RejectedLootAction = HuntLootAction.Loot;
         await bot.TickAsync(default);
-        if (outcome is "picked" or "unconfirmed")
+        var skin = outcome is "picked" or "skin_timeout" or "defense" or "skin_rejected";
+        var confirmedLoot = skin || outcome is "gone" or "wrong_soft";
+        if (confirmedLoot || outcome is "unconfirmed" or "loot_rejected")
         {
             Check(game.World.Position.Point == stoppedAt && game.LootTargets.SequenceEqual([attacker.Id]),
                 "返程自卫击杀后，在停步处先对同一具尸体尝试拾取。");
-            if (outcome == "picked")
-            {
-                game.Corpses[attacker.Id] = new(corpse, false, true);
-                game.World = game.World with { Target = game.World.Target with { Lootable = false } };
-                clock.Advance(500);
-            }
+            if (confirmedLoot)
+                await CheckTravelSkinAsync(bot, game, clock, log, attacker.Id, stoppedAt, corpse, outcome);
             else clock.Advance(2100);
         }
         else if (outcome == "blocked")
@@ -1834,16 +1837,75 @@ internal static partial class HuntTests
             Check(approaches == 1 && game.LootActions.Count == 0, "拾取范围外先尝试接近，接近失败时不发交互键。");
         }
 
-        await bot.TickAsync(default);
-        await bot.TickAsync(default);
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == Start);
         Check(game.World.Position.Point == Start && log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"),
             "拾取完成、失败或关闭拾取后，在同一次整备里继续走回原挂机点。");
-        Check(game.LootActions.SequenceEqual(outcome is "picked" or "unconfirmed" ? [HuntLootAction.Loot] : []) &&
+        Check(game.LootActions.SequenceEqual(skin ? [HuntLootAction.Loot, HuntLootAction.Skin] :
+            confirmedLoot || outcome is "unconfirmed" or "loot_rejected" ? [HuntLootAction.Loot] : []) &&
             approaches == (outcome == "blocked" ? 1 : 0) && service.Work.Count == 1,
-            "返程只尝试普通拾取，失败后不重发、不折返，也不重复清包。");
+            "返程只对原尸体交互，失败后不重发、不折返，也不重复清包。");
         if (outcome == "timeout") Check(lootReads == 1, "拾取快照等待到时限后放下该尸体，避免下一轮继续等。");
-        Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") == (outcome == "picked"),
+        Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") == confirmedLoot,
             "只用原尸体的拾取结果确认成功。");
+    }
+
+    private static async Task CheckTravelSkinAsync(HuntController bot, Fake game, Clock clock, InMemoryAppLogger log,
+        Guid id, HuntRoutePoint stoppedAt, HuntRoutePoint corpse, string outcome)
+    {
+        game.World = game.World with { Target = NoTarget };
+        var skin = LootFrame(id, stoppedAt, new(corpse, false, true)) with { Selected = Guid.Empty, SoftInteract = id };
+        game.Loot = skin;
+        await bot.TickAsync(default);
+        if (outcome == "skin_rejected") game.RejectedLootAction = HuntLootAction.Skin;
+        if (outcome == "gone") game.Loot = skin with { Corpse = null };
+        if (outcome == "wrong_soft") game.Loot = skin with { SoftInteract = Guid.NewGuid() };
+        clock.Advance(650);
+        await bot.TickAsync(default);
+        if (outcome is "gone" or "wrong_soft")
+        {
+            Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "尸体消失或交互目标变化时不剥皮。");
+            return;
+        }
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Loot, HuntLootAction.Skin]) &&
+            game.LootTargets.SequenceEqual([id, id]) && game.World.Position.Point == stoppedAt,
+            "整备途中即使满包也应对同一具可剥尸体尝试剥皮。");
+        if (outcome == "skin_rejected")
+        {
+            Check(!log.Entries.Any(e => e.EventName == "hunt.skin.request"), "复核拒绝不能算作已发键。");
+            return;
+        }
+        if (outcome == "skin_timeout")
+        {
+            game.Loot = skin with { Skinning = true, Busy = true };
+            clock.Advance(10500);
+            await bot.TickAsync(default);
+            Check(log.Entries.Any(e => e.EventName == "hunt.skin.unconfirmed"), "未确认剥皮应超时放弃。");
+            return;
+        }
+        if (outcome == "defense")
+        {
+            var threat = new NearbyMonster(Guid.NewGuid(), 113, "新威胁", corpse, Target: Scope.Player);
+            game.World = game.World with { Target = new(threat.Id, 40, true, false, corpse, Defending: true) };
+            game.Monsters = new(Scope, [threat]);
+            game.Combat = Frame(threat.Id);
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight, "等待剥皮时优先自卫。");
+            game.World = game.World with { Target = NoTarget };
+            game.Monsters = new(Scope, []);
+        }
+        game.Loot = skin with { WindowOpen = true, OwnWindow = true };
+        await bot.TickAsync(default);
+        if (outcome == "skin_full")
+        {
+            clock.Advance(1500);
+            await bot.TickAsync(default);
+            Check(log.Entries.Any(e => e.EventName == "hunt.loot.window_skipped" && Equals(e.Fields["phase"], "WaitSkin")),
+                "剥皮产物装不下时放弃，不重发。");
+            return;
+        }
+        game.Loot = skin with { Corpse = null };
+        await bot.TickAsync(default);
+        Check(log.Entries.Any(e => e.EventName == "hunt.skin.confirmed"), "确认剥皮产物窗口关闭。");
     }
 
     internal static async Task MaintenanceResumesAfterSafeTradePauseAsync()

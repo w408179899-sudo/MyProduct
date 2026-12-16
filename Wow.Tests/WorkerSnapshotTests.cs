@@ -293,7 +293,7 @@ internal static class WorkerSnapshotTests
             [new(Guid.NewGuid(), 6726, "萨隆", 1, new(-1770, 3262, 5), CampNpcServices.Flight)]);
         internal readonly BagInventory Inventory = new([new(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)]);
         internal readonly QuiverArrowStock Arrows = new(200);
-        internal CharacterIdentity Character = new(default, "当前角色", 25, 3);
+        internal CharacterIdentity Character = new(default, "当前角色", 25, 3, 123456);
         internal readonly TaskCompletionSource ReadingCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource ClosedCatalog = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal bool BlockCatalog;

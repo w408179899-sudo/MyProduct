@@ -13,8 +13,16 @@ internal sealed partial class HuntController
     private static readonly TimeSpan LootWindowTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan MaintenanceLootTimeout = TimeSpan.FromSeconds(5);
     private readonly LootQueue _huntLoot = new();
-    private LootQueue? ReturnLoot => _maintenanceTrip is { Phase: MaintenancePhase.Return } trip ? trip.Loot : null;
-    private LootQueue CurrentLoot => ReturnLoot ?? _huntLoot;
+    // Keep pre-trip corpses separate unless the full-bag departure already owns the hunt queue.
+    private LootQueue? TravelLoot => _maintenanceTrip switch
+    {
+        { Phase: MaintenancePhase.Travel, BagsFull: true } => _huntLoot,
+        { Phase: MaintenancePhase.Travel } trip when trip.Stops.Any(stop =>
+            (stop.Services & MerchantServices.Sale) != 0) => trip.Loot,
+        { Phase: MaintenancePhase.Return } trip => trip.Loot,
+        _ => null
+    };
+    private LootQueue CurrentLoot => TravelLoot ?? _huntLoot;
 
     private Task<bool> TryPendingLootAsync(HuntWorld frame, CancellationToken token) =>
         TryPendingLootAsync(frame, _huntLoot, bestEffort: false, token);
@@ -33,7 +41,7 @@ internal sealed partial class HuntController
         {
             if (queue.Active is { } attempt)
             {
-                LogLoot("hunt.loot.unconfirmed", attempt.Target);
+                LogLoot(attempt.Phase == LootPhase.WaitSkin ? "hunt.skin.unconfirmed" : "hunt.loot.unconfirmed", attempt.Target);
                 if (attempt.WasSubmitted) ScheduleLootInventoryChecks();
                 FinishLootAttempt(queue);
             }
@@ -160,13 +168,13 @@ internal sealed partial class HuntController
     {
         var now = _clock.GetUtcNow();
         _huntLoot.Active?.Pause(now);
-        ReturnLoot?.Active?.Pause(now);
+        _maintenanceTrip?.Loot.Active?.Pause(now);
     }
 
     private void ClearLoot()
     {
         _huntLoot.Clear();
-        ReturnLoot?.Clear();
+        _maintenanceTrip?.Loot.Clear();
         _bagExpansionLootDeadline = null;
     }
 
@@ -189,6 +197,7 @@ internal sealed partial class HuntController
         if (attempt.Phase == LootPhase.WaitSkin && loot.Skinning)
         {
             attempt.SkinCastSeen = true;
+            if (bestEffort) return WaitForLoot(attempt.Target, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             attempt.Since = now;
             return true;
         }
@@ -250,7 +259,6 @@ internal sealed partial class HuntController
             progressMonitor?.Confirmed();
             LogLoot("hunt.loot.confirmed", attempt.Target);
             ScheduleLootInventoryChecks();
-            if (bestEffort) return false;
             attempt.SetPhase(LootPhase.CheckSkin, now);
             elapsed = TimeSpan.Zero;
         }
@@ -273,7 +281,7 @@ internal sealed partial class HuntController
             return attempt.Phase == LootPhase.Find && elapsed < CorpseUpdateWait;
 
         if (action == HuntLootAction.Skin &&
-            (bestEffort || elapsed < CorpseUpdateWait || loot.Corpse.Lootable || !loot.Corpse.Skinnable))
+            (elapsed < CorpseUpdateWait || loot.Corpse.Lootable || !loot.Corpse.Skinnable))
             return elapsed < CorpseUpdateWait;
 
         if (elapsed >= timeout)
@@ -302,7 +310,7 @@ internal sealed partial class HuntController
         }
         if (!loot.CanDirectInteraction(action))
         {
-            if (attempt.Faced) return true;
+            if (attempt.Faced) return !bestEffort;
             var faced = await game.FaceAsync(frame, position, KeepCorpseAsync, token).ConfigureAwait(false);
             attempt.Faced = !interruptedForDefense;
             if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
@@ -322,7 +330,11 @@ internal sealed partial class HuntController
         }
         else
         {
-            if (bestEffort) return false;
+            if (bestEffort)
+            {
+                LogLoot(action == HuntLootAction.Loot ? "hunt.loot.not_sent" : "hunt.skin.not_sent", attempt.Target);
+                return false;
+            }
             attempt.Phase = priorPhase;
             attempt.Since = priorSince;
             attempt.WasSubmitted = priorSubmission;

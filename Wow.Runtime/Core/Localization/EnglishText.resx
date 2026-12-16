@@ -2982,6 +2982,8 @@
   <data name="设备设置已更改，重新测试可读取角色。" xml:space="preserve"><value>Device settings changed. Test again to read the character.</value></data>
   <data name="角色读取超时。请进入游戏后重新测试。" xml:space="preserve"><value>Character read timed out. Enter the game and test again.</value></data>
   <data name="打怪模式" xml:space="preserve"><value>Hunt mode</value></data>
+  <data name="背包金币" xml:space="preserve"><value>Bag Gold</value></data>
+  <data name="{0}金{1}银{2}铜" xml:space="preserve"><value>{0}g {1}s {2}c</value></data>
   <data name="累计击杀" xml:space="preserve"><value>Total kills</value></data>
   <data name="杀怪/h" xml:space="preserve"><value>Kills / h</value></data>
   <data name="运行时长" xml:space="preserve"><value>Run Time</value></data>

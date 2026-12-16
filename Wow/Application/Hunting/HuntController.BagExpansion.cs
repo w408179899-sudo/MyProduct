@@ -21,7 +21,7 @@ internal sealed partial class HuntController
 
     private bool ShouldFinishCorpseBeforeBagExpansion()
     {
-        if (bagExpansion is null || _huntLoot.Active is not { } attempt || ReturnLoot is not null) return false;
+        if (bagExpansion is null || _huntLoot.Active is not { } attempt || TravelLoot is not null) return false;
         if (attempt.Phase is LootPhase.CheckSkin or LootPhase.WaitSkin)
             return _bagExpansionPending && _maintenanceTrip is null;
         if (attempt.Phase != LootPhase.WaitLoot) return false;
