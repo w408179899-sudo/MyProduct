@@ -7,7 +7,7 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowCharacterObservationSource
 {
     SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
-        CharacterIdentity? known = null);
+        CharacterIdentity? known = null, bool freshLookup = false);
 }
 
 internal sealed partial class WowSkillReader
@@ -15,9 +15,11 @@ internal sealed partial class WowSkillReader
     private WowCharacterNameLayout? _characterName;
 
     public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
-        CharacterIdentity? known = null)
+        CharacterIdentity? known = null, bool freshLookup = false)
     {
-        var character = _units.ReadCharacter(session, _characterName ??= WowCharacterNameLayout.Resolve(_memory.Relative), token, known);
+        // Probe the object table without disturbing the player reference used by normal reads.
+        var units = freshLookup ? new WowSkillUnits(_memory) : _units;
+        var character = units.ReadCharacter(session, _characterName ??= WowCharacterNameLayout.Resolve(_memory.Relative), token, known);
         return new(character, character.Level.HasValue && character.ClassId.HasValue);
     }
 }

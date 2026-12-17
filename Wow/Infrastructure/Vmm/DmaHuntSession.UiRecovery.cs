@@ -1,4 +1,5 @@
 using Wow.Core.Input;
+using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
@@ -6,6 +7,20 @@ internal sealed partial class DmaHuntSession
 {
     public Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) =>
         stall is null ? step(token) : snapshots.RunHuntStepAsync(step, token);
+
+    public async Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token)
+    {
+        if (stall is null || stall.Progress.ReloadSent || input is not ITextInput || snapshots.HasPendingTrade()) return;
+        try
+        {
+            await snapshots.RecoverHuntReadAsync(expected, stall.Progress.StalledRead, ReloadGameUiAsync, token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            error is IOException or InvalidOperationException or TimeoutException)
+        {
+            logger?.Warn("hunt.character_recovery.failed", new Dictionary<string, object?> { ["reason"] = error.Message });
+        }
+    }
 
     private async Task<bool> ReloadGameUiAsync(Func<CancellationToken, Task<bool>> verifyChat, CancellationToken token)
     {

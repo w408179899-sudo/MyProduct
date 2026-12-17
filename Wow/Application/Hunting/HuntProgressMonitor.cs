@@ -5,6 +5,7 @@ using Wow.Core.Paths;
 
 namespace Wow.Application.Hunting;
 
+internal enum HuntReadStall { None, World, Monsters }
 internal enum HuntRecoveryAction { None, Local, RestartWorker }
 
 // The timer requests a worker replacement even if the current step cannot yield.
@@ -16,9 +17,115 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private long _since = clock.GetTimestamp();
     private HuntWorld? _last;
     private HuntRoutePoint _anchor;
+    private HuntRoutePoint? _waypoint;
+    private double _closest;
+    private bool _following;
+
+    internal void Waypoint(HuntRoutePoint point)
+    {
+        lock (_gate)
+        {
+            _following = true;
+            if (_waypoint is { } old && PathRecordingBuffer.Distance(old, point) < .5) return;
+            _waypoint = point;
+            _closest = _last is null ? 0 : PathRecordingBuffer.Distance(_last.Position.Point, point);
+        }
+    }
+
+    internal void EndRoute() { lock (_gate) _following = false; }
+
+    private bool Advanced(HuntRoutePoint point)
+    {
+        if (!_following || _waypoint is not { } goal)
+            return PathRecordingBuffer.Distance(_anchor, point) >= 3;
+        var remaining = PathRecordingBuffer.Distance(point, goal);
+        if (remaining > _closest - .5) return false;
+        _closest = remaining;
+        return true;
+    }
+
     private HuntRecoveryAction _queued;
     private bool _local;
     private bool _reload;
+    private readonly PublicationAge _world = new();
+    private readonly PublicationAge _monsters = new();
+    private Guid _generation;
+    private bool _readLocal;
+    private bool _readQueued;
+
+    // Only age a channel while the hunt keeps requesting it. An unused survey during
+    // travel, a long cast or a merchant interaction is not a failed read.
+    private sealed class PublicationAge
+    {
+        private long _version;
+        private long _sample;
+        private long _fresh;
+        private bool _held;
+        public bool AwaitingReload { get; private set; }
+        private static readonly TimeSpan SampleGap = TimeSpan.FromSeconds(5);
+
+        public void Observe(TimeProvider time, long version)
+        {
+            var now = time.GetTimestamp();
+            if (_version != version) AwaitingReload = false;
+            _held = _version == version && (AwaitingReload || time.GetElapsedTime(_sample, now) <= SampleGap);
+            if (!_held) _fresh = now;
+            _sample = now;
+            _version = version;
+        }
+
+        public TimeSpan Age(TimeProvider time) => _held && time.GetElapsedTime(_sample) <= SampleGap
+            ? time.GetElapsedTime(_fresh) : TimeSpan.Zero;
+
+        public void Clear() { AwaitingReload = _held = false; _version = -1; }
+        public void Restart(TimeProvider time, long now)
+        {
+            AwaitingReload = Age(time) >= LocalDelay;
+            _fresh = now;
+        }
+    }
+
+    internal void ObservePublication(bool monsters, Guid generation, long version)
+    {
+        lock (_gate)
+        {
+            if (_generation != generation)
+            {
+                _generation = generation;
+                ClearReads();
+                Reset();
+            }
+            var read = monsters ? _monsters : _world;
+            var resuming = read.AwaitingReload;
+            read.Observe(clock, version);
+            if (resuming && !_world.AwaitingReload && !_monsters.AwaitingReload)
+                _reload = false;
+            if (_readLocal && ReadAge() < LocalDelay)
+            {
+                _readLocal = _readQueued = false;
+            }
+        }
+    }
+
+    private void ClearReads()
+    {
+        if (_world.AwaitingReload || _monsters.AwaitingReload) _reload = false;
+        _world.Clear();
+        _monsters.Clear();
+        _readLocal = _readQueued = false;
+    }
+
+    private TimeSpan ReadAge() => TimeSpan.FromTicks(Math.Max(_world.Age(clock).Ticks, _monsters.Age(clock).Ticks));
+
+    internal HuntReadStall StalledRead
+    {
+        get
+        {
+            lock (_gate)
+                return _world.Age(clock) >= LocalDelay ? HuntReadStall.World :
+                    _monsters.Age(clock) >= LocalDelay ? HuntReadStall.Monsters : HuntReadStall.None;
+        }
+    }
 
     internal void ObserveWorld(HuntWorld world)
     {
@@ -26,22 +133,28 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         {
             var previous = _last;
             _last = world;
-            if (previous is null || previous.Session != world.Session || previous.Life != world.Life ||
-                PathRecordingBuffer.Distance(_anchor, world.Position.Point) >= .5)
+            if (world.OnTaxi == true || world.PlayerCastingOrChanneling)
+            {
+                ClearReads();
+                Reset(keepReload: true);
+                return;
+            }
+            var changed = previous is null || previous.Session != world.Session || previous.Life != world.Life;
+            if (changed) _waypoint = null;
+            if (changed || Advanced(world.Position.Point))
             {
                 _anchor = world.Position.Point;
                 Reset();
             }
-            else if ((world.Target.Id != Guid.Empty && previous.Target.Id == world.Target.Id &&
-                      world.Target.Health < previous.Target.Health) || (!previous.HasActivePet && world.HasActivePet))
+            else if (previous is not null && ((world.Target.Id != Guid.Empty && previous.Target.Id == world.Target.Id &&
+                      world.Target.Health < previous.Target.Health) || (!previous.HasActivePet && world.HasActivePet)))
                 Reset();
-            else if (world.OnTaxi == true || world.PlayerCastingOrChanneling)
-                Reset(keepReload: true);
         }
     }
 
     internal void Confirmed() { lock (_gate) Reset(); }
-    internal void Waiting() { lock (_gate) Reset(keepReload: true); }
+    internal void Waiting() { lock (_gate) { ClearReads(); Reset(keepReload: true); } }
+    internal void WaitingForTargets() { lock (_gate) Reset(keepReload: true); }
     internal bool ReloadSent { get { lock (_gate) return _reload; } }
 
     private void Reset(bool keepReload = false)
@@ -49,7 +162,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         _since = clock.GetTimestamp();
         _queued = HuntRecoveryAction.None;
         _local = false;
-        if (!keepReload) _reload = false;
+        if (!keepReload && !_world.AwaitingReload && !_monsters.AwaitingReload) _reload = false;
     }
 
     internal void ReloadSubmitted()
@@ -58,6 +171,9 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         {
             Reset();
             _reload = true;
+            _world.Restart(clock, _since);
+            _monsters.Restart(clock, _since);
+            _readLocal = _readQueued = false;
         }
     }
 
@@ -67,16 +183,25 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         {
             if (pendingTrade)
             {
+                ClearReads();
                 Reset(keepReload: true);
                 return HuntRecoveryAction.None;
             }
             var elapsed = clock.GetElapsedTime(_since);
-            if (elapsed >= RestartDelay)
+            var age = ReadAge();
+            if (elapsed >= RestartDelay || age >= RestartDelay)
             {
                 _queued = HuntRecoveryAction.None;
+                _readQueued = false;
                 return HuntRecoveryAction.RestartWorker;
             }
-            if (_reload || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
+            if (!_reload && !_readLocal && age >= LocalDelay)
+            {
+                _readLocal = _readQueued = true;
+                _local = true;
+                return HuntRecoveryAction.Local;
+            }
+            if (_reload || _readLocal || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
             _local = true;
             return _queued = HuntRecoveryAction.Local;
         }
@@ -86,7 +211,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     {
         lock (_gate)
         {
-            var action = _queued;
+            var action = _readQueued && ReadAge() >= LocalDelay ? HuntRecoveryAction.Local : _queued;
+            _readQueued = false;
             _queued = HuntRecoveryAction.None;
             return action;
         }
@@ -101,7 +227,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
                 var action = Poll(pendingTrade());
                 if (action != HuntRecoveryAction.None)
                 {
-                    logger.Warn("hunt.progress.stalled", new Dictionary<string, object?> { ["action"] = action.ToString() });
+                    logger.Warn("hunt.progress.stalled", new Dictionary<string, object?> { ["action"] = action.ToString(), ["stalledRead"] = StalledRead.ToString() });
                     if (action == HuntRecoveryAction.RestartWorker &&
                         Poll(pendingTrade()) == HuntRecoveryAction.RestartWorker && !token.IsCancellationRequested)
                     {

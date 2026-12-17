@@ -921,6 +921,21 @@ internal static partial class HuntTests
             "离开站点或无法复核当前位置时必须拦住相应点击。" + fixture.Failures);
     }
 
+    internal static async Task TaxiDestinationDriftAsync(int misses)
+    {
+        var fixture = new TaxiBoardingFixture { DestinationDrifts = misses };
+        await fixture.BoardAsync();
+        var hovers = fixture.Logs.Where(entry => entry.EventName == "hunt.maintenance.taxi_button_hover" &&
+            Equals(entry.Fields["slot"], fixture.Destination.Slot)).ToArray();
+        Check(hovers.Length == Math.Min(misses + 1, 4) &&
+            hovers.Take(misses).All(entry => Equals(entry.Fields["reason"], "cursor_outside")),
+            $"鼠标偏出后最多重新定位三次，实际悬停 {hovers.Length} 次，{fixture.Failures}");
+        var expected = misses <= 3 ? 1 : 0;
+        Check(fixture.ServiceClicks == 1 && fixture.InteractKeys == 1 &&
+            fixture.TicketClicks == expected && fixture.Submissions == expected,
+            "重新定位只移动鼠标，命中后只购票一次，连续偏出不购票。");
+    }
+
     internal static async Task TaxiAcceptsCursorInsideVerifiedButtonAsync(bool startsInside)
     {
         var observedHit = new Point(324, 357);
@@ -1130,6 +1145,8 @@ internal static partial class HuntTests
         internal Point? CursorWhenMapOpens { get; init; }
         internal Func<Point, Point, Point> MoveOnMap { get; init; } = (_, target) => target;
         internal int MapMoves { get; private set; }
+        internal int DestinationDrifts { get; set; }
+        private bool _wasInsideDestination;
         internal int ServiceClicks { get; private set; }
         internal int InteractKeys => _input.Keys.Count(key => key == "F");
         internal int TicketClicks { get; private set; }
@@ -1231,6 +1248,13 @@ internal static partial class HuntTests
         private TaxiWindow ReadWindow()
         {
             var map = ServiceClick.IsRunning;
+            // 移动已确认命中，下一帧读取悬停提示时鼠标滑出按钮。
+            if (_wasInsideDestination && DestinationDrifts > 0 && Destination.Bounds.Contains(_cursor))
+            {
+                _cursor.Y = Destination.Bounds.Bottom + 5;
+                DestinationDrifts--;
+            }
+            _wasInsideDestination = map && Destination.Bounds.Contains(_cursor);
             var gossip = !map && InteractKeys > ServiceClicks + ReloadCommands;
             var atOrigin = map && _origin.Bounds.Contains(_cursor);
             var atDestination = map && Destination.Bounds.Contains(_cursor);

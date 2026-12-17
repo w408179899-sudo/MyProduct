@@ -14,8 +14,19 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
         Func<CancellationToken, Task<GameLoginSnapshot>> observe, Func<Action, CancellationToken, Task> run,
         Func<GameLoginSnapshot, Action, CancellationToken, Task> exit, CancellationToken token)
     {
-        var online = await login(token).ConfigureAwait(false);
         var replacements = worldRestarts;
+        GameLoginSnapshot online;
+        try { online = await login(token).ConfigureAwait(false); }
+        catch (LoginCharacterTimeoutException) when (requestWorldRestart is not null && replacements < MaximumWorldRestarts)
+        {
+            // No confirmed actor yet. Only replace the worker, never dispatch input or exit the game.
+            token.ThrowIfCancellationRequested();
+            logger.Warn("worker.login_character.restart_requested", new Dictionary<string, object?>
+                { ["attempt"] = replacements + 1 });
+            requestWorldRestart(replacements + 1);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            return;
+        }
         while (true)
         {
             var reason = await RunUntilRecoveryAsync(online, observe, run, token).ConfigureAwait(false);

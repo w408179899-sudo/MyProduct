@@ -121,6 +121,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token),
         (now, prior) => now.Value with { Level = now.Value.Level ?? prior.Level, ClassId = now.Value.ClassId ?? prior.ClassId });
     private static readonly Channel<CharacterIdentity> AccountCharacter = Character with { Name = "account.character" };
+    private static readonly Channel<CharacterIdentity> RecoveryCharacter = Character with
+    {
+        Name = "hunt.recovery_character",
+        Observe = (source, session, _, token) =>
+            ((IWowCharacterObservationSource)source).ObserveCharacter(session, token, freshLookup: true)
+    };
     private static readonly Channel<SkillCombatFrame> Combat = new("combat", (source, session, _, token) => source.ObserveCombat(session, token), MergeCombat);
     private static readonly Channel<HuntWorld> World = new("hunt.world",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntWorld(session, token), MergeWorld);
@@ -247,7 +253,10 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (await ReadMonsterPublicationAsync(token).ConfigureAwait(false)).Value;
     internal async Task<PublishedWowSnapshot<HuntMonsters>> ReadMonsterPublicationAsync(CancellationToken token) =>
         (await ReadPublishedAsync(Nearby, token).ConfigureAwait(false))!;
-    internal Task<HuntMonsters> ReadHuntMonstersAsync(CancellationToken token) => ReadForHuntAsync(Nearby, token);
+    internal async Task<HuntMonsters> ReadHuntMonstersAsync(CancellationToken token) =>
+        (await ReadHuntMonsterPublicationAsync(token).ConfigureAwait(false)).Value;
+    internal async Task<PublishedWowSnapshot<HuntMonsters>> ReadHuntMonsterPublicationAsync(CancellationToken token) =>
+        (await ReadForHuntPublicationAsync(Nearby, token, Guid.Empty).ConfigureAwait(false))!;
     internal Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Nearby, session, token);
     public Task<SelectedCleanupNpc> ReadCleanupNpcAsync(CancellationToken token) => ReadAsync(CleanupNpc, token);
@@ -906,6 +915,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         MapWindow window => window.Session == session,
         HuntPanels panels => panels.Session == session,
         HuntRecoveryUi recovery => recovery.Session == session,
+        HuntReloadSafety safety => safety.Session == session,
         GameUiReloadState ui => ui.Session == session,
         RecoveryEquipmentObservation recoveryEquipment => recoveryEquipment.Session == session,
         SpiritHealerObservation spiritHealer => spiritHealer.Session == session,

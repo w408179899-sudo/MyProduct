@@ -788,9 +788,9 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryEquipment",
-                "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
+                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
+                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -803,7 +803,7 @@ internal static partial class HuntTests
             Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! ==
                 (field.Name is "AuctionBag" or "CampNpcs" or "Loot" or "RepairResult" or "TransactionItem"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "AccountCharacter", "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
+            var partialChannels = new[] { "AccountCharacter", "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "RecoveryCharacter", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
             Check((type.GetProperty("UiReloadFailure")!.GetValue(channel) is not null) == (field.Name == "TaxiMap"),
@@ -856,13 +856,19 @@ internal static partial class HuntTests
             if (!providerDirectory || name is not ("DmaHuntSession.Taxi.cs" or "DmaHuntSession.Maintenance.cs" or
                 "DmaHuntSession.UiRecovery.cs"))
                 Check(!content.Contains("ReloadGameUiAsync", StringComparison.Ordinal),
-                    $"只有飞行和拍卖窗口可以调用重载输入入口 · {path}");
+                    $"只有局部角色恢复、飞行和拍卖窗口可以调用重载输入入口 · {path}");
             if (!providerDirectory || name is not ("WowSkillSnapshotProvider.Taxi.cs" or "WowSkillSnapshotProvider.UiRecovery.cs"))
                 Check(!content.Contains("TryRecoverUiAsync", StringComparison.Ordinal),
                     $"普通快照和发键核验不能触发界面重载 · {path}");
+            if (!providerDirectory || name is not ("DmaHuntSession.UiRecovery.cs" or "WowSkillSnapshotProvider.UiRecovery.cs"))
+                Check(!content.Contains("RecoverHuntReadAsync(", StringComparison.Ordinal),
+                    $"挂机重载只能由局部恢复经快照提供层核验 · {path}");
             if (!providerDirectory || !rawReaders.Contains(name))
                 Check(!System.Text.RegularExpressions.Regex.IsMatch(content,
                     @"\b(?:MemRead\w*|ReadProcessMemory|GetModuleBase)\b"), $"客户端原始读取越界 · {path}");
+            // VendorDialog.cs also contains an adapter. Exempt only the provider channel registration.
+            if (providerDirectory && name == "VendorDialog.cs")
+                content = content.Replace("((IVendorDialogSource)source).ObserveVendorDialog(session, token)", "", StringComparison.Ordinal);
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!captureCall.IsMatch(content), $"必须由快照提供层调用原始采集和实时会话核验 · {path}");
             if (!providerDirectory || !compositions.Contains(name))
@@ -1061,6 +1067,13 @@ internal static partial class HuntTests
         internal Func<CancellationToken, Task<HuntMonsters?>>? CurrentMonsterRead;
         internal Func<Guid, CancellationToken, Task<HuntLoot>>? LootRead;
         internal Func<CancellationToken, Task>? ReleaseInput;
+        internal Action<SkillGameSession>? CharacterRecovery;
+        public Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            CharacterRecovery?.Invoke(expected);
+            return Task.CompletedTask;
+        }
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
         internal bool DirectMovementClear = true;
@@ -1225,9 +1238,11 @@ internal static partial class HuntTests
         internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
         internal int PositionReads;
         internal Action<CharacterIdentity?>? CharacterRequested;
+        internal bool RequireFreshCharacter;
         public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
-            CharacterIdentity? known = null)
+            CharacterIdentity? known = null, bool freshLookup = false)
         {
+            Check(!RequireFreshCharacter || freshLookup, "局部恢复必须重新遍历角色表。");
             CharacterRequested?.Invoke(known);
             return Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
         }

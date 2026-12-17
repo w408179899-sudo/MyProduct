@@ -77,7 +77,12 @@ internal static partial class HuntTests
         var monitor = new HuntProgressMonitor(clock);
         var game = new Fake();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        game.ReleaseInput = _ => { stop.Cancel(); return Task.CompletedTask; };
+        var verified = false;
+        game.CharacterRecovery = expected =>
+        {
+            verified = expected == Scope && game.Releases > 0;
+            stop.Cancel();
+        };
         var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, NoOpAppLogger.Instance,
             [], [], progressMonitor: monitor);
         for (var i = 0; i < 15; i++)
@@ -90,7 +95,7 @@ internal static partial class HuntTests
         Check(monitor.Poll(false) == HuntRecoveryAction.Local, "三十秒后应交回主循环释放输入。");
         try { await bot.RunAsync(() => true, stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        Check(game.Releases > 0 && game.Inputs.Count == 0, "主循环只释放输入，不向游戏发键。");
+        Check(verified && game.Inputs.Count == 0, "主循环应先松键再核验当前角色，普通卡顿不直接发键。");
     }
 
     internal static async Task ProgressIndependentAsync()
@@ -106,6 +111,45 @@ internal static partial class HuntTests
         stop.Cancel();
         await monitor.WatchAsync(() => false, () => restarted++, NoOpAppLogger.Instance, stop.Token);
         Check(restarted == 1, "手动停止优先。");
+    }
+
+    internal static async Task CharacterRecoveryAsync()
+    {
+        foreach (var mode in new[] { "persistent", "held", "transient", "healthy", "background", "combat", "changed", "blocked" })
+        {
+            var input = new RecordingInput();
+            var reads = 0;
+            var reader = new FakeReader
+            {
+                World = FrameWorld() with { OnTaxi = false, Target = mode == "combat" ?
+                    new(Guid.NewGuid(), 100, true, false, Defending: true) : NoTarget },
+                RequireFreshCharacter = true,
+                CharacterRead = () =>
+                {
+                    reads++;
+                    if (mode != "healthy" && (mode != "held" || reads > 1) &&
+                        (mode != "transient" || reads == 1) && input.SubmittedText.Count == 0)
+                        throw new IOException("角色表短读");
+                    return new(new(Scope, "路", 48, 3), true);
+                },
+                UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
+                    mode != "background", mode == "blocked", input.Keys.Count(k => k == "Enter") % 2 == 1 ? 1UL : 0UL)
+            };
+            var logger = new InMemoryAppLogger();
+            using var provider = new WowSkillSnapshotProvider(reader, logger);
+            var tracker = new HuntStallTracker(() => throw new Exception());
+            var game = new DmaHuntSession(provider, input, input, stall: tracker);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await game.ReadWorldAsync(stop.Token);
+            if (mode == "held") await game.RecoverCharacterAsync(Scope, stop.Token);
+            if (mode == "changed") reader.Scope = Scope with { Player = Guid.NewGuid() };
+            await game.RecoverCharacterAsync(Scope, stop.Token);
+            await game.RecoverCharacterAsync(Scope, stop.Token);
+            var confirmed = logger.Entries.Count(e => e.EventName == "game.ui_reload.completed");
+            Check(mode is "persistent" or "held" ?
+                input.SubmittedText.SequenceEqual(["/reload"]) && confirmed == 1 && reads == (mode == "held" ? 4 : 3) :
+                input.Keys.Count == 0 && confirmed == 0, $"局部恢复角色核验 {mode} reads={reads}");
+        }
     }
 
     internal static async Task BlockedSurveyWithoutReloadAsync()

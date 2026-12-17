@@ -19,6 +19,7 @@ internal sealed partial class DmaHuntSession
 
     internal async Task ReconcileTradeOnStartAsync(Func<CancellationToken, Task> releaseInput, CancellationToken token)
     {
+        var missedWorld = false;
         while (true)
         {
             try
@@ -28,9 +29,11 @@ internal sealed partial class DmaHuntSession
                     logger?.Warn("maintenance.trade.deferred");
                 return;
             }
-            catch (HuntSnapshotTimeoutException error) when (!error.MissingInitialWorldObjects)
+            catch (HuntSnapshotTimeoutException error)
             {
                 await releaseInput(token).ConfigureAwait(false);
+                if (missedWorld && error.MissingInitialWorldObjects && !snapshots.HasPendingTrade()) throw;
+                missedWorld = error.MissingInitialWorldObjects;
             }
             await Task.Delay(500, token).ConfigureAwait(false);
         }

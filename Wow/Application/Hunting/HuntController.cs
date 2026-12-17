@@ -117,6 +117,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                     ["operation"] = _failedOperation, ["processId"] = _scope?.ProcessId
                 });
                 await RecoverInputAsync(token).ConfigureAwait(false);
+                if (!token.IsCancellationRequested && !_inputReleasePending && _scope is { } expected)
+                    await game.RecoverCharacterAsync(expected, token).ConfigureAwait(false);
                 continue;
             }
             using var deadline = new CancellationTokenSource(StepTimeout, _clock);
@@ -353,7 +355,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await ReturnHomeAsync(frame, settings.PathReachDistance, token, searchWhileMoving: true).ConfigureAwait(false);
         else
         {
-            progressMonitor?.Waiting();
+            progressMonitor?.WaitingForTargets();
             SetState(HuntState.Acquire);
             if (observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
         }
@@ -796,7 +798,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var route = settings.HuntRoute;
         if (_patrolFinished || route.Points.Count == 0 || (route.MapId ?? frame.Position.MapId) != frame.Position.MapId)
         {
-            if (_patrolFinished || route.Points.Count == 0) progressMonitor?.Waiting();
+            if (_patrolFinished || route.Points.Count == 0) progressMonitor?.WaitingForTargets();
             SetState(HuntState.Acquire);
             return;
         }
@@ -825,7 +827,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (_home is not { } point) return false;
         if (IsAtNavigationPoint(frame.Position.Point, point, reach) && game.IsDirectMovementClear(frame.Position, point))
         {
-            if (searchWhileMoving) progressMonitor?.Waiting();
+            if (searchWhileMoving) progressMonitor?.WaitingForTargets();
             return false;
         }
         SetState(HuntState.ReturnHome);

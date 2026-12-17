@@ -77,7 +77,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             var hasEntered = false;
                             if (automation.HasSkillWork)
                                 await new GameRecovery(logger, requestWorkerRestart: requestWorkerRestart,
-                                    worldRestarts: worldRestarts, requestWorldRestart: requestWorldRestart)
+                                    worldRestarts: worldRestarts, requestWorldRestart: automation.AutoHuntEnabled ? requestWorldRestart : null)
                                     .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunScheduledAsync, ExitAsync, exclusive)
                                     .ConfigureAwait(false);
                             else

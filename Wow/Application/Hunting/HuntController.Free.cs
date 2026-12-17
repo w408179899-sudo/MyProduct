@@ -164,7 +164,7 @@ internal sealed partial class HuntController
 
     private void WaitAtFreeCenter()
     {
-        progressMonitor?.Waiting();
+        progressMonitor?.WaitingForTargets();
         FinishTaxiLeg("free_start");
         _freeStarted = true;
         _nextFreeCenterRetry = default;

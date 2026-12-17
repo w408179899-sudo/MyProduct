@@ -1,4 +1,6 @@
+using Wow.Core.Hunting;
 using Wow.Core.Skills;
+using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
@@ -9,6 +11,37 @@ internal sealed record GameUiReloadState(SkillGameSession Session, (ulong State,
 internal interface IWowUiReloadObservationSource
 {
     SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token);
+}
+
+internal sealed record HuntReloadSafety(SkillGameSession Session, bool Safe);
+
+internal interface IWowHuntReloadSource
+{
+    SkillObservation<HuntReloadSafety> ObserveHuntReloadSafety(SkillGameSession session, CancellationToken token);
+}
+
+internal sealed partial class WowSkillUnits
+{
+    internal HuntReloadSafety ReadReloadSafety(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout combat,
+        WowTaxiLayout? taxi, CancellationToken token)
+    {
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        bool Idle() => Life(player, hunt) == HuntLife.Alive && ReadTaxiFlag(player, taxi) == false &&
+            (ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) == 0 &&
+            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) == 0 &&
+            ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) == 0;
+        var safe = Idle() && !ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat) && Idle();
+        Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
+            "重载前角色已变化。");
+        return new(session, safe);
+    }
+}
+
+internal sealed partial class WowSkillReader : IWowHuntReloadSource
+{
+    public SkillObservation<HuntReloadSafety> ObserveHuntReloadSafety(SkillGameSession session, CancellationToken token) =>
+        new(_units.ReadReloadSafety(session, HuntLayout(session), _petCombat!, TaxiLayout(), token), true);
 }
 
 internal sealed partial class WowSkillReader : IWowUiReloadObservationSource

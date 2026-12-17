@@ -4,6 +4,9 @@ using Wow.Core.Skills;
 
 namespace Wow.Application.Accounts;
 
+internal sealed class LoginCharacterReadCanceledException(CancellationToken token) : OperationCanceledException(token);
+internal sealed class LoginCharacterTimeoutException() : InvalidOperationException("自动登录超时，未能核实在线角色身份。");
+
 internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked, Disconnected, GameClosed }
 internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, ScrollCharacterList, ShowDesktop }
 
@@ -72,6 +75,10 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
                 }
                 await wait(TimeSpan.FromMilliseconds(250), deadline.Token).ConfigureAwait(false);
             }
+        }
+        catch (LoginCharacterReadCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new LoginCharacterTimeoutException();
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
         {

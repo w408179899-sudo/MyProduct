@@ -1766,6 +1766,13 @@ internal static partial class HuntTests
         internal void SetPetHealth(long health) => WriteInt64LittleEndian(At(PetObject + 0x1E28, 8), health);
         internal void SetMonsterHealth(long health) => WriteInt64LittleEndian(At(MonsterObject + 0x1E28, 8), health);
         internal void SetMonsterFlags(uint flags) => WriteUInt32LittleEndian(At(MonsterObject + 0x1E58, 4), flags);
+        internal bool AllowsHuntReload(bool verifyTaxi = true) =>
+            _units.ReadReloadSafety(Scope, Hunt, _petLayout,
+                verifyTaxi ? new(0x1E58, 0x00100000, 0x1D04, 0x2000) : null, default).Safe;
+
+        internal void SetReloadFlight(bool flying) =>
+            WriteUInt32LittleEndian(At(PlayerObject + 0x1E58, 4), flying ? 0x00100000u : 0u);
+
         internal int TaxiTargetReads { get; private set; }
 
         internal TaxiInteraction ReadTaxiActor(HuntRoutePoint position, bool shortTarget)

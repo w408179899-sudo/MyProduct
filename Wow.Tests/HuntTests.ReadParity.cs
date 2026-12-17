@@ -23,6 +23,47 @@ internal static partial class HuntTests
         public void Clear(string key) => throw new InvalidOperationException();
     }
 
+    internal static async Task LoginReadTimeoutAsync()
+    {
+        foreach (var mode in new[] { "character", "other", "limit", "stop" })
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var requested = 0;
+            var recovery = new GameRecovery(NoOpAppLogger.Instance, worldRestarts: mode == "limit" ? 3 : 1,
+                requestWorldRestart: attempt => { requested = attempt; stop.Cancel(); });
+            Task<GameLoginSnapshot> Login(CancellationToken token)
+            {
+                if (mode == "stop") stop.Cancel();
+                if (mode == "other") throw new InvalidOperationException("启动器等待超时");
+                throw new LoginCharacterTimeoutException();
+            }
+            try
+            {
+                await recovery.RunAsync(Login, _ => throw new Exception(), (_, _) => throw new Exception(),
+                    (_, _, _) => throw new Exception(), stop.Token);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (InvalidOperationException) when (mode != "character") { }
+            Check(requested == (mode == "character" ? 2 : 0), $"角色首读替换 {mode}");
+        }
+    }
+
+    internal static async Task StartupWorldRecoveryAsync()
+    {
+        var input = new RecordingInput();
+        var reader = new FakeReader { WorldRead = () => throw new IOException("持续世界短读") };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance) { TradeStore = new IntermittentTradeStore() };
+        var game = new DmaHuntSession(provider, input, input);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try { await game.ReconcileTradeOnStartAsync(game.ReleaseAsync, stop.Token); }
+        catch (HuntSnapshotTimeoutException error) when (error.MissingInitialWorldObjects)
+        {
+            Check(input.Releases == 2 && input.Keys.Count == 0, "第一次松键重试，连续失败后再交给后台");
+            return;
+        }
+        throw new Exception("首份世界数据不能一直等待");
+    }
+
     internal static async Task StartupTradeReadTimeoutAsync()
     {
         var input = new RecordingInput();
@@ -70,12 +111,13 @@ internal static partial class HuntTests
         try { await provider.ReadHuntWorldPublicationAsync(stop.Token); }
         catch (HuntSnapshotTimeoutException error)
         {
-            Check(error.AwaitingFirstPublication && error.Channel == "hunt.world" && attempts >= 35, $"首次世界读取应在两秒内按 25ms 间隔重试，实际 {attempts} 次");
+            Check(error.MissingInitialWorldObjects && error.Channel == "hunt.world" && attempts >= 35, $"首次世界读取应在两秒内按 25ms 间隔重试，实际 {attempts} 次");
             var game = new Fake { WorldRead = _ => Task.FromException<HuntWorld>(error) };
             var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [],
                 workflows: new IntermittentTradeStore());
-            await bot.TickAsync(stop.Token);
-            Check(game.Releases == 1 && game.Inputs.Count == 0, "角色首读超时应松键让出，不能走周围对象重启分支。");
+            try { await bot.TickAsync(stop.Token); throw new Exception("首次世界读取超时未交给恢复流程"); }
+            catch (HuntSnapshotTimeoutException failure) when (failure == error) { }
+            Check(game.Releases == 1 && game.Inputs.Count == 0, "首次世界读取超时应先松键，再交给恢复流程。");
             reader.WorldRead = null;
             var recovered = await provider.ReadHuntWorldPublicationAsync(stop.Token);
             reader.WorldRead = () => throw new IOException("再次短读");

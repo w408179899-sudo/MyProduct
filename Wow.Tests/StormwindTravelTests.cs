@@ -31,6 +31,24 @@ internal static class StormwindTravelTests
             MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("已在录制路线上，不应重新规划。")
         };
         var start = new RoutePosition(0, StormwindMaintenance.Flight, DateTimeOffset.UnixEpoch);
+        var landing = start with { Point = new(-8867.79m, 673.673m, 97.98177m) };
+        var merchant = StormwindMaintenance.Merchant.Position!.Value;
+        var inn = StormwindMaintenance.Plan(landing, merchant, navigation, null, default, fromInn: true);
+        var flight = StormwindMaintenance.Plan(start, merchant, navigation, null, default);
+        if (inn is not { DetailedGround: true, Waypoints.Count: 15 } || flight is null ||
+            !inn.Waypoints.Take(3).Any(p => PathRecordingBuffer.Distance(p, new(-8858.913m, 659.8846m, 97.00203m)) < 1) ||
+            !inn.Waypoints.TakeLast(6).SequenceEqual(flight.Waypoints.TakeLast(6)) ||
+            !RouteArrival.Ground(4).Contains(inn.Waypoints[^1], merchant))
+            throw new InvalidOperationException("Inn route must exit through the doorway and reach the recorded counter.");
+        foreach (var point in inn.Waypoints.SkipLast(1))
+            if (StormwindMaintenance.Plan(landing with { Point = point }, merchant, navigation, null, default,
+                    fromInn: true)?.Waypoints[^1] != inn.Waypoints[^1])
+                throw new InvalidOperationException("Cannot resume the inn route.");
+        if (!StormwindMaintenance.DirectFromHearthstone(true, landing) ||
+            StormwindMaintenance.DirectFromHearthstone(false, start) ||
+            StormwindMaintenance.DirectFromHearthstone(true, landing with { MapId = 1 }) ||
+            StormwindMaintenance.DirectFromHearthstone(true, landing with { Point = new(-10650, 1167, 34) }))
+            throw new InvalidOperationException("??????????????????");
         foreach (var (goal, arrival) in new[]
         {
             (StormwindMaintenance.Merchant.Position!.Value, RouteArrival.Ground(4)),

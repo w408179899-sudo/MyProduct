@@ -18,6 +18,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     private static readonly TimeSpan TaxiBoardingRetryDelay = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan TaxiReloadJumpDelay = TimeSpan.FromSeconds(1);
     private const int TaxiServiceAttempts = 3;
+    private const int TaxiDestinationCursorRetries = 3;
     private const int TaxiBoardingRetries = 2;
 
     public async Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
@@ -366,6 +367,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
 
             var searchStarted = Stopwatch.GetTimestamp();
             var tried = new HashSet<TaxiButton>();
+            var cursorRetries = 0;
             while (tried.Count < 24)
             {
                 var candidate = window.Buttons.OrderByDescending(button => button.Slot == to.Slot)
@@ -382,25 +384,32 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 }
 
                 tried.Add(candidate);
-                var started = Stopwatch.GetTimestamp();
-                TaxiWindow? moveWindow = null;
-                try
+                while (true)
                 {
-                    await MoveCursorAsync(candidate.Bounds, ui => moveWindow = ui).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    var started = Stopwatch.GetTimestamp();
+                    TaxiWindow? moveWindow = null;
+                    try
+                    {
+                        await MoveCursorAsync(candidate.Bounds, ui => moveWindow = ui).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (error is IOException or MouseMovementTimeoutException)
+                    {
+                        LogHover(candidate, moveWindow, "move_failed", started, null, error.Message);
+                        throw;
+                    }
+                    var waitStarted = Stopwatch.GetTimestamp();
+                    var hover = await WaitForWindowAsync(ui => ui.Buttons.Contains(candidate) &&
+                        candidate.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) && TaxiWindow.TryReadFare(ui.Detail, out _),
+                        TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
+                    LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
+                    if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
+                    if (hover is not { Window: { } latest, Failure: "window_timeout" }) return null;
+                    window = latest;
+                    if (cursorRetries >= TaxiDestinationCursorRetries || !latest.Buttons.Contains(candidate) ||
+                        candidate.Bounds.Contains(latest.Cursor.Position)) break;
+                    cursorRetries++;
                 }
-                catch (Exception error) when (error is IOException or MouseMovementTimeoutException)
-                {
-                    LogHover(candidate, moveWindow, "move_failed", started, null, error.Message);
-                    throw;
-                }
-                var waitStarted = Stopwatch.GetTimestamp();
-                var hover = await WaitForWindowAsync(ui => ui.Buttons.Contains(candidate) &&
-                    candidate.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) && TaxiWindow.TryReadFare(ui.Detail, out _),
-                    TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
-                LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
-                if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
-                if (hover is not { Window: { } latest, Failure: "window_timeout" }) return null;
-                window = latest;
             }
             return null;
 
@@ -427,7 +436,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 {
                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
                     ["phase"] = "destination", ["station"] = to.ChineseName, ["expectedSlot"] = to.Slot,
-                    ["slot"] = candidate.Slot, ["buttonBounds"] = candidate.Bounds.ToString(),
+                    ["cursorRetries"] = cursorRetries, ["slot"] = candidate.Slot, ["buttonBounds"] = candidate.Bounds.ToString(),
                     ["observedButtonBounds"] = observedButton?.Bounds.ToString(),
                     ["cursorX"] = ui?.Cursor.Position.X, ["cursorY"] = ui?.Cursor.Position.Y, ["cursorInside"] = inside,
                     ["mapOpen"] = ui?.MapOpen, ["blocked"] = ui?.Blocked,

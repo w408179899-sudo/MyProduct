@@ -14,7 +14,7 @@ internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject,
 {
     internal bool AwaitingFirstPublication { get; } = awaitingFirstPublication;
     internal string Channel { get; } = channel;
-    internal bool MissingInitialWorldObjects => AwaitingFirstPublication && Channel == "hunt.monsters";
+    internal bool MissingInitialWorldObjects => AwaitingFirstPublication && Channel is "hunt.world" or "hunt.monsters";
     internal Guid Subject { get; } = subject;
 }
 
@@ -113,6 +113,7 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
 
 internal interface IHuntSession : ISkillCombatSession
 {
+    Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token) => Task.CompletedTask;
     Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) => step(token);
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);

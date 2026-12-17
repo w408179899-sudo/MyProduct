@@ -136,7 +136,9 @@ internal sealed partial class HuntController
                 (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
-            _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null),
+            var fromInn = effective.Stormwind && StormwindMaintenance.DirectFromHearthstone(
+                _hearthstoneResume is { MapId: 0 }, frame.Position);
+            _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null, fromInn),
                 bagsFull, lowDurability, refillArrows)
             {
                 Stormwind = effective.Stormwind,
@@ -685,12 +687,14 @@ internal sealed partial class HuntController
         var observedAt = _clock.GetTimestamp();
         var merchant = trip.Phase == MaintenancePhase.Travel && reach == MerchantReach;
         var searchReach = merchant ? RouteArrival.MerchantInteractionReach : reach;
+        // The checkpoint preserves the flight anchor only for arrivals via the flight master.
+        var fromInn = trip.Stormwind && merchant && trip.CurrentStop.Anchors.Count == 0;
         var fixedLeg = trip.Stormwind && (merchant || trip.Phase == MaintenancePhase.AuctionTravel ||
             returning && !trip.AtReturnStation);
         var cityIn = trip.Stormwind && !returning && !fixedLeg && !StormwindMaintenance.InCity(frame.Position.Point);
         var cityOut = trip.Stormwind && returning && trip.AtReturnStation && !StormwindMaintenance.InCity(destination) &&
             StormwindMaintenance.InCity(frame.Position.Point);
-        var route = fixedLeg ? StormwindMaintenance.Plan(frame.Position, destination, planner, monsterObstacles, token) :
+        var route = fixedLeg ? StormwindMaintenance.Plan(frame.Position, destination, planner, monsterObstacles, token, fromInn) :
             cityIn || cityOut || TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null :
                 planner.PlanTravelLeg(frame.Position, destination, (double)searchReach, token, monsterObstacles);
         if (merchant)
@@ -873,10 +877,11 @@ internal sealed partial class HuntController
         return route.MapId == map && route.Points.Count != 0 ? npc with { Position = route.Points[^1] } : null;
     }
 
-    private MerchantStop[] BuildMerchantStops(CleanupNpcBinding? cleanup, bool sell, CleanupNpcBinding? repair, CleanupNpcBinding? arrow)
+    private MerchantStop[] BuildMerchantStops(CleanupNpcBinding? cleanup, bool sell, CleanupNpcBinding? repair,
+        CleanupNpcBinding? arrow, bool fromInn)
     {
         var route = settings.CleanupRoute;
-        IReadOnlyList<HuntRoutePoint> anchors = settings.Maintenance.Stormwind ? [StormwindMaintenance.Flight] :
+        IReadOnlyList<HuntRoutePoint> anchors = settings.Maintenance.Stormwind ? (fromInn ? [] : [StormwindMaintenance.Flight]) :
             cleanup is not null && route.MapId == cleanup.MapId &&
             (route.CleanupNpc is null || route.CleanupNpc.EntryId == cleanup.EntryId) ? route.Points : [];
         List<MerchantStop> stops = [];

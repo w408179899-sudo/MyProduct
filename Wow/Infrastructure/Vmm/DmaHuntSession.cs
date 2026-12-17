@@ -45,10 +45,16 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             await ReleaseCameraAsync().ConfigureAwait(false);
             _cameraSession = world.Session;
         }
+        stall?.Progress.ObservePublication(false, publication.Stamp.Generation, publication.Stamp.Version);
         if (stall is not null) ObserveActionFeedback(publication, moving);
         return world;
     }
-    public Task<HuntMonsters> ReadMonstersAsync(CancellationToken token) => snapshots.ReadHuntMonstersAsync(token);
+    public async Task<HuntMonsters> ReadMonstersAsync(CancellationToken token)
+    {
+        var publication = await snapshots.ReadHuntMonsterPublicationAsync(token).ConfigureAwait(false);
+        stall?.Progress.ObservePublication(true, publication.Stamp.Generation, publication.Stamp.Version);
+        return publication.Value;
+    }
     public async Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token)
     {
         var ui = await snapshots.ReadRecoveryUiInSessionAsync(expected.Session, token).ConfigureAwait(false);
@@ -208,6 +214,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                     return HuntMove.Blocked;
                 }
             }
+            if (stall is not null)
+            {
+                var prior = request.WaypointChanged;
+                request = request with { WaypointChanged = (points, index) =>
+                {
+                    stall.Progress.Waypoint(points[index]);
+                    prior?.Invoke(points, index);
+                } };
+            }
             if (request.ShowOnRadar)
                 await snapshots.ExecuteRadarRouteAsync(expected, request, follower.ExecuteAsync, cancellation).ConfigureAwait(false);
             else
@@ -279,7 +294,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 ObserveStall(_movementEvidence, progressed: false);
             throw;
         }
-        finally { ResetMovementFeedback(); }
+        finally { stall?.Progress.EndRoute(); ResetMovementFeedback(); }
 
         async Task JumpAsync(HuntRoutePoint target, double reach, CancellationToken cancellation)
         {

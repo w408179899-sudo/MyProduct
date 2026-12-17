@@ -29,6 +29,11 @@ internal sealed partial class DmaMerchantSale
                     if (!Ready(start, frame)) throw new InvalidOperationException("炉石回程期间角色状态已变化。");
                 } while (PathRecordingBuffer.Distance(frame.Position.Point, start.Position.Point) < 40 &&
                     ++attempts < 50);
+                var confirmed = frame.Position.CapturedAt > start.Position.CapturedAt &&
+                    PathRecordingBuffer.Distance(frame.Position.Point, start.Position.Point) >= 40;
+                if (StormwindMaintenance.DirectFromHearthstone(confirmed, frame.Position))
+                    return await WalkCityAsync(game, navigation, frame, StormwindMaintenance.Merchant.Position!.Value,
+                        RouteArrival.Ground(MerchantInteraction.Reach), log, token, fromInn: true).ConfigureAwait(false);
             }
         }
         if (!StormwindMaintenance.InCity(frame.Position.Point))
@@ -72,14 +77,15 @@ internal sealed partial class DmaMerchantSale
         current.Life == HuntLife.Alive && current.OnTaxi == false && current.Target is not { Defending: true, Health: > 0 };
 
     internal static async Task<HuntWorld> WalkCityAsync(IHuntSession game, IHuntNavigation navigation, HuntWorld start,
-        HuntRoutePoint goal, RouteArrival arrival, IAppLogger log, CancellationToken token, bool fixedLeg = true)
+        HuntRoutePoint goal, RouteArrival arrival, IAppLogger log, CancellationToken token, bool fixedLeg = true,
+        bool fromInn = false)
     {
         var frame = start;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             if (!Ready(start, frame)) break;
             if (arrival.Contains(frame.Position.Point, goal)) return frame;
-            var route = fixedLeg ? StormwindMaintenance.Plan(frame.Position, goal, navigation, null, token) :
+            var route = fixedLeg ? StormwindMaintenance.Plan(frame.Position, goal, navigation, null, token, fromInn) :
                 navigation.PlanTravelLeg(frame.Position, goal, arrival.Radius, token);
             if (route is not { Waypoints.Count: > 0 } || !arrival.Contains(route.Waypoints[^1], goal)) break;
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);

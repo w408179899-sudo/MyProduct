@@ -3,7 +3,7 @@ using Wow.Core.Hunting;
 
 namespace Wow.Core.Paths;
 
-// Stormwind, map 0. NPC and mailbox endpoints identify the leg. Movement uses the recorded player positions.
+// Stormwind, map 0. NPC and mailbox endpoints identify the leg. The inn approach is generated offline. Other legs use recorded player positions.
 internal static class StormwindMaintenance
 {
     internal static readonly HuntRoutePoint Flight = new(-8832.475m, 484.288m, 109.6137m);
@@ -18,6 +18,9 @@ internal static class StormwindMaintenance
         settings with { CleanupNpc = Merchant, RepairNpc = Merchant, ArrowNpc = Merchant, AuctionNpc = Auction };
 
     internal static bool InCity(HuntRoutePoint p) => PathRecordingBuffer.Distance(p, Flight) < 320;
+
+    internal static bool DirectFromHearthstone(bool confirmed, RoutePosition landing) =>
+        confirmed && landing.MapId == 0 && InCity(landing.Point);
 
     private static readonly HuntRoutePoint[][] Legs =
     [
@@ -154,15 +157,31 @@ internal static class StormwindMaintenance
         ],
     ];
 
+    // Map 0, innkeeper 6740 reference to the shop entrance, then the recorded approach to the counter.
+    private static readonly HuntRoutePoint[] InnToMerchant =
+    [
+        new(-8867.79m, 673.673m, 97.98177m),
+        new(-8864m, 669.2m, 97.90305m),
+        new(-8862.8m, 665.2m, 97.90306m),
+        new(-8858.4m, 659.6m, 96.92909m),
+        new(-8851.601m, 661.6m, 97.1642m),
+        new(-8842m, 669.6m, 97.91948m),
+        new(-8835.2m, 672.4m, 98.27773m),
+        new(-8818m, 681.2m, 97.96137m),
+        new(-8798.8m, 684.8m, 101.3616m),
+        new(-8796.8m, 685.6m, 101.6259m),
+        .. Legs[0][^6..]
+    ];
+
     internal static CoordinateRoute? Plan(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
-        HuntMonsterObstacles? obstacles, CancellationToken token)
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false)
     {
         token.ThrowIfCancellationRequested();
         if (start.MapId != 0) return null;
         var index = destination == Merchant.Position ? 0 : destination == Mail ? 1 :
             destination == Auction.Position ? 2 : destination == Flight ? 3 : -1;
         if (index < 0) return null;
-        var path = Legs[index];
+        var path = fromInn && index == 0 ? InnToMerchant : Legs[index];
         var nearest = Enumerable.Range(0, path.Length).MinBy(i => PathRecordingBuffer.Distance(start.Point, path[i]));
         var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
         var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;

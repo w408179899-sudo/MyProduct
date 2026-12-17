@@ -1,6 +1,7 @@
 using System.Drawing;
 using Wow.Application.Accounts;
 using Wow.Application.Input;
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Skills;
 
@@ -74,7 +75,12 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         if (scope.GameCount > 1) return new(generation, default, MultipleGames: true);
         if (scope.Actor is { } actor)
         {
-            var identity = await _snapshots.ReadCharacterInSessionAsync(actor, token).ConfigureAwait(false);
+            CharacterIdentity? identity;
+            try { identity = await _snapshots.ReadCharacterInSessionAsync(actor, token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw new LoginCharacterReadCanceledException(token);
+            }
             if (identity?.Session != actor) throw new IOException("\u7b49\u5f85\u6e38\u620f\u53d1\u5e03\u5f53\u524d\u89d2\u8272\u540d\u5b57\u3002");
             return new(generation, scope.Wow, InWorldCharacter: identity.Name, Actor: actor);
         }
