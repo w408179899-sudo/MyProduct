@@ -13,7 +13,7 @@ internal sealed partial class WowRecoveryUi
     internal VendorDialog ReadVendorDialog(SkillGameSession session, CancellationToken token)
     {
         var (_, globals, viewport) = ReadViewport();
-        if (ShownDialogs(globals).Length > 0 || HasTradeOrMailPanel(globals, includeMerchant: true))
+        if (ShownDialogs(globals).Length > 0 || HasManagedPanel(globals, "TradeFrame", "MailFrame", "MerchantFrame"))
             return new(session, viewport.Cursor, null);
         var gossip = ReadGossipButton(globals, viewport, (option, _) =>
         {

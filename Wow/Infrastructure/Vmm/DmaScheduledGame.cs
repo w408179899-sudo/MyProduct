@@ -38,6 +38,7 @@ internal sealed class DmaScheduledGame(IAccountProfileStore accounts, IHardwareP
                     throw new InvalidOperationException("定时计划无法连接账号绑定的 KMBox。");
                 var reader = new WowSkillReader(vmm);
                 using var snapshots = new WowSkillSnapshotProvider(reader, logger);
+                using var automationScope = snapshots.BeginAutomation();
                 try
                 {
                     if (login)

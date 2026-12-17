@@ -807,7 +807,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         SetState(HuntState.Patrol);
         var keepMoving = HuntTravelMovementGuard();
         var moved = await MoveToPlannedPointAsync(frame, route.Points[point], settings.PathReachDistance,
-            keepMoving, token, useStairNavigation: true).ConfigureAwait(false);
+            keepMoving, token, useStairNavigation: true, navigationReach: settings.NavigationReach).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
             if (await TryRecoverNavigationAsync(frame, route.Points[point], keepMoving, token).ConfigureAwait(false)
@@ -832,7 +832,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         SetState(HuntState.ReturnHome);
         var keepMoving = searchWhileMoving ? HuntTravelMovementGuard() : DefenseMovementGuard();
-        var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token, useStairNavigation: true).ConfigureAwait(false);
+        var moved = await MoveToPlannedPointAsync(frame, point, reach, keepMoving, token, useStairNavigation: true, navigationReach: settings.NavigationReach).ConfigureAwait(false);
         return moved != HuntMove.Blocked ||
             await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false) != HuntMove.Blocked;
     }

@@ -11,6 +11,8 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowHuntCareObservationSource
 {
     SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntCareSnapshot> ObserveCareFeedback(SkillGameSession session, CareRule? rule,
+        CareRestSettings? rest, CancellationToken token) => ObserveCare(session, token);
     SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
         ObserveCare(session, token);
 }
@@ -23,6 +25,20 @@ internal sealed partial class WowSkillReader
 
     public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
         ObserveCareCore(session, token);
+
+    public SkillObservation<HuntCareSnapshot> ObserveCareFeedback(SkillGameSession session, CareRule? rule,
+        CareRestSettings? rest, CancellationToken token)
+    {
+        var hunt = HuntLayout(session);
+        var now = ReadUInt32LittleEndian(_memory.Relative(_memory.Layout.GameClock, 4));
+        var recovering = rest is not null || rule?.Action.Method == CareMethod.Food;
+        var snapshot = _units.ReadCare(session, hunt, _petCombat!, rule is null ? [] : [rule], rest, now, token,
+            out var selected, readSelectedLivingTarget: recovering);
+        if (recovering && snapshot.Life == HuntLife.Alive && !snapshot.InCombat)
+            Require(selected.HasValue, "恢复期间未核实当前战斗目标。");
+        // No action-bar or cooldown scan for an already submitted action.
+        return new(snapshot, false) { SelectedLivingTarget = selected };
+    }
 
     public SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
         ObserveCareCore(session, token, action);

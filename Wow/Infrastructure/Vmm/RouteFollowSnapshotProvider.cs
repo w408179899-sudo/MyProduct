@@ -23,9 +23,13 @@ internal sealed class RouteFollowSnapshotProvider(Func<RouteFollowObservation> c
     private RouteFollowFields? _merged;
     private bool _closed;
 
+    public Task<RouteFollowPose> ReadActionAsync(CancellationToken token) => ReadCoreAsync(null, token);
+    public Task<RouteFollowPose> ReadAsync(CancellationToken token) => ReadCoreAsync(_merged, token);
+
     // Calls are serialized by the child command loop.
-    public async Task<RouteFollowPose> ReadAsync(CancellationToken token)
+    private async Task<RouteFollowPose> ReadCoreAsync(RouteFollowFields? pending, CancellationToken token)
     {
+        var started = TimeProvider.System.GetTimestamp();
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -35,7 +39,6 @@ internal sealed class RouteFollowSnapshotProvider(Func<RouteFollowObservation> c
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
                 token.ThrowIfCancellationRequested();
-                if (_published is not null) return _published;
                 await Task.Delay(25, token).ConfigureAwait(false);
                 continue;
             }
@@ -46,17 +49,25 @@ internal sealed class RouteFollowSnapshotProvider(Func<RouteFollowObservation> c
                 _published = null;
                 _process = sample.Process;
                 _actor = sample.Actor;
-                _merged = null;
+                pending = _merged = null;
                 if (_closed) throw SessionChanged();
             }
             if (!sample.SessionChanged && sample.Fields is { } fields && sample.Actor is { } owner &&
                 owner.Process == _process && owner.Map == fields.Position.MapId)
             {
-                _merged = fields.Merge(_merged);
-                if (_merged.Camera is { } camera && _merged.IsDead is bool dead)
-                    _published = new(_merged.Position, camera, dead);
+                if (TimeProvider.System.GetElapsedTime(started).TotalMilliseconds > 150)
+                {
+                    pending = null;
+                    started = TimeProvider.System.GetTimestamp();
+                }
+                pending = fields.Merge(pending);
+                if (pending.Camera is { } camera && pending.IsDead is bool dead)
+                {
+                    _merged = pending;
+                    _published = new(pending.Position, camera, dead);
+                    return _published;
+                }
             }
-            if (_published is { } current) return current;
             await Task.Delay(25, token).ConfigureAwait(false);
         }
     }

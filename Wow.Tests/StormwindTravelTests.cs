@@ -24,6 +24,49 @@ internal static class StormwindTravelTests
             throw new InvalidOperationException("固定路线应独立选择往返航线。");
     }
 
+    internal static void Orgrimmar()
+    {
+        var original = new MaintenanceSettings { FixedCity = "Orgrimmar", UseCityHearthstone = true,
+            CleanupNpc = StormwindMaintenance.Merchant };
+        var saved = MaintenanceNpcSettings.From(original).Normalize().ApplyTo(new());
+        var settings = CityRoute.Resolve(saved);
+        var city = settings.City ?? throw new InvalidOperationException();
+        if (saved.CleanupNpc != original.CleanupNpc || !saved.UseCityHearthstone ||
+            settings.CleanupNpc?.EntryId != 3410 || settings.ArrowNpc != settings.CleanupNpc ||
+            settings.RepairNpc != settings.CleanupNpc || settings.AuctionNpc?.EntryId != 8673 || city.MailEntry != 658919)
+            throw new InvalidOperationException("奥格瑞玛服务绑定错误。");
+        var endpoints = new[] { city.Flight, city.Merchant.Position!.Value, city.Mail, city.Auction.Position!.Value, city.Flight };
+        if (city.Legs.Count != 4 || city.Legs.Where((leg, i) => leg.Origin != endpoints[i] || leg.Destination != endpoints[i + 1]).Any())
+            throw new InvalidOperationException("每段起终点应使用站点坐标。");
+        var nav = new HuntTests.FakeHuntNavigation();
+        var field = TaxiStation.Catalog.First(s => s.MapId == 1 && s.EntryId == 3615).Master;
+        PointTaxiRoute? Trip(HuntRoutePoint from, HuntRoutePoint to, string purpose) =>
+            PointTaxiRoute.Choose(nav, new(1, from, DateTimeOffset.UnixEpoch), to, RouteArrival.Ground(2.25),
+                5000, null, HuntMonsterObstacles.Empty, default, out _, purpose: purpose);
+        if (Trip(field, city.Flight, "city_in")?.To.EntryId != 3310 ||
+            Trip(city.Flight, field, "city_out")?.From.EntryId != 3310)
+            throw new InvalidOperationException("奥格瑞玛往返选站错误。");
+        nav.MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("固定路线不应重新规划。");
+        var start = new RoutePosition(1, city.Flight, DateTimeOffset.UnixEpoch);
+        foreach (var (goal, arrival) in new[]
+        {
+            (city.Merchant.Position!.Value, RouteArrival.Ground(4)),
+            (city.Mail, RouteArrival.Ground(3)),
+            (city.Auction.Position!.Value, RouteArrival.Auctioneer),
+            (city.Flight, RouteArrival.FlightMaster)
+        })
+        {
+            var route = city.Plan(start, goal, nav, null, default);
+            if (route is not { DetailedGround: true, MapId: 1 } || !arrival.Contains(route.Waypoints[^1], goal) ||
+                (goal == city.Flight) != (route.JumpWaypoints.Count == 1) ||
+                route.Waypoints.Any(p => PathRecordingBuffer.Distance(p, new(1880.455m, -4553.546m, 28.46m)) < 6))
+                throw new InvalidOperationException(goal.ToString());
+            start = start with { Point = route.Waypoints[^1] };
+        }
+        if (city.Plan(start with { MapId = 0 }, city.Mail, nav, null, default) is not null)
+            throw new InvalidOperationException("地图错误应拒绝执行。");
+    }
+
     internal static void FixedLegs()
     {
         var navigation = new HuntTests.FakeHuntNavigation
@@ -33,21 +76,21 @@ internal static class StormwindTravelTests
         var start = new RoutePosition(0, StormwindMaintenance.Flight, DateTimeOffset.UnixEpoch);
         var landing = start with { Point = new(-8867.79m, 673.673m, 97.98177m) };
         var merchant = StormwindMaintenance.Merchant.Position!.Value;
-        var inn = StormwindMaintenance.Plan(landing, merchant, navigation, null, default, fromInn: true);
-        var flight = StormwindMaintenance.Plan(start, merchant, navigation, null, default);
+        var inn = StormwindMaintenance.Route.Plan(landing, merchant, navigation, null, default, fromInn: true);
+        var flight = StormwindMaintenance.Route.Plan(start, merchant, navigation, null, default);
         if (inn is not { DetailedGround: true, Waypoints.Count: 15 } || flight is null ||
             !inn.Waypoints.Take(3).Any(p => PathRecordingBuffer.Distance(p, new(-8858.913m, 659.8846m, 97.00203m)) < 1) ||
             !inn.Waypoints.TakeLast(6).SequenceEqual(flight.Waypoints.TakeLast(6)) ||
             !RouteArrival.Ground(4).Contains(inn.Waypoints[^1], merchant))
             throw new InvalidOperationException("Inn route must exit through the doorway and reach the recorded counter.");
         foreach (var point in inn.Waypoints.SkipLast(1))
-            if (StormwindMaintenance.Plan(landing with { Point = point }, merchant, navigation, null, default,
+            if (StormwindMaintenance.Route.Plan(landing with { Point = point }, merchant, navigation, null, default,
                     fromInn: true)?.Waypoints[^1] != inn.Waypoints[^1])
                 throw new InvalidOperationException("Cannot resume the inn route.");
-        if (!StormwindMaintenance.DirectFromHearthstone(true, landing) ||
-            StormwindMaintenance.DirectFromHearthstone(false, start) ||
-            StormwindMaintenance.DirectFromHearthstone(true, landing with { MapId = 1 }) ||
-            StormwindMaintenance.DirectFromHearthstone(true, landing with { Point = new(-10650, 1167, 34) }))
+        if (!StormwindMaintenance.Route.DirectFromHearthstone(true, landing) ||
+            StormwindMaintenance.Route.DirectFromHearthstone(false, start) ||
+            StormwindMaintenance.Route.DirectFromHearthstone(true, landing with { MapId = 1 }) ||
+            StormwindMaintenance.Route.DirectFromHearthstone(true, landing with { Point = new(-10650, 1167, 34) }))
             throw new InvalidOperationException("??????????????????");
         foreach (var (goal, arrival) in new[]
         {
@@ -57,12 +100,12 @@ internal static class StormwindTravelTests
             (StormwindMaintenance.Flight, RouteArrival.FlightMaster)
         })
         {
-            var route = StormwindMaintenance.Plan(start, goal, navigation, null, default);
+            var route = StormwindMaintenance.Route.Plan(start, goal, navigation, null, default);
             if (route is not { DetailedGround: true, Waypoints.Count: > 5 } ||
                 !arrival.Contains(route.Waypoints[^1], goal)) throw new InvalidOperationException(goal.ToString());
             start = new(0, route.Waypoints[^1], start.CapturedAt);
         }
-        if (StormwindMaintenance.Plan(start with { MapId = 1 }, StormwindMaintenance.Mail, navigation, null, default) is not null)
+        if (StormwindMaintenance.Route.Plan(start with { MapId = 1 }, StormwindMaintenance.Mail, navigation, null, default) is not null)
             throw new InvalidOperationException("地图错误时不应套用固定路线。");
     }
 

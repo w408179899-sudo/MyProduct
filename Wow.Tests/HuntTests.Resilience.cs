@@ -46,6 +46,8 @@ internal static partial class HuntTests
               Equals(monsters.Fields.GetValueOrDefault("slotReadAddress"), "0x21000") &&
               Equals(monsters.Fields.GetValueOrDefault("slotReturnedBytes"), 128),
             "角色通道限流不能吞掉怪物通道的首条诊断，日志保留首次失败的槽位块。");
+        reader.MonsterRead = () => new(new(Scope, []), true);
+        Check(await provider.ReadRevivalSurveyAsync(Scope, default) is not null, "完整空表可以发布复活范围。");
         reader.MonsterRead = () => throw new MonsterSlotReadException("怪物对象表读取期间发生变化。",
             new("capture", 1, 0, 4096, 0, 0x20000));
         Check(await provider.ReadRevivalSurveyAsync(Scope, default) is null, "丢失整表读取后没有可用于动作的发布值。");

@@ -65,6 +65,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                     async Task<bool> RunAutomationAsync()
                     {
+                        using var automationScope = session.BeginAutomation();
                         try
                         {
                             var connected = await keyboard.ConnectAsync(exclusive).ConfigureAwait(false);

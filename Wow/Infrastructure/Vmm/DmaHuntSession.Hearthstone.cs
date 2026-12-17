@@ -14,7 +14,7 @@ internal sealed partial class DmaHuntSession
         UseHearthstoneAsync(expected, token, onlineRest: true);
 
     public Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
-        UseHearthstoneAsync(expected, token, onlineRest: true, stormwind: true);
+        UseHearthstoneAsync(expected, token, onlineRest: true, fixedCity: true);
 
     internal async Task<bool> RestJumpAsync(CancellationToken token)
     {
@@ -22,7 +22,7 @@ internal sealed partial class DmaHuntSession
         return (await input.PressKeyAsync("Space", Tap, token).ConfigureAwait(false)).Success;
     }
 
-    private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest, bool stormwind = false)
+    private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest, bool fixedCity = false)
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
         if (expected.Life != HuntLife.Alive) return HearthstoneUseResult.Deferred;
@@ -32,7 +32,7 @@ internal sealed partial class DmaHuntSession
         var sent = false;
         try
         {
-            if (await snapshots.CheckHearthstoneDestinationAsync(expected.Session, scan, stormwind).ConfigureAwait(false) is { } decision)
+            if (await snapshots.CheckHearthstoneDestinationAsync(expected.Session, scan, fixedCity).ConfigureAwait(false) is { } decision)
                 return decision;
             var inventory = await snapshots.ReadInventoryInSessionAsync(expected.Session, scan).ConfigureAwait(false);
             if (inventory is null) return HearthstoneUseResult.Deferred;
@@ -41,7 +41,7 @@ internal sealed partial class DmaHuntSession
             if (item is null) return HearthstoneUseResult.Unavailable;
             if (item.Name is null) return HearthstoneUseResult.Deferred;
 
-            var ui = await snapshots.TryReadEquipmentUiAsync(expected.Session, scan).ConfigureAwait(false);
+            var ui = await snapshots.TryReadBagUiAsync(expected.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != expected.Session) return HearthstoneUseResult.Deferred;
             await ReleaseCameraAsync().ConfigureAwait(false);
             if (ui.Find(item.Bag, item.Slot) is null)
@@ -50,14 +50,14 @@ internal sealed partial class DmaHuntSession
                 if (!await snapshots.TryOpenHearthstoneBagAsync(expected, item, key, async (command, current) =>
                     {
                         await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
-                    }, scan, onlineRest, stormwind).ConfigureAwait(false)) return HearthstoneUseResult.Deferred;
-                ui = await WaitForUiAsync(expected.Session, view => view.Find(item.Bag, item.Slot) is not null, scan)
+                    }, scan, onlineRest, fixedCity).ConfigureAwait(false)) return HearthstoneUseResult.Deferred;
+                ui = await WaitForBagUiAsync(expected.Session, view => view.Find(item.Bag, item.Slot) is not null, scan)
                     .ConfigureAwait(false);
             }
 
             if (ui?.Find(item.Bag, item.Slot) is not { } slot) return HearthstoneUseResult.Deferred;
             await MoveToInventoryControlAsync(expected.Session, slot.Bounds, scan).ConfigureAwait(false);
-            var hovered = await WaitForUiAsync(expected.Session, view =>
+            var hovered = await WaitForBagUiAsync(expected.Session, view =>
                 view.IsHovering(item, slot.Bounds), scan)
                 .ConfigureAwait(false);
             if (hovered is null) return HearthstoneUseResult.Deferred;
@@ -66,7 +66,7 @@ internal sealed partial class DmaHuntSession
                 // A physical click may reach the client even if the device fails to acknowledge it.
                 sent = true;
                 await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);
-            }, scan, onlineRest, stormwind).ConfigureAwait(false);
+            }, scan, onlineRest, fixedCity).ConfigureAwait(false);
             return sent ? HearthstoneUseResult.Sent : HearthstoneUseResult.Deferred;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && scan.IsCancellationRequested)

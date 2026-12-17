@@ -20,19 +20,15 @@ internal sealed partial class WowRecoveryUi
 
         var (_, globals, viewport) = ReadViewport();
         var cursor = viewport.Cursor;
-        var popups = new List<(int Slot, ulong Frame)>();
-        for (var slot = 1; slot <= 4; slot++)
+        token.ThrowIfCancellationRequested();
+        var popups = ShownDialogs(globals);
+        if (popups.Length != 0)
         {
-            token.ThrowIfCancellationRequested();
-            if (Get(globals, $"StaticPopup{slot}") is (TableType, var frame) && ExitFrameVisible(frame))
-                popups.Add((slot, frame));
-        }
-
-        if (popups.Count != 0)
-        {
-            if (popups.Count != 1 || Get(popups[0].Frame, "which") is not (String, var kind) || Text((String, kind)) != "QUIT")
+            if (popups.Length != 1 || Get(popups[0], "which") is not (String, var kind) || Text((String, kind)) != "QUIT")
                 return new(ExitPanel.OtherPopup, cursor);
-            var (slot, popup) = popups[0];
+            var popup = popups[0];
+            var slot = Enumerable.Range(1, 4).FirstOrDefault(i => Get(globals, $"StaticPopup{i}") == (TableType, popup));
+            if (slot == 0 || !ExitFrameVisible(popup)) return new(ExitPanel.OtherPopup, cursor);
             if (Get(globals, $"StaticPopup{slot}Button1") is (TableType, var button))
             {
                 var bounds = ExitBounds(viewport, button);

@@ -19,8 +19,13 @@ internal static class InventoryTests
     internal static void ReadsTaxiButtonSlotDiagnostics() => VerifyUi(shortNodeTail: false, taxiMap: true);
     internal static void ReadsActionBarHotkeyDuringBindingShortRead() => VerifyUi(shortNodeTail: false, actionBar: true);
 
+    internal static void FieldPanels() => VerifyUi(false, scenario: "field");
+    internal static void ShortcutPanels() => VerifyUi(false, scenario: "shortcut");
+    internal static void ClosedAuction() => VerifyUi(false, scenario: "auction");
+    internal static void HiddenExitPopup() => VerifyUi(false, scenario: "exit");
+
     private static void VerifyUi(bool shortNodeTail, bool repairOnly = false, bool taxiGossip = false, bool taxiMap = false,
-        bool actionBar = false)
+        bool actionBar = false, string? scenario = null)
     {
         const ulong module = 0x10000, heap = 0x40000000;
         const int nodeSize = 0x38;
@@ -69,9 +74,10 @@ internal static class InventoryTests
         WriteUInt32LittleEndian(At(slots + 0x40, 4), 1);
         WriteUInt64LittleEndian(At(slots + 0x20, 8), slotValues);
         Value(slotValues, 5, button);
-        var bags = Table(Frame());
+        var bagFrame = Frame();
+        var bags = Table(bagFrame);
         Set(bags, "Items", 5, slots);
-        var globals = Table(0, taxiMap ? (byte)8 : (byte)5);
+        var globals = Table(0, taxiMap || scenario != null ? (byte)8 : repairOnly ? (byte)7 : (byte)5);
         Set(globals, "UIParent", 5, Table(Frame()));
         Set(globals, "TradeFrame", 5, trade);
         Set(globals, "MailFrame", 5, mail);
@@ -90,10 +96,13 @@ internal static class InventoryTests
             instructions[module + 0x9AB57C] = Convert.FromHexString("488B5D408B8348010000894538");
             instructions[module + 0x9BE97C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
             instructions[module + 0xB5ABCC] = Convert.FromHexString("488B5D40F683580200000F0F954530");
-            var merchant = Table(Frame());
+            var merchantFrame = Frame();
+            WriteSingleLittleEndian(At(merchantFrame + 0x44, 4), .6f);
+            var merchant = Table(merchantFrame);
             Set(merchant, "selectedTab", 3, BitConverter.DoubleToUInt64Bits(1));
             Set(merchant, "page", 3, BitConverter.DoubleToUInt64Bits(1));
             var repair = Frame(0x259);
+            WriteSingleLittleEndian(At(repair + 0x44, 4), .7f);
             At(repair + 0x258, 1)[0] = 1;
             Set(globals, "MerchantFrame", 5, merchant);
             Set(globals, "MerchantRepairAllButton", 5, Table(repair));
@@ -105,8 +114,10 @@ internal static class InventoryTests
             SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
             KeyCommandCount: 0x4300, KeyCommandRows: 0, OverrideKeyCount: 0x4310, OverrideKeyRows: 0, AlternateKeys: 0,
             AlternateKeyFlag1: 0x4320, AlternateKeyFlag2: 0x4330, AlternateKeyFlag3: 0x4340) : null!;
+        var failFirstSlot = false;
         var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
+            if (failFirstSlot && address == buttonFrame + 0x148) return [];
             if (instructions.TryGetValue(address, out var instruction)) return instruction;
             if (shortNodeTail && address == shortNodes && address + (uint)size > pageEnd)
             {
@@ -119,6 +130,72 @@ internal static class InventoryTests
         });
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
+        if (scenario != null)
+        {
+            var auction = Table(0x50002000);
+            var vendor = Table(0x50003000);
+            Set(globals, "MerchantFrame", 5, vendor);
+            if (scenario == "auction")
+            {
+                var closed = Frame();
+                At(closed + 0x11C, 1)[0] = 0;
+                Set(globals, "AuctionHouseFrame", 5, Table(closed));
+                Set(globals, "AuctionHouseMultisellProgressFrame", 5, Table(0x50004000));
+                Check(!ui.ReadAuctionWindow(session).Blocked, "关闭拍卖行时忽略批量进度");
+                Set(panels, "left", 5, vendor);
+                Check(ui.ReadAuctionWindow(session).Blocked, "商人开启时阻止拍卖");
+                At(closed + 0x11C, 1)[0] = 2;
+                Set(panels, "left", 0, 0);
+                try { ui.ReadAuctionWindow(session); }
+                catch (IOException) { return; }
+                throw new InvalidOperationException("拍卖行已打开必须核实批量进度");
+            }
+            if (scenario == "exit")
+            {
+                instructions[module + 0x9BE980] = Convert.FromHexString("8B831C010000D1E84022C7");
+                var hidden = Table(0x50005000);
+                Set(globals, "StaticPopup1", 5, hidden);
+                var menu = Frame();
+                At(menu + 0x11C, 1)[0] = 0;
+                Set(globals, "GameMenuFrame", 5, Table(menu));
+                Check(ui.ReadGameExit(default).Panel == ExitPanel.World, "忽略休眠弹窗");
+                Set(globals, "StaticPopup_FindVisible", 6, Closure(ArrayOf(hidden)));
+                Check(ui.ReadGameExit(default).Panel == ExitPanel.OtherPopup, "未知弹窗阻止退出");
+                return;
+            }
+            Set(globals, "AuctionHouseFrame", 5, auction);
+            Set(globals, "BankFrame", 5, Table(0x50004000));
+            Set(globals, "GossipFrame", 5, Table(0x50005000));
+            Set(globals, "QuestFrame", 5, Table(0x50006000));
+            Set(globals, "TaxiFrame", 5, Table(0x50007000));
+            if (scenario == "shortcut")
+            {
+                At(bagFrame + 0x11C, 1)[0] = 0;
+                Check(!ui.ReadPanels(session).Blocked, "休眠窗口不影响快捷面板");
+                Set(panels, "doublewide", 5, auction);
+                Check(ui.ReadPanels(session).Blocked, "活动拍卖行阻止快捷面板");
+                return;
+            }
+            Set(globals, "CharacterFrame", 5, Table(0x50008000));
+            Check(ui.ReadEquipmentUi(session, default).Find(0, 1) != null, "休眠窗口不影响背包");
+            var character = Table(Frame());
+            Set(globals, "CharacterFrame", 5, character);
+            Set(globals, "CharacterHeadSlot", 5, Table(0x50009000));
+            Set(panels, "left", 5, character);
+            var bagOnly = ui.ReadEquipmentUi(session, default, equipment: false);
+            Check(bagOnly.CharacterShown && !bagOnly.Blocked, "背包只需角色面板遮挡范围");
+            var failed = false;
+            try { ui.ReadEquipmentUi(session, default); }
+            catch (IOException) { failed = true; }
+            Check(failed, "穿装所需的头部格位不可读时不能发布");
+            Set(panels, "left", 0, 0);
+            foreach (var active in new[] { auction, vendor, trade, mail })
+            {
+                Set(panels, "doublewide", 5, active);
+                Check(ui.ReadEquipmentUi(session, default).Blocked, "活动服务窗口阻止背包操作");
+            }
+            return;
+        }
         if (actionBar)
         {
             var actionFrame = Frame();
@@ -256,6 +333,26 @@ internal static class InventoryTests
         {
             Check(ui.ReadMerchant(session, readSlots: false, default, readRepair: true).Controls is { RepairAll.IsEmpty: false },
                 "货物布局不能读取时，独立的修理快照仍可发布全部修理按钮。");
+            WriteSingleLittleEndian(At(buttonFrame + 0x4C, 4), .25f);
+            var otherFrame = Frame();
+            WriteSingleLittleEndian(At(otherFrame + 0x44, 4), .25f);
+            WriteSingleLittleEndian(At(otherFrame + 0x4C, 4), .5f);
+            WriteInt32LittleEndian(At(otherFrame + 0x148, 4), 2);
+            var other = Table(otherFrame);
+            Set(other, "bagID", 3, 0);
+            var values = Allocate(0x30);
+            Value(values, 5, button);
+            Value(values + 0x18, 5, other);
+            WriteUInt32LittleEndian(At(slots + 0x40, 4), 2);
+            WriteUInt64LittleEndian(At(slots + 0x20, 8), values);
+            failFirstSlot = true;
+            var partial = ui.ReadMerchant(session, true, default, out var sample);
+            Check(sample is { Buttons: [{ Observed: false }, { Observed: true, Slot.Slot: 2 }] } &&
+                partial.Slots is [{ Slot: 2 }], "第一格短读不能丢掉第二格的空位观测。");
+            failFirstSlot = false;
+            var complete = ui.ReadMerchant(session, true, default, out var recovered);
+            Check(recovered is null && complete.Slots is [{ Slot: 1, Quantity: 1 }, { Slot: 2, Quantity: 0 }],
+                "恢复后正常返回商人格位，确认空格和短读含义不同。");
             return;
         }
         var available = ui.ReadEquipmentUi(session, default);
@@ -314,7 +411,8 @@ internal static class InventoryTests
         static uint Hash(string key)
         {
             var hash = (uint)key.Length;
-            for (var i = key.Length - 1; i >= 0; i--) hash ^= (hash << 5) + (hash >> 2) + key[i];
+            var step = (key.Length >> 5) + 1;
+            for (var i = key.Length; i >= step; i -= step) hash ^= (hash << 5) + (hash >> 2) + key[i - 1];
             return hash;
         }
         ulong Frame(uint size = 0x160)
@@ -515,6 +613,13 @@ internal static class InventoryTests
             "固定商人价为零时标记不可售；正价保持可售。");
         Check(ordinary[0].VendorSellPriceCopper == 15 && ordinary[1].VendorSellPriceCopper == 0,
             "背包记录发布单件固定售价，堆叠数量不影响单价。");
+        ignoredReads.Add(0x19300 + 0x11C);
+        var listing = units.ReadAuctionInventory(scope, layout, default);
+        Check(listing.Items.Select(x => (x.Id, x.Name, x.Bag, x.Slot, x.Quantity))
+            .SequenceEqual(ordinary.Select(x => (x.Id, x.Name, x.Bag, x.Slot, x.Quantity))) &&
+            listing.Items.All(x => x.Quality is null && x.HasNoVendorValue is null),
+            "拍卖清单不依赖商人售价和装备分类");
+        ignoredReads.Remove(0x19300 + 0x11C);
         shortIndexAddress = 0x19200;
         var readableRows = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items;
         Check(readableRows.SequenceEqual(ordinary), "物品索引整段短读时，仍按可读条目发布物品名、品质和售价。");
@@ -541,10 +646,13 @@ internal static class InventoryTests
             "禁止出售标志优先于固定正价。");
         U32(0x19300 + 0x11C, 0x4000);
         shortReadAddress = 0x19300 + 0x104;
-        var priceShort = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[0];
+        var partialPrice = units.ReadInventory(scope, layout, arrowsOnly: false, default);
+        var priceShort = partialPrice.Inventory.Items[0];
         shortReadAddress = 0;
         Check(priceShort is { VendorSellPriceCopper: null, Quality: ItemQuality.Common },
             "售价短读时仍发布已核实的品质。");
+        Check(partialPrice.UnobservedPrices.Contains(priceShort.Id) && !partialPrice.UnobservedDetails.Contains(priceShort.Id),
+            "售价短读不能同时抹掉已核实的品质字段。");
         U64(0x46000 + 0x1D0, 0);
         Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[1].Quality == ItemQuality.Poor,
             "品质零是有效灰色。");
@@ -863,6 +971,124 @@ internal static class InventoryTests
             "新会话的两项数据可分别核实，凑齐后发布首份库存。");
     }
 
+    private sealed class RoundClock : TimeProvider
+    {
+        public long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
+    }
+
+    internal static async Task SupplyRoundBoundariesAsync()
+    {
+        foreach (var swap in new[] { false, true })
+        {
+            var source = new Source(new([]));
+            var clock = new RoundClock();
+            var log = new InMemoryAppLogger();
+            using var provider = new WowSkillSnapshotProvider(source, log, clock: clock);
+            using var action = provider.BeginAutomation();
+            using var stop = new CancellationTokenSource(3000);
+            var attempts = new List<SupplyParts>();
+            source.Requested = parts =>
+            {
+                attempts.Add(parts);
+                var first = attempts.Count == 1;
+                if (first && !swap) clock.Milliseconds += 300;
+                if (attempts.Count == 2)
+                {
+                    if (swap) source.Session = source.Session with { Player = Guid.NewGuid() };
+                    else clock.Milliseconds += 250;
+                }
+                source.FreeSlots = first ? 9 : attempts.Count >= 3 ? 0 : null;
+                source.SupplyArrowsObserved = !first;
+                source.NeedsRepair = first ? null : false;
+            };
+            var result = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+            Check(result.FreeBagSlots == 0 && result.Session == source.Session && attempts.Count == 3 &&
+                attempts[0] == SupplyParts.All && attempts[1] == (SupplyParts.Durability | SupplyParts.Arrows) &&
+                attempts[2] == (swap ? SupplyParts.All : SupplyParts.Bags), "过期或切换角色必须丢弃旧字段，补读范围按缺失项选择");
+            Check(log.Entries.Any(e => e.EventName == "skill.snapshot.round" && Equals(e.Fields["attempts"], 3L) &&
+                Equals(e.Fields["outcome"], "published") && Equals(e.Fields["required"], 3)), "输出本轮读取诊断");
+        }
+    }
+
+    internal static async Task SaleInventoryRoundAsync()
+    {
+        var item = new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)
+            { Quality = ItemQuality.Poor, VendorSellPriceCopper = 15, HasNoVendorValue = false };
+        var source = new Source(new([item]));
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(3000);
+        await provider.ReadBagInventoryAsync(deadline.Token);
+        var count = 0;
+        source.InventoryRead = () =>
+        {
+            count++;
+            var sample = item with { Slot = count == 1 ? 1 : 2, Name = count == 3 ? null : "新物品",
+                VendorSellPriceCopper = count < 3 ? null : 18 };
+            return new(new([sample]), false) { UnobservedBagPrices = count < 3 ? [item.Id] : [] };
+        };
+        var result = await provider.ReadSaleInventoryAsync(source.Session, deadline.Token);
+        Check(count == 3 && result.Items.Single() is { Slot: 2, Name: "新物品", VendorSellPriceCopper: 18 },
+            "出售清单只能合并本轮同格同物品的信息，不能用上次价格");
+        source.InventoryRead = () => new(new([item]), false)
+            { UnobservedBagDetails = [item.Id], UnobservedBagPrices = [item.Id] };
+        var listing = await provider.ReadAuctionInventoryAsync(source.Session, deadline.Token);
+        Check(listing?.Items.Single().Name == item.Name, "拍卖所需的名称已读取，不等商人售价或品质。");
+        source.InventoryRead = () => new(new([item]), true);
+        var original = source.Session;
+        source.Session = original with { Player = Guid.NewGuid() };
+        Check(await provider.ReadAuctionInventoryAsync(original, deadline.Token) is null,
+            "旧角色发起的请求不能跨角色完成");
+    }
+
+    internal static async Task SupplyActionRoundAsync()
+    {
+        var source = new Source(new([]));
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log);
+        using var stop = new CancellationTokenSource(3000);
+        var prior = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+        var reads = 0;
+        source.OnSupplyRead = () =>
+        {
+            reads++;
+            source.FreeSlots = reads == 1 ? 2 : reads == 2 ? 0 : null;
+            source.SupplyArrowsObserved = reads == 2;
+            source.Arrows = new(0, 4, 4);
+            source.NeedsRepair = reads == 3 ? true : null;
+        };
+        using (provider.BeginAutomation())
+        {
+            var result = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+            Check(reads == 3 && result is { FreeBagSlots: 0, Arrows.Quantity: 0, NeedsRepair: true },
+                "旧库存不能补齐本轮。重复的背包字段应覆盖，零箭量也有效。");
+            source.OnSupplyRead = null;
+            source.FreeSlots = 3;
+            source.SupplyArrowsObserved = false;
+            source.NeedsRepair = null;
+            using var deadline = new CancellationTokenSource(140);
+            try
+            {
+                await provider.ReadMaintenanceSuppliesAsync(deadline.Token);
+                throw new InvalidOperationException("缺少箭袋和耐久不应发布第二轮。");
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
+        }
+        source.FreeSlots = null;
+        Check((await provider.ReadMaintenanceSuppliesAsync(stop.Token)) is { FreeBagSlots: 0, NeedsRepair: true },
+            "取消的缓冲区不得污染上一份正式快照");
+        Check(prior.FreeBagSlots == 4, "不得更改前一版数据");
+        using var next = provider.BeginAutomation();
+        var samples = 0;
+        source.FreeSlots = 4;
+        source.SupplyArrowsObserved = true;
+        source.NeedsRepair = true;
+        source.OnSupplyRead = () => source.Broken = ++samples == 1 ? null : true;
+        var broken = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+        Check(samples == 2 && broken.HasBrokenEquipment, "不能将未核实的零耐久标记当作没有损坏装备");
+    }
+
     private static void Check(bool result, string message)
     {
         if (!result) throw new InvalidOperationException(message);
@@ -879,9 +1105,12 @@ internal static class InventoryTests
         internal bool SupplyArrowsObserved = true;
         internal int? FreeSlots = 4;
         internal bool? NeedsRepair = false;
+        internal bool? Broken = false;
         internal bool FailNext;
         internal bool PrepareFails;
         internal Action? OnSupplyRead;
+        internal Action<SupplyParts>? Requested;
+        internal Func<SkillObservation<BagInventory>>? InventoryRead;
 
         public SkillGameSession? GetSession() => Session;
         public void PrepareSession(SkillGameSession session)
@@ -893,6 +1122,7 @@ internal static class InventoryTests
 
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token)
         {
+            if (InventoryRead is not null) return InventoryRead();
             if (FailNext)
             {
                 FailNext = false;
@@ -908,13 +1138,20 @@ internal static class InventoryTests
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
             new(Arrows, ArrowsComplete);
 
+        public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session,
+            SupplyParts parts, CancellationToken token)
+        {
+            Requested?.Invoke(parts);
+            return ObserveMaintenanceSupplies(session, token);
+        }
+
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
         {
             if (FreeSlots is null && !SupplyArrowsObserved && NeedsRepair is null) throw new IOException("模拟整备库存短读。");
             OnSupplyRead?.Invoke();
             var bagSpace = FreeSlots is { } free ? new MaintenanceBagSpace(24, free) : null;
-            return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair),
-                bagSpace is not null && SupplyArrowsObserved && NeedsRepair is not null);
+            return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair, NeedsRepair.HasValue ? Broken : null),
+                bagSpace is not null && SupplyArrowsObserved && NeedsRepair is not null && Broken.HasValue);
         }
     }
 }

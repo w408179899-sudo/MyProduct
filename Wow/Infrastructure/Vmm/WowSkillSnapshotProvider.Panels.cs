@@ -59,8 +59,9 @@ internal sealed partial class WowRecoveryUi
         var bags = !map && !other && (Visible("ContainerFrameCombinedBags") ||
             Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
         var blocked = !map && !bags && !other && (active.Count != 0 || ShownDialogs(globals).Length != 0 ||
-            EquipmentBlockingFrames.Any(Visible) || Visible("TaxiFrame"));
-        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "Panel state changed");
+            Visible("LootFrame") || Visible("GameMenuFrame"));
+        Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
+            active.SetEquals(ReadManagedPanels(globals).Where(panel => panel.Kind == TableType)), "Panel state changed");
         return new(session, map, bags, blocked, null, frames);
     }
 }

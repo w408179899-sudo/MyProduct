@@ -16,6 +16,133 @@ namespace Wow.Tests;
 
 internal static class MerchantSaleTests
 {
+    internal static async Task MerchantSlotAssemblyAsync()
+    {
+        var source = new Source(new CleanupNpcBinding(3488, "商人", 1), []) { Merchant = Vendor(3488) };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var attempts = 0;
+        source.SampleSlots = () =>
+        {
+            var attempt = ++attempts;
+            return PartialSlots(source, Enumerable.Range(1, 20).Where(i => attempt switch
+            {
+                1 => i <= 10,
+                2 => i is >= 8 and <= 15,
+                _ => i != 8
+            }), attempt);
+        };
+        var result = await provider.ReadSaleWindowAsync(stop.Token);
+        Check(attempts == 3 && result.Slots.Length == 20 &&
+              result.Slots.All(s => s.Quantity == (s.Slot == 8 ? 2u : 3u)),
+            "商人格位按本次请求补齐，重复格位取最新数量。");
+    }
+
+    internal static async Task MerchantSlotIsolationAsync()
+    {
+        var source = new Source(new CleanupNpcBinding(3488, "商人", 1), []) { Merchant = Vendor(3488) };
+        var clock = new SlotClock();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, clock: clock);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        foreach (var change in new[] { "merchant", "layout", "bounds", "expired" })
+        {
+            var attempts = 0;
+            source.SampleSlots = () =>
+            {
+                var attempt = ++attempts;
+                if (change == "merchant" && attempt == 2) source.Merchant = Vendor(3489);
+                if (change == "expired") clock.Milliseconds += attempt == 1 ? 300 : 201;
+                var sample = PartialSlots(source, attempt == 2 ? Enumerable.Range(10, 11) : Enumerable.Range(1, 10), attempt);
+                if (change == "layout" && attempt >= 2)
+                {
+                    var buttons = sample.MerchantSlots!.Buttons;
+                    buttons[0] = buttons[0] with { Button = 999 };
+                }
+                if (change == "bounds" && attempt >= 2)
+                {
+                    var buttons = sample.MerchantSlots!.Buttons;
+                    buttons[9] = buttons[9] with { Slot = buttons[9].Slot! with { Bounds = new(12, 50, 12, 12) } };
+                }
+                return sample;
+            };
+            var first = await provider.ReadSaleWindowAsync(stop.Token);
+            Check(attempts == 3 && first.Merchant == Vendor(3489) && first.Slots.Length == 20 &&
+                first.Slots.All(s => s.Quantity >= 2), $"格位补齐必须隔离 {change} 变化前的数据。");
+        }
+        source.SampleSlots = () => PartialSlots(source, Enumerable.Range(1, 10), 4);
+        using var cancel = new CancellationTokenSource(150);
+        try { await provider.ReadSaleWindowAsync(cancel.Token); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { return; }
+        throw new InvalidOperationException("上一轮正式发布不能补齐本轮缺失的格位。");
+    }
+
+    private sealed class SlotClock : TimeProvider
+    {
+        internal long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
+    }
+
+    private static SkillObservation<MerchantSellUi> PartialSlots(Source source, IEnumerable<int> ids, int attempt)
+    {
+        var slots = ids.Select(i => new MerchantBagSlot(0, i, (uint)attempt, Source.Hit(i))).ToArray();
+        var buttons = Enumerable.Range(1, 20).Select(i =>
+        {
+            var slot = slots.FirstOrDefault(s => s.Slot == i);
+            return new MerchantSlotButton(100, 101, (ulong)i, slot is not null, slot);
+        }).ToArray();
+        return new(new(source.Session, new(source.Cursor, new(0, 0, 800, 600)), source.Merchant, false, slots), false)
+        {
+            MerchantSlots = new(1, 2, new(500, 10, 100, 400), buttons)
+        };
+    }
+
+    internal static async Task FreshSaleFeedbackAsync()
+    {
+        var source = new Source(new CleanupNpcBinding(3488, "商人", 1), [Item("杂物", ItemQuality.Poor, 1)])
+            { Merchant = Vendor(3488), BagsOpen = false };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var closed = await provider.ReadSaleWindowAsync(limit.Token);
+        Check(closed.Slots.Length == 0, "初始背包关闭");
+        var reads = 0;
+        source.FailSlotRead = () => ++reads % 3 != 0;
+        foreach (var open in new[] { true, true, false })
+        {
+            source.BagsOpen = open;
+            var before = reads;
+            var next = await provider.ReadSaleWindowAsync(limit.Token);
+            Check(reads == before + 3 && next.Slots.Length == (open ? 1 : 0),
+                "每轮必须等待新发布，短读不能返回上次格位，即使内容未变");
+        }
+        source.FailSlotRead = () => true;
+        using var stop = new CancellationTokenSource(150);
+        try { await provider.ReadSaleWindowAsync(stop.Token); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+        throw new InvalidOperationException("持续短读不得用旧格位完成确认");
+    }
+
+    internal static async Task SaleBagFeedbackAfterShortReadsAsync()
+    {
+        var npc = new CleanupNpcBinding(3488, "商人", 1);
+        var item = Item("灰色杂物", ItemQuality.Poor, 1);
+        var source = new Source(npc, [item]) { BagsOpen = false };
+        var input = new Input(source);
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, logger);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var attempts = 0;
+        source.FailSlotRead = () => source.BagsOpen && ++attempts <= 2;
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, logger,
+            stop.Token, MerchantServices.Sale);
+        Check(result.Sold.SequenceEqual([item]) && input.Keys.Count(key => key == "Shift+B") == 1 &&
+            input.Clicks == 1, "格位短读恢复后只开包一次、只卖一次");
+        var summary = logger.Entries.Single(e => e.EventName == "maintenance.sale.summary").Fields;
+        Check(summary.GetValueOrDefault("bagBeforeVersion") is long before &&
+            summary.GetValueOrDefault("bagFeedbackVersion") is long after && after > before &&
+            Equals(summary.GetValueOrDefault("bagFeedbackCount"), 1), "只记录开包后新发布的格位反馈");
+    }
+
     internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false)
     {
         var item = Item("初级治疗药水", ItemQuality.Common, 7) with { EntryId = 118, Quantity = 5 };
@@ -206,7 +333,7 @@ internal static class MerchantSaleTests
             Check(await session.TryCityHearthstoneAsync(source.World, timeout.Token) == HearthstoneUseResult.Unavailable &&
                 clicks == 0 && input.Keys.Count == 0, "非暴风城绑定不能用炉石。");
             source.BindingPoint = StormwindMaintenance.Mail;
-            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, stormwind: true) is null,
+            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: true) is null,
                 "暴风城绑定可以继续核验施放条件。");
         }
         else if (scenario == "rest")
@@ -361,6 +488,9 @@ internal static class MerchantSaleTests
                 [new(Gear[0].Id, "皮甲手套", HunterGearSlot.Hands), new(Gear[1].Id, "皮甲靴", HunterGearSlot.Feet)]), true);
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(session, new(Cursor, new(0, 0, 800, 600))), true);
+        public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token) =>
+            ObserveEquipmentUi(session, token);
+
         public virtual SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
         {
             var slots = BagsOpen ? Bags.Select(item => new MerchantBagSlot(item.Bag, item.Slot, item.Quantity, Hit(item.Slot))).ToArray() : [];
@@ -616,6 +746,10 @@ internal static class MerchantSaleTests
         Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null && dispatched == 0,
             "短读保留发布数据，但输入校验不会消耗旧数据。");
         source.FailBag = false;
+        source.SampleSlots = () => PartialSlots(source, Enumerable.Range(2, 19), 1);
+        Check(await provider.TrySellBagItemAsync(previous, grey, originalSlot, settings.BagFilter, Dispatch, token) is null &&
+            dispatched == 0, "临发读取不能沿用先前发布的目标格位。");
+        source.SampleSlots = null;
         input.Register = false;
         result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, token);
         Check(result is { Sold.Length: 0, Unconfirmed: null } && input.Clicks == 3 && source.Bags.Contains(grey),
@@ -1174,8 +1308,16 @@ internal static class MerchantSaleTests
         var clicks = 0;
         source.Cursor = new(button.Bounds.Left + 4, button.Bounds.Top + 4);
         source.FailServices = true;
-        Check((await provider.ReadMerchantServicesAsync(token)).Controls == before.Controls && await Buy() is null,
-            "货物读取失败时保留已发布的数据，点击需重新核对实物。");
+        using (var unavailable = new CancellationTokenSource(120))
+        {
+            try
+            {
+                await provider.ReadMerchantServicesAsync(unavailable.Token);
+                throw new InvalidOperationException("货物短读不能把旧商品作为新反馈。");
+            }
+            catch (OperationCanceledException) when (unavailable.IsCancellationRequested) { }
+        }
+        Check(await Buy() is null, "点击仍需重新核对实物。");
         source.FailServices = false;
         source.Popup = true;
         Check(await Buy() is null, "弹窗变化阻止购买。");
@@ -2132,8 +2274,10 @@ internal static class MerchantSaleTests
             if (FailFriendlyBinding) throw new IOException("友方按键短读。");
             return new(target, true);
         }
+        internal Func<SkillObservation<MerchantSellUi>>? SampleSlots;
         public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token)
         {
+            if (readSlots && SampleSlots is not null) return SampleSlots();
             if (FailMerchantRead?.Invoke() == true) throw new IOException("商人面板短读。");
             if (readSlots && FailSlotRead?.Invoke() == true) throw new IOException("商人格位短读");
             var slots = readSlots && BagsOpen

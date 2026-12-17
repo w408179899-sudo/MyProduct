@@ -21,7 +21,7 @@ internal sealed class WowDesktopSnapshotChannel<TScope, T>(string name, Func<TSc
             try
             {
                 var current = await CaptureAsync(token).ConfigureAwait(false);
-                if ((current ?? _published) is { } published) return published;
+                if (current is not null) return current;
             }
             finally { _gate.Release(); }
             await Task.Delay(25, token).ConfigureAwait(false);
@@ -49,7 +49,7 @@ internal sealed class WowDesktopSnapshotChannel<TScope, T>(string name, Func<TSc
             if (!scope.Equals(confirmed)) return null;
             _published = current;
             onPublish?.Invoke(current);
-            return current;
+            return _published;
         }
         catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
         {

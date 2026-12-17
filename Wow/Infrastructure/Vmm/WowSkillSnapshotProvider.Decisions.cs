@@ -63,8 +63,8 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            CaptureRevivalSurvey(token);
-            return _session == session ? GetPublication(RevivalSurvey)?.Value : null;
+            var current = CaptureRevivalSurvey(token);
+            return _session == session ? current : null;
         }
         finally { _gate.Release(); }
     }

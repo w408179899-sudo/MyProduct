@@ -157,7 +157,15 @@ internal static class GameRecoveryTests
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var expected = await channel.ReadAsync(budget.Token);
         readable = false;
-        Require(ReferenceEquals(expected, await channel.ReadAsync(budget.Token)), "A partial capture holds the published desktop snapshot.");
+        using (var unavailable = new CancellationTokenSource(120))
+        {
+            try
+            {
+                await channel.ReadAsync(unavailable.Token);
+                throw new InvalidOperationException("A previous window cannot confirm the close action.");
+            }
+            catch (OperationCanceledException) when (unavailable.IsCancellationRequested) { }
+        }
         Require(!await channel.VerifyAsync(state => state == expected, budget.Token), "Held state alone cannot authorize the close chord.");
         readable = true;
         foreground = false;

@@ -137,6 +137,9 @@ internal sealed partial class WowSkillUnits
             result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem);
     }
 
+    internal BagInventory ReadAuctionInventory(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
+        ReadCarriedItems(session, layout, InventoryRead.Listing, token).Inventory;
+
     internal RepairInventory ReadEquippedDurability(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
         ReadCarriedItems(session, layout, InventoryRead.EquippedDurability, token).Durability;
 
@@ -160,7 +163,7 @@ internal sealed partial class WowSkillUnits
         return new(entry, bags.Inventory.Items.Sum(item => (long)item.Quantity), maximum);
     }
 
-    private enum InventoryRead { Bags, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion, LootCount }
+    private enum InventoryRead { Bags, Listing, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, BagSpace, Equipment, BagExpansion, LootCount }
 
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
         ImmutableHashSet<Guid> UnobservedPrices, RepairInventory Durability,
@@ -412,11 +415,13 @@ internal sealed partial class WowSkillUnits
                     arrowStacks.Add(new(entry, quantity) { Id = id, Bag = bag, Slot = i + 1 });
                 }
                 else if (allArrows) backpackArrows += quantity;
+                else if (kindOfRead == InventoryRead.Listing)
+                    items.Add(new(id, entry, catalog.Name(entry), bag, null, i + 1, quantity));
                 else
                 {
                     var (quality, price, priceUnobserved) = catalog.Details(entry, item.Object,
                         (location, size) => Capture(location, size), out var readFailed);
-                    if (readFailed) unobservedDetails.Add(id);
+                    if (readFailed && quality is null) unobservedDetails.Add(id);
                     if (priceUnobserved) unobservedPrices.Add(id);
                     items.Add(new(id, entry, catalog.Name(entry), bag, bagName, i + 1, quantity)
                     {

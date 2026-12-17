@@ -31,7 +31,7 @@ internal static class WowRoutePositionProbe
                 {
                     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     Console.WriteLine(command == "pose"
-                        ? JsonSerializer.Serialize(channel.ReadAsync(timeout.Token).GetAwaiter().GetResult())
+                        ? JsonSerializer.Serialize(channel.ReadActionAsync(timeout.Token).GetAwaiter().GetResult())
                         : JsonSerializer.Serialize(radar.CaptureIdleRadar(timeout.Token)));
                 }
                 return 0;

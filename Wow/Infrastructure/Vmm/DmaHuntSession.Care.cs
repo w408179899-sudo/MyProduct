@@ -3,11 +3,16 @@ using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Inventory;
+using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class DmaHuntSession
 {
+    public Task<HuntCareSnapshot?> ReadCareFeedbackAsync(SkillGameSession session, CareRule? rule,
+        CareRestSettings? rest, CancellationToken token) =>
+        snapshots.ReadCareFeedbackAsync(session, rule, rest, token);
+
     private async Task<bool> TryUseCareBagItemAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
@@ -25,7 +30,7 @@ internal sealed partial class DmaHuntSession
                 item.Quantity > 0 && item.Name is { Length: > 0 }).ToArray();
             if (items.Length == 0) return false;
 
-            var ui = await snapshots.TryReadEquipmentUiAsync(expected.Session, scan).ConfigureAwait(false);
+            var ui = await snapshots.TryReadBagUiAsync(expected.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false }) return false;
             await ReleaseCameraAsync().ConfigureAwait(false);
             var item = items.FirstOrDefault(item => ui.Find(item) is not null) ?? items[0];
@@ -34,12 +39,12 @@ internal sealed partial class DmaHuntSession
                 if (ui.BagKey is not { } key || !await snapshots.TryToggleCareBagAsync(expected, rule, item, open: true,
                     key, PressAsync, scan).ConfigureAwait(false)) return false;
                 openedBags = (key, item);
-                ui = await WaitForUiAsync(expected.Session, view => view.Find(item) is not null, scan).ConfigureAwait(false);
+                ui = await WaitForBagUiAsync(expected.Session, view => view.Find(item) is not null, scan).ConfigureAwait(false);
             }
 
             if (ui?.Find(item) is not { } slot) return false;
             await MoveToInventoryControlAsync(expected.Session, slot.Bounds, scan).ConfigureAwait(false);
-            var hovered = await WaitForUiAsync(expected.Session, view => view.IsHovering(item, slot.Bounds), scan)
+            var hovered = await WaitForBagUiAsync(expected.Session, view => view.IsHovering(item, slot.Bounds), scan)
                 .ConfigureAwait(false);
             if (hovered is null) return false;
             await snapshots.TryClickCareBagItemAsync(expected, rule, item, slot.Bounds, async cancellation =>

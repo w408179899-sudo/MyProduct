@@ -42,7 +42,70 @@ internal sealed partial class WowSkillSnapshotProvider
     private const int ArrowConfirmationSafetyCheckMs = 1_000;
     private PendingArrowPurchase? _pendingArrowPurchase;
     private static readonly Channel<MerchantSellUi> Merchant = new("maintenance.merchant",
-        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, true, token));
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, true, token),
+        Action: new(AssembleMerchantSlots));
+
+    private sealed class MerchantSlotRound
+    {
+        internal MerchantSlotSample? Sample;
+        internal MerchantSellUi? Window;
+        internal Field<MerchantBagSlot?>[] Slots = [];
+
+        internal bool SameLayout(MerchantSellUi ui, MerchantSlotSample sample)
+        {
+            if (Window is not { } window || Sample is not { } prior ||
+                window.Session != ui.Session || window.Merchant != ui.Merchant || window.Held != ui.Held ||
+                window.Cursor.Bounds != ui.Cursor.Bounds || prior.Script != sample.Script ||
+                prior.Vendor != sample.Vendor || prior.VendorHit != sample.VendorHit ||
+                prior.Buttons.Length != sample.Buttons.Length) return false;
+            for (var i = 0; i < sample.Buttons.Length; i++)
+            {
+                var button = sample.Buttons[i];
+                var old = prior.Buttons[i];
+                if (old.Container != button.Container || old.Items != button.Items || old.Button != button.Button)
+                    return false;
+                if (!button.Observed || !Slots[i].Present) continue;
+                var a = Slots[i].Value;
+                var b = button.Slot;
+                if (a?.Bag != b?.Bag || a?.Slot != b?.Slot || a?.Bounds != b?.Bounds) return false;
+            }
+            return true;
+        }
+    }
+
+    private static SkillObservation<MerchantSellUi>? AssembleMerchantSlots(SnapshotRound round,
+        SkillObservation<MerchantSellUi> observation)
+    {
+        if (observation.Complete) return observation;
+        var state = round.State<MerchantSlotRound>();
+        var ui = observation.Value;
+        if (observation.MerchantSlots is not { Buttons.Length: > 0 } sample ||
+            ui.Merchant == Guid.Empty || ui.BlockingPopup)
+        {
+            state.Sample = null;
+            return null;
+        }
+
+        // Each version covers an entire Lua button. A hidden button is an observed null,
+        // distinct from a button we have not been able to read in this request.
+        var buttons = sample.Buttons;
+        if (!state.SameLayout(ui, sample)) state.Slots = new Field<MerchantBagSlot?>[buttons.Length];
+        state.Sample = sample;
+        state.Window = ui;
+        for (var i = 0; i < buttons.Length; i++)
+            if (buttons[i].Observed) state.Slots[i] = new(round.Attempt, buttons[i].Slot);
+        var ready = state.Slots.Count(s => s.Present);
+        round.Report(buttons.Length, ready, ready == buttons.Length ? "" :
+            $"merchant_bag_button[{Array.FindIndex(state.Slots, s => !s.Present)}]");
+        if (ready != buttons.Length) return null;
+        var slots = state.Slots.Select(s => s.Value).OfType<MerchantBagSlot>().ToArray();
+        if (slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() != slots.Length)
+        {
+            state.Sample = null;
+            return null;
+        }
+        return new(ui with { Slots = slots }, true);
+    }
 
     private static readonly Channel<MerchantSellUi> MerchantCursor = new("maintenance.merchant_cursor",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchant(session, false, token));
@@ -84,11 +147,19 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    internal Task<BagInventory> ReadSaleInventoryAsync(CancellationToken token) =>
-        ReadTradePreparationAsync(Inventory.Name, () => ReadBagInventoryAsync(token), token);
+    internal Task<BagInventory> ReadSaleInventoryAsync(SkillGameSession session, CancellationToken token) =>
+        ReadTradePreparationAsync(Inventory.Name, async () =>
+            (await ReadPublishedAsync(Inventory, token, expectedSession: session, action: SaleInventory)
+                .ConfigureAwait(false))?.Value ?? throw new InvalidOperationException("读取出售清单时游戏会话已变化。"), token);
 
     internal Task<MerchantSellUi> ReadSaleWindowAsync(CancellationToken token, bool readSlots = true) =>
         ReadTradePreparationAsync((readSlots ? Merchant : MerchantCursor).Name, () => ReadMerchantAsync(token, readSlots), token);
+
+    internal Task<PublishedWowSnapshot<MerchantSellUi>> ReadSaleSlotsAsync(SkillGameSession session,
+        WowSnapshotStamp? after, CancellationToken token) =>
+        ReadTradePreparationAsync(Merchant.Name, async () =>
+            await ReadPublishedAsync(Merchant, token, after: after, expectedSession: session).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("读取出售格位时游戏会话已变化。"), token);
 
     // The service deadline applies to each read, not to all retries combined.
     private Task<T?> ReadServiceAsync<T>(Channel<T> channel, Func<CancellationToken, Task<T>> read,
@@ -222,7 +293,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 _ when items is null => "inventory_unavailable",
                 null => "item_missing",
                 _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
-                _ when !fields.ItemDetails => "item_details_unverified",
+                _ when !fields.ItemDetails || !fields.ItemPrice => "item_details_unverified",
                 // Keep named sale rules usable when the current classification cannot be confirmed.
                 _ when !filter.CanSell(current with { IsEquipment = fields.ItemEquipment ? current.IsEquipment : null }) =>
                     "sale_rule_rejected",

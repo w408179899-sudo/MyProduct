@@ -14,7 +14,7 @@ internal sealed record MaintenanceSettings
     public string? FixedCity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool UseCityHearthstone { get; init; }
-    internal bool Stormwind => FixedCity == "Stormwind";
+    internal CityRoute? City => CityRoute.Find(FixedCity);
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }

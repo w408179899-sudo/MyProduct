@@ -787,8 +787,8 @@ internal static partial class HuntTests
             "登机角色快照只发布会话、存活、飞行状态和位置，不携带选中或软交互目标。");
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
+                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
@@ -820,7 +820,7 @@ internal static partial class HuntTests
         };
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
-            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
+            "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.Rounds.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
             "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs", "WowSkillSnapshotProvider.Transactions.cs",
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs",
@@ -881,6 +881,7 @@ internal static partial class HuntTests
                         "UnobservedMonsterFactions", "UnobservedMonsterTargets", "UnobservedBagDetails", "UnobservedBagPrices",
                         "BindingReadIncomplete", "UnobservedSkillKeys",
                         "MaintenanceSupplyFields", "ReadHuntSuppliesAsync", "CaptureComplete(", "UnverifiedIds",
+                        "SnapshotRound", "ActionRequest<", "ActionRead<", "SupplyParts", "MerchantSlotSample",
                         "RevivalCoverageComplete", "LastReadAt", "SessionAvailable",
                         "ReadRecoveryChannel(", "CaptureAndPublish(" }
                     .Any(token => content.Contains(token, StringComparison.Ordinal)), $"业务层只能读取已发布快照 · {path}");

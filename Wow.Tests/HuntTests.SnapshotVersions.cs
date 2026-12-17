@@ -8,6 +8,21 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task PoseRoundAsync()
+    {
+        var reader = new FakeReader { Pose = new(new(Scope, new(Position(Start), new(30, 10, Now), false)), true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(3000);
+        var previous = await provider.ReadHuntPosePublicationAsync(null, 500, stop.Token);
+        var reads = 0;
+        reader.PoseRead = () => ++reads == 1
+            ? new(new(Scope, new(Position(Start), null, false)), false)
+            : new(new(Scope, new(Position(Point2), new(90, 10, Now.AddSeconds(1)), null)), false);
+        var next = await provider.ReadHuntPosePublicationAsync(null, 500, stop.Token);
+        Check(reads == 2 && next!.Value.Pose.Camera.Yaw == 90 && next.Value.Pose.Position.Point == Point2 &&
+            next.Value.Stamp.IsAfter(previous!.Value.Stamp), "动作不能用旧镜头补新位置，必须在本轮取得镜头与生死状态");
+    }
+
     internal static async Task DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync()
     {
         var scope = 10;
@@ -26,8 +41,14 @@ internal static partial class HuntTests
         Check(await channel.VerifyAsync(current => current == initial, stop.Token), "当前桌面快照可以复核同一动作。");
         initial = await channel.ReadAsync(stop.Token);
         shortRead = true;
-        Check(ReferenceEquals(initial, await channel.ReadAsync(stop.Token)), "界面短读保留同一进程的正式发布。");
+        using (var unavailable = new CancellationTokenSource(120))
+            await Cancelled(() => channel.ReadAsync(unavailable.Token));
         Check(!await channel.VerifyAsync(current => current == initial, stop.Token), "旧界面不能用于发出点击。");
+        shortRead = false;
+        stage = LoginStage.Launcher;
+        var updated = await channel.ReadAsync(stop.Token);
+        Check(updated.Stage == stage && updated.SessionGeneration == initial.SessionGeneration, "同进程恢复后发布新界面。");
+        shortRead = true;
         scope++;
         using (var replacement = new CancellationTokenSource(TimeSpan.FromMilliseconds(120)))
             await Cancelled(() => channel.ReadAsync(replacement.Token));
@@ -65,6 +86,33 @@ internal static partial class HuntTests
         var published = await pending;
         Check(published.Stage == GameExitStage.World && published.ProcessId == 11 && accepted.SequenceEqual([published]),
             "采集中换进程时，晚到的退出结论不能发布或更新退出会话。");
+    }
+
+    internal static async Task HuntFeedbackRequiresNewPublicationAsync()
+    {
+        var reader = new FakeReader();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var initial = await provider.ReadHuntWorldPublicationAsync(stop.Token);
+        using (provider.BeginAutomation())
+        {
+            reader.Fail = true;
+            using var unavailable = new CancellationTokenSource(120);
+            await Cancelled(() => provider.ReadWorldAsync(unavailable.Token));
+        }
+        Check(ReferenceEquals(initial.Value, await provider.ReadWorldAsync(stop.Token)),
+            "退出动作确认后仍保留上次发布供普通观察使用");
+        await provider.RunHuntStepAsync(async token =>
+        {
+            reader.Fail = true;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(150);
+            await Cancelled(() => provider.ReadHuntWorldPublicationAsync(deadline.Token));
+            reader.Fail = false;
+            var next = await provider.ReadHuntWorldPublicationAsync(token);
+            var last = await provider.ReadHuntWorldPublicationAsync(token);
+            Check(next.Stamp.IsAfter(initial.Stamp) && last.Stamp.IsAfter(next.Stamp), "挂机反馈每轮都需要新版本");
+        }, stop.Token);
     }
 
     internal static async Task OrdinaryHuntReadsHoldTheirPublicationAsync()

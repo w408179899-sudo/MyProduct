@@ -170,7 +170,7 @@ internal static partial class HuntTests
                 throw new IOException("世界短读") : new(reader.World, true);
             reader.MonsterRead = () => fail && mode != "world" ?
                 throw new IOException("怪物短读") : new(new(Scope, []), true);
-            using var provider = new WowSkillSnapshotProvider(reader, logger);
+            using var provider = new WowSkillSnapshotProvider(reader, logger) { HuntReadTimeout = TimeSpan.FromMilliseconds(25) };
             var game = new DmaHuntSession(provider, input, input, logger: logger, stall: tracker);
             var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, logger, [], [],
                 progressMonitor: tracker.Progress);

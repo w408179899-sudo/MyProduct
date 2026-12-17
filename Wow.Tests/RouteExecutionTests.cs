@@ -743,9 +743,19 @@ internal static class RouteExecutionTests
             new(process, actor with { Map = actor.Map + 1 }, null)]);
         var provider = new RouteFollowSnapshotProvider(samples.Dequeue);
         Check(await provider.ReadAsync(CancellationToken.None) == first, "Publish initial pose");
-        Check(await provider.ReadAsync(CancellationToken.None) == first, "Hold previous pose briefly");
-        var partial = await provider.ReadAsync(CancellationToken.None);
+        using var deadline = new CancellationTokenSource(1000);
+        var partial = await provider.ReadAsync(deadline.Token);
         Check(partial.Position.Point == Points[1] && partial.Camera == first.Camera, "Healthy position and last camera retain their capture times");
+        var sequence = new Queue<RouteFollowObservation>([
+            new(process, actor, new(first.Position, first.Camera, false)),
+            new(process, actor, new(first.Position, null, false)),
+            new(process, actor, new(first.Position with { Point = Points[1] }, first.Camera with { Yaw = 36 }, null))
+        ]);
+        var feedback = new RouteFollowSnapshotProvider(sequence.Dequeue);
+        await feedback.ReadAsync(deadline.Token);
+        var confirmed = await feedback.ReadActionAsync(deadline.Token);
+        Check(confirmed.Camera.Yaw == 36 && confirmed.Position.Point == Points[1] && sequence.Count == 0,
+            "执行中的移动反馈只累计当前请求的姿态字段");
         await ThrowsAsync<InvalidOperationException>(() => provider.ReadAsync(CancellationToken.None));
         await ThrowsAsync<InvalidOperationException>(() => provider.ReadAsync(CancellationToken.None));
     }

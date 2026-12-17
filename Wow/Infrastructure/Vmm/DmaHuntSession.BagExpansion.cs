@@ -63,7 +63,7 @@ internal sealed partial class DmaHuntSession
             if (bags.Length == 0 && loot.Length == 0) return BagExpansionResult.Finished;
 
             await ClosePanelAsync(token).ConfigureAwait(false);
-            var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scan).ConfigureAwait(false);
+            var ui = await snapshots.TryReadBagUiAsync(world.Session, scan).ConfigureAwait(false);
             if (ui is not { Blocked: false } || ui.Session != world.Session) return BagExpansionResult.Deferred;
             await ReleaseCameraAsync().ConfigureAwait(false);
             if (ui.Bags.Length == 0)
@@ -71,7 +71,7 @@ internal sealed partial class DmaHuntSession
                 if (ui.BagKey is not { } key || !await Toggle(open: true, key, scan).ConfigureAwait(false))
                     return BagExpansionResult.Deferred;
                 openedBags = key;
-                ui = await WaitForUiAsync(world.Session, view => view.Bags.Length != 0, scan).ConfigureAwait(false);
+                ui = await WaitForBagUiAsync(world.Session, view => view.Bags.Length != 0, scan).ConfigureAwait(false);
                 if (ui is null) return BagExpansionResult.Deferred;
             }
 
@@ -84,7 +84,7 @@ internal sealed partial class DmaHuntSession
                     continue;
                 }
                 await MoveToInventoryControlAsync(world.Session, slot.Bounds, scan).ConfigureAwait(false);
-                var hovered = await WaitForUiAsync(world.Session, view =>
+                var hovered = await WaitForBagUiAsync(world.Session, view =>
                     view.Find(candidate.Bag, candidate.Slot) == slot && slot.Bounds.Contains(view.Cursor.Position) &&
                     view.Tooltip.Length != 0 &&
                     AutoEquipRules.CleanTooltipText(view.Tooltip[0].Left) == candidate.Name, scan).ConfigureAwait(false);

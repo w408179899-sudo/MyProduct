@@ -19,7 +19,7 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
             // Status maintenance is optional to both attack loops. A later tick can sample it again.
             var current = CapturePublication(Status, token);
             token.ThrowIfCancellationRequested();
-            return (current ?? GetPublication(Status))?.Value;
+            return current?.Value;
         }
         finally { _gate.Release(); }
     }

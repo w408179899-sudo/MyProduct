@@ -96,8 +96,12 @@ internal sealed partial class WowSkillSnapshotProvider
             }
         }, token);
 
+    private static readonly Channel<BagInventory> AuctionInventory = new("auction.inventory",
+        (source, session, _, token) => ((IWowInventoryObservationSource)source).ObserveAuctionInventory(session, token),
+        Action: new((round, sample) => AssembleInventory(round, sample, sale: false)));
+
     internal Task<BagInventory?> ReadAuctionInventoryAsync(SkillGameSession session, CancellationToken token) =>
-        ReadAuctionStepAsync(Inventory, session, token);
+        ReadAuctionStepAsync(AuctionInventory, session, token);
 
     // An earlier visit can have the same window bounds and bag location. Confirm each
     // registration step within this visit, without invalidating other snapshot consumers.

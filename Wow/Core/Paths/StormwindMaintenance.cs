@@ -1,5 +1,4 @@
-using Wow.Core.Accounts;
-using Wow.Core.Hunting;
+﻿using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
@@ -13,14 +12,6 @@ internal static class StormwindMaintenance
     internal static readonly HuntRoutePoint Mail = new(-8815.169m, 652.9228m, 94.89658m);
     internal static readonly CleanupNpcBinding Auction = new(8670, "拍卖师希尔顿", 0)
         { Position = new(-8824.283m, 665.7112m, 97.38406m), SellsGoods = false, CanAuction = true };
-
-    internal static MaintenanceSettings Resolve(MaintenanceSettings settings) => !settings.Stormwind ? settings :
-        settings with { CleanupNpc = Merchant, RepairNpc = Merchant, ArrowNpc = Merchant, AuctionNpc = Auction };
-
-    internal static bool InCity(HuntRoutePoint p) => PathRecordingBuffer.Distance(p, Flight) < 320;
-
-    internal static bool DirectFromHearthstone(bool confirmed, RoutePosition landing) =>
-        confirmed && landing.MapId == 0 && InCity(landing.Point);
 
     private static readonly HuntRoutePoint[][] Legs =
     [
@@ -173,34 +164,5 @@ internal static class StormwindMaintenance
         .. Legs[0][^6..]
     ];
 
-    internal static CoordinateRoute? Plan(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
-        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false)
-    {
-        token.ThrowIfCancellationRequested();
-        if (start.MapId != 0) return null;
-        var index = destination == Merchant.Position ? 0 : destination == Mail ? 1 :
-            destination == Auction.Position ? 2 : destination == Flight ? 3 : -1;
-        if (index < 0) return null;
-        var path = fromInn && index == 0 ? InnToMerchant : Legs[index];
-        var nearest = Enumerable.Range(0, path.Length).MinBy(i => PathRecordingBuffer.Distance(start.Point, path[i]));
-        var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
-        var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;
-        List<HuntRoutePoint> points = [];
-        if (distance > 3 || Math.Abs(start.Point.Z - path[nearest].Z) > 1.5m)
-        {
-            var join = navigation.PlanTravelLeg(start, path[nearest], .85, token, obstacles);
-            if (join is null || join.MapId != 0 || PathRecordingBuffer.Distance(join.Waypoints.LastOrDefault(start.Point), path[nearest]) > .85)
-                return null;
-            points.AddRange(join.Waypoints);
-            first = nearest + 1;
-        }
-        points.AddRange(path.Skip(first));
-        if (points.Count == 0) return null;
-        var length = points.Prepend(start.Point).Zip(points, PathRecordingBuffer.Distance).Sum();
-        var route = new CoordinateRoute(0, start.Point, points, length)
-        {
-            DetailedGround = true, FinalReach = index == 0 ? .35m : .85m, ProjectedGoal = points[^1]
-        };
-        return obstacles?.Blocks(route) == true || !navigation.AllowsFixedRoute(route) ? null : route;
-    }
+    internal static readonly CityRoute Route = new("Stormwind", Flight, Merchant, MailEntry, Mail, Auction, Legs, InnToMerchant);
 }

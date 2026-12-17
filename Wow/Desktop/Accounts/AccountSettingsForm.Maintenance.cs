@@ -26,7 +26,11 @@ internal sealed partial class AccountSettingsForm
     private MaintenanceSettings _maintenance = new();
     private readonly CheckBox _fixedCity = Check(UiText.Get("使用固定整备路线"), "maintenanceFixedCity");
     private readonly CheckBox _cityHearth = Check(UiText.Get("使用炉石回程"), "maintenanceCityHearth");
-    private readonly ComboBox _cityChoice = new() { Name = "maintenanceCityChoice", DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+    private readonly ComboBox _cityChoice = new()
+    {
+        Name = "maintenanceCityChoice", DropDownStyle = ComboBoxStyle.DropDownList, Width = 130,
+        Items = { UiText.Get("暴风城"), UiText.Get("奥格瑞玛") }, SelectedIndex = 0
+    };
     private bool _loadingCity;
     private CancellationTokenSource? _manualMaintenanceRequest;
 
@@ -58,8 +62,6 @@ internal sealed partial class AccountSettingsForm
         guide.Name = "maintenanceUsage";
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
-        _cityChoice.Items.Add(UiText.Get("暴风城"));
-        _cityChoice.SelectedIndex = 0;
         var hint = new Label { AutoSize = true, ForeColor = SettingsPalette.Muted,
             Text = UiText.Get("商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）") };
         void UpdateCity()
@@ -69,12 +71,13 @@ internal sealed partial class AccountSettingsForm
             _cityChoice.Enabled = _cityHearth.Enabled = hint.Visible = enabled;
             UpdateHunterSettings();
             if (!_loadingCity)
-                _maintenance = _maintenance with { FixedCity = enabled ? "Stormwind" : null, UseCityHearthstone = _cityHearth.Checked };
+                _maintenance = _maintenance with { FixedCity = enabled ? (_cityChoice.SelectedIndex == 1 ? "Orgrimmar" : "Stormwind") : null, UseCityHearthstone = _cityHearth.Checked };
         }
+        _cityChoice.SelectedIndexChanged += (_, _) => UpdateCity();
         _fixedCity.CheckedChanged += (_, _) => UpdateCity();
         _cityHearth.CheckedChanged += (_, _) => UpdateCity();
         UpdateCity();
-        TrackChanges(_fixedCity, _cityHearth);
+        TrackChanges(_fixedCity, _cityChoice, _cityHearth);
         var controls = new List<Control> { guide, auctioneer, cleanup, repair, arrows,
             Row(_fixedCity, _cityChoice, _cityHearth), hint, Row(sellNow) };
         if (_cloudDraft is null && scanCampNpcs is not null) controls.Add(Row(CreateCampNpcScanButton(scanCampNpcs)));
@@ -504,7 +507,7 @@ internal sealed partial class AccountSettingsForm
             _manualMaintenanceRequest = request;
             try
             {
-                var settings = StormwindMaintenance.Resolve(ReadMaintenanceSettings());
+                var settings = CityRoute.Resolve(ReadMaintenanceSettings());
                 _status.Text = UiText.Get(settings.AuctionNpc is null
                     ? "正在前往清包商人并整备…"
                     : settings.BagFilter.Auction is { Count: > 0 } ? "正在手动整备，随后前往拍卖行上架…" : "正在手动整备，最后前往拍卖师…");
@@ -619,7 +622,12 @@ internal sealed partial class AccountSettingsForm
     {
         _maintenance = settings;
         _loadingCity = true;
-        try { _fixedCity.Checked = settings.Stormwind; _cityHearth.Checked = settings.UseCityHearthstone; }
+        try
+        {
+            _cityChoice.SelectedIndex = settings.FixedCity == "Orgrimmar" ? 1 : 0;
+            _fixedCity.Checked = settings.City is not null;
+            _cityHearth.Checked = settings.UseCityHearthstone;
+        }
         finally { _loadingCity = false; }
         _maintenanceCleanupNpc.Text = FormatMaintenanceNpc(settings.CleanupNpc);
         _maintenanceRepairNpc.Text = FormatMaintenanceNpc(settings.RepairNpc);

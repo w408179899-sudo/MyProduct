@@ -59,7 +59,7 @@ internal sealed partial class WowRecoveryUi
         var map = menu.Kind == TableType ? VisibleFrame(viewport, Native(Table(menu)), out shown) : Rectangle.Empty;
         read = new("blocking_panels", menu.Kind != TableType ? "missing_frame" :
             !shown ? "hidden" : map.IsEmpty ? "empty_bounds" : "visible", map);
-        var blocked = ShownDialogs(globals).Length > 0 || HasTradeOrMailPanel(globals, includeMerchant: true);
+        var blocked = ShownDialogs(globals).Length > 0 || HasManagedPanel(globals, "TradeFrame", "MailFrame", "MerchantFrame");
         read = read with { Step = "gossip" };
         gossipScan = blocked || !map.IsEmpty ? null : new GossipButtonScan();
         var gossip = gossipScan is null ? default : ReadGossipButton(globals, viewport, IsTaxiService, token, gossipScan);

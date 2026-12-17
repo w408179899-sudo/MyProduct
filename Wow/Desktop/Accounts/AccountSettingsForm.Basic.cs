@@ -53,6 +53,11 @@ internal sealed partial class AccountSettingsForm
     private readonly CheckBox _combatReturn = Check(UiText.Get("战斗结束回原点"), "returnHomeAfterCombat");
     private readonly NumericUpDown _returnDistance = Number("returnHomeDistance", 1, 500, 1);
     private readonly NumericUpDown _stalledSeconds = Number("stalledTargetExclusionSeconds", 1, 300);
+    private readonly TrackBar _navigationReach = new()
+    {
+        Name = "navigationReach", Minimum = 17, Maximum = 100, TickFrequency = 10,
+        LargeChange = 10, Width = 180, AutoSize = false, Height = 30, TickStyle = TickStyle.None
+    };
     private readonly NumericUpDown _reachDistance = Number("pathReachDistance", 0.5m, 50, 1);
     private readonly Button _reviveLink = Button(UiText.Get("复活路径 · 未选"), "openReviveRoute");
     private readonly Button _huntLink = Button(UiText.Get("打怪路径 · 未选"), "openHuntRoute");
@@ -96,6 +101,13 @@ internal sealed partial class AccountSettingsForm
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
         var reach = Row(Caption(UiText.Get("到点判定距离")), _reachDistance, Caption(UiText.Get("米")));
+        var en = UiText.Language == UiText.English;
+        _navigationReach.AccessibleName = en ? "Navigation tolerance" : "寻路精度";
+        var distance = Caption("");
+        void ShowReach() => distance.Text = $"{_navigationReach.Value / 20m:0.00} {(en ? "yd" : "码")}";
+        ShowReach();
+        _navigationReach.ValueChanged += (_, _) => { ShowReach(); MarkDirty(); };
+        var precision = Row(Caption(_navigationReach.AccessibleName), _navigationReach, distance);
         var equipmentLevel = Caption(UiText.Get("低于等级"));
         _autoEquip.CheckedChanged += (_, _) => equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
         equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
@@ -108,7 +120,7 @@ internal sealed partial class AccountSettingsForm
             ], Row(_loot, _preferAggressive, _counter),
             Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
-            Row(_contest), stationary, returnAfterCombat, stalled, reach);
+            Row(_contest), stationary, returnAfterCombat, stalled, reach, precision);
         _holdRight.CheckedChanged += (_, _) => MarkDirty();
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
@@ -269,6 +281,7 @@ internal sealed partial class AccountSettingsForm
         _combatReturn.Checked = settings.ReturnHomeAfterCombat;
         _returnDistance.Value = settings.ReturnHomeDistance;
         _stalledSeconds.Value = settings.StalledTargetExclusionSeconds;
+        _navigationReach.Value = (int)Math.Round(Math.Clamp(settings.NavigationReach, .85m, 5m) * 20);
         _reachDistance.Value = settings.PathReachDistance;
     }
 
@@ -335,6 +348,7 @@ internal sealed partial class AccountSettingsForm
         ReturnHomeAfterCombat = _combatReturn.Checked,
         ReturnHomeDistance = _returnDistance.Value,
         StalledTargetExclusionSeconds = (int)_stalledSeconds.Value,
+        NavigationReach = _navigationReach.Value / 20m,
         PathReachDistance = _reachDistance.Value
     };
 }

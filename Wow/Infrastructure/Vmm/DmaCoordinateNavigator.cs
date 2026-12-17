@@ -93,6 +93,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             stage = "flight_comparison";
             using var vmm = new WowReadOnlyVmm(binding.DmaReadEndpoint);
             using var provider = WowSkillSnapshotProvider.Create(vmm, log);
+            using var automationScope = provider.BeginAutomation();
             var address = binding.KmBox;
             using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
             var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,
@@ -129,7 +130,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
                     stage = "walk";
                     try
                     {
-                        if (await game.MoveAsync(current, route.ToWalkRequest(), (frame, _) => Task.FromResult(StillMoving(frame)), walkToken)
+                        if (await game.MoveAsync(current, request.WalkRoute(route, account.Automation.NavigationReach), (frame, _) => Task.FromResult(StillMoving(frame)), walkToken)
                                 .ConfigureAwait(false) != HuntMove.Arrived)
                             throw new InvalidOperationException(UiText.Get("规划期间角色状态或地图已变化。"));
                         return true;
@@ -235,7 +236,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
                 throw new InvalidOperationException(UiText.Get("规划期间角色位置已变化，请停下后重新开始。"));
             if (route.Waypoints.Count == 0) return null;
             stage = "walk";
-            return route.ToWalkRequest() with { CameraCalibration = request.CameraCalibration };
+            return request.WalkRoute(route, account.Automation.NavigationReach) with { CameraCalibration = request.CameraCalibration };
         }
 
         CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation, CoordinateRoute? known = null)

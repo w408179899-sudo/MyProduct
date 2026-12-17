@@ -26,6 +26,7 @@ internal sealed partial class WowSkillSnapshotProvider
         internal CareFields Pet { get; init; }
         internal bool EquipmentDamage { get; init; }
         internal bool ItemDetails { get; init; }
+        internal bool ItemPrice { get; init; }
         internal bool ItemEquipment { get; init; }
         internal bool Monster { get; init; }
     }
@@ -65,6 +66,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 fields with
                 {
                     ItemDetails = item.Name is not null && !sample.UnobservedBagDetails.Contains(item.Id),
+                    ItemPrice = !sample.UnobservedBagPrices.Contains(item.Id),
                     ItemEquipment = item.IsEquipment.HasValue
                 },
             _ => fields

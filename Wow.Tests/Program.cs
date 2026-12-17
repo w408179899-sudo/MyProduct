@@ -89,6 +89,16 @@ internal static partial class Program
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         (string Name, Action Test)[] tests =
         [
+            ("按需补齐 整备字段逐轮累计和取消", () => InventoryTests.SupplyActionRoundAsync().GetAwaiter().GetResult()),
+            ("按需补齐 整备按缺项补读与时效隔离", () => InventoryTests.SupplyRoundBoundariesAsync().GetAwaiter().GetResult()),
+            ("按需补齐 出售清单物品字段", () => InventoryTests.SaleInventoryRoundAsync().GetAwaiter().GetResult()),
+            ("按需补齐 移动坐标镜头", () => HuntTests.PoseRoundAsync().GetAwaiter().GetResult()),
+            ("按需补齐 商人格位多次合并", () => MerchantSaleTests.MerchantSlotAssemblyAsync().GetAwaiter().GetResult()),
+            ("按需补齐 商人格位结构隔离", () => MerchantSaleTests.MerchantSlotIsolationAsync().GetAwaiter().GetResult()),
+            ("按需补齐 维护动作反馈", () => HuntTests.ActionCareFieldsAsync().GetAwaiter().GetResult()),
+            ("正式快照约束 确认逐轮新快照 商人格位短读与取消", () => MerchantSaleTests.FreshSaleFeedbackAsync().GetAwaiter().GetResult()),
+            ("正式快照约束 确认逐轮新快照 开包后短读不重发", () => MerchantSaleTests.SaleBagFeedbackAfterShortReadsAsync().GetAwaiter().GetResult()),
+            ("正式快照约束 确认逐轮新快照 挂机反馈短读与恢复", () => HuntTests.HuntFeedbackRequiresNewPublicationAsync().GetAwaiter().GetResult()),
             ("雷达地图 商人只收录当前会话正式发布", () => MerchantSaleTests.RadarMerchantPublicationAsync().GetAwaiter().GetResult()),
             ("雷达地图 正式快照约束 共享资料隔离采集器", RadarAtlasTests.Boundaries),
             ("雷达地图 拍卖师与飞行师实测点去重及刷新", RadarAtlasTests.Services),
@@ -124,6 +134,8 @@ internal static partial class Program
             ("雷达实时路线由后台移动发布并按会话清除", () => HuntTests.RadarPublishesOnlyActiveNavigationRouteAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("固定整备 暴风城配置保留手动绑定和炉石开关", StormwindTravelTests.FixedSettings),
+            ("固定整备 奥格瑞玛挂机整备恢复", () => HuntTests.OrgrimmarRestartAsync().GetAwaiter().GetResult()),
+            ("固定整备 奥格瑞玛站点、绕车、飞行和上塔", StormwindTravelTests.Orgrimmar),
             ("固定整备 暴风城四段路线衔接", StormwindTravelTests.FixedLegs),
             ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
             ("固定整备 炉石目的地核对", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("stormwind").GetAwaiter().GetResult()),
@@ -403,6 +415,10 @@ internal static partial class Program
             ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
             ("整备库存超时等待后优先维修", () => HuntTests.WaitForMaintenanceBeforeHuntAsync().GetAwaiter().GetResult()),
             ("背包箭袋独立遍历与整备低耐久 15% 边界", InventoryTests.ReadsSeparateBagKinds),
+            ("压缩页 野外装备与活动服务窗口", InventoryTests.FieldPanels),
+            ("压缩页 快捷面板忽略休眠服务窗口", InventoryTests.ShortcutPanels),
+            ("压缩页 拍卖行与商人及批量进度", InventoryTests.ClosedAuction),
+            ("压缩页 退出只检查活动弹窗", InventoryTests.HiddenExitPopup),
             ("炉石背包 交易和邮件原生页不可读时按活动面板判断", InventoryTests.ReadsBagsWithUnmappedTradeAndMailFrames),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
             ("交易准备重试 持续失败", () => MerchantSaleTests.SaleRetryStopsAsync(false).GetAwaiter().GetResult()),
@@ -421,7 +437,7 @@ internal static partial class Program
             ("快照边界 登录和退出适配器只依赖 Provider", HuntTests.AccountDesktopReadsStayBehindSnapshotProviders),
             ("快照边界 商人和拍卖交易只从 Provider 确认结果", HuntTests.TransactionReadsStayBehindSnapshotProvider),
             ("快照边界 远程装备和箭量只从 Provider 获取", HuntTests.CombatAmmoUsesPublishedSnapshots),
-            ("快照边界 桌面短读保留发布但不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
+            ("快照边界 桌面短读等待新界面且不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
             ("快照边界 换进程时拒绝晚到的退出读数", () => HuntTests.DesktopSnapshotsRejectLateExitObservationAsync().GetAwaiter().GetResult()),
             ("快照版本 拾取确认等待同一具尸体的后续发布", () => HuntTests.LootConfirmationWaitsForNewPublicationAsync().GetAwaiter().GetResult()),
             ("PointMouseMode 商人出售实际使用选定的移动方式", () => MerchantSaleTests.SellWithSelectedMouseModeAsync().GetAwaiter().GetResult()),
@@ -572,6 +588,43 @@ internal static partial class Program
             ("寻路页签读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
+            ("寻路精度 保存方案和重新打开", () =>
+            {
+                using var fixture = new Fixture();
+                var accounts = fixture.NewAccounts();
+                accounts.Add(Profile(1), "TestHunter", fixture.Online);
+                var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+                foreach (var expected in new[] { 60, 17 })
+                {
+                    using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+                    DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+                    {
+                        var slider = Find<TrackBar>(dialog, "navigationReach");
+                        Require(slider is { Visible: true, Minimum: 17, Maximum: 100 } && slider.Value == expected);
+                        slider.Value = expected == 60 ? 17 : 100;
+                        Find<TextBox>(dialog, "accountSchemeName").Text = "寻路";
+                        Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                        PumpUntil(() => form.HasSaved);
+                        Require(schemes.Load().Single().Settings.NavigationReach == slider.Value / 20m);
+                    });
+                }
+            }),
+            ("寻路精度 终点、转角、门和服务交互", () =>
+            {
+                Require(JsonSerializer.Deserialize<AccountAutomationSettings>("{}")!.NavigationReach == 3m);
+                Require(new AccountAutomationSettings { NavigationReach = 7 }.Normalize().NavigationReach == 5);
+                var end = new HuntRoutePoint(10, 0, 0);
+                var route = new CoordinateRoute(0, default, [new(4, 0, 0), end], 10);
+                var request = new CoordinateNavigationRequest("", end, true);
+                var walk = request.WalkRoute(route, 5);
+                Require(walk.ReachDistance == 5 && walk.CornerReachDistance == .85m);
+                Require((route with { ThroughDoor = true }).GroundWalk(5).ReachDistance == .85m);
+                Require((route with { DetailedGround = true }).GroundWalk(5).CornerReachDistance == .45m);
+                Require((route with { CenteredCorners = [end] }).GroundWalk(5).ReachDistance == .85m);
+                Require((route with { FinalReach = .35m }).GroundWalk(5).ReachDistance == .35m);
+                Require((request with { Auctioneer = true }).WalkRoute(route, 5).ReachDistance == .85m);
+                Require((request with { ServiceArrival = RouteArrival.FlightMaster }).WalkRoute(route, 5).ReachDistance == .85m);
+            }),
             ("路径转向 Roadhog 分段、双轴拖动和相机稳定回读", () => RouteExecutionTests.MatchesRoadhogTurnAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 锁怪边界与 A 到 B 逐步像素", () => RouteExecutionTests.MatchesRoadhogPreLockStepsAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 精确 A* 起步与大角度停步逐步像素", () => RouteExecutionTests.MatchesRoadhogPreciseTurnAsync().GetAwaiter().GetResult()),
@@ -3289,6 +3342,9 @@ internal static partial class Program
                     fixedCity.Checked = true;
                     Require(!bindingRow.Enabled && city.Enabled && hearth.Enabled &&
                         city.Text == (language == UiText.Chinese ? "暴风城" : "Stormwind"));
+                    Require(city.Items.Count == 2);
+                    city.SelectedIndex = 1;
+                    Require(city.Text == (language == UiText.Chinese ? "奥格瑞玛" : "Orgrimmar"));
                     foreach (var control in new Control[] { fixedCity, city, hearth })
                         Require(control.Visible && control.Parent!.ClientRectangle.Contains(control.Bounds));
                     hearth.Checked = true;

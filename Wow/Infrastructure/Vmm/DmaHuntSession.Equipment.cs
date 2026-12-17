@@ -192,11 +192,16 @@ internal sealed partial class DmaHuntSession
         await Task.Delay(60, token).ConfigureAwait(false);
     }
 
-    private async Task<EquipmentUi?> WaitForUiAsync(SkillGameSession session, Func<EquipmentUi, bool> ready, CancellationToken token)
+    private Task<EquipmentUi?> WaitForBagUiAsync(SkillGameSession session, Func<EquipmentUi, bool> ready, CancellationToken token) =>
+        WaitForUiAsync(session, ready, token, bagsOnly: true);
+
+    private async Task<EquipmentUi?> WaitForUiAsync(SkillGameSession session, Func<EquipmentUi, bool> ready,
+        CancellationToken token, bool bagsOnly = false)
     {
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            var ui = await snapshots.TryReadEquipmentUiAsync(session, token).ConfigureAwait(false);
+            var ui = await (bagsOnly ? snapshots.TryReadBagUiAsync(session, token) :
+                snapshots.TryReadEquipmentUiAsync(session, token)).ConfigureAwait(false);
             if (ui is not null && (ui.Blocked || ui.Session != session)) return null;
             if (ui is not null && ready(ui)) return ui;
             await Task.Delay(65, token).ConfigureAwait(false);

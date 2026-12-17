@@ -77,6 +77,12 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         public TimeSpan Age(TimeProvider time) => _held && time.GetElapsedTime(_sample) <= SampleGap
             ? time.GetElapsedTime(_fresh) : TimeSpan.Zero;
 
+        public void Missed(TimeProvider time)
+        {
+            // Keep tracking a requested channel without handing the held value to a decision.
+            if (_version > 0) Observe(time, _version);
+        }
+
         public void Clear() { AwaitingReload = _held = false; _version = -1; }
         public void Restart(TimeProvider time, long now)
         {
@@ -104,6 +110,15 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             {
                 _readLocal = _readQueued = false;
             }
+        }
+    }
+
+    internal void ObserveReadTimeout(string channel)
+    {
+        lock (_gate)
+        {
+            if (channel == "hunt.world") _world.Missed(clock);
+            if (channel == "hunt.monsters") _monsters.Missed(clock);
         }
     }
 

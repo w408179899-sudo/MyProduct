@@ -51,7 +51,7 @@ internal sealed partial class DmaMerchantSale
         var result = services.HasFlag(MerchantServices.Sale)
             ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
             : new MerchantSaleResult(0, [], [], null);
-        if (settings.Stormwind && result.Unconfirmed is null && services.HasFlag(MerchantServices.Arrows) &&
+        if (settings.City is not null && result.Unconfirmed is null && services.HasFlag(MerchantServices.Arrows) &&
             services.HasFlag(MerchantServices.Repair))
         {
             result = await MaintainAsync(ui, result, snapshots, input, logger, MerchantServices.Arrows, keepTrading,
@@ -82,7 +82,7 @@ internal sealed partial class DmaMerchantSale
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
         opening.CancelAfter(snapshots.SalePreparationTimeout);
         var open = opening.Token;
-        var inventory = await snapshots.ReadSaleInventoryAsync(open).ConfigureAwait(false);
+        var inventory = await snapshots.ReadSaleInventoryAsync(merchant.Session, open).ConfigureAwait(false);
         var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
             .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
@@ -91,6 +91,8 @@ internal sealed partial class DmaMerchantSale
         var inputRejected = 0;
         var submissions = 0;
         int? visibleSlots = null;
+        long? bagBeforeVersion = null, bagFeedbackVersion = null;
+        var bagFeedbackCount = 0;
         BagItem? firstUnmatched = null;
         uint? firstObservedQuantity = null;
         var outcome = "interrupted";
@@ -102,17 +104,22 @@ internal sealed partial class DmaMerchantSale
                 return new(candidateCount, sold.ToArray(), noValue, null);
             }
 
-            var ui = await snapshots.ReadSaleWindowAsync(open).ConfigureAwait(false);
+            var slots = await snapshots.ReadSaleSlotsAsync(merchant.Session, null, open).ConfigureAwait(false);
+            var ui = slots.Value;
             visibleSlots = ui.Slots.Length;
             if (CurrentMerchant(merchant, ui) && visibleSlots == 0)
             {
                 outcome = "waiting_for_bag_slots";
+                bagBeforeVersion = slots.Stamp.Version;
                 var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), open).ConfigureAwait(false);
                 if (!opened.Success) throw new InvalidOperationException(opened.Error ?? "打开背包按键发送失败。");
                 do
                 {
                     await Task.Delay(80, open).ConfigureAwait(false);
-                    ui = await snapshots.ReadSaleWindowAsync(open).ConfigureAwait(false);
+                    slots = await snapshots.ReadSaleSlotsAsync(merchant.Session, slots.Stamp, open).ConfigureAwait(false);
+                    bagFeedbackVersion = slots.Stamp.Version;
+                    bagFeedbackCount++;
+                    ui = slots.Value;
                     visibleSlots = ui.Slots.Length;
                 }
                 while (CurrentMerchant(merchant, ui) && visibleSlots == 0);
@@ -177,6 +184,8 @@ internal sealed partial class DmaMerchantSale
                 ["entryId"] = merchant.EntryId, ["processId"] = merchant.Session.ProcessId, ["outcome"] = outcome,
                 ["inventoryItems"] = inventory.Items.Length, ["candidates"] = candidateCount, ["noVendorValue"] = noValue.Length,
                 ["visibleSlots"] = visibleSlots, ["unmatchedSlots"] = unmatchedSlots, ["inputRejected"] = inputRejected,
+                ["bagBeforeVersion"] = bagBeforeVersion, ["bagFeedbackVersion"] = bagFeedbackVersion,
+                ["bagFeedbackCount"] = bagFeedbackCount,
                 ["submitted"] = submissions, ["sold"] = sold.Count, ["skippedUnchanged"] = skipped,
                 ["firstUnmatchedItemEntryId"] = firstUnmatched?.EntryId, ["firstUnmatchedBag"] = firstUnmatched?.Bag,
                 ["firstUnmatchedSlot"] = firstUnmatched?.Slot, ["firstUnmatchedExpectedQuantity"] = firstUnmatched?.Quantity,

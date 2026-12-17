@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
@@ -11,6 +12,82 @@ internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly Channel<HuntCareSnapshot> Care = new("hunt.care",
         (source, session, _, token) => ((IWowHuntCareObservationSource)source).ObserveCare(session, token), MergeCare);
+    private static readonly Channel<HuntCareSnapshot> CareFeedback = new("hunt.care_feedback", null);
+
+    internal async Task<HuntCareSnapshot?> ReadCareFeedbackAsync(SkillGameSession session, CareRule? rule,
+        CareRestSettings? rest, CancellationToken token)
+    {
+        var source = (IWowHuntCareObservationSource)reader;
+        var result = await ReadPublishedAsync(CareFeedback, token, expectedSession: session, forHunt: true,
+            action: new(Assemble: (round, sample) => AssembleCareFeedback(round, sample, rule, rest),
+                Observe: (_, scope, ct) => source.ObserveCareFeedback(scope, rule, rest, ct), WindowMs: 200))
+            .ConfigureAwait(false);
+        return result?.Value;
+    }
+
+    private sealed class CareRound
+    {
+        internal (Guid Player, Guid? Pet, bool Combat, uint Cast, uint Channel) Context;
+        internal UnitFields Player, Pet;
+    }
+
+    private struct UnitFields
+    {
+        private Field<CareResource> _health, _mana;
+        private Field<ImmutableHashSet<uint>> _auras;
+
+        internal CareUnit Update(CareUnit current, long version)
+        {
+            if (current.Health is { } health) _health = new(version, health);
+            if (current.Mana is { } mana) _mana = new(version, mana);
+            if (current.Auras is { } auras) _auras = new(version, auras);
+            return current with
+            {
+                Health = _health.Present ? _health.Value : null,
+                Mana = _mana.Present ? _mana.Value : null,
+                Auras = _auras.Present ? _auras.Value : null
+            };
+        }
+    }
+
+    private static SkillObservation<HuntCareSnapshot>? AssembleCareFeedback(SnapshotRound round,
+        SkillObservation<HuntCareSnapshot> sample, CareRule? rule, CareRestSettings? rest)
+    {
+        var frame = sample.Value;
+        if (frame.Life != HuntLife.Alive) return new(frame, true);
+        var state = round.State<CareRound>();
+        var context = (frame.Player.Id, frame.Pet?.Id, frame.InCombat, frame.CastingSpell, frame.ChannelSpell);
+        if (state.Context != context)
+        {
+            state.Context = context;
+            state.Player = state.Pet = default;
+        }
+        frame = frame with
+        {
+            Player = state.Player.Update(frame.Player, round.Attempt),
+            Pet = frame.Pet is { } pet ? state.Pet.Update(pet, round.Attempt) : null
+        };
+        // A missing pet is itself actionable. Never resurrect it from an earlier sample.
+        var required = 0;
+        List<string>? missing = null;
+        void Need(bool available, string field)
+        {
+            required++;
+            if (!available) (missing ??= []).Add(field);
+        }
+        Need(frame.Player.Health.HasValue, "player_health");
+        if (rest is { BelowMana: > 0 } || rule?.Subject == CareSubject.PlayerMana)
+            Need(frame.Player.Mana.HasValue, "player_mana");
+        if (rule?.Subject == CareSubject.PlayerAura) Need(frame.Player.Auras is not null, "player_auras");
+        if (frame.Pet is { } target && (rest is { BelowPetHealth: > 0 } || rule?.TargetsPet == true))
+        {
+            Need(target.Health.HasValue, "pet_health");
+            if (rule?.Subject == CareSubject.PetMana) Need(target.Mana.HasValue, "pet_mana");
+            if (rule?.Subject == CareSubject.PetAura) Need(target.Auras is not null, "pet_auras");
+        }
+        round.Report(required, required - (missing?.Count ?? 0), missing is null ? "" : string.Join(",", missing));
+        return missing is null ? new(frame, true) : null;
+    }
 
     internal Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(Care, token) : ReadAsync(Care, token);
@@ -39,7 +116,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<bool> TryToggleCareBagAsync(HuntCareSnapshot expected, CareRule rule, BagItem item, bool open,
         string key, Func<string, CancellationToken, Task> press, CancellationToken token) =>
-        TryToggleInventoryWindowAsync(expected.Session, character: false, open, key,
+        TryToggleInventoryWindowAsync(BagUi, expected.Session, character: false, open, key,
             current => VerifyCareBagItem(expected, rule, item, current), press, token);
 
     internal async Task<bool> TryClickCareBagItemAsync(HuntCareSnapshot expected, CareRule rule, BagItem item,
@@ -50,7 +127,7 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             var generation = _publicationGeneration;
             if (!VerifyCareBagItem(expected, rule, item, token) ||
-                Capture(GearUi, token, requireComplete: true) is not { Blocked: false } ui ||
+                Capture(BagUi, token, requireComplete: true) is not { Blocked: false } ui ||
                 _publicationGeneration != generation || ui.Session != expected.Session || !ui.IsHovering(item, bounds))
                 return false;
             token.ThrowIfCancellationRequested();

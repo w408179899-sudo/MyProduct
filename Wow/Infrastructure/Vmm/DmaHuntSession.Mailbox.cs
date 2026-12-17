@@ -17,6 +17,12 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry = null)
     {
         await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
+        var fixedBox = fixedEntry switch
+        {
+            StormwindMaintenance.MailEntry => StormwindMaintenance.Mail,
+            OrgrimmarMaintenance.MailEntry => OrgrimmarMaintenance.Mail,
+            _ => (HuntRoutePoint?)null
+        };
         if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
         using var visit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var started = Environment.TickCount64;
@@ -42,7 +48,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 try { survey = await snapshots.ReadMailboxesAsync(frame.Session, scan.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && scan.IsCancellationRequested) { }
                 var candidates = survey?.Objects.Where(box => fixedEntry.HasValue
-                    ? box.EntryId == fixedEntry && PathRecordingBuffer.Distance(box.Position, StormwindMaintenance.Mail) <= 2
+                    ? box.EntryId == fixedEntry && fixedBox is { } location && PathRecordingBuffer.Distance(box.Position, location) <= 2
                     : PathRecordingBuffer.Distance(box.Position, anchor) <= 75)
                     .OrderBy(box => PathRecordingBuffer.Distance(box.Position, anchor)).Take(5).ToArray() ?? [];
                 Log("mailbox.scan", ("attempt", attempt), ("candidates", candidates.Length));

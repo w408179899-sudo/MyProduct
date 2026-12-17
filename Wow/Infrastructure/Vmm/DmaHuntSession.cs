@@ -317,8 +317,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (world.Life != expected.Life || !walking && !await keepMoving(world, cancellation).ConfigureAwait(false))
                 throw new MoveStopped(HuntMove.Interrupted);
 
+            var feedback = _cameraRetryAfter ?? (_cameraFeedback is { } sent
+                ? new CameraFeedbackBoundary(sent.Boundary, sent.Camera.CapturedAt) : (CameraFeedbackBoundary?)null);
             var (scope, pose, stamp) = await snapshots.ReadHuntPosePublicationAsync(
-                _cameraRetryAfter, _dragOptions.AngleChangeTimeoutMs, cancellation).ConfigureAwait(false)
+                feedback, _dragOptions.AngleChangeTimeoutMs, cancellation).ConfigureAwait(false)
                 ?? throw new CameraFeedbackTimeoutException();
             lastPose = new(stamp, pose.Camera.CapturedAt);
             _cameraRetryAfter = null;

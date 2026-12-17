@@ -331,7 +331,7 @@ internal sealed partial class HuntController
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             !IsAtNavigationPoint(current.Position.Point, route.Start, 1.5m)) return HuntMove.Interrupted;
         if (route.Waypoints.Count == 0 && IsAtNavigationPoint(current.Position.Point, point, reach)) return HuntMove.Arrived;
-        if (route.Waypoints.Count == 0 || CreatePointWalk(route, point, reach) is not { } walk)
+        if (route.Waypoints.Count == 0 || CreatePointWalk(route, point, reach, navigationReach: settings.NavigationReach) is not { } walk)
             return await RetryReviveRoutePointAsync(current, point, keepMoving, "unreachable_goal", token).ConfigureAwait(false);
         LogPlannedPoint(route);
         var progress = new HuntRouteProgress();

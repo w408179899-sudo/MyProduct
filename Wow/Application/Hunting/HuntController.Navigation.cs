@@ -16,7 +16,7 @@ internal sealed partial class HuntController
 
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
-        bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false)
+        bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m)
     {
         if (navigation is not { } planner) return HuntMove.Blocked;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
@@ -41,7 +41,7 @@ internal sealed partial class HuntController
             return HuntMove.Arrived;
         }
 
-        if (CreatePointWalk(route, point, reach, preciseEnd) is not { } request) return HuntMove.Blocked;
+        if (CreatePointWalk(route, point, reach, preciseEnd, navigationReach) is not { } request) return HuntMove.Blocked;
         LogPlannedPoint(route);
         var progress = new HuntRouteProgress();
         var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
@@ -68,12 +68,12 @@ internal sealed partial class HuntController
         });
 
     private static RouteExecutionRequest? CreatePointWalk(CoordinateRoute route, HuntRoutePoint point, decimal reach,
-        bool preciseEnd = true)
+        bool preciseEnd = true, decimal navigationReach = .85m)
     {
         var end = route.Waypoints[^1];
         var allowedEndDistance = reach - (decimal)RouteFollower.Distance(end, point);
         if (allowedEndDistance <= 0 || Math.Abs(end.Z - point.Z) > 2.5m) return null;
-        var walk = route.ToWalkRequest();
+        var walk = route.GroundWalk(navigationReach);
         return walk with
         {
             ReachDistance = preciseEnd ? Math.Min(allowedEndDistance, walk.ReachDistance) : allowedEndDistance,

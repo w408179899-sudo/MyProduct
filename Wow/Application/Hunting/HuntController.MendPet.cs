@@ -20,7 +20,7 @@ internal sealed partial class HuntController
     {
         if (_mendPetRules.Length == 0 || game is not IHuntCareSession care ||
             _mendPetAttempt is null && _clock.GetUtcNow() < _nextMendPet) return false;
-        var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
+        var snapshot = await ReadCareForHuntAsync(care, frame.Session, token, _mendPetAttempt?.Rule).ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
         var now = _clock.GetUtcNow();
         var attempt = _mendPetAttempt;
@@ -70,6 +70,10 @@ internal sealed partial class HuntController
                 DeferMendPet(now);
                 return false;
             }
+
+            snapshot = await ReadCareForHuntAsync(care, frame.Session, token).ConfigureAwait(false);
+            if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive ||
+                attempt is not null && snapshot.Pet?.Id != attempt.Pet) return false;
         }
 
         var rule = NextMendPet(snapshot, now);

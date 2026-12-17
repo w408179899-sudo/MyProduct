@@ -9,6 +9,7 @@ namespace Wow.Infrastructure.Vmm;
 internal interface IWowEquipmentObservationSource
 {
     SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token);
+    SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token);
 }
@@ -59,16 +60,22 @@ internal sealed partial class WowSkillReader : IWowInventoryAccessSource
         return new(_equipmentUnits.ReadInventoryAccess(session, hunt, levels, _petCombat!, token), true);
     }
 
-    public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+    public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token) =>
+        ObserveInventoryUi(session, token, equipment: true);
+
+    public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token) =>
+        ObserveInventoryUi(session, token, equipment: false);
+
+    private SkillObservation<EquipmentUi> ObserveInventoryUi(SkillGameSession session, CancellationToken token, bool equipment)
     {
         var memory = EquipmentMemory(session);
-        var ui = (_equipmentUi ??= new(memory)).ReadEquipmentUi(session, token);
+        var ui = (_equipmentUi ??= new(memory)).ReadEquipmentUi(session, token, equipment);
         if (ui.Blocked) return new(ui, true);
         return new(ui with
         {
             BagKey = _equipmentBindings.ObserveCommandKey("OPENALLBAGS", "SHIFT-B", token).Key ??
                 _equipmentBindings.ObserveCommandKey("TOGGLEBACKPACK", "B", token).Key,
-            CharacterKey = _equipmentBindings.ObserveCommandKey("TOGGLECHARACTER0", "C", token).Key
+            CharacterKey = equipment ? _equipmentBindings.ObserveCommandKey("TOGGLECHARACTER0", "C", token).Key : null
         }, true);
     }
 
@@ -84,6 +91,8 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, session, _, token) => ((IWowInventoryAccessSource)source).ObserveInventoryAccess(session, equipment: false, token));
     private static readonly Channel<EquipmentInventory> EquipmentItems = new("inventory.equipment",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentInventory(session, token));
+    private static readonly Channel<EquipmentUi> BagUi = new("inventory.bag_ui",
+        (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveBagUi(session, token));
     private static readonly Channel<EquipmentUi> GearUi = new("inventory.equipment_ui",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentUi(session, token));
     private static readonly Channel<EquipmentPointer> GearPointer = new("inventory.equipment_pointer",
@@ -112,6 +121,9 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryReadEquipmentPublicationAsync(SkillGameSession session, CancellationToken token) =>
         ReadPublishedAsync(EquipmentItems, token, expectedSession: session);
+    internal Task<EquipmentUi?> TryReadBagUiAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(BagUi, session, token);
+
     internal Task<EquipmentUi?> TryReadEquipmentUiAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(GearUi, session, token);
     internal Task<EquipmentPointer> ReadEquipmentPointerAsync(CancellationToken token) =>
@@ -119,18 +131,18 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<bool> TryToggleEquipmentWindowAsync(SkillGameSession session, AutoEquipSettings settings,
         bool character, bool open, string key, Func<string, CancellationToken, Task> press, CancellationToken token) =>
-        TryToggleInventoryWindowAsync(session, character, open, key, current =>
+        TryToggleInventoryWindowAsync(GearUi, session, character, open, key, current =>
             Capture(EquipmentItems, current) is { CanEquip: true } inventory && inventory.Session == session &&
             settings.Allows(inventory.Level), press, token);
 
-    private async Task<bool> TryToggleInventoryWindowAsync(SkillGameSession session, bool character, bool open, string key,
+    private async Task<bool> TryToggleInventoryWindowAsync(Channel<EquipmentUi> channel, SkillGameSession session, bool character, bool open, string key,
         Func<CancellationToken, bool> canOpen, Func<string, CancellationToken, Task> press, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (open && !canOpen(token)) return false;
-            if (Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != session) return false;
+            if (Capture(channel, token) is not { Blocked: false } ui || ui.Session != session) return false;
             var visible = character ? ui.CharacterShown : ui.Bags.Length != 0;
             if (visible == open || (character ? ui.CharacterKey : ui.BagKey) != key) return false;
             await press(key, token).ConfigureAwait(false);

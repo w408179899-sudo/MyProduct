@@ -3266,4 +3266,5 @@
   <data name="使用炉石回程" xml:space="preserve"><value>Use Hearthstone</value></data>
   <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
   <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
+  <data name="奥格瑞玛" xml:space="preserve"><value>Orgrimmar</value></data>
 </root>

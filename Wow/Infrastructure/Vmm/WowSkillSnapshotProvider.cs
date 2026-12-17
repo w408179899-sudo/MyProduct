@@ -38,6 +38,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal TaxiButtonScan? TaxiButtons { get; init; }
     internal GossipButtonScan? TaxiGossip { get; init; }
     internal TaxiFrameRead? TaxiFrame { get; init; }
+    internal MerchantSlotSample? MerchantSlots { get; init; }
     internal int RequiredCareActionCount { get; init; }
     internal bool TraversalVerified { get; init; }
     internal bool RevivalCoverageVerified { get; init; }
@@ -85,12 +86,16 @@ internal interface IWowCleanupNpcObservationSource
 internal interface IWowInventoryObservationSource
 {
     SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token);
+    SkillObservation<BagInventory> ObserveAuctionInventory(SkillGameSession session, CancellationToken token) =>
+        ObserveBagInventory(session, token);
     SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token);
 }
 
 internal interface IWowMaintenanceSuppliesSource
 {
     SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token);
+    SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session,
+        SupplyParts parts, CancellationToken token) => ObserveMaintenanceSupplies(session, token);
 }
 
 internal interface IWowWalletObservationSource
@@ -162,6 +167,20 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private readonly Dictionary<(object Channel, Guid Partition), object> _pending = [];
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastHuntRead = new();
     private readonly AsyncLocal<bool> _huntStep = new();
+    private readonly AsyncLocal<bool> _automation = new();
+
+    // Keep concurrent account-list and radar requests outside the automation caller's context.
+    internal IDisposable BeginAutomation()
+    {
+        var previous = _automation.Value;
+        _automation.Value = true;
+        return new AutomationScope(_automation, previous);
+    }
+
+    private sealed class AutomationScope(AsyncLocal<bool> active, bool previous) : IDisposable
+    {
+        public void Dispose() => active.Value = previous;
+    }
     private sealed class PublicationWait
     {
         internal SkillGameSession? Session;
@@ -176,7 +195,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         finally { _huntStep.Value = previous; }
     }
 
-    private static readonly TimeSpan HuntReadTimeout = TimeSpan.FromSeconds(2);
+    internal TimeSpan HuntReadTimeout { get; init; } = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RadarPositionReuse = TimeSpan.FromMilliseconds(180);
     private readonly SemaphoreSlim _gate = new(1);
     private SkillCatalog? _initialCatalog = initialCatalog;
@@ -268,9 +287,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         ReadForHuntAsync(RangedWeapon, token, minimumSampleMs: 500);
     internal Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
         ReadForHuntAsync(CarriedArrows, token, minimumSampleMs: 500);
-    internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token, bool forHunt = false) =>
-        (await (forHunt ? ReadForHuntAsync(MaintenanceSupplies, token) : ReadAsync(MaintenanceSupplies, token))
-            .ConfigureAwait(false)).Snapshot!;
+    internal async Task<HuntMaintenanceSupplies> ReadMaintenanceSuppliesAsync(CancellationToken token, bool forHunt = false)
+    {
+        var action = _huntStep.Value || _automation.Value ? SupplyAction() : null;
+        var publication = await ReadPublishedAsync(MaintenanceSupplies, token, forHunt: forHunt, action: action)
+            .ConfigureAwait(false);
+        return publication!.Value.Snapshot!;
+    }
     public Task<RoutePosition> ReadPositionAsync(CancellationToken token) => ReadAsync(Position, token);
     public async Task<RoutePosition?> TryReadRadarPositionAsync(CancellationToken token)
     {
@@ -315,18 +338,24 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     internal async Task<(SkillGameSession Session, RouteFollowPose Pose, WowSnapshotStamp Stamp)?> ReadHuntPosePublicationAsync(
         CameraFeedbackBoundary? retryAfter, int timeoutMs, CancellationToken token)
     {
-        var started = Stopwatch.GetTimestamp();
-        while (true)
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (retryAfter.HasValue) deadline.CancelAfter(timeoutMs);
+        try
         {
-            var publication = (await ReadForHuntPublicationAsync(Pose, token, Guid.Empty).ConfigureAwait(false))!;
-            var pose = ToRoutePose(publication.Value);
-            // A position-only publication can advance the stamp while retaining the old camera.
-            if (retryAfter is not { } prior || publication.Stamp.Generation != prior.Stamp.Generation ||
-                (publication.Stamp.IsAfter(prior.Stamp) && pose.Camera.CapturedAt > prior.CapturedAt))
-                return (publication.Value.Session, pose, publication.Stamp);
-            if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= timeoutMs) return null;
-            await Task.Delay(Pose.RetryDelayMs, token).ConfigureAwait(false);
+            while (true)
+            {
+                var publication = (await ReadPublishedAsync(Pose, deadline.Token, forHunt: true,
+                    action: MovementPose).ConfigureAwait(false))!;
+                var pose = ToRoutePose(publication.Value);
+                // Position alone cannot acknowledge a camera drag.
+                if (retryAfter is not { } prior || publication.Stamp.Generation != prior.Stamp.Generation ||
+                    (publication.Stamp.IsAfter(prior.Stamp) && pose.Camera.CapturedAt > prior.CapturedAt))
+                    return (publication.Value.Session, pose, publication.Stamp);
+                await Task.Delay(Pose.RetryDelayMs, deadline.Token).ConfigureAwait(false);
+            }
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested) { return null; }
+        catch (HuntSnapshotTimeoutException) when (retryAfter.HasValue && !token.IsCancellationRequested) { return null; }
     }
 
     private static RouteFollowPose ToRoutePose(HuntPoseObservation value)
@@ -357,12 +386,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private async Task<PublishedWowSnapshot<T>?> ReadPublishedAsync<T>(Channel<T> channel, CancellationToken token,
         Guid partition = default, WowSnapshotStamp? after = null, SkillGameSession? expectedSession = null,
-        int minimumSampleMs = 0, bool forHunt = false) where T : class
+        int minimumSampleMs = 0, bool forHunt = false, ActionRead<T>? action = null) where T : class
     {
+        action ??= channel.Action;
         // Submitted actions keep their confirmation protocol. Taxi already owns its UI recovery.
         var budgeted = _huntStep.Value && after is null && channel.UiReloadFailure is null && !HasActiveTrade();
         if (!forHunt && !budgeted)
-            return await WaitForPublicationAsync(channel, token, partition, after, expectedSession, minimumSampleMs, null)
+            return await WaitForPublicationAsync(channel, token, partition, after, expectedSession, minimumSampleMs, null, action)
                 .ConfigureAwait(false);
         var wait = new PublicationWait();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -371,7 +401,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         // A synchronous device read may outlive cancellation. Keep it behind the provider gate
         // until it returns, while the caller is free to release input and yield this tick.
         var pending = Task.Run(() => WaitForPublicationAsync(channel, stop, partition, after,
-            expectedSession, minimumSampleMs, wait), stop);
+            expectedSession, minimumSampleMs, wait, action), stop);
         try
         {
             return await pending.WaitAsync(stop).ConfigureAwait(false);
@@ -410,9 +440,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (await ReadPublishedAsync(channel, token, expectedSession: session).ConfigureAwait(false))?.Value;
 
     private async Task<PublishedWowSnapshot<T>?> WaitForPublicationAsync<T>(Channel<T> channel, CancellationToken token,
-        Guid partition, WowSnapshotStamp? after, SkillGameSession? expectedSession, int minimumSampleMs, PublicationWait? wait)
+        Guid partition, WowSnapshotStamp? after, SkillGameSession? expectedSession, int minimumSampleMs, PublicationWait? wait,
+        ActionRead<T>? action)
         where T : class
     {
+        using var request = action is null ? null : new ActionRequest<T>(action, _accountClock, channel.Name, partition, logger);
         while (true)
         {
             await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -424,24 +456,30 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _published.Remove((Loot, _lootPartition));
                     _lootPartition = partition;
                 }
-                if (minimumSampleMs > 0 && after is null && (expectedSession is null || _session == expectedSession) &&
+                if (request is null && minimumSampleMs > 0 && after is null && (expectedSession is null || _session == expectedSession) &&
                     GetPublication(channel, partition) is { } sampled &&
                     _lastHuntRead.TryGetValue(channel.Name, out var sampledAt) &&
                     (DateTimeOffset.UtcNow - sampledAt).TotalMilliseconds < minimumSampleMs)
                     return sampled;
-                var current = CapturePublication(channel, token, partition: partition);
+                // The gate serializes capture and publication. Even when callers keep the original
+                // input stamp, each feedback poll must advance past the start of this attempt.
+                var before = _publicationVersion;
+                var current = CaptureAndPublish(channel, token, partition, false, null, out _, request);
                 token.ThrowIfCancellationRequested();
                 if (after is { } submitted && submitted.Generation != _publicationGeneration) return null;
                 if (expectedSession is { } expected && _sessionObserved && _session != expected) return null;
-                if (current is not null && (after is null || current.Stamp.IsAfter(after.Value)))
+                var observation = request is null && after is null && AllowsRetainedObservation(channel);
+                if (current is not null && (observation || current.Stamp.Version > before) &&
+                    (after is null || current.Stamp.IsAfter(after.Value)))
                 {
                     _lastHuntRead[channel.Name] = DateTimeOffset.UtcNow;
+                    if (request is not null) request.Published = current.Stamp;
                     return current;
                 }
                 if (after is null && GetPublication(channel, partition) is { } cached)
                 {
                     if (cached is PublishedWowSnapshot<TaxiWindow> taxi) LogRetainedTaxiMap(taxi);
-                    return cached;
+                    if (observation) return cached;
                 }
                 if (wait is not null)
                 {
@@ -453,6 +491,17 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             finally { _gate.Release(); }
             await Task.Delay(channel.RetryDelayMs, token).ConfigureAwait(false);
         }
+    }
+
+    // New channels default to fresh reads. Display and static bindings have their own cadence.
+    private bool AllowsRetainedObservation(object channel)
+    {
+        bool Is(object candidate) => ReferenceEquals(channel, candidate);
+        if (Is(AccountCharacter) || Is(StartupCatalog) || Is(Catalog)) return true;
+        if (_automation.Value || _huntStep.Value) return false;
+        return Is(World) || Is(Combat) || Is(Nearby) || Is(Loot) || Is(RecoveryUi) || Is(Position) ||
+            Is(Status) || Is(Care) || Is(MaintenanceSupplies) || Is(Inventory) || Is(QuiverArrows) ||
+            Is(RangedWeapon) || Is(CarriedArrows) || Is(Character) || Is(CleanupNpc) || Is(SpiritHealer);
     }
 
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
@@ -663,7 +712,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         CaptureAndPublish(channel, token, partition, requireComplete: false, subject, out fields);
 
     private PublishedWowSnapshot<T>? CaptureAndPublish<T>(Channel<T> channel, CancellationToken token,
-        Guid partition, bool requireComplete, InputSubject? input, out InputFields inputFields) where T : class
+        Guid partition, bool requireComplete, InputSubject? input, out InputFields inputFields,
+        ActionRequest<T>? request = null) where T : class
     {
         inputFields = default;
         token.ThrowIfCancellationRequested();
@@ -680,6 +730,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     Publish(Catalog, Guid.Empty, recoveredCatalog);
             }
             if (session is not { } scope) return null;
+            request?.Round.Begin(_publicationGeneration, GetPublication(channel, partition)?.Stamp.Version);
             // Validate the session before reusing display fields. Login and exit use the independent Character channel.
             if (ReferenceEquals(channel, AccountCharacter))
             {
@@ -705,7 +756,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     if (_publicationGeneration != generation) return null;
                     _lastCombatBindingsAttempt = Environment.TickCount64;
                 }
-                if (ReferenceEquals(channel, RepairResult))
+                if (request?.Plan.Observe is { } observe)
+                    observed = observe(request.Round, scope, token);
+                else if (ReferenceEquals(channel, RepairResult))
                 {
                     if (_pendingRepair is not { } repair || repair.Trace.Stamp.Partition != partition ||
                         repair.Trace.Stamp.Generation != _publicationGeneration) return null;
@@ -759,6 +812,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 Publish(RevivalSurvey, Guid.Empty, new(scope, threats.Units, threats.Contacts));
             }
             observed = ProjectReadings(observed, scope);
+            if (request is not null)
+            {
+                request.Round.CheckExpiry();
+                var assembled = request.Plan.Assemble(request.Round, observed);
+                if (assembled is not { Complete: true } || !MatchesScope(assembled.Value, scope, partition)) return null;
+                token.ThrowIfCancellationRequested();
+                observed = assembled;
+            }
             value = observed.Value;
             if (ReferenceEquals(channel, StartupCatalog) && observed is SkillObservation<SkillCatalog> bindingCatalog)
             {
@@ -802,7 +863,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             }
             if (value is HuntPoseObservation { Fields.Camera: null } or HuntPoseObservation { Fields.IsDead: null } or
                 MaintenanceSupplyFields { Snapshot: null } ||
-                value is HuntCareSnapshot { Life: HuntLife.Alive } care && !HasCareVitals(care))
+                request is null && value is HuntCareSnapshot { Life: HuntLife.Alive } care && !HasCareVitals(care))
             {
                 _pending[key] = value;
                 return null;
@@ -1250,5 +1311,6 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private sealed record Channel<T>(string Name,
         Func<IWowSkillObservationSource, SkillGameSession, Guid, CancellationToken, SkillObservation<T>>? Observe,
         Func<SkillObservation<T>, T, T>? Merge = null, int RetryDelayMs = 25, bool Partitioned = false,
-        Func<Exception, (string Step, ulong Address)?>? UiReloadFailure = null) where T : class;
+        Func<Exception, (string Step, ulong Address)?>? UiReloadFailure = null,
+        ActionRead<T>? Action = null) where T : class;
 }

@@ -1,0 +1,72 @@
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
+
+namespace Wow.Core.Paths;
+
+// Station coordinates describe the endpoints. Walk only the approach points, keeping the player off counters.
+internal sealed record CityLeg(HuntRoutePoint Origin, HuntRoutePoint Destination, HuntRoutePoint[] Approach);
+
+internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBinding Merchant, uint MailEntry,
+    HuntRoutePoint Mail, CleanupNpcBinding Auction, HuntRoutePoint[][] paths, HuntRoutePoint[]? InnToMerchant = null,
+    HuntRoutePoint? TowerJump = null)
+{
+    internal IReadOnlyList<CityLeg> Legs { get; } =
+    [
+        new(Flight, Merchant.Position!.Value, paths[0]),
+        new(Merchant.Position.Value, Mail, paths[1]),
+        new(Mail, Auction.Position!.Value, paths[2]),
+        new(Auction.Position.Value, Flight, paths[3])
+    ];
+
+    internal uint MapId => Merchant.MapId;
+
+    internal static CityRoute? Find(string? key) => key switch
+    {
+        "Stormwind" => StormwindMaintenance.Route,
+        "Orgrimmar" => OrgrimmarMaintenance.Route,
+        _ => null
+    };
+
+    internal static MaintenanceSettings Resolve(MaintenanceSettings settings) => settings.City is { } city
+        ? settings with { CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant, AuctionNpc = city.Auction }
+        : settings;
+
+    internal bool InCity(HuntRoutePoint p) => MapId == 1 ? TaxiStation.InOrgrimmar(p) :
+        PathRecordingBuffer.Distance(p, Flight) < 320;
+
+    internal bool DirectFromHearthstone(bool confirmed, RoutePosition landing) =>
+        confirmed && landing.MapId == MapId && InCity(landing.Point);
+
+    internal CoordinateRoute? Plan(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false)
+    {
+        token.ThrowIfCancellationRequested();
+        if (start.MapId != MapId) return null;
+        var leg = Legs.FirstOrDefault(candidate => candidate.Destination == destination);
+        if (leg is null) return null;
+        var merchant = destination == Merchant.Position;
+        var path = fromInn && merchant && InnToMerchant is not null ? InnToMerchant : leg.Approach;
+        var nearest = Enumerable.Range(0, path.Length).MinBy(i => PathRecordingBuffer.Distance(start.Point, path[i]));
+        var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
+        var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;
+        List<HuntRoutePoint> points = [];
+        if (distance > 3 || Math.Abs(start.Point.Z - path[nearest].Z) > 1.5m)
+        {
+            var join = navigation.PlanTravelLeg(start, path[nearest], .85, token, obstacles);
+            if (join is null || join.MapId != MapId || PathRecordingBuffer.Distance(join.Waypoints.LastOrDefault(start.Point), path[nearest]) > .85)
+                return null;
+            points.AddRange(join.Waypoints);
+            first = nearest + 1;
+        }
+        points.AddRange(path.Skip(first));
+        if (points.Count == 0) return null;
+        var length = points.Prepend(start.Point).Zip(points, PathRecordingBuffer.Distance).Sum();
+        var jump = TowerJump is { } step && destination == Flight ? points.IndexOf(step) : -1;
+        var route = new CoordinateRoute(MapId, start.Point, points, length)
+        {
+            JumpWaypoints = jump < 0 ? [] : [jump],
+            DetailedGround = true, FinalReach = merchant ? .35m : .85m, ProjectedGoal = points[^1]
+        };
+        return obstacles?.Blocks(route) == true || !navigation.AllowsFixedRoute(route) ? null : route;
+    }
+}

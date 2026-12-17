@@ -34,7 +34,15 @@ internal sealed partial class HuntController
         }
         if (!_hasOrdinaryCare || resourcesOnly && !_hasResourceCare || game is not IHuntCareSession care) return false;
         TrackStartup("care");
-        var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
+        var restFeedback = _careRecovery is { Food: false } sitting
+            ? settings.Care.Rest with
+            {
+                BelowMana = sitting.ResumeMana > 0 ? settings.Care.Rest.BelowMana : 0,
+                BelowPetHealth = sitting.RestingPet is not null ? settings.Care.Rest.BelowPetHealth : 0
+            }
+            : null;
+        var snapshot = await ReadCareForHuntAsync(care, frame.Session, token, _careAttempt?.Rule, restFeedback)
+            .ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
         var now = _clock.GetUtcNow();
         if (_careRecovery is { } recovery)
@@ -88,6 +96,13 @@ internal sealed partial class HuntController
             }
             else if (now >= attempt.Deadline)
                 _careAttempt = null;
+
+            if (_careAttempt is null)
+            {
+                // The effect check has no action bindings. A new intent needs an ordinary snapshot.
+                snapshot = await ReadCareForHuntAsync(care, frame.Session, token).ConfigureAwait(false);
+                if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
+            }
         }
 
         if (resourcesOnly && _careAttempt is { Rule.UsesAura: false }) return true;
@@ -145,17 +160,23 @@ internal sealed partial class HuntController
         var canCheckMendPet = _mendPetRules.Length != 0 && (_mendPetAttempt is not null || now >= _nextMendPet);
         if (!canCheckOrdinary && !canCheckMendPet) return false;
         _nextMovementCare = now + MovingScanInterval;
-        var snapshot = await ReadCareForHuntAsync(care, token).ConfigureAwait(false);
+        var snapshot = await ReadCareForHuntAsync(care, frame.Session, token).ConfigureAwait(false);
         if (snapshot is not { Life: HuntLife.Alive } || snapshot.Session != frame.Session) return false;
         if (canCheckMendPet && ShouldPauseForMendPet(snapshot, now)) return true;
         return canCheckOrdinary && (NextCareRule(snapshot, now, allowRecovery: resourcesOnly, resourcesOnly) is not null ||
             resourcesOnly && CanStartCareRest(snapshot, now));
     }
 
-    private async Task<HuntCareSnapshot?> ReadCareForHuntAsync(IHuntCareSession care, CancellationToken token)
+    private async Task<HuntCareSnapshot?> ReadCareForHuntAsync(IHuntCareSession care, SkillGameSession session,
+        CancellationToken token, CareRule? rule = null, CareRestSettings? rest = null)
     {
         if (_clock.GetUtcNow() < _nextCareRead) return null;
-        try { return await care.ReadCareAsync(token).ConfigureAwait(false); }
+        try
+        {
+            return rule is null && rest is null
+                ? await care.ReadCareAsync(token).ConfigureAwait(false)
+                : await care.ReadCareFeedbackAsync(session, rule, rest, token).ConfigureAwait(false);
+        }
         catch (HuntSnapshotTimeoutException error)
         {
             _nextCareRead = _clock.GetUtcNow().AddSeconds(5);

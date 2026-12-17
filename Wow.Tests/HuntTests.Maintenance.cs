@@ -11,6 +11,51 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task OrgrimmarRestartAsync()
+    {
+        var city = OrgrimmarMaintenance.Route;
+        var game = MaintenanceGame();
+        game.World = game.World with { PlayerLevel = 49, Position = game.World.Position with { Point = city.Flight } };
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(free: 0, arrows: 2000),
+            ExpectedStand = city.Legs[0].Approach[^1],
+            OnAuction = (_, npc, _) =>
+            {
+                Check(npc == city.Auction && game.World.Position.Point == city.Legs[2].Approach[^1], "应到达萨苏恩。");
+                return new AuctionListingResult(1, 1, 1) { WindowClosed = true };
+            }
+        };
+        service.OnService = (npc, _, _) =>
+        {
+            Check(npc == city.Merchant, "应使用金索拉，忽略旧商人绑定。");
+            service.Supplies = Supplies(free: 7, arrows: 2000);
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var config = Settings with
+        {
+            Maintenance = new()
+            {
+                FixedCity = "Orgrimmar", CleanupNpc = Merchant(3488, 40), BagFilter = new() { Auction = ["皮革"] }
+            }
+        };
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            HuntController Restart() => new(config, game, logger, [], [], clock, new FakeHuntNavigation(), service,
+                workflows: new WorkerWorkflowStore(folder.FullName));
+            await TickUntilAsync(Restart(), clock, () => service.Events.Contains("close:3410"));
+            await TickUntilAsync(Restart(), clock, () => service.Events.Contains("auction:8673"));
+            await TickUntilAsync(Restart(), clock, () => logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+            Check(RouteArrival.FlightMaster.Contains(game.World.Position.Point, city.Flight) &&
+                service.Events.Count(e => e == "service:3410") == 1 && service.Events.Count(e => e == "auction:8673") == 1,
+                "恢复后应沿第四段上塔，不重复交易。");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task MerchantCounterAsync()
     {
         foreach (var distance in new[] { 3.2m, 4.1m })

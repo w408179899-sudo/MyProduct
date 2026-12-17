@@ -140,7 +140,7 @@ internal sealed partial class HuntController
         }
 
         LogEscapeRoute(route);
-        var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
+        var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress, navigationReach: Math.Min(settings.NavigationReach, FreeCenterReach)).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
         if (moved == HuntMove.Blocked)
             await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token).ConfigureAwait(false);
@@ -765,7 +765,7 @@ internal sealed partial class HuntController
 
         LogEscapeRoute(route);
         routeProgress = new();
-        var result = await FollowFreeRouteAsync(frame, route, KeepExploringAsync, token, routeProgress: routeProgress).ConfigureAwait(false);
+        var result = await FollowFreeRouteAsync(frame, route, KeepExploringAsync, token, routeProgress: routeProgress, navigationReach: settings.NavigationReach).ConfigureAwait(false);
         if (result == HuntMove.Arrived)
         {
             _blocks.Arrived(route.Waypoints[^1]);
@@ -906,14 +906,14 @@ internal sealed partial class HuntController
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
         Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null, HuntRouteProgress? routeProgress = null,
-        TimeSpan? preciseProgressTimeout = null)
+        TimeSpan? preciseProgressTimeout = null, decimal navigationReach = .85m)
     {
         if (route.Waypoints.Count == 0) return HuntMove.Arrived;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
-        var request = route.ToWalkRequest() with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
+        var request = route.GroundWalk(navigationReach) with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();

@@ -82,7 +82,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     {
         if (_transit is not null || frame.OnTaxi == true) return HuntMove.Interrupted;
         var required = TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ||
-            frame.Position.MapId == 0 && purpose is "city_in" or "city_out";
+            frame.Position.MapId is 0 or 1 && purpose is "city_in" or "city_out";
         if (frame.Life != HuntLife.Alive || frame.OnTaxi != false) return required ? HuntMove.Interrupted : null;
         if (frame.Position.MapId == 1 && TaxiStation.InOrgrimmar(destination) && !required)
         {
@@ -295,13 +295,13 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         var required = TaxiStation.RequiresOrgrimmarFlight(start, destination);
         var groundDistance = GroundDistance(start.Point, destination, ground);
         reason = "within_threshold";
-        var city = start.MapId == 0 && purpose is "city_in" or "city_out";
+        var city = start.MapId is 0 or 1 && purpose is "city_in" or "city_out";
         if (!required && !city && groundDistance <= threshold) return null;
         double? groundSeconds = required || ground is null ? null : groundDistance / RunSpeed;
         var maximumSeconds = city ? double.PositiveInfinity : groundSeconds - MinimumSaving ?? double.PositiveInfinity;
         var loadStart = Stopwatch.GetTimestamp();
         var stations = (navigation.Taxis?.Load(start.MapId, player) ?? TaxiStation.Catalog).Where(station => station.MapId == start.MapId).ToArray();
-        if (city)
+        if (city && start.MapId == 0)
         {
             // Slots are hints only. The live tooltip, price and current session still gate the purchase.
             TaxiStation[] known =
@@ -319,10 +319,11 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
             : destinations.OrderBy(station => Distance(station.Landing, destination)).Take(2).ToArray();
         if (city)
         {
-            sources = purpose == "city_in" ? stations.Where(s => s.EntryId != 352)
-                .OrderBy(s => Distance(start.Point, s.Master)).Take(1).ToArray() : stations.Where(s => s.EntryId == 352).ToArray();
-            targets = purpose == "city_in" ? destinations.Where(s => s.EntryId == 352).ToArray() :
-                destinations.Where(s => s.EntryId != 352).OrderBy(s => Distance(s.Landing, destination)).Take(1).ToArray();
+            var hub = start.MapId == 1 ? TaxiStation.OrgrimmarEntry : 352u;
+            sources = purpose == "city_in" ? stations.Where(s => s.EntryId != hub)
+                .OrderBy(s => Distance(start.Point, s.Master)).Take(1).ToArray() : stations.Where(s => s.EntryId == hub).ToArray();
+            targets = purpose == "city_in" ? destinations.Where(s => s.EntryId == hub).ToArray() :
+                destinations.Where(s => s.EntryId != hub).OrderBy(s => Distance(s.Landing, destination)).Take(1).ToArray();
         }
         var options = (from source in sources from target in targets where source != target
                         select (source, target, flight: EstimateFlightSeconds(source, target, navigation.Taxis))).OrderBy(option => option.flight +

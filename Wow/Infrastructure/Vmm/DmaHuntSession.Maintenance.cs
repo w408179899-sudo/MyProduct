@@ -80,7 +80,7 @@ internal sealed partial class DmaHuntSession
             return true;
         }
 
-        var city = npc == StormwindMaintenance.Merchant;
+        var city = npc == StormwindMaintenance.Merchant || npc == OrgrimmarMaintenance.Merchant;
         if (city && npc.Position is { } merchant &&
             await FaceAsync(expected, merchant, (world, _) =>
                 Task.FromResult(PathRecordingBuffer.Distance(world.Position.Point, merchant) <= MerchantInteraction.Reach),

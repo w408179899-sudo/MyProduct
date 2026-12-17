@@ -29,7 +29,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<bool> TryToggleBagExpansionWindowAsync(SkillGameSession session, bool open, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token) =>
-        TryToggleInventoryWindowAsync(session, character: false, open, key, current =>
+        TryToggleInventoryWindowAsync(BagUi, session, character: false, open, key, current =>
             Capture(BagExpansion, current) is { CanEquip: true } inventory && inventory.Session == session &&
             (inventory.CanOpenItems || inventory.HasOpenSlot && inventory.Candidates.Length != 0), press, token);
 
@@ -42,7 +42,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (Capture(BagExpansion, token, requireComplete: true) is not { CanOpenItems: true } now ||
                 now.Session != session || !now.OpenableItems.Contains(item)) return false;
             var generation = _publicationGeneration;
-            if (Capture(GearUi, token, requireComplete: true) is not { Blocked: false } ui ||
+            if (Capture(BagUi, token, requireComplete: true) is not { Blocked: false } ui ||
                 generation != _publicationGeneration || ui.Session != session ||
                 ui.Find(item.Bag, item.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
                 !BagExpansionRules.CanOpen(item.Name, ui.Tooltip)) return false;
@@ -62,7 +62,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (Capture(BagExpansion, token) is not { CanEquip: true, HasOpenSlot: true } now || now.Session != session ||
                 !now.Candidates.Contains(candidate)) return false;
             var generation = _publicationGeneration;
-            if (Capture(GearUi, token) is not { Blocked: false } ui || generation != _publicationGeneration || ui.Session != session ||
+            if (Capture(BagUi, token) is not { Blocked: false } ui || generation != _publicationGeneration || ui.Session != session ||
                 ui.Find(candidate.Bag, candidate.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
                 BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is not int capacity) return false;
             token.ThrowIfCancellationRequested();

@@ -244,7 +244,10 @@ internal static class BagExpansionTests
         }
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(Scope, new(Cursor, new(0, 0, 800, 600))), true);
-        public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
+        public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token) =>
+            throw new InvalidOperationException("扩容不能采集穿装界面");
+
+        public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token)
         {
             var hovered = Open ? Bags.SingleOrDefault(bag => Bounds(bag.Item).Contains(Cursor)) : null;
             var slots = Open ? Bags.Select(bag => new MerchantBagSlot(bag.Item.Bag, bag.Item.Slot, 1, Bounds(bag.Item))).ToArray() : [];

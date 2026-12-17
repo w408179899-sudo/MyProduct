@@ -9,6 +9,8 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed record MerchantBagSlot(int Bag, int Slot, uint Quantity, Rectangle Bounds);
+internal readonly record struct MerchantSlotButton(ulong Container, ulong Items, ulong Button, bool Observed, MerchantBagSlot? Slot);
+internal sealed record MerchantSlotSample(ulong Script, ulong Vendor, Rectangle VendorHit, MerchantSlotButton[] Buttons);
 internal sealed record MerchantArrowButton(MerchantArrowOffer Offer, Rectangle Bounds);
 
 internal sealed class MerchantShopReadException(string step, uint? merchantEntryId, int? tab, int? page, Exception inner, int? buttonSlot = null)
@@ -44,6 +46,15 @@ internal sealed partial class WowRecoveryUi
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
         WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
     {
+        var ui = ReadMerchant(session, readSlots, token, out var sample, inventoryLayout, readRepair);
+        Require(sample is null, "商人格位采集尚未完成。");
+        return ui;
+    }
+
+    internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
+        out MerchantSlotSample? sample, WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
+    {
+        sample = null;
         _merchantGuid ??= ResolveMerchantGuid();
         _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var (state, globals, viewport) = ReadViewport();
@@ -61,7 +72,12 @@ internal sealed partial class WowRecoveryUi
             Require(high >> 58 is 8 or 10, "商人窗口缺少有效的交互 NPC。");
             merchant = new Guid(firstMerchant);
             if (readSlots && shown.Length == 0)
-                slots.AddRange(ReadBagSlots(globals, viewport, vendorHit, token));
+            {
+                var buttons = new List<MerchantSlotButton>();
+                slots.AddRange(ReadBagSlots(globals, viewport, vendorHit, token, out _, samples: buttons));
+                if (buttons.Any(button => !button.Observed))
+                    sample = new(state, vendor.Address, vendorHit, buttons.ToArray());
+            }
             if ((readRepair || inventoryLayout is not null) && shown.Length == 0)
                 controls = ReadControls(inventoryLayout, (uint)((high >> 6) & 0x7FFFFF));
         }
@@ -169,7 +185,8 @@ internal sealed partial class WowRecoveryUi
         ReadBagSlots(globals, viewport, excluded, token, out _);
 
     private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token,
-        out bool bagsOpen, bool clipObstructed = false, (int Bag, int Slot)? target = null)
+        out bool bagsOpen, bool clipObstructed = false, (int Bag, int Slot)? target = null,
+        List<MerchantSlotButton>? samples = null)
     {
         var slots = new List<MerchantBagSlot>();
         var visible = false;
@@ -202,33 +219,48 @@ internal sealed partial class WowRecoveryUi
                 var value = buttons.AsSpan(i * ValueSize, ValueSize);
                 if (value[8] != TableType) continue;
                 var button = Table((value[8], ReadUInt64LittleEndian(value)));
-                var bag = Integer(Get(button, "bagID"), 0, 5);
-                if (bag is null) continue;
-                ulong native = 0;
-                var slot = 0;
-                if (target is { } expected)
+                try
                 {
-                    if (bag != expected.Bag) continue;
-                    native = Native(button);
-                    slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
-                    if (slot != expected.Slot) continue;
+                    var observed = ReadButton(button);
+                    if (observed is not null) slots.Add(observed);
+                    samples?.Add(new(frame.Address, items.Address, button, true, observed));
                 }
-
-                var hasItem = HasItem(Get(button, "hasItem"));
-                var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
-                if (quantity is null) continue;
-                if (native == 0) native = Native(button);
-                var hit = VisibleFrame(viewport, native);
-                if (hit.IsEmpty) continue;
-                if (hit.IntersectsWith(excluded))
+                catch (Exception error) when (samples is not null && IsReadIssue(error))
                 {
-                    if (!clipObstructed) continue;
-                    hit = AuctionBagHit(hit, excluded);
-                    if (hit.IsEmpty) continue;
+                    // Keep the known position in the list even when reading this button failed.
+                    samples.Add(new(frame.Address, items.Address, button, false, null));
                 }
-                if (target is null) slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4));
-                if (slot is > 0 and <= 128) slots.Add(new(bag.Value, slot, (uint)quantity.Value, hit));
             }
+        }
+
+        MerchantBagSlot? ReadButton(ulong button)
+        {
+            var bag = Integer(Get(button, "bagID"), 0, 5);
+            if (bag is null) return null;
+            ulong native = 0;
+            var slot = 0;
+            if (target is { } expected)
+            {
+                if (bag != expected.Bag) return null;
+                native = Native(button);
+                slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4)); // Frame:GetID
+                if (slot != expected.Slot) return null;
+            }
+
+            var hasItem = HasItem(Get(button, "hasItem"));
+            var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
+            if (quantity is null) return null;
+            if (native == 0) native = Native(button);
+            var hit = VisibleFrame(viewport, native);
+            if (hit.IsEmpty) return null;
+            if (hit.IntersectsWith(excluded))
+            {
+                if (!clipObstructed) return null;
+                hit = AuctionBagHit(hit, excluded);
+                if (hit.IsEmpty) return null;
+            }
+            if (target is null) slot = ReadInt32LittleEndian(memory.Read(native + 0x148, 4));
+            return slot is > 0 and <= 128 ? new(bag.Value, slot, (uint)quantity.Value, hit) : null;
         }
     }
 

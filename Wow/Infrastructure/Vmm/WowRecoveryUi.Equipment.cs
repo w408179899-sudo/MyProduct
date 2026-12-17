@@ -34,8 +34,8 @@ internal sealed record EquipmentPointer(SkillGameSession Session, CursorSnapshot
 
 internal sealed partial class WowRecoveryUi
 {
-    private static readonly string[] EquipmentBlockingFrames =
-        ["MerchantFrame", "LootFrame", "BankFrame", "AuctionHouseFrame", "GossipFrame", "QuestFrame", "GameMenuFrame"];
+    private static readonly string[] InventoryServicePanels =
+        ["MerchantFrame", "BankFrame", "AuctionHouseFrame", "GossipFrame", "QuestFrame", "TradeFrame", "MailFrame", "TaxiFrame"];
     private static readonly string[] ManagedPanelSlots = ["left", "center", "right", "doublewide", "fullscreen"];
     private (uint Offset, byte Mask)? _equipmentButtonEnabled;
     private static readonly (HunterGearSlot Slot, string Frame)[] EquipmentFrames =
@@ -54,17 +54,18 @@ internal sealed partial class WowRecoveryUi
         return new(session, viewport.Cursor);
     }
 
-    internal EquipmentUi ReadEquipmentUi(SkillGameSession session, CancellationToken token)
+    internal EquipmentUi ReadEquipmentUi(SkillGameSession session, CancellationToken token, bool equipment = true)
     {
         _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var (state, globals, viewport) = ReadViewport();
         var shown = ShownDialogs(globals);
         var holdingItem = memory.Relative(_merchantCursorMode.Value, 1)[0] != 0;
+        var panels = ReadManagedPanels(globals);
         var blocked = shown.Length != 0 || holdingItem || HasBlockingWindow();
-        var character = Frame("CharacterFrame");
+        var character = blocked ? Rectangle.Empty : CharacterBounds();
         var bags = blocked ? [] : ReadBagSlots(globals, viewport, character, token);
         var equipped = new Dictionary<HunterGearSlot, Rectangle>();
-        if (!character.IsEmpty && !blocked)
+        if (equipment && !character.IsEmpty && !blocked)
             foreach (var (slot, key) in EquipmentFrames)
                 if (Frame(key) is { IsEmpty: false } bounds) equipped.Add(slot, bounds);
 
@@ -72,17 +73,27 @@ internal sealed partial class WowRecoveryUi
         var hasItem = hoveredBag is not null ||
             equipped.Values.Any(bounds => bounds.Contains(viewport.Cursor.Position));
         var tooltip = blocked || !hasItem ? [] : ReadTooltip(hoveredBag is { Quantity: > 1 });
-        var bindConfirmation = shown.Length == 1 && !HasBlockingWindow()
+        var bindConfirmation = equipment && shown.Length == 1 && !HasBlockingWindow()
             ? ReadEquipmentBindConfirmation(globals, viewport, shown[0]) : null;
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
             shown.AsSpan().SequenceEqual(ShownDialogs(globals)) &&
-            Frame("CharacterFrame") == character &&
+            panels.SequenceEqual(ReadManagedPanels(globals)) &&
+            (blocked || CharacterBounds() == character) &&
             (blocked || memory.Relative(_merchantCursorMode.Value, 1)[0] == 0) &&
             (blocked && bindConfirmation is null || !HasBlockingWindow()), "穿装界面在读取期间变化。");
         return new(session, viewport.Cursor, blocked, bags, !character.IsEmpty, equipped, tooltip, BindConfirmation: bindConfirmation);
 
         Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key));
-        bool HasBlockingWindow() => EquipmentBlockingFrames.Any(key => !Frame(key).IsEmpty) || HasTradeOrMailPanel(globals);
+        Rectangle CharacterBounds()
+        {
+            if (!ContainsPanel(globals, panels, "CharacterFrame")) return Rectangle.Empty;
+            var bounds = Frame("CharacterFrame");
+            Require(!bounds.IsEmpty, "活动角色面板缺少可见范围。");
+            return bounds;
+        }
+
+        bool HasBlockingWindow() => ContainsPanel(globals, panels, InventoryServicePanels) ||
+            !Frame("LootFrame").IsEmpty || !Frame("GameMenuFrame").IsEmpty;
 
         GearTooltipLine[] ReadTooltip(bool titleOnly)
         {
@@ -113,19 +124,24 @@ internal sealed partial class WowRecoveryUi
         }
     }
 
-    private bool HasTradeOrMailPanel(ulong globals, bool includeMerchant = false)
+    private bool HasManagedPanel(ulong globals, params string[] names)
     {
-        var trade = Get(globals, "TradeFrame");
-        var mail = Get(globals, "MailFrame");
-        var merchant = includeMerchant ? Get(globals, "MerchantFrame") : default;
-        Require(trade.Kind is Nil or TableType && mail.Kind is Nil or TableType && (!includeMerchant || merchant.Kind is Nil or TableType),
-            "交易、邮件或商人面板类型无效。");
-        if (trade.Kind == Nil && mail.Kind == Nil && (!includeMerchant || merchant.Kind == Nil)) return false;
-
         var panels = ReadManagedPanels(globals);
-        Require(Get(globals, "TradeFrame") == trade && Get(globals, "MailFrame") == mail &&
-            (!includeMerchant || Get(globals, "MerchantFrame") == merchant), "Panel identity changed");
-        return panels.Any(panel => panel.Kind == TableType && (panel == trade || panel == mail || includeMerchant && panel == merchant));
+        var found = ContainsPanel(globals, panels, names);
+        Require(panels.SequenceEqual(ReadManagedPanels(globals)), "活动面板发生变化。");
+        return found;
+    }
+
+    private bool ContainsPanel(ulong globals, (byte Kind, ulong Address)[] panels, params string[] names)
+    {
+        if (panels.All(panel => panel.Kind == Nil)) return false;
+        foreach (var name in names)
+        {
+            var frame = Get(globals, name);
+            Require(frame.Kind is Nil or TableType, "活动面板类型无效。");
+            if (frame.Kind == TableType && panels.Contains(frame)) return true;
+        }
+        return false;
     }
 
     private (byte Kind, ulong Address)[] ReadManagedPanels(ulong globals)

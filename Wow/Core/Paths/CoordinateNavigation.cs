@@ -16,6 +16,10 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     internal bool Auctioneer { get; init; }
     internal RouteArrival? ServiceArrival { get; init; }
     internal RouteArrival Arrival => ServiceArrival ?? RouteArrival.Coordinate(Auctioneer);
+    internal RouteExecutionRequest WalkRoute(CoordinateRoute route, decimal tolerance) =>
+        Auctioneer || ServiceArrival.HasValue || route.Waypoints.Count == 0 ? route.ToWalkRequest() :
+        route.GroundWalk(tolerance - (decimal)PathRecordingBuffer.Distance(route.Waypoints[^1], Destination));
+
     internal uint? ExpectedMapId { get; init; }
     internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }
     internal decimal? WalkDistanceLimit { get; init; }
@@ -44,6 +48,17 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
     internal int RecordedPassages { get; init; }
     internal decimal FinalReach { get; init; } = .85m;
+
+    // Only relax the last ordinary ground point. Intermediate turns retain their original radius.
+    internal RouteExecutionRequest GroundWalk(decimal tolerance)
+    {
+        var walk = ToWalkRequest();
+        if (tolerance <= FinalReach || FinalReach != .85m || ThroughDoor || RecordedPassages > 0 ||
+            Waypoints.Count == 0 || JumpWaypoints.Contains(Waypoints.Count - 1) ||
+            walk.CornerReachOverride?.Invoke(Waypoints.Count - 1) is not null)
+            return walk;
+        return walk with { ReachDistance = Math.Min(5m, tolerance), CornerReachDistance = walk.CornerReachDistance ?? FinalReach };
+    }
 
     public RouteExecutionRequest ToWalkRequest() =>
         new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, FinalReach,

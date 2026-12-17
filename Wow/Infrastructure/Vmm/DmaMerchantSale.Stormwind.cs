@@ -7,13 +7,14 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class DmaMerchantSale
 {
-    internal static async Task<HuntWorld> EnterStormwindAsync(MaintenanceSettings settings, DmaHuntSession game,
+    internal static async Task<HuntWorld> EnterCityAsync(MaintenanceSettings settings, DmaHuntSession game,
         IHuntNavigation navigation, HuntWorld start, IAppLogger log, CancellationToken token)
     {
-        if (start.Position.MapId != 0 || !Ready(start, start)) throw new InvalidOperationException("请在东部王国安全位置开始整备。");
+        var city = settings.City ?? throw new InvalidOperationException("请选择整备城市。");
+        if (start.Position.MapId != city.MapId || !Ready(start, start)) throw new InvalidOperationException("请在整备城市所在大陆的安全位置开始整备。");
         var frame = start;
-        var flight = StormwindMaintenance.Flight;
-        if (!StormwindMaintenance.InCity(frame.Position.Point) && settings.UseCityHearthstone)
+        var flight = city.Flight;
+        if (!city.InCity(frame.Position.Point) && settings.UseCityHearthstone)
         {
             var outcome = await game.TryCityHearthstoneAsync(frame, token).ConfigureAwait(false);
             log.Info("maintenance.city.hearth", new Dictionary<string, object?> { ["result"] = outcome.ToString() });
@@ -31,34 +32,34 @@ internal sealed partial class DmaMerchantSale
                     ++attempts < 50);
                 var confirmed = frame.Position.CapturedAt > start.Position.CapturedAt &&
                     PathRecordingBuffer.Distance(frame.Position.Point, start.Position.Point) >= 40;
-                if (StormwindMaintenance.DirectFromHearthstone(confirmed, frame.Position))
-                    return await WalkCityAsync(game, navigation, frame, StormwindMaintenance.Merchant.Position!.Value,
+                if (city.DirectFromHearthstone(confirmed, frame.Position))
+                    return await WalkCityAsync(city, game, navigation, frame, city.Merchant.Position!.Value,
                         RouteArrival.Ground(MerchantInteraction.Reach), log, token, fromInn: true).ConfigureAwait(false);
             }
         }
-        if (!StormwindMaintenance.InCity(frame.Position.Point))
+        if (!city.InCity(frame.Position.Point))
             frame = await DmaPointTaxi.BeforeGroundWalkAsync("city_in", game, game, navigation, frame, flight,
                 RouteArrival.FlightMaster, 0, null, log, token).ConfigureAwait(false);
-        if (!StormwindMaintenance.InCity(frame.Position.Point)) throw new InvalidOperationException("未确认抵达暴风城。");
+        if (!city.InCity(frame.Position.Point)) throw new InvalidOperationException("未确认抵达整备城市。");
         if (!RouteArrival.FlightMaster.Contains(frame.Position.Point, flight))
-            frame = await WalkCityAsync(game, navigation, frame, flight, RouteArrival.FlightMaster, log, token,
-                fixedLeg: RouteArrival.Auctioneer.Contains(frame.Position.Point, StormwindMaintenance.Auction.Position!.Value))
+            frame = await WalkCityAsync(city, game, navigation, frame, flight, RouteArrival.FlightMaster, log, token,
+                fixedLeg: RouteArrival.Auctioneer.Contains(frame.Position.Point, city.Auction.Position!.Value))
                 .ConfigureAwait(false);
-        return await WalkCityAsync(game, navigation, frame, StormwindMaintenance.Merchant.Position!.Value,
+        return await WalkCityAsync(city, game, navigation, frame, city.Merchant.Position!.Value,
             RouteArrival.Ground(MerchantInteraction.Reach), log, token).ConfigureAwait(false);
     }
 
-    internal static async Task<HuntWorld> StormwindAuctionAsync(IHuntSession game, IHuntNavigation navigation,
+    internal static async Task<HuntWorld> CityAuctionAsync(CityRoute city, IHuntSession game, IHuntNavigation navigation,
         HuntWorld departure, IAppLogger log, CancellationToken token)
     {
-        var auction = StormwindMaintenance.Auction;
+        var auction = city.Auction;
         try
         {
-            var box = await WalkCityAsync(game, navigation, departure, StormwindMaintenance.Mail, RouteArrival.Ground(3),
+            var box = await WalkCityAsync(city, game, navigation, departure, city.Mail, RouteArrival.Ground(3),
                 log, token).ConfigureAwait(false);
             if (game is IAuctionMailboxSession mail)
                 await mail.VisitMailboxAsync(box, auction, navigation, async ct =>
-                    Ready(departure, await game.ReadWorldAsync(ct).ConfigureAwait(false)), token, StormwindMaintenance.MailEntry)
+                    Ready(departure, await game.ReadWorldAsync(ct).ConfigureAwait(false)), token, city.MailEntry)
                     .ConfigureAwait(false);
         }
         catch (Exception e) when (!token.IsCancellationRequested && e is InvalidOperationException or IOException or TimeoutException)
@@ -67,7 +68,7 @@ internal sealed partial class DmaMerchantSale
         }
         var now = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!Ready(departure, now)) throw new InvalidOperationException("邮箱操作后角色状态已变化。");
-        var arrived = await WalkCityAsync(game, navigation, now, auction.Position!.Value, RouteArrival.Auctioneer, log, token)
+        var arrived = await WalkCityAsync(city, game, navigation, now, auction.Position!.Value, RouteArrival.Auctioneer, log, token)
             .ConfigureAwait(false);
         await FaceAuctioneerAsync(auction, arrived, game, token).ConfigureAwait(false);
         return arrived;
@@ -76,7 +77,7 @@ internal sealed partial class DmaMerchantSale
     private static bool Ready(HuntWorld start, HuntWorld current) => current.Session == start.Session &&
         current.Life == HuntLife.Alive && current.OnTaxi == false && current.Target is not { Defending: true, Health: > 0 };
 
-    internal static async Task<HuntWorld> WalkCityAsync(IHuntSession game, IHuntNavigation navigation, HuntWorld start,
+    internal static async Task<HuntWorld> WalkCityAsync(CityRoute city, IHuntSession game, IHuntNavigation navigation, HuntWorld start,
         HuntRoutePoint goal, RouteArrival arrival, IAppLogger log, CancellationToken token, bool fixedLeg = true,
         bool fromInn = false)
     {
@@ -85,7 +86,7 @@ internal sealed partial class DmaMerchantSale
         {
             if (!Ready(start, frame)) break;
             if (arrival.Contains(frame.Position.Point, goal)) return frame;
-            var route = fixedLeg ? StormwindMaintenance.Plan(frame.Position, goal, navigation, null, token, fromInn) :
+            var route = fixedLeg ? city.Plan(frame.Position, goal, navigation, null, token, fromInn) :
                 navigation.PlanTravelLeg(frame.Position, goal, arrival.Radius, token);
             if (route is not { Waypoints.Count: > 0 } || !arrival.Contains(route.Waypoints[^1], goal)) break;
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -102,6 +103,6 @@ internal sealed partial class DmaMerchantSale
             frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (Ready(start, frame) && arrival.Contains(frame.Position.Point, goal)) return frame;
         }
-        throw new InvalidOperationException($"未确认到达暴风城整备站点 {goal.X}, {goal.Y}。");
+        throw new InvalidOperationException($"未确认到达整备站点 {goal.X}, {goal.Y}。");
     }
 }

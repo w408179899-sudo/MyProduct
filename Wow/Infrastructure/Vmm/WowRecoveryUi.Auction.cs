@@ -158,8 +158,8 @@ internal sealed partial class WowRecoveryUi
         var popup = ShownDialogs(globals);
         _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var held = memory.Relative(_merchantCursorMode.Value, 1)[0];
-        var busy = IsShown("AuctionHouseMultisellProgressFrame");
-        var merchantOpen = IsShown("MerchantFrame");
+        var busy = BatchBusy();
+        var merchantOpen = HasManagedPanel(globals, "MerchantFrame");
         var blocked = popup.Length != 0 || held != 0 || busy || merchantOpen;
         var context = new AuctionReadContext(globals, viewport, bounds, frame);
         T detail = default!;
@@ -174,11 +174,12 @@ internal sealed partial class WowRecoveryUi
             "读取期间拍卖窗口身份、可见性或位置发生变化。");
         Require(popup.AsSpan().SequenceEqual(ShownDialogs(globals)), "读取期间拍卖弹窗状态发生变化。");
         Require(memory.Relative(_merchantCursorMode.Value, 1)[0] == held, "读取期间拍卖鼠标持有物品状态发生变化。");
-        Require(IsShown("AuctionHouseMultisellProgressFrame") == busy, "读取期间批量拍卖进度窗口状态发生变化。");
-        Require(IsShown("MerchantFrame") == merchantOpen, "读取期间商人窗口状态发生变化。");
+        Require(BatchBusy() == busy, "读取期间批量拍卖进度窗口状态发生变化。");
+        Require(HasManagedPanel(globals, "MerchantFrame") == merchantOpen, "读取期间商人窗口状态发生变化。");
         return (new(session, viewport.Cursor, bounds, blocked), detail);
 
-        bool IsShown(string name) => !VisibleFrame(viewport, Get(globals, name)).IsEmpty;
+        bool BatchBusy() => !bounds.IsEmpty &&
+            !VisibleFrame(viewport, Get(globals, "AuctionHouseMultisellProgressFrame")).IsEmpty;
     }
 
     private static void VerifySellState((bool Selling, bool HasDraft) before, (bool Selling, bool HasDraft) after)

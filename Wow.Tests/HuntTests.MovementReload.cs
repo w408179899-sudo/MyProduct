@@ -33,14 +33,13 @@ internal static partial class HuntTests
             Life = ghost ? HuntLife.Ghost : HuntLife.Alive, OnTaxi = false,
             Corpse = ghost ? Position(Point3) : null
         };
-        var reads = 0;
         var reader = new FakeReader
         {
             World = world,
             PoseRead = () =>
             {
                 if (responsive) clock.Advance(15);
-                if (++reads > 1 && !responsive)
+                if (moves > 0 && !responsive)
                 {
                     if (partial) return new(new(Scope, new(Position(Start), null, ghost)), false);
                     throw new IOException("模拟路径姿态读取中断");

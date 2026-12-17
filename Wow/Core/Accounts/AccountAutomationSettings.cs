@@ -59,6 +59,7 @@ internal sealed record AccountAutomationSettings
     public bool ReturnHomeAfterCombat { get; init; }
     public decimal ReturnHomeDistance { get; init; } = 5;
     public int StalledTargetExclusionSeconds { get; init; } = 60;
+    public decimal NavigationReach { get; init; } = 3m;
     public decimal PathReachDistance { get; init; } = 5;
     public decimal PathPointSpacing { get; init; } = 5;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -97,6 +98,7 @@ internal sealed record AccountAutomationSettings
         TargetAcquireDistance = Math.Clamp(TargetAcquireDistance, 1, 500),
         ReturnHomeDistance = Math.Clamp(ReturnHomeDistance, 1, 500),
         StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
+        NavigationReach = Math.Clamp(NavigationReach, .85m, 5m),
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
         CameraCalibration = CameraCalibration.Normalize(),

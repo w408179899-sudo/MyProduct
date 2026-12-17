@@ -365,6 +365,9 @@ internal static class AutoEquipTests
         public void PrepareSession(SkillGameSession session) { }
         public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) =>
             FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(Items, Complete);
+        public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token) =>
+            ObserveEquipmentUi(session, token);
+
         public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token) => new(Ui, true);
         public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(Ui.Session, Ui.Cursor), true);
