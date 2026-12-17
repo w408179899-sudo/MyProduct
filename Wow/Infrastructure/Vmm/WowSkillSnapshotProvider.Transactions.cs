@@ -115,6 +115,12 @@ internal sealed partial class WowSkillSnapshotProvider
                     if (sample.Missing is not null) trace.Missed++;
                     if (_publicationGeneration != trace.Stamp.Generation) return Finish("session_changed");
                     if (sample.Result is not null) return Finish("confirmed", sample.Result);
+                    if (sample.RetireAfterManualStart)
+                    {
+                        // The original stock is gone. Release the journal without reporting a successful listing.
+                        TradeStore?.Clear(TradeKey(trace.Player));
+                        return Finish("manual_restart_inventory_deducted");
+                    }
                     if (sample.Missing is not null) unchangedSince = null;
                     else
                     {
@@ -168,7 +174,7 @@ internal sealed partial class WowSkillSnapshotProvider
             fields["observedDurability"] = sample.Durability;
             fields["expectedDurability"] = sample.Maximum;
             fields["unresolvedItems"] = sample.UnresolvedCount;
-            fields["waitingFor"] = sample.Result is null ? sample.Missing ?? sample.WaitingFor : null;
+            fields["waitingFor"] = sample.Result is null && !sample.RetireAfterManualStart ? sample.Missing ?? sample.WaitingFor : null;
             fields["draftClearedVersion"] = sample.DraftClearedVersion;
             return fields;
         }
@@ -203,7 +209,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private readonly record struct TradeSample<T>(T? Result = null, string? Missing = null, long? Version = null,
         uint? Quantity = null, Guid? ItemId = null, uint? Durability = null, uint? Maximum = null, long? DraftClearedVersion = null,
-        string? WaitingFor = null, int? UnresolvedCount = null)
+        string? WaitingFor = null, int? UnresolvedCount = null, bool RetireAfterManualStart = false)
         where T : class;
 
     private sealed record PendingSale(TradeTrace Trace, BagItem Item);

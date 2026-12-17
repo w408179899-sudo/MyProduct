@@ -1371,6 +1371,39 @@ internal static class MerchantSaleTests
             await resumed.ReadWorldAsync(deadline.Token);
             Check(!await resumed.ReconcileTradeAsync(source.Session, deadline.Token) && resumed.HasPendingTrade(),
                 "重启后仍缺提交结果时不能再次上架");
+            source.Open = source.Selling = false;
+            source.FailSellState = true;
+            using var manualCopy = new TradeScratch();
+            scratch.CopyTo(manualCopy);
+            var manualStore = manualCopy.Store;
+            var key = $"trade-{source.Session.Player:N}";
+            manualStore.Begin(recovery: false, scheduled: true);
+            Check(!manualStore.PredatesManualStart(key), "定时启动不应清理待确认的旧拍卖。");
+            manualStore.Begin(recovery: false);
+            var confirmed = 0;
+            using var manual = new WowSkillSnapshotProvider(source, logger) { TradeStore = manualStore };
+            manual.TradeConfirmed += () => confirmed++;
+            await manual.ReadWorldAsync(deadline.Token);
+            Check(!await manual.ReconcileTradeAsync(source.Session, deadline.Token) && manual.HasPendingTrade(),
+                "手动重启后库存短读仍要保护原单。");
+            source.FailSaleConfirmation = null;
+            var recoveryStore = scratch.Store;
+            recoveryStore.Begin(recovery: true);
+            using var automatic = new WowSkillSnapshotProvider(source, logger) { TradeStore = recoveryStore };
+            await automatic.ReadWorldAsync(deadline.Token);
+            Check(!await automatic.ReconcileTradeAsync(source.Session, deadline.Token) && automatic.HasPendingTrade(),
+                "自动恢复不能跳过草稿确认。");
+            var deducted = source.Bags;
+            source.Bags = items;
+            Check(!await manual.ReconcileTradeAsync(source.Session, deadline.Token) && manual.HasPendingTrade(),
+                "手动重启时库存未扣减不能丢弃原单。");
+            source.Bags = deducted;
+            Check(await manual.ReconcileTradeAsync(source.Session, deadline.Token) && !manual.HasPendingTrade() &&
+                manual.RegisteredItem(source.Session) is null && confirmed == 0 && !manualStore.PredatesManualStart(key) &&
+                manualStore.Read<object>(key) is null && events.Count(e => e.StartsWith("post:")) == 1,
+                "手动重启后已扣库存的旧单应解除整备阻塞并清掉旧草稿，不再发键。");
+            source.Open = source.Selling = true;
+            source.FailSellState = false;
             source.FailSaleConfirmation = null;
             Check(await resumed.ReconcileTradeAsync(source.Session, deadline.Token) && !resumed.HasPendingTrade(),
                 "重建进程后应复核原单");
@@ -1584,6 +1617,11 @@ internal static class MerchantSaleTests
     {
         private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory();
         internal Wow.Infrastructure.Config.WorkerWorkflowStore Store => new(_dir.FullName);
+        internal void CopyTo(TradeScratch copy)
+        {
+            foreach (var file in _dir.GetFiles("workflow-*.json"))
+                file.CopyTo(Path.Combine(copy._dir.FullName, file.Name));
+        }
         public void Dispose() => _dir.Delete(true);
     }
 
@@ -1591,7 +1629,7 @@ internal static class MerchantSaleTests
         : HearthstoneMaintenanceSource(npc, items, point), IWowAuctionObservationSource, IWowUiReloadObservationSource
     {
         internal Func<BagItem, bool>? RecheckSlot;
-        internal bool FailAuctionWindow, FailSellTab, ChatOpen;
+        internal bool FailAuctionWindow, FailSellTab, FailSellState, ChatOpen;
         internal bool Foreground = true;
         internal ulong UiGeneration = 1;
         public SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token) =>
@@ -1623,7 +1661,8 @@ internal static class MerchantSaleTests
             FailSellTab ? throw new IOException("拍卖出售页短读") : new(new(Window(session), Selling, Tab), true);
 
         public SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session) =>
-            new(new(Window(session), Selling, Draft is not null), true);
+            FailSellState ? throw new IOException("拍卖窗口已关闭，出售页短读") :
+                new(new(Window(session), Selling, Draft is not null), true);
 
         public SkillObservation<AuctionCloseUi> ObserveAuctionClose(SkillGameSession session) =>
             new(new(Window(session), Draft is not null, Open ? CloseHit : Rectangle.Empty), true);

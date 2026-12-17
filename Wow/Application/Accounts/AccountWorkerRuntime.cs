@@ -135,7 +135,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     private static AccountWorkerView ToView(WorkerProcessStatus status) =>
         new("后台运行中", status.ProcessId, status.StartedAt, true, status.KillCount, DeathCount: status.DeathCount);
 
-    public async Task StartAsync(Guid accountId, CancellationToken token)
+    public async Task StartAsync(Guid accountId, CancellationToken token, bool scheduled = false)
     {
         RecoveryState state;
         long generation;
@@ -152,7 +152,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
                 !(await license.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized)
                 throw new InvalidOperationException("请在全局设置中激活许可证后启动后台任务。");
             if (state.Generation != generation) return;
-            var status = await workers.StartIfAsync(accountId, () => state.Generation == generation, token).ConfigureAwait(false);
+            var status = await workers.StartIfAsync(accountId, () => state.Generation == generation, token, scheduled: scheduled).ConfigureAwait(false);
             if (status is null) return;
             if (requireAuthorization && !license.IsAuthorized)
             {

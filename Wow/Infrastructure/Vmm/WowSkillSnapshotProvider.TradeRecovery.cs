@@ -70,7 +70,10 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
 
         if (_pendingAuction is not null)
-            return await ConfirmPendingAuctionAsync(expected, token, wait: false).ConfigureAwait(false) is not null;
+        {
+            await ConfirmPendingAuctionAsync(expected, token, wait: false).ConfigureAwait(false);
+            return !HasPendingTrade() && TradeStore.Read<TradeIntent>(TradeKey(expected.Player)) is null;
+        }
         if (_pendingSale is not null)
             return await ConfirmPendingSaleAsync(token).ConfigureAwait(false) is { Confirmed: true };
         if (_pendingRepair is not null)

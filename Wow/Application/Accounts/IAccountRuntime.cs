@@ -9,7 +9,7 @@ internal interface IAccountRuntime
 {
     AccountWorkerView Get(Guid accountId);
     Task RefreshAsync(Guid accountId, CancellationToken token);
-    Task StartAsync(Guid accountId, CancellationToken token);
+    Task StartAsync(Guid accountId, CancellationToken token, bool scheduled = false);
     Task StopAsync(Guid accountId, CancellationToken token);
     Task StopAllAsync(CancellationToken token);
 }

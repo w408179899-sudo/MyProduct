@@ -209,6 +209,7 @@ internal static class DailyScheduleRunnerTests
             clock.Set("2026-11-29T22:00:00+08:00");
             await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
             await schedules.TickAsync([profile], CancellationToken.None).ConfigureAwait(false);
+            Require(runtime.ScheduledStarts == 2, "首次定时启动和定时重启都不能触发手动清理。");
             Require(runtime.Lifecycle.SequenceEqual(["login", "start", "stop", "exit", "login", "start", "stop", "exit"]),
                 "The start, restart and close boundaries must operate on the game as well as the worker.");
         }
@@ -424,10 +425,17 @@ internal static class DailyScheduleRunnerTests
     {
         public List<string> Actions { get; } = [];
         public List<string> Lifecycle { get; } = [];
+        public int ScheduledStarts { get; private set; }
         public bool FailNextLogin { get; set; }
         public AccountWorkerView Get(Guid id) => new("fixture", Active: Actions.LastOrDefault() == "start");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
-        public Task StartAsync(Guid id, CancellationToken token) { Actions.Add("start"); Lifecycle.Add("start"); return Task.CompletedTask; }
+        public Task StartAsync(Guid id, CancellationToken token, bool scheduled = false)
+        {
+            if (scheduled) ScheduledStarts++;
+            Actions.Add("start");
+            Lifecycle.Add("start");
+            return Task.CompletedTask;
+        }
         public Task StopAsync(Guid id, CancellationToken token) { Actions.Add("stop"); Lifecycle.Add("stop"); return Task.CompletedTask; }
         public Task StopAllAsync(CancellationToken token) => Task.CompletedTask;
         public Task LoginAsync(Guid id, CancellationToken token)

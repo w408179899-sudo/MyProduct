@@ -360,7 +360,10 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             var current = ReadTradeResult(TransactionItem, pending.Trace.Stamp, token);
             string? uiMissing = null;
-            if (pending.DraftClearedVersion is null && _publicationGeneration == pending.Trace.Stamp.Generation)
+            // An inherited listing can outlive the auction UI. Only reconcile its original item,
+            // without treating the deduction as proof that the auction succeeded.
+            var inherited = TradeStore?.PredatesManualStart(TradeKey(session.Player)) == true;
+            if (!inherited && pending.DraftClearedVersion is null && _publicationGeneration == pending.Trace.Stamp.Generation)
             {
                 var ui = CapturePublication(AuctionSaleState, token, requireComplete: true);
                 if (ui is null) uiMissing = "auction_sell_state";
@@ -371,16 +374,19 @@ internal sealed partial class WowSkillSnapshotProvider
             var remaining = current?.Value.Item;
             uint? observedQuantity = current is null ? null : remaining?.Quantity ?? 0;
             AuctionPostConfirmation? result = null;
-            if (pending.DraftClearedVersion is not null && observedQuantity == pending.Item.Quantity - pending.Quantity &&
-                (remaining is null || remaining.EntryId == pending.Item.EntryId))
+            var deducted = pending.Quantity > 0 && pending.Quantity <= pending.Item.Quantity &&
+                observedQuantity == pending.Item.Quantity - pending.Quantity &&
+                (remaining is null || remaining.EntryId == pending.Item.EntryId);
+            if (pending.DraftClearedVersion is not null && deducted)
             {
                 var next = remaining is null ? null : pending.Item with
                     { Bag = remaining.Bag, Slot = remaining.Slot, Quantity = remaining.Quantity };
                 result = new(next, pending.Quantity);
             }
             return new(result, Missing: current is null ? "item_inventory" : uiMissing, Version: current?.Stamp.Version,
+                RetireAfterManualStart: inherited && deducted,
                 Quantity: observedQuantity, DraftClearedVersion: pending.DraftClearedVersion,
-                WaitingFor: pending.DraftClearedVersion is null ? "draft_clearance" : "item_quantity_change");
+                WaitingFor: !inherited && pending.DraftClearedVersion is null ? "draft_clearance" : "item_quantity_change");
         }
     }
 

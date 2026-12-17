@@ -102,7 +102,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
             if (!runtime.Get(id).Active)
             {
                 await game.LoginAsync(id, token).ConfigureAwait(false);
-                await runtime.StartAsync(id, token).ConfigureAwait(false);
+                await runtime.StartAsync(id, token, scheduled: true).ConfigureAwait(false);
             }
         }
     }

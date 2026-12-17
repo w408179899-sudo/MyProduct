@@ -34,10 +34,10 @@ public sealed class WorkerProcessManager
     public async Task<WorkerProcessStatus> StartAsync(Guid id, CancellationToken token) =>
         (await StartIfAsync(id, static () => true, token).ConfigureAwait(false))!;
 
-    internal async Task<WorkerProcessStatus?> StartIfAsync(Guid id, Func<bool> shouldStart, CancellationToken token)
+    internal async Task<WorkerProcessStatus?> StartIfAsync(Guid id, Func<bool> shouldStart, CancellationToken token, bool scheduled = false)
     {
         await _lifecycle.WaitAsync(token).ConfigureAwait(false);
-        try { return shouldStart() ? await StartCoreAsync(id, shouldStart, token).ConfigureAwait(false) : null; }
+        try { return shouldStart() ? await StartCoreAsync(id, shouldStart, token, scheduled: scheduled).ConfigureAwait(false) : null; }
         finally { _lifecycle.Release(); }
     }
 
@@ -53,7 +53,8 @@ public sealed class WorkerProcessManager
         finally { _lifecycle.Release(); }
     }
 
-    private async Task<WorkerProcessStatus?> StartCoreAsync(Guid id, Func<bool> shouldStart, CancellationToken token, bool recovery = false, int worldRestarts = 0)
+    private async Task<WorkerProcessStatus?> StartCoreAsync(Guid id, Func<bool> shouldStart, CancellationToken token,
+        bool recovery = false, int worldRestarts = 0, bool scheduled = false)
     {
         if (await FindAsync(id, token).ConfigureAwait(false) is { } existing)
             return await ReadStatusAsync(existing, token).ConfigureAwait(false);
@@ -61,7 +62,7 @@ public sealed class WorkerProcessManager
         if (_validateStart is not null) await _validateStart(id, token).ConfigureAwait(false);
         var path = LaunchFile(id);
         var launch = new WorkerLaunch(id, StateFile(id), "wow-worker-" + Guid.NewGuid().ToString("N"),
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow, recovery, worldRestarts);
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow, recovery, worldRestarts, scheduled);
         await AtomicJsonFile.WriteAsync(path, launch, WorkerProcessFiles.Json, token).ConfigureAwait(false);
         Process? process = null;
         try

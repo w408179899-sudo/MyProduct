@@ -13,7 +13,7 @@ public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt
 }
 
 internal sealed record WorkerLaunch(Guid Id, string StateFile, string PipeName, string Token, string Product,
-    DateTimeOffset CreatedAt, bool Recovery = false, int WorldRestarts = 0);
+    DateTimeOffset CreatedAt, bool Recovery = false, int WorldRestarts = 0, bool Scheduled = false);
 internal sealed record WorkerDescriptor(Guid Id, int ProcessId, DateTimeOffset StartedAt,
     string PipeName, string Token);
 

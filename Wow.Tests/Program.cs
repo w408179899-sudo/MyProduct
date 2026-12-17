@@ -4168,7 +4168,7 @@ internal static partial class Program
         public int StopAllCalls { get; private set; }
         public AccountWorkerView Get(Guid id) => _active.TryGetValue(id, out var view) ? view : new("未运行");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
-        public Task StartAsync(Guid id, CancellationToken token)
+        public Task StartAsync(Guid id, CancellationToken token, bool scheduled = false)
         {
             if (StartFailure is { } error) throw new InvalidOperationException(error);
             _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0, DeathCount: 0));
