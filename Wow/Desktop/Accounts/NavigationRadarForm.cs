@@ -13,6 +13,8 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class NavigationRadarForm : Form
 {
     private readonly NavigationRadarCanvas _canvas = new();
+    private readonly string _titlePrefix;
+    private readonly bool _readOnlyMap;
     private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly ComboBox _tools = new() { Name = "radarTool", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 138 };
@@ -62,7 +64,7 @@ internal sealed partial class NavigationRadarForm : Form
     private CancellationTokenSource? _terrainLoad;
     private (uint MapId, RadarTerrainView View)? _loadingTerrain;
     private HuntRoutePoint? _target;
-    private bool _auctioneer;
+    private RouteArrival? _serviceArrival;
     private HuntRoutePoint? _anchor;
     private RadarWall? _selectedWall;
     private RadarDoor? _selectedDoor;
@@ -79,8 +81,12 @@ internal sealed partial class NavigationRadarForm : Form
         ReadRadarTerrain? readTerrain = null, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchPosition = null,
         RadarViewportCache? viewportCache = null, NavigateToCoordinate? navigate = null,
         string? npcFile = null, IAppLogger? logger = null, NavigationMeshCache? navigationCache = null,
-        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null, Action<bool>? setObstacleEnabled = null)
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null, Action<bool>? setObstacleEnabled = null,
+        string? accountName = null, bool readOnlyMap = false)
     {
+        _titlePrefix = accountName is null ? "" : accountName + " · ";
+        _readOnlyMap = readOnlyMap;
+        if (accountName is not null && setObstacleEnabled is null) _avoidObstacles.Visible = false;
         _navigationCache = navigationCache;
         _npcFile = npcFile;
         _log = logger ?? NoOpAppLogger.Instance;
@@ -107,7 +113,7 @@ internal sealed partial class NavigationRadarForm : Form
         _target = target;
         _setDestination = setDestination;
         Name = "navigationRadarForm";
-        Text = UiText.Get("导航雷达");
+        Text = _titlePrefix + UiText.Get("导航雷达");
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -350,7 +356,7 @@ internal sealed partial class NavigationRadarForm : Form
         if (browsing || _map?.MapId != next.MapId)
         {
             if (HasChanges) throw new InvalidOperationException(UiText.Get("角色已换地图，请先保存当前的雷达地图。"));
-            if (_map is not null) { _target = null; _auctioneer = false; }
+            if (_map is not null) { _target = null; _serviceArrival = null; }
             _map = _saved = _store.Load(next.MapId);
             _history.Clear();
             _canvas.Scene = null;
@@ -379,7 +385,7 @@ internal sealed partial class NavigationRadarForm : Form
         else _canvas.FollowPosition();
         InvalidatePreview();
         UpdateControls();
-        Text = UiText.Format("导航雷达 · 地图 {0}", next.MapId);
+        Text = _titlePrefix + UiText.Format("导航雷达 · 地图 {0}", next.MapId);
     }
 
     private void QueueTerrain()
@@ -459,7 +465,7 @@ internal sealed partial class NavigationRadarForm : Form
         var map = _map;
         var scene = _navigationCache is not null && _target is { } goal
             ? await Task.Run(() => DmaHuntNavigation.PreviewRadar(_clientDirectory, position, goal, map,
-                _obstacle, _navigationCache, _log, token, _auctioneer), token)
+                _obstacle, _navigationCache, _log, token, serviceArrival: _serviceArrival), token)
             : await _inspect!(_clientDirectory, position, _floor.Value, _target, map.Doors, null, token);
         token.ThrowIfCancellationRequested();
         if (IsDisposed) return;
@@ -523,7 +529,7 @@ internal sealed partial class NavigationRadarForm : Form
                 var monster = _canvas.Monsters.Where(monster => monster.Position is { } nearby &&
                     _canvas.UnitVisible(nearby) && Distance(point, nearby) <= _canvas.PickRadius)
                     .MinBy(monster => Distance(point, monster.Position!.Value));
-                _auctioneer = false;
+                _serviceArrival = null;
                 _target = monster?.Position ?? (heights is [var ground] ? point with { Z = ground } : point);
                 InvalidatePreview();
                 var destination = _target.Value;
@@ -659,6 +665,21 @@ internal sealed partial class NavigationRadarForm : Form
         _status.Text = UiText.Format("地图 {0} 已保存 · {1} 段墙 · {2} 个门口。", _map.MapId, _map.Walls.Length, _map.Doors.Length);
     }
 
+    internal Task ShowModelessAsync(Action unregister, Form? owner = null)
+    {
+        StartPosition = FormStartPosition.CenterScreen;
+        ShowInTaskbar = MinimizeBox = true;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Disposed += (_, _) =>
+        {
+            unregister();
+            closed.TrySetResult();
+        };
+        if (owner is null) Show();
+        else Show(owner);
+        return closed.Task;
+    }
+
     private void ConfirmClose(object? sender, FormClosingEventArgs e)
     {
         if (_operation is not null)
@@ -752,17 +773,19 @@ internal sealed partial class NavigationRadarForm : Form
         var idle = _operation is null;
         var ready = idle && _map is not null;
         _reload.Enabled = _avoidObstacles.Enabled = idle;
-        _canvas.Enabled = _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
+        // Keep pan and zoom available during a walk. RunAsync still blocks point edits.
+        _canvas.Enabled = ready || (_walking && _map is not null);
+        _tools.Enabled = _floor.Enabled = _previewMode.Enabled = ready;
         _refreshNpcs.Enabled = !_browsing && ready && _position is not null;
         _monsters.Enabled = !_browsing && ready && _readMonsters is not null;
         _record.Enabled = !_browsing && ready && CurrentTool is Tool.DrawWall or Tool.MarkDoor or Tool.Goal;
-        _delete.Enabled = ready && (_selectedWall.HasValue || _selectedDoor.HasValue);
+        _delete.Enabled = !_readOnlyMap && ready && (_selectedWall.HasValue || _selectedDoor.HasValue);
         _undo.Enabled = ready && _history.Count > 0;
         _preview.Enabled = !_browsing && ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
         UpdateWalkControl(ready && !_browsing);
         _applyGoal.Enabled = !_browsing && ready && _target.HasValue;
         _save.Enabled = ready && HasChanges;
-        if (_browsing) _tools.Enabled = false;
+        if (_browsing || _readOnlyMap) _tools.Enabled = false;
         _canvas.Floor = _floor.Value;
         _canvas.Goal = _target;
         _canvas.StrokeStart = _anchor;

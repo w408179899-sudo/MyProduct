@@ -16,9 +16,14 @@ internal sealed partial class WowSkillSnapshotProvider
     private volatile bool _uiReloadInProgress;
 
     // Supervisor must not wait on the same capture gate as a potentially blocked operation.
-    internal bool HasPendingTrade() => Volatile.Read(ref _pendingSale) is not null ||
-        Volatile.Read(ref _pendingRepair) is not null || Volatile.Read(ref _pendingArrowPurchase) is not null ||
-        Volatile.Read(ref _pendingAuction) is not null;
+    private object? CurrentTrade => (object?)Volatile.Read(ref _pendingSale) ?? Volatile.Read(ref _pendingRepair) ??
+        (object?)Volatile.Read(ref _pendingArrowPurchase) ?? Volatile.Read(ref _pendingAuction);
+    internal bool HasPendingTrade() => CurrentTrade is not null;
+
+    // Deferred orders still forbid reload and resubmission, but no longer suspend hunt supervision.
+    private object? _deferredTrade;
+    internal bool HasActiveTrade() => CurrentTrade is { } current &&
+        !ReferenceEquals(current, Volatile.Read(ref _deferredTrade));
 
     private void TrackUiReadFailure<T>(Channel<T> channel, Exception error) where T : class
     {

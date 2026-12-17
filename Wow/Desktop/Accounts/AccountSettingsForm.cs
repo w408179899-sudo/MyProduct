@@ -18,6 +18,8 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountSettingsForm : Form
 {
     private readonly AccountProfile _account;
+    private readonly Dictionary<RadarPurpose, NavigationRadarForm> _radarWindows = [];
+    private enum RadarPurpose { Obstacles, Destination, FreeStart }
     private readonly AccountSetup _accounts;
     private readonly IAccountSchemeStore _schemes;
     private readonly Label _status = new() { Name = "accountSettingsStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
@@ -270,6 +272,15 @@ internal sealed partial class AccountSettingsForm : Form
             Action<HuntRoutePoint>? setTarget = null, Action<FreeHuntStart>? setFreeStart = null)
         {
             if (RouteRunning || RouteEditing || RouteReading) return;
+            // Each picker writes back to a different field in this account's draft.
+            var purpose = setFreeStart is not null ? RadarPurpose.FreeStart :
+                setTarget is not null ? RadarPurpose.Destination : RadarPurpose.Obstacles;
+            if (_radarWindows.TryGetValue(purpose, out var existing))
+            {
+                if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+                existing.Activate();
+                return;
+            }
             try
             {
                 var directory = ReadNavigationDirectory();
@@ -278,8 +289,12 @@ internal sealed partial class AccountSettingsForm : Form
                 using (var radar = new NavigationRadarForm(_localPortableRadar ?? radarMaps!, radarPosition!, inspectRadar, validateRadarDoor,
                     directory, _obstacle?.ReadSettings() ?? _settings.Obstacle, kind, target, setTarget, readMonsters, setFreeStart,
                     terrain is null ? null : terrain.ReadAsync, watchRadarPosition, views, navigateWithCalibration,
-                    workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs, SetObstacleEnabled))
-                    OwnedDialogs.Show(radar, this);
+                    workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs, SetObstacleEnabled,
+                    accountName: _accountName))
+                {
+                    _radarWindows.Add(purpose, radar);
+                    await radar.ShowModelessAsync(() => _radarWindows.Remove(purpose), this);
+                }
                 if (views is not null) await views.SaveAsync();
             }
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error))

@@ -89,9 +89,9 @@ internal static partial class HuntTests
             !input.Keys.Contains("Enter") && requests == 0 && logger.Entries.Any(e => e.EventName == "route.camera.read_timeout") &&
             !logger.Entries.Any(e => e.EventName is "game.ui_reload.requested" or "route.camera.reset"),
             "旧镜头只能让出本轮，不能发聊天或当作鼠标无响应。");
-        clock.Advance(89000);
+        clock.Advance(29000);
         Check(stall.Progress.Poll(false) == HuntRecoveryAction.RestartWorker,
-            "持续两分钟没有新姿态，须由全局监控接管。");
+            "持续 60 秒没有新姿态，须由全局监控接管。");
         reader.PoseRead = () => new(new(Scope, new(Position(ghost ? Point3 : Start),
             new(15, 10, clock.GetUtcNow()), ghost)), true);
         Check(await Walk() == HuntMove.Interrupted && moves > firstBatch, "新镜头到达后应允许重新计算并转向。");

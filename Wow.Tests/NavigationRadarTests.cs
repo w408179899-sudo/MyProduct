@@ -1135,6 +1135,17 @@ internal static class NavigationRadarTests
                 "开始走路时显示寻路器生成的多航点路线。");
             Check(canvas.ActiveRoute is { } active && active.Waypoints.SequenceEqual(canvas.Route),
                 "手动走路使用同一个活动路线图层。");
+            Check(canvas.Enabled, "走路时仍能拖动地图。");
+            var view = canvas.VisibleTerrain;
+            var position = (canvas.Height / 2 << 16) | (canvas.Width / 2);
+            SendMessage(canvas.Handle, 0x0201, 1, position);
+            SendMessage(canvas.Handle, 0x0200, 1, position + 100);
+            SendMessage(canvas.Handle, 0x0202, 0, position + 100);
+            Check(canvas.VisibleTerrain != view && !Find<CheckBox>("radarCenterPlayer").Checked,
+                "左键拖动改变视野并暂停角色居中。");
+            Click(canvas, new(100, 100));
+            Check(canvas.Goal == destination && canvas.ActiveRoute is not null && cancellations == 0,
+                "走路时拖动和单击不改变目标或中断路线。");
             walk.PerformClick();
             Wait(() => cancellations == 1);
             Check(activeReaders == 0 && !walk.Enabled, "等待走路释放设备时保持实时读取暂停。");

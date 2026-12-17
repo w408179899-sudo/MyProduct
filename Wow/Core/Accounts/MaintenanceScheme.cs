@@ -8,10 +8,14 @@ internal sealed record MaintenanceNpcSettings(CleanupNpcBinding? CleanupNpc, Cle
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CleanupNpcBinding? AuctionNpc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FixedCity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseCityHearthstone { get; init; }
 
     internal static MaintenanceNpcSettings From(MaintenanceSettings settings) =>
         new(settings.CleanupNpc, settings.RepairNpc, settings.ArrowNpc, settings.ArrowRestockThreshold)
-        { AuctionNpc = settings.AuctionNpc };
+        { AuctionNpc = settings.AuctionNpc, FixedCity = settings.FixedCity, UseCityHearthstone = settings.UseCityHearthstone };
 
     internal MaintenanceNpcSettings Normalize() => this with
     {
@@ -28,6 +32,8 @@ internal sealed record MaintenanceNpcSettings(CleanupNpcBinding? CleanupNpc, Cle
         RepairNpc = RepairNpc,
         ArrowNpc = ArrowNpc,
         AuctionNpc = AuctionNpc,
+        FixedCity = FixedCity,
+        UseCityHearthstone = UseCityHearthstone,
         ArrowRestockThreshold = ArrowRestockThreshold
     };
 }

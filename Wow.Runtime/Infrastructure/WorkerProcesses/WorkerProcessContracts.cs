@@ -4,8 +4,11 @@ using System.Text.Json;
 
 namespace Wow.Infrastructure.WorkerProcesses;
 
+public sealed record WorkerActivity(string Name, DateTimeOffset Since);
+
 public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed)
 {
+    public WorkerActivity? Activity { get; init; }
     public long? KillCount { get; init; }
     public long? DeathCount { get; init; }
     public bool RecoveryRequested { get; init; }

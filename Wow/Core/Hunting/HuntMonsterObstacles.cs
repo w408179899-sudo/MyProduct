@@ -13,16 +13,22 @@ internal sealed class HuntMonsterObstacles
 {
     private readonly HashSet<Guid> _grouped;
 
-    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles)
+    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles, IReadOnlyList<HuntMonsterCircle>? exitRisks = null)
     {
         _grouped = grouped;
         Circles = circles;
+        ExitRisks = exitRisks ?? [];
     }
 
     internal static HuntMonsterObstacles Empty { get; } = new([], []);
     internal IReadOnlyList<HuntMonsterCircle> Circles { get; }
+    // Soft costs only for leaving a danger circle. Never block normal hunting or travel.
+    internal IReadOnlyList<HuntMonsterCircle> ExitRisks { get; }
+    internal HuntMonsterObstacles WithExitLimits(IReadOnlyDictionary<HuntMonsterCircle, decimal> limits) =>
+        limits.Count == 0 ? this : new(_grouped, Circles.Select(circle =>
+            limits.TryGetValue(circle, out var radius) ? circle with { Radius = radius } : circle).ToArray(), ExitRisks);
     internal HuntMonsterObstacles WithTerrainExclusion(HuntRoutePoint point) =>
-        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)]);
+        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)], ExitRisks);
 
     internal bool Contains(Guid id) => _grouped.Contains(id);
     internal bool CoversDanger(HuntRoutePoint point) => BlocksDanger(point, point);
@@ -91,7 +97,12 @@ internal sealed class HuntMonsterObstacles
             if (belongsToGroup && (!dangerous || settings.GroupRadius > settings.DangerRadius))
                 circles.Add(new(position, settings.GroupRadius, settings.FloorTolerance, IsDanger: false));
         }
-        return circles.Count == 0 ? Empty : new(grouped, circles.ToArray());
+        if (circles.Count == 0) return Empty;
+        var risks = circles.Any(c => c.IsDanger)
+            ? units.Where(u => u.Aggressive && u.Position.HasValue && !grouped.Contains(u.Id))
+                .Select(u => new HuntMonsterCircle(u.Position!.Value, DangerExit.OrdinaryRadius, settings.FloorTolerance, false)).ToArray()
+            : null;
+        return new(grouped, circles.ToArray(), risks);
     }
 
     internal bool Blocks(CoordinateRoute route) => Blocks(route.Start, route.Waypoints);
@@ -115,33 +126,35 @@ internal sealed class HuntMonsterObstacles
 
     private bool Blocks(HuntRoutePoint start, HuntRoutePoint end, bool dangerOnly)
     {
+        foreach (var circle in Circles)
+            if ((!dangerOnly || circle.IsDanger) && Intersects(start, end, circle)) return true;
+        return false;
+    }
+
+    internal static bool Intersects(HuntRoutePoint start, HuntRoutePoint end, HuntMonsterCircle circle)
+    {
         var dx = end.X - start.X;
         var dy = end.Y - start.Y;
         var dz = end.Z - start.Z;
         var length = dx * dx + dy * dy;
-        foreach (var circle in Circles)
-        {
-            if (dangerOnly && !circle.IsDanger) continue;
-            var center = circle.Center;
-            var low = center.Z - circle.HalfHeight;
-            var high = center.Z + circle.HalfHeight;
-            if (Math.Max(start.Z, end.Z) < low || Math.Min(start.Z, end.Z) > high) continue;
+        var center = circle.Center;
+        var low = center.Z - circle.HalfHeight;
+        var high = center.Z + circle.HalfHeight;
+        if (Math.Max(start.Z, end.Z) < low || Math.Min(start.Z, end.Z) > high) return false;
 
-            var x = start.X - center.X;
-            var y = start.Y - center.Y;
-            var dot = x * dx + y * dy;
-            // A moving group can surround the player. Allow a leg that only moves farther from that center.
-            if (start.Z >= low && start.Z <= high && circle.ContainsDistanceSquared(x * x + y * y) && dot >= 0 && length > 0)
-                continue;
+        var x = start.X - center.X;
+        var y = start.Y - center.Y;
+        var dot = x * dx + y * dy;
+        // Allow a leg moving away from a circle that already covers the player.
+        if (start.Z >= low && start.Z <= high && circle.ContainsDistanceSquared(x * x + y * y) && dot >= 0 && length > 0)
+            return false;
 
-            var first = dz == 0 ? 0 : Math.Clamp((low - start.Z) / dz, 0, 1);
-            var last = dz == 0 ? 1 : Math.Clamp((high - start.Z) / dz, 0, 1);
-            var t = length == 0 ? first : Math.Clamp(-dot / length, Math.Min(first, last), Math.Max(first, last));
-            var nearestX = x + dx * t;
-            var nearestY = y + dy * t;
-            if (circle.ContainsDistanceSquared(nearestX * nearestX + nearestY * nearestY)) return true;
-        }
-        return false;
+        var first = dz == 0 ? 0 : Math.Clamp((low - start.Z) / dz, 0, 1);
+        var last = dz == 0 ? 1 : Math.Clamp((high - start.Z) / dz, 0, 1);
+        var t = length == 0 ? first : Math.Clamp(-dot / length, Math.Min(first, last), Math.Max(first, last));
+        var nearestX = x + dx * t;
+        var nearestY = y + dy * t;
+        return circle.ContainsDistanceSquared(nearestX * nearestX + nearestY * nearestY);
     }
 
     private static decimal HorizontalSquared(HuntRoutePoint first, HuntRoutePoint second)

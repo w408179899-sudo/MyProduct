@@ -91,7 +91,7 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         return edges.ToArray();
     }
 
-    private bool FindFloor(Vector3 point, float tolerance, out Vector3 floor)
+    internal bool FindFloor(Vector3 point, float tolerance, out Vector3 floor, float minimumCosine = .74f)
     {
         floor = default;
         var best = tolerance;
@@ -102,7 +102,7 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
             if (point.X < Math.Min(a.X, Math.Min(b.X, c.X)) || point.X > Math.Max(a.X, Math.Max(b.X, c.X)) ||
                 point.Z < Math.Min(a.Z, Math.Min(b.Z, c.Z)) || point.Z > Math.Max(a.Z, Math.Max(b.Z, c.Z))) continue;
             var normal = Vector3.Cross(b - a, c - a);
-            if (normal.Y <= .0001f || normal.Y < normal.Length() * .74f) continue;
+            if (normal.Y <= .0001f || normal.Y < normal.Length() * minimumCosine) continue;
             var y = a.Y - (normal.X * (point.X - a.X) + normal.Z * (point.Z - a.Z)) / normal.Y;
             var difference = Math.Abs(y - point.Y);
             if (difference > best) continue;

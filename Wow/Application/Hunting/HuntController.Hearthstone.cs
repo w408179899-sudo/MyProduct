@@ -34,14 +34,18 @@ internal sealed partial class HuntController
     private async Task<bool> TryStartHearthstoneAsync(HuntWorld frame, HuntMaintenanceSupplies stock,
         HuntRoutePoint resume, CancellationToken token)
     {
-        if (!stock.NeedsRepair)
+        var city = settings.Maintenance.Stormwind;
+        if (city && (!settings.Maintenance.UseCityHearthstone || frame.Position.MapId != 0 ||
+            StormwindMaintenance.InCity(frame.Position.Point))) return false;
+        if (!stock.NeedsRepair && !(city && stock.BagsFull))
         {
             ResetHearthstone();
             return false;
         }
-        if (!stock.HasBrokenEquipment || _hearthstoneTried || !HasConfiguredRepairVendor()) return false;
+        if (_hearthstoneTried || !city && (!stock.HasBrokenEquipment || !HasConfiguredRepairVendor())) return false;
 
-        var result = await maintenance!.TryUseHearthstoneAsync(frame, token).ConfigureAwait(false);
+        var result = city ? await maintenance!.TryCityHearthstoneAsync(frame, token).ConfigureAwait(false) :
+            await maintenance!.TryUseHearthstoneAsync(frame, token).ConfigureAwait(false);
         var now = _clock.GetUtcNow();
         if (result == HearthstoneUseResult.Deferred)
         {

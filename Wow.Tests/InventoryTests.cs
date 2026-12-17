@@ -455,6 +455,17 @@ internal static class InventoryTests
         AddName(0, 2318, "轻皮");
         AddName(1, 2589, "亚麻布");
         AddName(2, 4496, "棕色小包");
+        U32(0x19300 + 0x118, 0x44);
+        U32(0x19500 + 0x118, 0x40);
+        U32(0x19500 + 0x11C, 0x6004);
+        Check(catalog.HasLootFlag(2318) && !catalog.HasLootFlag(2589) && !catalog.HasLootFlag(9999),
+            "可打开标志只看首个标志字的 0x4 位，缺记录或相邻标志字相同位不能命中。");
+        shortReadAddress = 0x19300 + 0x118;
+        Check(!new WowInventoryCatalog(new WowSkillMemory(module, skill, Read), layout).HasLootFlag(2318),
+            "标志短读不产生可点击候选。");
+        shortReadAddress = 0;
+        U32(0x19300 + 0x118, 0);
+        U32(0x19500 + 0x118, 0);
         At(0x19300 + 0x17C, 1)[0] = (byte)ItemQuality.Common;
         At(0x19500 + 0x17C, 1)[0] = (byte)ItemQuality.Poor;
         U32(0x19300 + 0x104, 15);

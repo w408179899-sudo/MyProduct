@@ -165,6 +165,10 @@ internal static partial class HuntTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查读数边界。");
         var vmm = Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm");
+        var exit = File.ReadAllText(Path.Combine(vmm, "WowExitSnapshotProvider.cs"));
+        Check(!exit.Contains("_windows.ReadWindows(", StringComparison.Ordinal) &&
+            exit.Contains("_windows.ReadVerifiedForegroundWindow(", StringComparison.Ordinal),
+            "退出只核验当前激活窗口，不能依赖其他窗口可读。");
         foreach (var name in new[] { "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs" })
         {
             var provider = File.ReadAllText(Path.Combine(vmm, name));

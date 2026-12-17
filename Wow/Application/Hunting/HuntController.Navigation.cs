@@ -96,9 +96,68 @@ internal sealed partial class HuntController
         return ground is not null && ground.MapId == frame.Position.MapId && live.Blocks(ground);
     }
 
+    private (HuntRoutePoint Point, DateTimeOffset Until)? _preferredExit;
+
     private async Task<bool> TryLeaveDangerCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles, CancellationToken token)
     {
+        var preferred = _preferredExit is { } prior && prior.Until > _clock.GetUtcNow() ? prior.Point : (HuntRoutePoint?)null;
+        _preferredExit = null;
         if (!obstacles.CoversDanger(frame.Position.Point)) return false;
+        if (navigation is null) return true;
+        var planning = WithBlocks(obstacles);
+        var exit = new DangerExit(frame.Position.Point, planning);
+        var routes = navigation.PlanLocal(frame.Position, exit.Destinations, true, token, exit.Limits(planning));
+        if (exit.Choose(frame.Position.MapId, routes, planning, preferred) is { } route)
+        {
+            var end = route.Waypoints[^1];
+            var risk = DangerExit.Risk(route.Start, route.Waypoints, 0, planning);
+            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
+                PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .6) return true;
+            var progress = new HuntRouteProgress();
+            var request = progress.Track(route.ToWalkRequest());
+            var nextScan = DateTimeOffset.MinValue;
+            string? stopReason = null;
+            bool StopExit(string reason)
+            {
+                stopReason = reason;
+                return false;
+            }
+            async Task<bool> ContinueExit(HuntWorld next, CancellationToken cancellation)
+            {
+                if (next.Session != frame.Session || next.Life != HuntLife.Alive) return StopExit("session_or_life");
+                if (next.Target is { Defending: true, Eligible: true, Health: > 0 }) return StopExit("defense");
+                if (_clock.GetUtcNow() < nextScan) return true;
+                nextScan = _clock.GetUtcNow() + MovingScanInterval;
+                var survey = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
+                if (survey.Session != frame.Session) return StopExit("session_or_life");
+                if (HasPriorityCombatTarget(next, survey.Units)) return StopExit("defense");
+                var observed = MonsterObstacles(next, survey.Units);
+                if (!DangerExit.SafeEnd(end, observed)) return StopExit("exit_buffer");
+                if (progress.Blocks(next, exit.Limits(observed))) return StopExit("route_blocked");
+                var remaining = progress.ExitRisk(next, observed);
+                if (remaining.CompareTo(risk) > 0) return StopExit("ordinary_risk");
+                risk = remaining;
+                return true;
+            }
+            var moved = await ContinueExit(current, token).ConfigureAwait(false)
+                ? await MoveAsync(current, request, ContinueExit, token, recoveryStep: true).ConfigureAwait(false)
+                : (HuntMove?)null;
+            logger.Info("hunt.navigation.danger_exit", new Dictionary<string, object?>
+            {
+                ["mapId"] = route.MapId, ["startX"] = route.Start.X, ["startY"] = route.Start.Y,
+                ["targetX"] = end.X, ["targetY"] = end.Y, ["length"] = route.Length,
+                ["dangerCount"] = obstacles.Circles.Count(c => c.IsDanger),
+                ["alongRisk"] = risk.Along, ["exitRisk"] = risk.AtExit, ["priorExit"] = preferred.HasValue,
+                ["result"] = moved?.ToString() ?? "before_move", ["reason"] = stopReason
+            });
+            if (moved == HuntMove.Interrupted && stopReason is null) _preferredExit = (end, _clock.GetUtcNow().AddSeconds(3));
+            if (moved != HuntMove.Blocked) return true;
+            frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (frame.Session != current.Session || frame.Life != HuntLife.Alive ||
+                await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false) is not { } latest ||
+                !latest.CoversDanger(frame.Position.Point)) return true;
+        }
         await TryRecoverNavigationAsync(frame, goal: null, DefenseMovementGuard(), token).ConfigureAwait(false);
         return true;
     }
@@ -244,6 +303,9 @@ internal sealed partial class HuntController
         private int _nextPoint;
 
         internal bool PassedFirstWaypoint => _nextPoint > 0;
+
+        internal (int Along, int AtExit) ExitRisk(HuntWorld frame, HuntMonsterObstacles obstacles) =>
+            DangerExit.Risk(frame.Position.Point, _points, _nextPoint, obstacles);
 
         internal RouteExecutionRequest Track(RouteExecutionRequest request)
         {

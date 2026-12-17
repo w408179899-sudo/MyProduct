@@ -30,8 +30,28 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<bool> TryToggleBagExpansionWindowAsync(SkillGameSession session, bool open, string key,
         Func<string, CancellationToken, Task> press, CancellationToken token) =>
         TryToggleInventoryWindowAsync(session, character: false, open, key, current =>
-            Capture(BagExpansion, current) is { CanEquip: true, HasOpenSlot: true } inventory &&
-            inventory.Session == session && inventory.Candidates.Length != 0, press, token);
+            Capture(BagExpansion, current) is { CanEquip: true } inventory && inventory.Session == session &&
+            (inventory.CanOpenItems || inventory.HasOpenSlot && inventory.Candidates.Length != 0), press, token);
+
+    internal async Task<bool> TryOpenLootItemAsync(SkillGameSession session, BagExpansionCandidate item, Rectangle bounds,
+        Func<WowSnapshotStamp, CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Capture(BagExpansion, token, requireComplete: true) is not { CanOpenItems: true } now ||
+                now.Session != session || !now.OpenableItems.Contains(item)) return false;
+            var generation = _publicationGeneration;
+            if (Capture(GearUi, token, requireComplete: true) is not { Blocked: false } ui ||
+                generation != _publicationGeneration || ui.Session != session ||
+                ui.Find(item.Bag, item.Slot)?.Bounds != bounds || !bounds.Contains(ui.Cursor.Position) ||
+                !BagExpansionRules.CanOpen(item.Name, ui.Tooltip)) return false;
+            token.ThrowIfCancellationRequested();
+            await dispatch(PublicationBoundary(BagExpansion), token).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
 
     internal async Task<bool> TryInstallBagAsync(SkillGameSession session, BagExpansionCandidate candidate, Rectangle bounds,
         Func<BagExpansionAttempt, WowSnapshotStamp, CancellationToken, Task> dispatch, CancellationToken token)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Wow.Application.Input;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
@@ -9,6 +10,9 @@ internal sealed partial class DmaHuntSession
 {
     private readonly HashSet<(Guid Player, uint EntryId)> _attemptedBagKinds = [];
     private (BagExpansionAttempt Attempt, WowSnapshotStamp Stamp)? _pendingBagExpansion;
+
+    private readonly HashSet<Guid> _unconfirmedOpenItems = [];
+    private (BagExpansionCandidate Item, WowSnapshotStamp Stamp, long SentAt)? _pendingOpenItem;
 
     public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
     {
@@ -33,9 +37,30 @@ internal sealed partial class DmaHuntSession
                 }
                 _pendingBagExpansion = null;
             }
-            if (!inventory.HasOpenSlot) return BagExpansionResult.Finished;
-            var candidates = inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray();
-            if (candidates.Length == 0) return BagExpansionResult.Finished;
+            _unconfirmedOpenItems.IntersectWith(inventory.CarriedIds);
+            if (_pendingOpenItem is { } opening)
+            {
+                if (publication.Stamp.Generation == opening.Stamp.Generation)
+                {
+                    if (!publication.Stamp.IsAfter(opening.Stamp)) return BagExpansionResult.Deferred;
+                    if (inventory.CarriedIds.Contains(opening.Item.Id))
+                    {
+                        if (Stopwatch.GetElapsedTime(opening.SentAt) < TimeSpan.FromSeconds(2))
+                            return BagExpansionResult.Deferred;
+                        _unconfirmedOpenItems.Add(opening.Item.Id);
+                        ReportOpen("hunt.item_open.unconfirmed", opening.Item);
+                    }
+                    else ReportOpen("hunt.item_open.confirmed", opening.Item);
+                }
+                _pendingOpenItem = null;
+            }
+            var bags = inventory.HasOpenSlot
+                ? inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray()
+                : [];
+            var loot = inventory.CanOpenItems
+                ? inventory.OpenableItems.Where(item => !_unconfirmedOpenItems.Contains(item.Id)).ToArray()
+                : [];
+            if (bags.Length == 0 && loot.Length == 0) return BagExpansionResult.Finished;
 
             await ClosePanelAsync(token).ConfigureAwait(false);
             var ui = await snapshots.TryReadEquipmentUiAsync(world.Session, scan).ConfigureAwait(false);
@@ -51,7 +76,7 @@ internal sealed partial class DmaHuntSession
             }
 
             var incomplete = false;
-            foreach (var candidate in candidates)
+            foreach (var candidate in bags.Concat(loot))
             {
                 if (ui.Find(candidate.Bag, candidate.Slot) is not { } slot)
                 {
@@ -65,6 +90,18 @@ internal sealed partial class DmaHuntSession
                     AutoEquipRules.CleanTooltipText(view.Tooltip[0].Left) == candidate.Name, scan).ConfigureAwait(false);
                 if (hovered is null) return BagExpansionResult.Deferred;
                 ui = hovered;
+                if (loot.Contains(candidate))
+                {
+                    if (!BagExpansionRules.CanOpen(candidate.Name, ui.Tooltip)) continue;
+                    if (!await snapshots.TryOpenLootItemAsync(world.Session, candidate, slot.Bounds, async (stamp, cancellation) =>
+                        {
+                            _pendingOpenItem = (candidate, stamp, Stopwatch.GetTimestamp());
+                            sent = true;
+                            ReportOpen("hunt.item_open.sent", candidate);
+                            await ClickInventoryAsync(InputMouseButton.Right, cancellation).ConfigureAwait(false);
+                        }, scan).ConfigureAwait(false)) return BagExpansionResult.Deferred;
+                    return BagExpansionResult.Sent;
+                }
                 if (BagExpansionRules.ReadCapacity(candidate.Name, ui.Tooltip) is null) continue;
                 if (!await snapshots.TryInstallBagAsync(world.Session, candidate, slot.Bounds, async (attempt, submitted, cancellation) =>
                     {
@@ -101,6 +138,11 @@ internal sealed partial class DmaHuntSession
             {
                 await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
             }, cancellation);
+
+        void ReportOpen(string name, BagExpansionCandidate item) => logger?.Info(name, new Dictionary<string, object?>
+        {
+            ["item"] = item.Name, ["entryId"] = item.EntryId, ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot
+        });
 
         void Report(string name, BagExpansionAttempt attempt) => logger?.Info(name, new Dictionary<string, object?>
         {

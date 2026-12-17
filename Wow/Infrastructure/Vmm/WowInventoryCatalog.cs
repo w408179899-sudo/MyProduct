@@ -214,6 +214,20 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         return row == 0 ? 0 : ReadInt32LittleEndian(memory.Read(row + 0xF0, 4));
     }
 
+    private readonly Dictionary<uint, bool> _openable = [];
+
+    internal bool HasLootFlag(uint id)
+    {
+        if (_openable.TryGetValue(id, out var found)) return found;
+        try
+        {
+            var row = SparseRow(id);
+            // 71427 ItemSparse Flags[0]. The visible tooltip is still required for dispatch.
+            return _openable[id] = row != 0 && (ReadUInt32LittleEndian(memory.Read(row + 0x118, 4)) & 4) != 0;
+        }
+        catch (Exception error) when (IsReadIssue(error)) { return false; }
+    }
+
     private ulong SparseRow(uint id)
     {
         if (_sparseRows.TryGetValue(id, out var record)) return record;

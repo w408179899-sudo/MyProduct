@@ -10,6 +10,11 @@ internal sealed record MaintenanceSettings
     internal const int DefaultTaxiDistanceThreshold = 800;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? SchemeId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FixedCity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UseCityHearthstone { get; init; }
+    internal bool Stormwind => FixedCity == "Stormwind";
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }

@@ -11,7 +11,7 @@ internal enum HuntRecoveryAction { None, Local, RestartWorker }
 internal sealed class HuntProgressMonitor(TimeProvider clock)
 {
     private static readonly TimeSpan LocalDelay = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan RestartDelay = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
     private HuntWorld? _last;

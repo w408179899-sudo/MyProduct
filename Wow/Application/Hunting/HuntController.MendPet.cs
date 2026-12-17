@@ -133,7 +133,7 @@ internal sealed partial class HuntController
 
     private bool HoldForMendPet(DateTimeOffset now)
     {
-        SetState(HuntState.Care);
+        SetState(HuntState.Care, "治疗宠物");
         _lastProgress = now;
         if (_engaged != Guid.Empty) _engagementProgressAt = now;
         return true;

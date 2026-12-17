@@ -197,7 +197,19 @@ internal static class MerchantSaleTests
         var session = new DmaHuntSession(provider, input, input);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
 
-        if (scenario == "rest")
+        if (scenario == "stormwind")
+        {
+            source.Session = source.Session with { Map = 0 };
+            source.World = source.World with { Session = source.Session, Position = source.World.Position with { MapId = 0 } };
+            source.BindingMap = 0;
+            source.BindingPoint = new(-10650.56m, 1166.948m, 34.41299m);
+            Check(await session.TryCityHearthstoneAsync(source.World, timeout.Token) == HearthstoneUseResult.Unavailable &&
+                clicks == 0 && input.Keys.Count == 0, "非暴风城绑定不能用炉石。");
+            source.BindingPoint = StormwindMaintenance.Mail;
+            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, stormwind: true) is null,
+                "暴风城绑定可以继续核验施放条件。");
+        }
+        else if (scenario == "rest")
         {
             source.Gear = [];
             Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) != HearthstoneUseResult.Sent &&
@@ -397,7 +409,7 @@ internal static class MerchantSaleTests
         Check(await provider.TrySellBagItemAsync(ui, white, ui.Slots[0], rules with { Sell = [white.Name!] }, Click, timeout.Token)
             is not null && clicks == 1, "仅分类未读到时，明确加入出售名单的物品仍按原规则处理。");
         source.Bags = [];
-        Check(await provider.ConfirmPendingSaleAsync(timeout.Token) is { Confirmed: true }, "核对第一笔完成后再验证绿装。");
+        Check(await provider.ConfirmPendingSaleAsync(timeout.Token) is { Outcome: SaleOutcome.Confirmed }, "核对第一笔完成后再验证绿装。");
 
         var greenRules = System.Text.Json.JsonSerializer.Deserialize<BagFilterSettings>(
             """{"SellGreenEquipment":true,"Keep":["保留装备"],"Discard":["丢弃装备"]}""")!;
@@ -419,7 +431,7 @@ internal static class MerchantSaleTests
         Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) is not null && clicks == 2,
             "当前品质和装备类型确认后，绿装允许出售。");
         source.Bags = [];
-        Check(await provider.ConfirmPendingSaleAsync(timeout.Token) is { Confirmed: true }, "核对已提交绿装后再测试品质短读。");
+        Check(await provider.ConfirmPendingSaleAsync(timeout.Token) is { Outcome: SaleOutcome.Confirmed }, "核对已提交绿装后再测试品质短读。");
         source.Bags = [green with { Quality = null }];
         Check(await provider.TrySellBagItemAsync(greenUi, green, greenUi.Slots[0], greenRules, Click, timeout.Token) is null && clicks == 2,
             "右键前当前品质失去确认时，绿装规则必须停止出售。");
@@ -606,8 +618,8 @@ internal static class MerchantSaleTests
         source.FailBag = false;
         input.Register = false;
         result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, token);
-        Check(result is { Sold.Length: 0, Unconfirmed: not null } && input.Clicks == 3 && source.Bags.Contains(grey),
-            "右键已发送但结果未确认时停止，避免重复点击。");
+        Check(result is { Sold.Length: 0, Unconfirmed: null } && input.Clicks == 3 && source.Bags.Contains(grey),
+            "连续五秒原格不变时跳过，不重复点击或计入已售。");
 
         Task Dispatch(CancellationToken _)
         {
@@ -865,11 +877,13 @@ internal static class MerchantSaleTests
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         Check(provider.HasPendingTrade(), "中断时必须保留本次交易");
-        source.FailRepairConfirmation = source.FailQuiverConfirmation = null;
         using var next = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await next.ReadMerchantAsync(deadline.Token);
-        Check(await next.ReconcileTradeAsync(source.Session, deadline.Token) && !next.HasPendingTrade() &&
+        Check(!await next.ReconcileTradeAsync(source.Session, deadline.Token, wait: false) &&
+            next.HasPendingTrade() && !next.HasActiveTrade(), "修理和补箭短读应保留旧单并让出挂机循环。");
+        source.FailRepairConfirmation = source.FailQuiverConfirmation = null;
+        Check(await next.ReconcileTradeAsync(source.Session, deadline.Token, wait: false) && !next.HasPendingTrade() &&
             input.Actions.SequenceEqual([repair ? "repair" : "buy:2512"]) &&
             log.Entries.Count(e => e.EventName == "maintenance.trade.restored") == 1,
             "重启时只核对先前交易，不重复服务");
@@ -968,6 +982,99 @@ internal static class MerchantSaleTests
             deadline.Token, MerchantServices.Arrows);
         Check(result is { Arrows: ArrowSupplyOutcome.Full, ArrowPurchases: 1 } && input.Actions.SequenceEqual(["buy:2512", "buy:2512"]),
             "新会话能独立购买并确认。");
+    }
+
+    internal static async Task SkipUnchangedSaleAsync(bool restart)
+    {
+        var (npc, source, input) = ServiceFixture();
+        var stuck = source.Bags[0] with { Quantity = 5 };
+        var next = source.Bags[1];
+        source.Bags = [stuck, next];
+        using var scratch = new TradeScratch();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(13));
+        var token = deadline.Token;
+        var confirmations = 0;
+        provider.TradeConfirmed += () => confirmations++;
+        input.Register = false;
+        using var pause = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var reads = 0;
+        source.FailSaleConfirmation = () =>
+        {
+            if (input.Actions.Count == 0) return false;
+            input.Register = true;
+            if (restart) pause.Cancel();
+            return ++reads == 1;
+        };
+        Task<MerchantSaleResult> Sell(CancellationToken ct) =>
+            DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, log, ct);
+        if (restart)
+        {
+            try { await Sell(pause.Token); }
+            catch (OperationCanceledException) when (pause.IsCancellationRequested) { }
+            Check(provider.HasPendingTrade() && input.Actions.SequenceEqual(["sell"]), "短读和停止必须保留原单。");
+            source.FailSaleConfirmation = null;
+            using var resumed = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+            await resumed.ReadMerchantAsync(token);
+            Check(!await resumed.ReconcileTradeAsync(source.Session, token, wait: false) && resumed.HasPendingTrade(),
+                "原格未变的第一次核对必须立即让出挂机循环。");
+            await Task.Delay(5100, token);
+            Check(await resumed.ReconcileTradeAsync(source.Session, token, wait: false) && !resumed.HasPendingTrade() &&
+                input.Actions.SequenceEqual(["sell"]), "重启后旧单原格未变，核对结束且不补点。");
+        }
+        else
+        {
+            var result = await Sell(token);
+            Check(result.Unconfirmed is null && result.Sold.SequenceEqual([next]) && source.Bags.SequenceEqual([stuck]) &&
+                input.Actions.SequenceEqual(["sell", "sell", "repair", "buy:2512"]) &&
+                result.Repair == RepairOutcome.Repaired && result.ArrowPurchases == 1 &&
+                confirmations == 3 && !provider.HasPendingTrade(),
+                "跳过第一格后正常出售第二格、修理和补箭，跳过不计成功。");
+        }
+        using var fresh = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        await fresh.ReadMerchantAsync(token);
+        var restored = log.Entries.Count(e => e.EventName == "maintenance.trade.restored");
+        Check(await fresh.ReconcileTradeAsync(source.Session, token) &&
+            log.Entries.Count(e => e.EventName == "maintenance.trade.restored") == restored, "跳过必须清除磁盘旧单。");
+        var retry = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, fresh, input, log, token, MerchantServices.Sale);
+        Check(retry.Sold.Contains(stuck) && source.Bags.Length == 0 && input.Actions.Count(x => x == "sell") == 3,
+            "下次卖货重新判断该格。");
+    }
+
+    internal static async Task InterruptedSaleNeedsFreshWindowAsync()
+    {
+        var (npc, source, input) = ServiceFixture();
+        var item = source.Bags[0];
+        source.Bags = [item, source.Bags[1]];
+        input.Register = false;
+        using var scratch = new TradeScratch();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        using var pause = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        long? started = null;
+        source.FailSaleConfirmation = () =>
+        {
+            if (input.Actions.Count == 0) return false;
+            started ??= Environment.TickCount64;
+            var elapsed = Environment.TickCount64 - started.Value;
+            if (elapsed >= 5600) pause.Cancel();
+            return elapsed is >= 2000 and < 3000;
+        };
+        Task<MerchantSaleResult> Sell(CancellationToken token) =>
+            DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, log, token, MerchantServices.Sale);
+        try { await Sell(pause.Token); }
+        catch (OperationCanceledException) when (pause.IsCancellationRequested) { }
+        Check(pause.IsCancellationRequested && provider.HasPendingTrade() && input.Actions.SequenceEqual(["sell"]),
+            "有效快照被短读打断，不能把前后两段拼成五秒。");
+        source.FailSaleConfirmation = null;
+        input.Register = true;
+        var resumed = await Sell(deadline.Token);
+        Check(resumed.Sold.Length == 1 && source.Bags.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell", "sell"]),
+            "恢复旧单后跳过原格，本次重新枚举背包也不能重卖该格。");
+        Check((await Sell(deadline.Token)).Sold.SequenceEqual([item]) && input.Actions.Count == 3,
+            "同一个后台的下一次卖货可以重新出售。");
     }
 
     internal static async Task SaleConfirmationRejectsReopenedSessionAsync()
@@ -1186,11 +1293,48 @@ internal static class MerchantSaleTests
         }
 
         var window = await provider.ReadMerchantAsync(caller.Token, readSlots: false);
-        var settings = new MaintenanceSettings { CleanupNpc = vendor, BagFilter = new() { Sell = ["皮革"] } };
+        var settings = new MaintenanceSettings { CleanupNpc = vendor, BagFilter = new() { Sell = [item.Name!] } };
         var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, caller.Token,
             expectedWindow: window);
         Check(reads >= 3 && result.Sold.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell"]),
             "首次短读恢复或超时后重开，都能继续操作且只提交一次。");
+    }
+
+    private sealed class DialogSource(CleanupNpcBinding npc, HuntRoutePoint point)
+        : HearthstoneMaintenanceSource(npc, [], point), IVendorDialogSource
+    {
+        internal int Reads;
+        public SkillObservation<VendorDialog> ObserveVendorDialog(SkillGameSession session, CancellationToken token)
+        {
+            Reads++;
+            return new(new(session, new(Cursor, new(0, 0, 800, 600)), new(1, new(10, 10, 100, 30))), true);
+        }
+    }
+
+    internal static async Task MerchantDialogAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(3488, "商人", 1) { Position = point };
+        foreach (var hasDialog in new[] { false, true })
+        {
+            var source = new DialogSource(npc, point);
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            var input = new Input(source)
+            {
+                HandleKey = key => key == "F" && hasDialog,
+                HandleOutsideMerchantClick = button =>
+                {
+                    Check(button == InputMouseButton.Left, "选择货物服务须左键。");
+                    source.OpenMerchant();
+                }
+            };
+            var game = new DmaHuntSession(provider, input, input);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var opened = await game.OpenManualMerchantAsync(source.World, npc, deadline.Token);
+            Check(opened.Merchant == Vendor(npc.EntryId) && input.Keys.SequenceEqual(["F"]) &&
+                input.Clicks == (hasDialog ? 1 : 0) && (source.Reads > 0) == hasDialog,
+                "直开不点对话，只有选项商人才点一次货物。");
+        }
     }
 
     internal static async Task ManualMerchantWindowAsync()
@@ -1204,7 +1348,7 @@ internal static class MerchantSaleTests
         source.Interaction = target with { Target = Vendor(77), Npc = npc with { EntryId = 77 } };
         var input = new Input(source)
         {
-            HandleOutsideMerchantClick = _ => source.Interaction = target
+            HandleKey = key => { if (key != "Ctrl+Tab") return false; source.Interaction = target; return true; }
         };
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -1212,7 +1356,7 @@ internal static class MerchantSaleTests
         var opened = await game.OpenManualMerchantAsync(source.World, npc, deadline.Token);
         Check(input.Keys.SequenceEqual(["Ctrl+Tab", "F"]) && opened.Merchant == Vendor(npc.EntryId),
             "抵达后先找正确的商人，再用固定 F 打开窗口。");
-        var settings = new MaintenanceSettings { CleanupNpc = npc, BagFilter = new() { Sell = ["皮革"] } };
+        var settings = new MaintenanceSettings { CleanupNpc = npc, BagFilter = new() { Sell = [item.Name!] } };
         var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance, deadline.Token,
             expectedWindow: opened);
         Check(result.Sold.SequenceEqual([item]) && input.Actions.SequenceEqual(["sell"]), "只在确认过的窗口出售匹配物品。");
@@ -1371,6 +1515,11 @@ internal static class MerchantSaleTests
             await resumed.ReadWorldAsync(deadline.Token);
             Check(!await resumed.ReconcileTradeAsync(source.Session, deadline.Token) && resumed.HasPendingTrade(),
                 "重启后仍缺提交结果时不能再次上架");
+            var restarted = new DmaHuntSession(resumed, input, input);
+            using (var startup = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+                await restarted.ReconcileTradeOnStartAsync(_ => Task.CompletedTask, startup.Token);
+            Check(resumed.HasPendingTrade() && !resumed.HasActiveTrade() && events.Count(e => e.StartsWith("post:")) == 1,
+                "上架结果未确认时应能进入挂机，不重复提交。");
             source.Open = source.Selling = false;
             source.FailSellState = true;
             using var manualCopy = new TradeScratch();

@@ -12,6 +12,11 @@ internal sealed partial class DmaHuntSession
     private MerchantSellUi? _maintenanceWindow;
     private AuctionWindowUi? _auctionWindow;
 
+    public bool HasPendingTrade => snapshots.HasPendingTrade();
+
+    public Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) =>
+        snapshots.ReconcileTradeAsync(expected.Session, token, wait: false);
+
     internal async Task ReconcileTradeOnStartAsync(Func<CancellationToken, Task> releaseInput, CancellationToken token)
     {
         while (true)
@@ -19,7 +24,9 @@ internal sealed partial class DmaHuntSession
             try
             {
                 var world = await ReadWorldAsync(token).ConfigureAwait(false);
-                if (await snapshots.ReconcileTradeAsync(world.Session, token).ConfigureAwait(false)) return;
+                if (!await ReconcileTradeOnceAsync(world, token).ConfigureAwait(false))
+                    logger?.Warn("maintenance.trade.deferred");
+                return;
             }
             catch (HuntSnapshotTimeoutException error) when (!error.MissingInitialWorldObjects)
             {
@@ -70,8 +77,19 @@ internal sealed partial class DmaHuntSession
             return true;
         }
 
+        var city = npc == StormwindMaintenance.Merchant;
+        if (city && npc.Position is { } merchant &&
+            await FaceAsync(expected, merchant, (world, _) =>
+                Task.FromResult(PathRecordingBuffer.Distance(world.Position.Point, merchant) <= MerchantInteraction.Reach),
+                token, true).ConfigureAwait(false) != HuntMove.Arrived) return false;
+        var selected = false;
         var opened = await TryInteractAsync().ConfigureAwait(false);
-        if (opened is null && retrySelection && npc.Position is { } point &&
+        if (opened is null && selected && (retrySelection || city))
+        {
+            await Task.Delay(350, token).ConfigureAwait(false);
+            opened = await TryInteractAsync().ConfigureAwait(false);
+        }
+        if (opened is null && retrySelection && !selected && !city && npc.Position is { } point &&
             await FaceAsync(expected, point, (world, _) =>
                 Task.FromResult(PathRecordingBuffer.Distance(world.Position.Point, point) <= MerchantInteraction.Reach), token)
                 .ConfigureAwait(false) == HuntMove.Arrived)
@@ -79,12 +97,26 @@ internal sealed partial class DmaHuntSession
         if (opened is null) return false;
         var confirmed = await WaitForMerchantAsync(expected,
             current => current.Merchant == opened && current.EntryId == npc.EntryId, token).ConfigureAwait(false);
+        if (confirmed is null && snapshots.SupportsVendorDialog &&
+            await ChooseGoodsAsync(expected, npc, opened.Value, token).ConfigureAwait(false))
+        {
+            confirmed = await WaitForMerchantAsync(expected,
+                current => current.Merchant == opened && current.EntryId == npc.EntryId, token).ConfigureAwait(false);
+        }
         if (confirmed is null) return false;
         _maintenanceWindow = confirmed;
         return true;
 
         Task<Guid?> TryInteractAsync() => snapshots.TryMerchantInteractionAsync(expected, npc,
-            async (key, cancellation) => (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success, token);
+            async (key, cancellation) =>
+            {
+                if (key != HuntWorld.InteractionKey)
+                {
+                    if (selected) return false;
+                    selected = true;
+                }
+                return (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success;
+            }, token);
     }
 
     public async Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
@@ -96,7 +128,8 @@ internal sealed partial class DmaHuntSession
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await DmaMerchantSale.SellAsync(settings with { CleanupNpc = npc }, snapshots, input,
             logger ?? NoOpAppLogger.Instance, token, services, opened, keepTrading,
-            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel), pointMouseMovement: pointMouseMovement)
+            limitStarterStock: CarriedArrowStock.HasStarterLimit(expected.PlayerLevel), pointMouseMovement: pointMouseMovement,
+            reportActivity: reportActivity)
             .ConfigureAwait(false);
     }
 

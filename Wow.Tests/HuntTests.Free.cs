@@ -320,6 +320,10 @@ internal static partial class HuntTests
         await rankedBot.TickAsync(default);
         Check(ranked.FacedPoints.SequenceEqual([passive.Position!.Value]),
             "自由挂机先排除过滤和有归属的怪，再按名单顺序选择，优先于主动怪偏好。");
+        var keyword = FreeGame(excluded, passive);
+        await new HuntController(Settings with { Mode = HuntMode.Free }, keyword, NoOpAppLogger.Instance,
+            ["*排除*"], [excluded.Name, passive.Name], new Clock(), new FakeHuntNavigation()).TickAsync(default);
+        Check(keyword.FacedPoints.SequenceEqual([passive.Position.Value]), "包含关键字的怪物即使优先级最高也不主动攻击");
         var nav = new FakeHuntNavigation
         {
             Direct = (_, destination) => destination != pathLong.Position,

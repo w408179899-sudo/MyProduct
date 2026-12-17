@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -238,13 +239,181 @@ internal static partial class HuntTests
         }
     }
 
+    internal static void DangerExitOnMesh()
+    {
+        var small = HuntMonsterObstacles.From([EliteAt(new(10, 0, 0)), EliteAt(new(-15, 0, 8))],
+            settings: new() { DangerRadius = 20 });
+        var plan = new DangerExit(Start, small);
+        var position = Position(Start);
+        var unsafeTurn = new CoordinateRoute(position.MapId, Start, [new(5, 0, 0), new(-16, 0, 0)], 26);
+        Check(plan.Choose(position.MapId, [unsafeTurn], small) is null, "终点安全也不能先转向危险怪。");
+        Check(plan.Destinations.Any(p => p.X < -15 && p.X > -16 && Math.Abs(p.Y) < .01m),
+            "按自定义半径撤离，不受其他楼层影响。");
+        var trapped = HuntMonsterObstacles.From([EliteAt(new(-25,0,0)), EliteAt(new(12,22,0)), EliteAt(new(12,-22,0))]);
+        var between = new DangerExit(Start, trapped);
+        Check(between.Choose(position.MapId, [GroundRoute(position, new(-80,0,0))], trapped) is null,
+            "被包围时也不能穿过怪物中心。");
+        Check(trapped.Blocks(Start, new(50,0,0)), "撤离特例不改变普通寻路。");
+        NavigationBundleTests.WithHuntPlatforms([(0, 180, 0, 150, 7)], (directory, cache) =>
+        {
+            var origin = new HuntRoutePoint(-80,-72,7);
+            var obstacles = HuntMonsterObstacles.From([EliteAt(new(-55,-72,7))]);
+            var exit = new DangerExit(origin, obstacles);
+            using var nav = GroupNavigation(directory, cache);
+            var routes = nav.PlanLocal(new(34, origin, DateTimeOffset.UnixEpoch), exit.Destinations, true, default, obstacles);
+            var route = exit.Choose(34, routes, obstacles);
+            Check(route is { Length: > 20 and < 22 } && route.Waypoints[^1].X <= -100 &&
+                !obstacles.Blocks(route), "真实网格从圈内直达缓冲区。");
+        });
+    }
+
+    internal static async Task ExitRiskAsync(int distance)
+    {
+        var elite = EliteAt(new(10, 0, 0));
+        var lone = GroupMonster("散怪", new(-distance, 0, 0));
+        foreach (var unit in new[] { lone, lone with { Aggressive = false }, lone with { Position = new(-distance, 0, 10) } })
+        {
+            var game = FreeGame(elite, unit);
+            var nav = new FakeHuntNavigation
+            {
+                Local = (p, end, _) => Math.Abs(end.Y) < .01m || end.X == 0 && end.Y > 0 ? GroundRoute(p, end) : null
+            };
+            await FreeBot(game, new Clock(), nav).TickAsync(default);
+            var landing = game.Moves.Single().Route.Points.Last();
+            Check((landing.Y > 40) == (unit == lone), $"同层主动散怪影响撤离，异层怪和被动怪不影响。{unit} => {landing}");
+        }
+        var trapped = FreeGame(elite, lone);
+        await FreeBot(trapped, new Clock(), new FakeHuntNavigation
+        {
+            Local = (p, end, _) => Math.Abs(end.Y) < .01m ? GroundRoute(p, end) : null
+        }).TickAsync(default);
+        Check(trapped.Moves.Single().Route.Points.Last().X < -35, "唯一出口有散怪时仍应撤离。");
+    }
+
+    internal static async Task ExitWideCircleAsync()
+    {
+        var settings = new MonsterAvoidanceSettings
+        {
+            DangerRadius = 80, FloorTolerance = 20, GroupDistance = 10, GroupRadius = 30
+        };
+        var elite = EliteAt(new(32, 0, 0));
+        var units = new[] { elite, GroupMonster("甲", new(-25, 0, 0)), GroupMonster("乙", new(-40, 0, 0)),
+            GroupMonster("丙", new(-55, 0, 0)) };
+        var obstacles = HuntMonsterObstacles.From(units, 15, settings: settings);
+        Check(obstacles.Circles.Count == 1 && !obstacles.Blocks(Start, new HuntRoutePoint(-54, 0, 0)),
+            "散怪不改变普通寻路的硬障碍。");
+        var game = FreeGame(units);
+        await FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, MonsterAvoidance = settings
+        }).TickAsync(default);
+        var end = game.Moves.Single().Route.Points.Last();
+        Check(RouteFollower.Distance(end, elite.Position!.Value) >= 85 && Math.Abs(end.Y) > 40 &&
+            DangerExit.Risk(Start, [end], 0, obstacles) == (0, 0), "80 码圈有空路时不直穿三只散怪。");
+        Check(DangerExit.Risk(Start, [new(-23, 0, 0), new(-54, 0, 0)], 0, obstacles) == (3, 2),
+            "多段路线按怪计数，跨段不重复。");
+    }
+
+    internal static async Task ExitContinuityAsync()
+    {
+        var elite = EliteAt(new(10, 0, 0));
+        var game = FreeGame(elite);
+        var northOnly = true;
+        var nav = new FakeHuntNavigation
+        {
+            Local = (p, end, _) => end.X == 0 && (!northOnly || end.Y > 0)
+                ? GroundRoute(p, end, end.Y > 0 ? 46 : 45) : null
+        };
+        game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, nav);
+        await bot.TickAsync(default);
+        northOnly = false;
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 2 && game.Moves.Last().Route.Points.Last().Y > 0, "仅短一码时不掉头。");
+        game.Monsters = new(Scope, [elite, GroupMonster("散怪", new(0, 28, 0))]);
+        await bot.TickAsync(default);
+        Check(game.Moves.Last().Route.Points.Last().Y < 0, "原方向新增散怪应换向。");
+        northOnly = true;
+        game.Monsters = new(Scope, [elite]);
+        await bot.TickAsync(default);
+        northOnly = false;
+        clock.Advance(4000);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 5 && game.Moves.Last().Route.Points.Last().Y < 0, "过期后重新按最短安全路线选点。");
+    }
+
+    internal static async Task DangerExitRescansAsync()
+    {
+        foreach (var reason in new[] { "new", "buffer", "attack", "session", "ordinary" })
+        {
+            var elite = EliteAt(new(25,0,0));
+            var game = FreeGame(elite);
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation();
+            var bot = FreeBot(game, clock, nav);
+            bool? continued = null;
+            game.FollowMovement = async (_, keep, token) =>
+            {
+                game.World = game.World with { Position = Position(new(-4,0,0)) };
+                clock.Advance(750);
+                Check(await keep(game.World, token), "原路线安全时持续行走。");
+                game.Monsters = reason switch
+                {
+                    "new" => new(Scope, [elite, EliteAt(new(-50,0,0))]),
+                    "ordinary" => new(Scope, [elite, GroupMonster("散怪", new(-27,0,0))]),
+                    "buffer" => new(Scope, [elite with { Position = new(22,0,0) }]),
+                    "attack" => new(Scope, [elite with { Target = Scope.Player }]),
+                    _ => new(Scope with { Player = Guid.NewGuid() }, [elite])
+                };
+                clock.Advance(750);
+                continued = await keep(game.World, token);
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(continued == false && nav.RecoveryCalls == 0, $"{reason} 中断旧路线，不盲走短步。");
+            if (reason != "new") continue;
+            game.FollowMovement = null;
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 2 && Math.Abs(game.Moves.Last().Route.Points.Last().Y) > 12,
+                "新怪挡路后从当前位置重算斜向出口。");
+        }
+    }
+
+    internal static async Task DangerExitDirectionsAsync()
+    {
+        foreach (var scenario in new[] { "single", "pair", "opposite", "wall", "surrounded" })
+        {
+            var threats = scenario switch
+            {
+                "pair" => new[] { EliteAt(new(-15,-20,0)), EliteAt(new(15,-20,0)) },
+                "opposite" => new[] { EliteAt(new(-25,0,0)), EliteAt(new(25,0,0)) },
+                "surrounded" => new[] { EliteAt(new(-25,0,0)), EliteAt(new(12,22,0)), EliteAt(new(12,-22,0)) },
+                _ => new[] { EliteAt(new(25,0,0)) }
+            };
+            var world = FreeGame(threats);
+            var planner = new FakeHuntNavigation
+            {
+                Local = (start, end, _) => scenario == "wall" && Math.Abs(end.Y) < 8 ? null : GroundRoute(start, end)
+            };
+            await FreeBot(world, new Clock(), planner).TickAsync(default);
+            Check(world.Moves.Count == 1 && planner.RecoveryCalls == 0, $"{scenario} 应一次走到危险圈外。");
+            var landing = world.Moves.Single().Route.Points.Last();
+            Check(threats.All(t => RouteFollower.Distance(t.Position!.Value, landing) >= 44.99), "终点留足五码缓冲。");
+            if (scenario == "single") Check(Math.Abs(landing.X + 20.9m) < .1m && Math.Abs(landing.Y) < .1m, "直接背离单怪并补偿到达误差。");
+            if (scenario == "pair") Check(Math.Abs(landing.X) < 2 && landing.Y > 20, "沿两怪中线撤离。");
+            if (scenario == "opposite") Check(landing.X == 0, "两侧夹击时垂直撤离。");
+            if (scenario == "wall") Check(Math.Abs(landing.Y) >= 8 && landing.X < 0, "正后方有墙时斜向退出。");
+        }
+    }
+
     internal static async Task EliteCircleEscapePrecedesFixedRouteAsync()
     {
         var elite = EliteAt(new(35, 0, 0));
         var exit = new HuntRoutePoint(-7, 0, 0);
         var destination = new HuntRoutePoint(-85, 0, 0);
         var game = FreeGame(elite);
-        var nav = new FakeHuntNavigation { Recover = (origin, _, _) => GroundRoute(origin, exit) };
+        var nav = new FakeHuntNavigation { Local = (_, _, _) => null, Recover = (origin, _, _) => GroundRoute(origin, exit) };
         var clock = new Clock();
         var bot = FreeBot(game, clock, nav, Settings with
         {

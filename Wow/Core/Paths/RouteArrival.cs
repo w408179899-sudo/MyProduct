@@ -6,6 +6,7 @@ namespace Wow.Core.Paths;
 internal readonly record struct RouteArrival(double Radius, decimal? MaxHeight)
 {
     internal const decimal StationReach = 2.75m;
+    internal const decimal MerchantInteractionReach = 4m;
     internal static RouteArrival FlightMaster => new((double)StationReach, 2.5m);
     internal static RouteArrival Auctioneer => new(CleanupNpcBinding.AuctionApproachReach, 2.5m);
     internal static RouteArrival Ground(double radius) => new(radius, 2.5m);

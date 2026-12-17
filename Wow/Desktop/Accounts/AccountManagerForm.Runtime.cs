@@ -1,4 +1,5 @@
 using System.Globalization;
+using Wow.Application.Accounts;
 using Wow.Application.Licensing;
 using Wow.Application.Shell;
 using Wow.Core.Accounts;
@@ -58,6 +59,7 @@ internal sealed partial class AccountManagerForm
     {
         if (_released) return;
         _released = true;
+        foreach (var radar in _radarWindows.Values.ToArray()) radar.Dispose();
         foreach (var form in _settingsWindows.Values.ToArray()) form.Dispose();
         _workspace.License.StateChanged -= LicenseChanged;
         _poll.Dispose();
@@ -140,7 +142,7 @@ internal sealed partial class AccountManagerForm
         var level = character?.Level?.ToString(CultureInfo.InvariantCulture) ?? "—";
         var name = character?.Name ?? account.CharacterName;
         SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
-        SetValue("state", UiText.Get(worker.Status));
+        SetValue("state", FormatActivity(worker, DateTimeOffset.UtcNow));
         SetValue(WalletColumn, character?.WalletCopper is { } copper
             ? UiText.Format("{0}金{1}银{2}铜", copper / 10000, copper / 100 % 100, copper % 100)
             : "—");
@@ -156,6 +158,16 @@ internal sealed partial class AccountManagerForm
             var cell = row.Cells[name];
             if (!Equals(cell.Value, value)) cell.Value = value;
         }
+    }
+
+    internal static string FormatActivity(AccountWorkerView worker, DateTimeOffset now)
+    {
+        if (!worker.Active || worker.Activity is not { Name.Length: > 0 } activity)
+            return UiText.Get(worker.Status);
+        var duration = now > activity.Since ? now - activity.Since : TimeSpan.Zero;
+        var timer = duration.TotalHours >= 1 ? FormatRunDuration(duration) :
+            duration.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+        return $"{UiText.Get(activity.Name)} {timer}";
     }
 
     private static string FormatRunDuration(TimeSpan? elapsed)
@@ -340,6 +352,11 @@ internal sealed partial class AccountManagerForm
         try
         {
             OwnedDialogs.CloseDescendants(this);
+            foreach (var radar in _radarWindows.Values.ToArray())
+            {
+                OwnedDialogs.CloseDescendants(radar);
+                if (!radar.IsDisposed) radar.Close();
+            }
             foreach (var form in _settingsWindows.Values.ToArray())
             {
                 OwnedDialogs.CloseDescendants(form);

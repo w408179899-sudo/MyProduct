@@ -1,0 +1,124 @@
+﻿using Wow.Application.Paths;
+using Wow.Core.Accounts;
+using Wow.Application.Hunting;
+using Wow.Infrastructure.Diagnostics;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static partial class HuntTests
+{
+    internal static void EscapeMemory()
+    {
+        HuntRoutePoint a = new(0, 0, 1), b = new(5, 0, 1), c = new(5, 5, 1);
+        var memory = new HuntEscape(c, [a, b, c]);
+        Check(memory.Previous(c) == b, "应优先沿来路返回");
+        memory.Observe(c, new(b, EscapeKind.Trail), c, true);
+        Check(memory.Previous(c) is null && memory.Failed(c, b with { X = 5.5m }) && !memory.Failed(c, a)
+            && !memory.Failed(c with { Z = 8 }, b), "失败方向仅限当前楼层的邻近扇区");
+        memory.Observe(c, new(a, EscapeKind.Explore), a, false);
+        Check(memory.Parent == c && memory.Visited(a with { X = .3m }), "以实际移动记录路径");
+        memory.Observe(a, new(c, EscapeKind.Backtrack), c, false);
+        Check(memory.Parent is null && memory.Visited(a) && !new HuntEscape(c, []).Visited(a), "回溯后保留死路，下一次不继承");
+    }
+
+    internal static void EscapeCorridor()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(20, 40, 0, 40, 7), (0, 20, 19.5f, 20.5f, 7)], (directory, cache) =>
+        {
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var start = new RoutePosition(34, new(-2, -20, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-30, -20, 7);
+            var memory = new HuntEscape(start.Point, []);
+            var step = nav.PlanEscape(start, goal, memory, HuntMonsterObstacles.Empty, default);
+            Check(step is { Kind: EscapeKind.Exit, Exit: { X: < -19 } } && step.Point.X < -6,
+                $"应找到狭道另一端可达的出口并分段走 {step}");
+            memory.Observe(start.Point, step!, step!.Point, false);
+            var second = start with { Point = step.Point };
+            var forward = nav.PlanEscape(second, goal, memory, HuntMonsterObstacles.Empty, default)!;
+            memory.Observe(second.Point, forward, second.Point, true);
+            var back = nav.PlanEscape(second, goal, memory, HuntMonsterObstacles.Empty, default);
+            Check(back is { Kind: EscapeKind.Backtrack } && PathRecordingBuffer.Distance(back.Point, start.Point) < .5,
+                $"狭道前方碰壁后应沿实际路径退回 {back}");
+            var trail = nav.PlanEscape(second, goal, new(second.Point, [start.Point]), HuntMonsterObstacles.Empty, default);
+            Check(trail?.Kind == EscapeKind.Trail, "来路优先");
+        });
+        NavigationBundleTests.WithHuntPlatforms([(20, 40, 0, 40, 7), (0, 3, 19, 21, 7)], (directory, cache) =>
+        {
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var start = new RoutePosition(34, new(-2, -20, 7), DateTimeOffset.UnixEpoch);
+            Check(nav.PlanEscape(start, new(-30, -20, 7), new(start.Point, []), HuntMonsterObstacles.Empty, default)
+                is null, "不能跨过没有地面支撑的断崖");
+        });
+    }
+
+    internal static void OutsideGroundReplay(bool withCenter)
+    {
+        if (Environment.GetEnvironmentVariable("WOW_ESCAPE_MAP") is not { } directory) return;
+        var scope = Scope with { Map = 1 };
+        var start = new HuntRoutePoint(-5132.096m, 109.5586m, 69.1401m);
+        var center = new HuntRoutePoint(-5257.310m, 463.522m, 51.48m);
+        var game = FreeGame();
+        game.World = game.World with { Session = scope, Position = new(1, start, DateTimeOffset.UnixEpoch) };
+        game.Monsters = new(scope, []);
+        var clock = new Clock();
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "escape-mesh"));
+        var root = Path.Combine(AppContext.BaseDirectory, "escape-logs", Guid.NewGuid().ToString("N"));
+        using var log = new FileAppLogger(root);
+        using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, log);
+        Check(nav.IsOutsideWalkableGround(game.World.Position, default) &&
+            nav.PlanStart(game.World.Position, center, default) is null, "应复现起点脱网");
+        var bot = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free, FreeHunt = new() { Start = withCenter ? new(1, center) : null }
+        }, game, log, [], [], clock, nav);
+        void VerifyLog()
+        {
+            var events = File.ReadLines(Path.Combine(root, "latest.log")).Select(FileLogCodec.Parse)
+                .Where(e => e.EventName.StartsWith("hunt.escape.", StringComparison.Ordinal)).ToArray();
+            bool Has(string name, string field) => events.Any(e => e.EventName == "hunt.escape." + name && e.Fields.ContainsKey(field));
+            Check(events.Select(e => e.Fields["escapeId"]?.ToString()).Distinct().Count() == 1 &&
+                events.First().EventName == "hunt.escape.begin" && events.Last().EventName == "hunt.escape.end" &&
+                Has("plan", "exit1Connected") && Has("move", "step") && Has("step", "moved") && Has("route", "length"),
+                "R1 应能串联规划、发起移动、实际反馈和恢复");
+            if (withCenter) Check(events.Any(e => e.EventName == "hunt.escape.step" &&
+                e.Fields["result"]?.ToString() == "Blocked") && Has("plan", "failedHeading"),
+                "R1 应能确认碰壁后避开原方向");
+            else Check(events.Any(e => e.EventName == "hunt.escape.paused" &&
+                e.Fields["reason"]?.ToString() == "casting" && e.Fields["stage"]?.ToString() == "move"),
+                "施法中断应保留阶段和原因");
+        }
+        if (withCenter) game.MoveOutcome = HuntMove.Blocked;
+        else game.OnMove = () =>
+        {
+            game.World = game.World with { PlayerCastingOrChanneling = true };
+            game.OnMove = null;
+        };
+        for (var i = 0; i < 18; i++)
+        {
+            clock.Advance(3500);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            game.World = game.World with { PlayerCastingOrChanneling = false };
+            var p = game.World.Position;
+            Console.WriteLine($"tick {i} {p.Point} moves={game.Moves.Count} {bot.State}");
+            if (!withCenter && game.Moves.Count >= 2 && !nav.IsOutsideWalkableGround(p, default) &&
+                PathRecordingBuffer.Distance(start, p.Point) > 10)
+            {
+                VerifyLog();
+                return;
+            }
+            if (PathRecordingBuffer.Distance(p.Point, center) < 7)
+            {
+                Check(game.Moves.Count >= 3 && PathRecordingBuffer.Distance(game.Moves[0].Route.Points.Single(),
+                    game.Moves[1].Route.Points.Single()) > 2, "第一次撞墙后要换方向");
+                VerifyLog();
+                return;
+            }
+        }
+        Check(false, "46级卡点未恢复正常回中心");
+    }
+}

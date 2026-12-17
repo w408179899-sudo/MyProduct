@@ -15,7 +15,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
     HuntProgressMonitor? progressMonitor = null,
     Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null,
-    HuntActionEngine? actions = null)
+    HuntActionEngine? actions = null, Action<string>? reportActivity = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -32,7 +32,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider, huntOpening: true);
     private readonly MonsterAvoidanceSettings _monsterAvoidance = settings.EffectiveMonsterAvoidance;
     private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
-    private readonly HashSet<string> _excludedNames = new(excludedNames, MonsterSelection.Names);
+    private readonly MonsterExclusions _excludedNames = new(excludedNames);
     private readonly Dictionary<string, int> _monsterRanks = MonsterSelection.NormalizeNames(priorities)
         .Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, MonsterSelection.Names);
     private readonly Dictionary<Guid, DateTimeOffset> _skipped = [];
@@ -83,6 +83,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         finally
         {
+            ResetEscape("controller_stopped");
             if (lifecycle.IsCancellationRequested && _startupStage is not null)
                 logger.Info("hunt.startup.stopped", StartupFields());
             lifecycle.Cancel();
@@ -109,6 +110,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             var recovery = progressMonitor?.TakeAction();
             if (recovery == HuntRecoveryAction.Local)
             {
+                reportActivity?.Invoke("尝试恢复");
                 logger.Warn("hunt.progress.recovering", new Dictionary<string, object?>
                 {
                     ["state"] = State, ["action"] = recovery.ToString(), ["startupStage"] = _startupStage,
@@ -123,12 +125,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             try { await TickAsync(tick.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && tick.IsCancellationRequested)
             {
+                reportActivity?.Invoke("尝试恢复");
                 logger.Warn("hunt.step.timeout", new Dictionary<string, object?>
                     { ["state"] = State, ["startupStage"] = _startupStage });
                 await RecoverInputAsync(token).ConfigureAwait(false);
             }
             catch (InvalidOperationException error) when (!token.IsCancellationRequested)
             {
+                reportActivity?.Invoke("尝试恢复");
                 logger.Warn("hunt.step.failed", new Dictionary<string, object?>
                     { ["state"] = State, ["reason"] = error.Message, ["startupStage"] = _startupStage });
                 await RecoverInputAsync(token).ConfigureAwait(false);
@@ -172,10 +176,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             }
             if (_scope is not null) CancelBreak();
             _scope = frame.Session;
+            _preferredExit = null;
             _restored = false;
             _clearedLowAggressor = Guid.Empty;
             _recentExploration.Clear();
             _recentRecoverySteps.Clear();
+            ResetEscape("session_changed");
             _blocks.Clear();
             _nextNavigationRecovery = default;
             ResetReviveRouteRetry();
@@ -197,6 +203,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _returnAfterFight = false;
         }
 
+        RecordTrail(frame);
         RestoreWorkflow(frame);
         if (frame.Life != HuntLife.Alive)
         {
@@ -218,6 +225,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (_pointTaxi?.WaitForFlight(frame) ?? frame.OnTaxi == true)
         {
+            reportActivity?.Invoke("乘坐飞机");
             TrackStartup("taxi");
             if (_pointTaxi?.TakeRecoveryRequest() == true) await RecoverInputAsync(token).ConfigureAwait(false);
             return;
@@ -270,7 +278,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (_maintenanceTrip is { Phase: MaintenancePhase.Trade or MaintenancePhase.Close } &&
             HasPriorityCombatTarget(frame, nearby, monsterObstacles) &&
             !await CloseMerchantForDefenseAsync(frame, token).ConfigureAwait(false)) return;
-        if (await TickDefenseAsync(frame, nearby, token, monsterObstacles).ConfigureAwait(false)) return;
+        if (await TickDefenseAsync(frame, nearby, token, monsterObstacles).ConfigureAwait(false))
+        {
+            _preferredExit = null;
+            return;
+        }
         if (game is IHuntPanels { ViewingBags: true } && actions?.BreakActive != true) return;
         var travelingForMaintenance = _recoveryState is null && _maintenanceTrip is { IsTraveling: true };
         if (_maintenanceTrip is not { Phase: MaintenancePhase.Open or MaintenancePhase.Trade or MaintenancePhase.Close } &&
@@ -853,6 +865,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation)
         {
+            if (IsFreeHunt && next.Session == frame.Session && !recoveryStep)
+            {
+                if (_escape is not null && State is HuntState.TravelToStart or HuntState.Explore &&
+                    PathRecordingBuffer.Distance(frame.Position.Point, next.Position.Point) >= 1)
+                    ResetEscape("normal_walk_progress", next.Position.Point);
+                RecordTrail(next);
+            }
             if (next.Session == frame.Session && next.Life == frame.Life && !recoveryStep &&
                 State is HuntState.TravelToStart or HuntState.ReturnHome or HuntState.Patrol or HuntState.Explore or
                     HuntState.ReachCorpse or HuntState.ReviveReturn or HuntState.TravelToMerchant or
@@ -906,11 +925,48 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _skills.Reset();
     }
 
-    private void SetState(HuntState state)
+    internal static string ActivityName(HuntState state) => state switch
     {
+        HuntState.Acquire => "寻找怪物",
+        HuntState.Patrol => "巡逻中",
+        HuntState.Approach => "接近怪物",
+        HuntState.Fight => "战斗中",
+        HuntState.Loot => "拾取中",
+        HuntState.ReturnHome => "返回中心",
+        HuntState.ReleaseSpirit => "释放灵魂",
+        HuntState.ReachCorpse => "跑尸中",
+        HuntState.ReclaimCorpse => "复活中",
+        HuntState.ReviveReturn => "复活返程",
+        HuntState.TravelToStart => "前往挂机点",
+        HuntState.Explore => "探索中",
+        HuntState.SummonPet => "召唤宠物",
+        HuntState.TravelToMerchant => "前往商人",
+        HuntState.MerchantMaintenance => "商人整备",
+        HuntState.MaintenanceReturn => "整备返程",
+        HuntState.MaintenanceBlocked => "整备等待",
+        HuntState.Care => "恢复中",
+        HuntState.HearthstoneReturn => "炉石回城",
+        HuntState.SpiritHealer => "灵魂医者",
+        HuntState.TravelToAuction => "前往拍卖行",
+        HuntState.AuctionMaintenance => "拍卖上架",
+        HuntState.Resting => "休息中",
+        HuntState.TravelToRest => "前往休息点",
+        _ => "后台运行中"
+    };
+
+    private void SetState(HuntState state, string? activity = null)
+    {
+        reportActivity?.Invoke(activity ?? state switch
+        {
+            HuntState.Acquire when _nominated != Guid.Empty => "选择目标",
+            HuntState.SummonPet when _petAttempt == PetAttempt.Revive => "复活宠物",
+            _ => ActivityName(state)
+        });
         if (State == state) return;
         if (state is HuntState.Approach or HuntState.Fight) _pointTaxi?.AbandonUnsubmittedPlan();
         State = state;
-        logger.Info("hunt.state", new Dictionary<string, object?> { ["state"] = state.ToString() });
+        var fields = new Dictionary<string, object?> { ["state"] = state.ToString() };
+        if (_escape is not null) fields["escapeId"] = _escape.Id;
+        logger.Info("hunt.state", fields);
     }
 }

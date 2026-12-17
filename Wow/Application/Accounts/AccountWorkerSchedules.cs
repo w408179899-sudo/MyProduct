@@ -83,6 +83,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
     private DailyScheduleRunner CreateRunner(Guid id)
     {
         DateTimeOffset? exitedRestart = null;
+        (DateTimeOffset Occurrence, AccountRunStats? Stats)? restart = null;
         return new DailyScheduleRunner(Path.Combine(root, id.ToString("N"), "daily-schedule.json"), DispatchAsync,
             logger, _clock, executionScope: "game-lifecycle");
 
@@ -92,6 +93,10 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
             if (decision.Action == DailyScheduleAction.Exit ||
                 decision.Action == DailyScheduleAction.Restart && exitedRestart != decision.Occurrence)
             {
+                if (decision.Action == DailyScheduleAction.Exit)
+                    restart = null;
+                else if (restart?.Occurrence != decision.Occurrence)
+                    restart = (decision.Occurrence, runtime.Get(id).Stats);
                 await runtime.StopAsync(id, token).ConfigureAwait(false);
                 await game.ExitAsync(id, token).ConfigureAwait(false);
                 if (decision.Action == DailyScheduleAction.Exit) return;
@@ -102,8 +107,11 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
             if (!runtime.Get(id).Active)
             {
                 await game.LoginAsync(id, token).ConfigureAwait(false);
-                await runtime.StartAsync(id, token, scheduled: true).ConfigureAwait(false);
+                var resume = decision.Action == DailyScheduleAction.Restart && restart?.Occurrence == decision.Occurrence
+                    ? restart?.Stats : null;
+                await runtime.StartAsync(id, token, resume, scheduled: true).ConfigureAwait(false);
             }
+            restart = null;
         }
     }
 

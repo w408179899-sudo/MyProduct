@@ -14,7 +14,8 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     CameraTurnCalibration? CameraCalibration = null)
 {
     internal bool Auctioneer { get; init; }
-    internal RouteArrival Arrival => RouteArrival.Coordinate(Auctioneer);
+    internal RouteArrival? ServiceArrival { get; init; }
+    internal RouteArrival Arrival => ServiceArrival ?? RouteArrival.Coordinate(Auctioneer);
     internal uint? ExpectedMapId { get; init; }
     internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }
     internal decimal? WalkDistanceLimit { get; init; }
@@ -42,9 +43,10 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     internal IReadOnlyCollection<HuntRoutePoint> CenteredCorners { get; init; } = [];
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
     internal int RecordedPassages { get; init; }
+    internal decimal FinalReach { get; init; } = .85m;
 
     public RouteExecutionRequest ToWalkRequest() =>
-        new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, .85m,
+        new(new HuntRouteSettings { MapId = MapId, Points = Waypoints, Loop = false }, FinalReach,
             FromStart: true, PreciseNavigation: true, CornerReachDistance: DetailedGround ? .45m : ThroughDoor ? .6m : null)
         {
             CornerReachOverride = CenteredCorners.Count > 0 || DetailedGround && MapId == 1 ? TurnReach : null,

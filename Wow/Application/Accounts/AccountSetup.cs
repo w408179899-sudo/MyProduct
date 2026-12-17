@@ -85,6 +85,33 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             schedule ?? (applyPreferences is null ? null : applyPreferences.Schedule ?? new DailyScheduleSettings())));
     }
 
+    public void SaveBagAssignments(Guid id, IReadOnlySet<string> names, BagFilterSettings draft) =>
+        Edit(id, (account, _) =>
+        {
+            var automation = account.Automation;
+            var maintenance = automation.Maintenance;
+            var saved = maintenance.BagFilter;
+            string[] Merge(IReadOnlyList<string>? current, IReadOnlyList<string>? edited) =>
+                [.. (current ?? []).Where(name => !names.Contains(name)), .. (edited ?? []).Where(names.Contains)];
+
+            var prices = saved.AuctionPriceModes?.ToDictionary(pair => pair.Key, pair => pair.Value,
+                StringComparer.OrdinalIgnoreCase) ?? new(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in names)
+            {
+                prices.Remove(name);
+                if (draft.AuctionPriceModes?.TryGetValue(name, out var mode) == true) prices[name] = mode;
+            }
+            var filter = saved with
+            {
+                Keep = Merge(saved.Keep, draft.Keep),
+                Sell = Merge(saved.Sell, draft.Sell),
+                Discard = Merge(saved.Discard, draft.Discard),
+                Auction = Merge(saved.Auction, draft.Auction),
+                AuctionPriceModes = prices
+            };
+            return account with { Automation = automation with { Maintenance = maintenance with { BagFilter = filter.Normalize() } } };
+        });
+
     public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes,
         string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null)
     {

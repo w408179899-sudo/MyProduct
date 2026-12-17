@@ -280,6 +280,7 @@ internal static class Program
             var radarBuild = WowNavigationMaps.DataBuild.Revision;
             var localRadar = new JsonNavigationRadarStore(paths.RadarMaps, radarBuild);
             var snapshotAccess = new WorkerSnapshotAccess();
+            var activity = new WorkerActivityTracker(TimeProvider.System);
             long killCount = 0;
             var recoveryRequested = 0;
             var worldRestarts = 0;
@@ -306,10 +307,12 @@ internal static class Program
                     var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
-                        attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction);
+                        attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
+                        reportActivity: activity.Report);
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
                         account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));
+                    activity.Report("待命中");
                     if (!automation.HasSkillWork) await Task.Delay(Timeout.InfiniteTimeSpan, token);
                     return;
 
@@ -332,6 +335,7 @@ internal static class Program
                 TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe,
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
+                readActivity: () => activity.Current,
                 readKillCount: () => Interlocked.Read(ref killCount), readDeathCount: () => deaths.Count,
                 recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0, onLaunch: workflows.Begin,
                 onWorldRestarts: count => worldRestarts = count,

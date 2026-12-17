@@ -13,7 +13,9 @@ internal static class WorkerRecoveryTests
         var worldRestarts = 0;
         return WorkerProcessHost.RunAsync(launch, (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token),
             NoOpAppLogger.Instance, TimeSpan.FromSeconds(1), expectedProduct: "worker-recovery-test", expectedPipe: pipe,
-            readKillCount: ReadCount, recoveryRequested: () => MarkerMatches("recovery-requested"),
+            readActivity: () => new("战斗中", DateTimeOffset.UnixEpoch),
+            readKillCount: ReadCount, readDeathCount: () => MarkerMatches("stats") ? 2 : 0,
+            recoveryRequested: () => MarkerMatches("recovery-requested"),
             onWorldRestarts: value => worldRestarts = value,
             requestedWorldRestart: () => MarkerMatches("world") ? worldRestarts + 1 : 0,
             onLaunch: new WorkerWorkflowStore(Path.GetDirectoryName(launch)!).Begin).GetAwaiter().GetResult();
@@ -21,7 +23,7 @@ internal static class WorkerRecoveryTests
         long ReadCount()
         {
             if (MarkerMatches("unresponsive")) Thread.Sleep(Timeout.Infinite);
-            return 0;
+            return MarkerMatches("stats") ? 7 : 0;
         }
 
         bool MarkerMatches(string name)
@@ -53,6 +55,11 @@ internal static class WorkerRecoveryTests
         {
             await runtime.StartAsync(account, stop.Token);
             var first = runtime.Get(account).ProcessId;
+            Require(runtime.Get(account).Activity is { Name: "战斗中" } activity && activity.Since == DateTimeOffset.UnixEpoch,
+                "现有状态请求应带回动作及其开始时间。");
+            var started = runtime.Get(account).Started;
+            await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(marker)!, "stats"),
+                first!.Value.ToString(CultureInfo.InvariantCulture), stop.Token);
             var store = new WorkerWorkflowStore(Path.GetDirectoryName(marker)!);
             store.Save("hunt", "AuctionTravel");
             await MarkCurrentProcessAsync();
@@ -64,6 +71,8 @@ internal static class WorkerRecoveryTests
             await MarkCurrentProcessAsync();
             var recovery = runtime.RefreshAsync(account, stop.Token);
             await validating.Task.WaitAsync(stop.Token);
+            Require(runtime.Get(account) is { Active: true, Activity: null, KillCount: 7, DeathCount: 2 } waiting &&
+                waiting.Started == started, "恢复等待期间应保留本次运行的起点和累计统计。");
             var stopping = runtime.StopAsync(account, stop.Token);
             resume.TrySetResult();
             await Task.WhenAll(recovery, stopping);
@@ -99,14 +108,20 @@ internal static class WorkerRecoveryTests
             await runtime.StartAsync(account, stop.Token);
             await runtime.StartAsync(neighbor, stop.Token);
             var other = runtime.Get(neighbor).ProcessId;
+            var started = runtime.Get(account).Started;
             var store = new WorkerWorkflowStore(scope);
             store.Save("hunt", "AuctionTravel");
             for (var i = 1; i <= 3; i++)
             {
                 var pid = runtime.Get(account).ProcessId!.Value;
+                await File.WriteAllTextAsync(Path.Combine(scope, "stats"), pid.ToString(CultureInfo.InvariantCulture), stop.Token);
                 await File.WriteAllTextAsync(Path.Combine(scope, "world"), pid.ToString(CultureInfo.InvariantCulture), stop.Token);
                 Require((await manager.StatusAsync(account, stop.Token))?.RequestedWorldRestart == i, "恢复次数未传递到新后台。");
                 await runtime.RefreshAsync(account, stop.Token);
+                await runtime.RefreshAsync(account, stop.Token);
+                var view = runtime.Get(account);
+                Require(started != null && view.Started == started && view.KillCount == 7 * i && view.DeathCount == 2 * i,
+                    "自动恢复应累计最后一份统计，重复刷新不能重复累加。");
                 Require(runtime.Get(account).ProcessId is int current && current != pid &&
                     store.Read<string>("hunt") == "AuctionTravel", "首次世界数据失败可替换三次且保留拍卖任务。");
             }
@@ -114,6 +129,15 @@ internal static class WorkerRecoveryTests
             await runtime.StopAsync(account, stop.Token);
             await runtime.RefreshAsync(account, stop.Token);
             Require(!runtime.Get(account).Active, "手动停止取消恢复。");
+            await runtime.StartAsync(account, stop.Token, new AccountRunStats(started!.Value, 21, 6), scheduled: true);
+            await runtime.RefreshAsync(account, stop.Token);
+            Require(runtime.Get(account) is { KillCount: 21, DeathCount: 6 } scheduled && scheduled.Started == started,
+                "定时重启后应沿用原运行统计。");
+            await runtime.StopAsync(account, stop.Token);
+            await runtime.StartAsync(account, stop.Token);
+            Require(runtime.Get(account) is { KillCount: 0, DeathCount: 0 } fresh && fresh.Started > started,
+                "手动停启应重新计时并清零统计。");
+            Require(runtime.Get(neighbor) is { KillCount: 0, DeathCount: 0 }, "账号之间不共享统计。");
         }
         finally
         {
@@ -139,6 +163,10 @@ internal static class WorkerRecoveryTests
             var store = new WorkerWorkflowStore(Path.Combine(root.FullName, account.ToString("N")));
             store.Save("hunt", "Return");
             var original = runtime.Get(account).ProcessId!.Value;
+            var started = runtime.Get(account).Started;
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, account.ToString("N"), "stats"),
+                original.ToString(CultureInfo.InvariantCulture), stop.Token);
+            await runtime.RefreshAsync(account, stop.Token);
             var neighborPid = runtime.Get(neighbor).ProcessId;
             var marker = Path.Combine(root.FullName, account.ToString("N"), "unresponsive");
             await File.WriteAllTextAsync(marker, original.ToString(CultureInfo.InvariantCulture), stop.Token);
@@ -148,6 +176,8 @@ internal static class WorkerRecoveryTests
                 await Task.Delay(20, stop.Token);
             }
             Require(store.Read<string>("hunt") == "Return", "An unresponsive process must not lose return progress.");
+            Require(runtime.Get(account) is { KillCount: 7, DeathCount: 2 } restored && restored.Started == started,
+                "失联恢复应使用最后一次成功读取的统计。");
             await runtime.RefreshAsync(neighbor, stop.Token);
             Require(runtime.Get(neighbor).ProcessId == neighborPid, "Recovery must not restart a neighboring account.");
             await runtime.StopAsync(account, stop.Token);

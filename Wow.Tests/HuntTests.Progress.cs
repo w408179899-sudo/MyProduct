@@ -24,28 +24,28 @@ internal static partial class HuntTests
         Expect(29, HuntRecoveryAction.None);
         Expect(1, HuntRecoveryAction.Local);
         Check(monitor.TakeAction() == HuntRecoveryAction.Local, "先由原模块恢复输入。");
-        for (var i = 0; i < 89; i++)
+        for (var i = 0; i < 29; i++)
         {
             monitor.ObserveWorld(world with { Target = new(Guid.NewGuid(), 100, true, false) });
             Expect(1, HuntRecoveryAction.None);
         }
         Expect(1, HuntRecoveryAction.RestartWorker);
-        Check(monitor.TakeAction() == HuntRecoveryAction.None, "两分钟后由后台直接接管，主循环不能发聊天命令。");
+        Check(monitor.TakeAction() == HuntRecoveryAction.None, "满 60 秒后由后台直接接管，主循环不能发聊天命令。");
         monitor.ObserveWorld(world with { Position = Position(Point2) });
         Expect(30, HuntRecoveryAction.Local);
         monitor.Confirmed();
         Check(monitor.TakeAction() == HuntRecoveryAction.None, "已确认进展必须清除排队的恢复动作。");
         monitor.ObserveWorld(world);
-        Expect(119, HuntRecoveryAction.Local);
+        Expect(59, HuntRecoveryAction.Local);
         var target = new HuntTarget(Guid.NewGuid(), 100, true, false);
         monitor.ObserveWorld(world with { Target = target });
         monitor.ObserveWorld(world with { Target = target with { Health = 80 } });
         Expect(1, HuntRecoveryAction.None);
-        Expect(118, HuntRecoveryAction.Local);
+        Expect(58, HuntRecoveryAction.Local);
         monitor.ObserveWorld(world with { Life = HuntLife.Ghost, Corpse = Position(Point1) });
         Expect(1, HuntRecoveryAction.None);
         monitor.ReloadSubmitted();
-        Expect(119, HuntRecoveryAction.None);
+        Expect(59, HuntRecoveryAction.None);
         Expect(1, HuntRecoveryAction.RestartWorker);
     }
 
@@ -64,10 +64,10 @@ internal static partial class HuntTests
         }
         clock.Advance(30000);
         Check(monitor.Poll(false) == HuntRecoveryAction.Local, "等待结束后继续计时。");
-        clock.Advance(90000);
+        clock.Advance(30000);
         Check(monitor.Poll(true) == HuntRecoveryAction.None && monitor.TakeAction() == HuntRecoveryAction.None,
             "交易提交后要撤销尚未执行的恢复，不得重启。");
-        clock.Advance(119000);
+        clock.Advance(59000);
         Check(monitor.Poll(false) == HuntRecoveryAction.Local, "交易保护结束后应从头计时。");
     }
 
@@ -100,7 +100,7 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var restarted = 0;
         var watch = monitor.WatchAsync(() => false, () => restarted++, NoOpAppLogger.Instance, stop.Token);
-        clock.Advance(120000);
+        clock.Advance(60000);
         await watch.WaitAsync(stop.Token);
         Check(restarted == 1, "主循环不再返回时，独立监控必须能请求后台接管。");
         stop.Cancel();

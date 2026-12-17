@@ -108,7 +108,7 @@ internal sealed partial class HuntController
             return false;
 
         if (!await SelectEnemyAsync(frame, token, _travelPetEnemy).ConfigureAwait(false)) return false;
-        SetState(HuntState.Acquire);
+        SetState(HuntState.Acquire, "选择目标");
         logger.Info("hunt.pet.travel_select", new Dictionary<string, object?> { ["targetId"] = _travelPetEnemy });
         return true;
     }
@@ -203,22 +203,25 @@ internal sealed partial class HuntController
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> HuntTravelMovementGuard(
-        Func<HuntWorld, HuntMonsterObstacles, bool>? routeClear = null)
+        Func<HuntWorld, HuntMonsterObstacles, bool>? routeClear = null, Action<string>? onStop = null)
     {
         var nextScan = DateTimeOffset.MinValue;
+        bool Stop(string reason) { onStop?.Invoke(reason); return false; }
         return async (frame, token) =>
         {
-            if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return false;
-            if (PauseTravelForPet(frame)) return false;
+            if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return Stop("defense");
+            if (PauseTravelForPet(frame)) return Stop("pet");
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
             var monsterObstacles = MonsterObstacles(frame, survey.Units);
             var verified = survey.Units;
-            if (survey.Session != frame.Session || HasPriorityCombatTarget(frame, verified, monsterObstacles) ||
-                routeClear?.Invoke(frame, monsterObstacles) == false) return false;
-            return IsFreeHunt ? FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null
+            if (survey.Session != frame.Session) return Stop("survey_session_changed");
+            if (HasPriorityCombatTarget(frame, verified, monsterObstacles)) return Stop("priority_target");
+            if (routeClear?.Invoke(frame, monsterObstacles) == false) return Stop("route_blocked");
+            var clear = IsFreeHunt ? FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null
                 : Nominate(frame, verified, monsterObstacles) is null;
+            return clear || Stop("target_found");
         };
     }
 

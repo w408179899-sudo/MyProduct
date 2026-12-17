@@ -5,7 +5,7 @@ using Wow.Core.Skills;
 namespace Wow.Application.Accounts;
 
 internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked, Disconnected, GameClosed }
-internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, ScrollCharacterList }
+internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, ScrollCharacterList, ShowDesktop }
 
 internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = LoginAction.None,
     uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? CharacterName = null,

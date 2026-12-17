@@ -11,6 +11,15 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static void MailboxCollectionLimits()
+    {
+        Check(DmaHuntSession.MailVisitLimit == TimeSpan.FromSeconds(50), "邮箱行程总时限应为 50 秒。");
+        Check(DmaHuntSession.MailCollectionLimit(submittedOrCollecting: false) == TimeSpan.FromSeconds(5),
+            "等待全部打开按钮仍限时 5 秒。");
+        Check(DmaHuntSession.MailCollectionLimit(submittedOrCollecting: true) == TimeSpan.FromSeconds(10),
+            "提交全部打开或已在收件时应给 10 秒确认。");
+    }
+
     internal static void RegistersMailboxChannels()
     {
         var provider = typeof(WowSkillSnapshotProvider);

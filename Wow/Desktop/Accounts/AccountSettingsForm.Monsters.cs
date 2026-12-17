@@ -20,6 +20,13 @@ internal sealed partial class AccountSettingsForm
     private readonly Label _monsterStatus = Caption(UiText.Get("等待刷新"));
     private readonly Label _priorityPath = Caption("");
     private readonly ListBox _excludedMonsters = MonsterList("monsterFilters", SelectionMode.MultiExtended);
+    private readonly TextBox _filterKeyword = new()
+    {
+        Name = "monsterFilterKeyword", Width = 166, BackColor = SettingsPalette.Input,
+        PlaceholderText = UiText.Get("搜索名单或输入关键字")
+    };
+    private readonly Button _addKeyword = Button(UiText.Get("添加关键字"), "addMonsterKeyword");
+    private string[] _allMonsterFilters = [];
     private readonly ListBox _monsterPriorities = MonsterList("monsterKillPriorities", SelectionMode.One);
     private Button[] _priorityActions = [];
     private Button[] _filterActions = [];
@@ -44,7 +51,7 @@ internal sealed partial class AccountSettingsForm
             MonsterButton(UiText.Get("移除"), "removeMonsterFilter", () =>
             {
                 var selected = _excludedMonsters.SelectedItems.Cast<string>().ToHashSet(MonsterSelection.Names);
-                return SaveFiltersAsync(ListNames(_excludedMonsters).Where(name => !selected.Contains(name)).ToArray());
+                return SaveFiltersAsync(_allMonsterFilters.Where(name => !selected.Contains(name)).ToArray());
             }),
             MonsterButton(UiText.Get("清空"), "clearMonsterFilters", () => SaveFiltersAsync([]))
         ];
@@ -58,9 +65,10 @@ internal sealed partial class AccountSettingsForm
         var lists = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         lists.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         lists.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        lists.Controls.Add(MonsterListPanel(UiText.Get("已过滤怪物（全账号共享）"), _excludedMonsters, _filterActions,
-            Caption(UiText.Get("名单中的怪物会被排除。"))), 0, 0);
-        lists.Controls.Add(MonsterListPanel(UiText.Get("怪物击杀优先级"), _monsterPriorities, _priorityActions, _priorityPath,
+        var filterHeader = Row(SettingsLayout.Heading(UiText.Get("已过滤怪物（全账号共享）")), _filterKeyword, _addKeyword);
+        lists.Controls.Add(MonsterListPanel(filterHeader, _excludedMonsters, _filterActions,
+            Caption(UiText.Get("输入可搜索名单。添加 *科多兽* 后，名字含“科多兽”的怪物都会被过滤。"))), 0, 0);
+        lists.Controls.Add(MonsterListPanel(SettingsLayout.Heading(UiText.Get("怪物击杀优先级")), _monsterPriorities, _priorityActions, _priorityPath,
             Caption(UiText.Get("越靠上越先打，名单内没有可打的怪物时再选其他怪物。"))), 1, 0);
         content.Controls.Add(lists, 0, 1);
         page.Controls.Add(content);
@@ -72,6 +80,16 @@ internal sealed partial class AccountSettingsForm
             if (_monsterRulesLoaded && _monsterRefresh is null) ShowMonsterSummary();
         };
         _excludedMonsters.SelectedIndexChanged += (_, _) => UpdateMonsterActions();
+        _filterKeyword.TextChanged += (_, _) => RefreshFilterView();
+        _addKeyword.Click += async (_, _) => await EditMonsterRulesAsync(async () =>
+        {
+            var keyword = FilterKeyword;
+            if (keyword.Length == 0) return;
+            var rule = $"*{keyword}*";
+            var index = Array.FindIndex(_allMonsterFilters, entry => MonsterSelection.Names.Equals(entry, rule));
+            if (index >= 0) RefreshFilterView(index);
+            else await SaveFiltersAsync([.. _allMonsterFilters, rule], _allMonsterFilters.Length);
+        });
         _monsterPriorities.SelectedIndexChanged += (_, _) => UpdateMonsterActions();
         _addMonsterFilter.Click += async (_, _) => await EditMonsterRulesAsync(() => AddMonsterAsync(_excludedMonsters, SaveFiltersAsync));
         _addMonsterPriority.Click += async (_, _) => await EditMonsterRulesAsync(() => AddMonsterAsync(_monsterPriorities, SavePrioritiesAsync));
@@ -79,14 +97,33 @@ internal sealed partial class AccountSettingsForm
         UpdateMonsterActions();
     }
 
-    private static Control MonsterListPanel(string title, ListBox list, Button[] actions, params Label[] captions)
+    private string FilterKeyword => _filterKeyword.Text.Trim().Trim('*').Trim();
+
+    private void SetMonsterFilters(IReadOnlyList<string> items, int selected = -1)
+    {
+        _allMonsterFilters = items.ToArray();
+        RefreshFilterView(selected);
+    }
+
+    private void RefreshFilterView(int selected = -1)
+    {
+        var keyword = FilterKeyword;
+        var visible = keyword.Length == 0 ? _allMonsterFilters :
+            _allMonsterFilters.Where(entry => entry.Contains(keyword, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var index = selected < 0 ? -1 :
+            Array.FindIndex(visible, entry => MonsterSelection.Names.Equals(entry, _allMonsterFilters[selected]));
+        FillMonsterList(_excludedMonsters, visible, index);
+        UpdateMonsterActions();
+    }
+
+    private static Control MonsterListPanel(Control title, ListBox list, Button[] actions, params Label[] captions)
     {
         var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(0, 0, 8, 0) };
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        panel.Controls.Add(SettingsLayout.Heading(title), 0, 0);
+        panel.Controls.Add(title, 0, 0);
         panel.Controls.Add(SettingsLayout.Column(Padding.Empty, captions), 0, 1);
         panel.Controls.Add(list, 0, 2);
         panel.Controls.Add(Row(actions), 0, 3);
@@ -104,7 +141,7 @@ internal sealed partial class AccountSettingsForm
             if (_settings.PortableRules is { } portable)
             {
                 _priorityRoute = null;
-                FillMonsterList(_excludedMonsters, portable.ExcludedMonsters ?? []);
+                SetMonsterFilters(portable.ExcludedMonsters ?? []);
                 FillMonsterList(_monsterPriorities, portable.RevivePriorities ?? []);
                 _priorityPath.Text = UiText.Get("保存在当前方案");
                 _monsterRulesLoaded = true;
@@ -114,7 +151,7 @@ internal sealed partial class AccountSettingsForm
                 _monsterFilters?.Load() ?? []));
             if (IsDisposed || version != _monsterRulesVersion) return;
             _priorityRoute = route;
-            FillMonsterList(_excludedMonsters, names);
+            SetMonsterFilters(names);
             FillMonsterList(_monsterPriorities, route?.MonsterKillPriorities ?? _settings.UnboundMonsterPriorities ?? []);
             _priorityPath.Text = route is not null ? UiText.Format("绑定复活路径 · {0}", route.Name)
                 : UiText.Get("未绑定复活路径，点击「保存账号设置」保存此名单。");
@@ -184,13 +221,13 @@ internal sealed partial class AccountSettingsForm
         var names = _currentMonsters.Items.Cast<string>().ToArray();
         var priorities = ListNames(_monsterPriorities);
         if (_currentMonsters.SelectedItem is string selected && priorities.Contains(selected, MonsterSelection.Names)
-            && ListNames(_excludedMonsters).Contains(selected, MonsterSelection.Names))
+            && new MonsterExclusions(_allMonsterFilters).Contains(selected))
         {
             _monsterStatus.Text = UiText.Format("「{0}」已被过滤，需从左侧过滤名单移除后才会优先攻击。", selected);
             return;
         }
         var first = priorities.Length == 0 ? null
-            : MonsterSelection.OrderEligible(names, ListNames(_excludedMonsters), priorities).FirstOrDefault();
+            : MonsterSelection.OrderEligible(names, _allMonsterFilters, priorities).FirstOrDefault();
         _monsterStatus.Text = first is null
             ? UiText.Format("已刷新 {0} 种怪物候选", names.Length)
             : UiText.Format("已刷新 {0} 种怪物候选 · 名单首选 {1}", names.Length, first);
@@ -199,7 +236,8 @@ internal sealed partial class AccountSettingsForm
     private Task AddMonsterAsync(ListBox list, Func<string[], int, Task> save)
     {
         if (_currentMonsters.SelectedItem is not string name) return Task.CompletedTask;
-        var items = ListNames(list);
+        if (list == _excludedMonsters) _filterKeyword.Clear();
+        var items = list == _excludedMonsters ? _allMonsterFilters : ListNames(list);
         var index = Array.FindIndex(items, item => MonsterSelection.Names.Equals(item, name));
         if (index >= 0) { list.SelectedIndex = index; return Task.CompletedTask; }
         return save([.. items, name], items.Length);
@@ -211,17 +249,17 @@ internal sealed partial class AccountSettingsForm
         {
             var normalized = MonsterSelection.NormalizeNames(names);
             _settings = _settings with { PortableRules = portable with { ExcludedMonsters = normalized } };
-            FillMonsterList(_excludedMonsters, normalized, selected);
+            SetMonsterFilters(normalized, selected);
             ShowMonsterSummary();
             UpdateMonsterActions();
             MarkDirty();
             return;
         }
         if (_monsterFilters is null) return;
-        var previous = ListNames(_excludedMonsters);
+        var previous = _allMonsterFilters;
         _monsterStatus.Text = UiText.Get("正在保存怪物过滤…");
         var persisted = await Task.Run(() => _monsterFilters.Save(previous, names));
-        FillMonsterList(_excludedMonsters, persisted, selected);
+        SetMonsterFilters(persisted, selected);
         ShowMonsterSummary();
         UpdateMonsterActions();
     }
@@ -275,9 +313,10 @@ internal sealed partial class AccountSettingsForm
         var chosen = _currentMonsters.SelectedIndex >= 0 && _monsterRefresh is null;
         var canFilter = _monsterRulesLoaded && (_monsterFilters is not null || _settings.PortableRules is not null);
         _addMonsterFilter.Enabled = chosen && canFilter;
+        _addKeyword.Enabled = canFilter && FilterKeyword.Length > 0;
         _addMonsterPriority.Enabled = chosen && _monsterRulesLoaded;
         _filterActions[0].Enabled = canFilter && _excludedMonsters.SelectedItems.Count != 0;
-        _filterActions[1].Enabled = canFilter && _excludedMonsters.Items.Count != 0;
+        _filterActions[1].Enabled = canFilter && FilterKeyword.Length == 0 && _excludedMonsters.Items.Count != 0;
         var priorityIndex = _monsterPriorities.SelectedIndex;
         _priorityActions[0].Enabled = _monsterRulesLoaded && priorityIndex > 0;
         _priorityActions[1].Enabled = _monsterRulesLoaded && priorityIndex >= 0 && priorityIndex < _monsterPriorities.Items.Count - 1;

@@ -100,14 +100,13 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         frame = frame with { View = view };
         if (view.Bounds.IsEmpty) return frame;
 
-        var matching = _windows.ReadWindows(foreground, token, readTitles: false)
-            .Where(window => window.Client.Size == view.Cursor.Bounds.Size).Take(2).ToArray();
-        if (matching.Length != 1) return frame;
-        var location = matching[0].Client.Location;
+        if (_windows.ReadVerifiedForegroundWindow(foreground, token) is not { UsableTopLevel: true } active ||
+            active.Client.Size != view.Cursor.Bounds.Size) return frame;
+        var location = active.Client.Location;
         var bounds = view.Bounds;
         bounds.Offset(location);
         var cursor = Point.Add(view.Cursor.Position, (Size)location);
-        return frame with { Window = matching[0].Handle, Bounds = bounds, GameCursor = cursor };
+        return frame with { Window = active.Handle, Bounds = bounds, GameCursor = cursor };
     }
 
     private async Task<GameExitSnapshot> CaptureCloseAsync(ExitScope scope, Guid generation, CancellationToken token)

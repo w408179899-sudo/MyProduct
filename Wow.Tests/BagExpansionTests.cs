@@ -127,6 +127,81 @@ internal static class BagExpansionTests
             input.Clicked.SequenceEqual([moved.Item]), "还没实际出键的同种包，可以重新定位并尝试。");
     }
 
+    internal static async Task OpensLootByInstanceAsync()
+    {
+        Check(BagExpansionRules.CanOpen("Box", [new("Box"), new("<Right Click to Open>")]) &&
+            !BagExpansionRules.CanOpen("Box", [new("Other"), new("<Right Click to Open>")]) &&
+            !BagExpansionRules.CanOpen("Box", [new("Box"), new("使用：右键点击打开地图")]), "仅接受标题一致且独立的打开提示。");
+        var first = Bag(7973, "巨型蚌壳", 0, 1, 0);
+        var next = Bag(7973, "巨型蚌壳", 2, 2, 0);
+        var source = new Source([first, next])
+        {
+            Open = false, ApplyClick = false, Capacity = 2, Equipped = [Guid.NewGuid()]
+        };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<BagExpansionResult> Tick() => game.TryExpandBagsAsync(source.World, budget.Token);
+        Check(await Tick() == BagExpansionResult.Finished && input.Keys.Count == 0, "满包不打开物品。");
+        source.Capacity++;
+        Check(await Tick() == BagExpansionResult.Sent && !source.Open, "没有空装备槽也能自动开包并恢复。");
+        source.Bags = [first with { Item = first.Item with { Slot = 3 } }, next];
+        Check(await Tick() == BagExpansionResult.Deferred && input.Clicked.Count == 1, "同一实例挪格不算打开，不重放。");
+        source.Bags = [next];
+        source.Open = true;
+        Check(await Tick() == BagExpansionResult.Sent && input.Clicked.SequenceEqual([first.Item, next.Item]) &&
+            source.Open, "原实例消失后继续开同编号的另一件，保留用户打开的背包。");
+        source.Bags = [];
+        Check(await Tick() == BagExpansionResult.Finished, "已打开所有实例。");
+    }
+
+    internal static async Task SkipsUnconfirmedLootAsync()
+    {
+        var box = Bag(7973, "巨型蚌壳", 0, 1, 0);
+        var next = Bag(7973, "巨型蚌壳", 0, 2, 0);
+        var source = new Source([box, next]) { ApplyClick = false };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        Task<BagExpansionResult> Tick() => game.TryExpandBagsAsync(source.World, budget.Token);
+        Check(await Tick() == BagExpansionResult.Sent, "发出打开操作。");
+        await Task.Delay(2050, budget.Token);
+        Check(await Tick() == BagExpansionResult.Sent && input.Clicked.SequenceEqual([box.Item, next.Item]),
+            "首件未消失时不再点击该实例，其他同类物品仍能打开。");
+        source.Bags = [box];
+        Check(await Tick() == BagExpansionResult.Finished && input.Clicked.Count == 2, "后续检查不重放超时实例。");
+    }
+
+    internal static async Task GuardsLootClicksAsync()
+    {
+        var box = Bag(123, "宝盒", 0, 1, 0);
+        var source = new Source([box]);
+        var bounds = Source.Bounds(box.Item);
+        source.Cursor = bounds.Location + new Size(16, 16);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var clicks = 0;
+        Task<bool> Click() => provider.TryOpenLootItemAsync(source.Scope, box.Item, bounds,
+            (_, _) => { clicks++; return Task.CompletedTask; }, default);
+        source.Busy = true;
+        Check(!await Click(), "进战不打开。");
+        source.Busy = false;
+        source.Blocked = true;
+        Check(!await Click(), "商人或拾取窗口挡住时不打开。");
+        source.Blocked = false;
+        source.OpenHint = "右键点击装备";
+        Check(!await Click(), "物品标志不能替代提示。");
+        source.OpenHint = "<右键点击打开>";
+        source.Bags = [Bag(123, "宝盒", 0, 1, 0)];
+        Check(!await Click(), "同名同格换实例时不点。");
+        source.Bags = [box];
+        source.Complete = false;
+        Check(!await Click() && clicks == 0, "短读不能点击。");
+        source.Complete = true;
+        Check(await Click() && clicks == 1, "其他编号满足条件也能打开。");
+    }
+
     private sealed record BagFixture(BagExpansionCandidate Item, int Slots);
     private static BagFixture Bag(uint entryId, string name, int bag, int slot, int slots) =>
         new(new(Guid.NewGuid(), entryId, name, bag, slot), slots);
@@ -148,7 +223,13 @@ internal static class BagExpansionTests
         internal int InventoryReads;
         internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
             new(Guid.Empty, 0, false, false), null, 2);
-        internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped], Bags.Select(bag => bag.Item).ToArray());
+        internal string OpenHint = "<右键点击打开>";
+        internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped],
+            Bags.Where(bag => bag.Slots > 0).Select(bag => bag.Item).ToArray())
+        {
+            OpenableItems = Bags.Where(bag => bag.Slots == 0).Select(bag => bag.Item).ToArray(),
+            CarriedIds = Bags.Select(bag => bag.Item.Id).ToHashSet()
+        };
         public SkillGameSession? GetSession() => SessionMissing ? null : Scope;
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
@@ -169,7 +250,7 @@ internal static class BagExpansionTests
             var slots = Open ? Bags.Select(bag => new MerchantBagSlot(bag.Item.Bag, bag.Item.Slot, 1, Bounds(bag.Item))).ToArray() : [];
             return new(new(Scope, new(Cursor, new(0, 0, 800, 600)), Blocked, slots, false,
                 new Dictionary<HunterGearSlot, Rectangle>(), hovered is null ? [] :
-                [new(hovered.Item.Name), new($"{hovered.Slots}格容器")], BagKey: "B"), true);
+                [new(hovered.Item.Name), new(hovered.Slots == 0 ? OpenHint : $"{hovered.Slots}格容器")], BagKey: "B"), true);
         }
         internal static Rectangle Bounds(BagExpansionCandidate item) => new(40 * item.Slot, 36 + 40 * item.Bag, 32, 32);
     }

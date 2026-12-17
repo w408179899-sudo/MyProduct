@@ -8,10 +8,30 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed record CharacterRow(string Name, ulong Frame, Rectangle Bounds);
 internal sealed record CharacterSelectionView(string Screen, IReadOnlyList<CharacterRow>? Rows = null,
-    Rectangle ScrollArea = default, double? ScrollPosition = null);
+    Rectangle ScrollArea = default, double? ScrollPosition = null, CursorSnapshot? Cursor = null, bool Foreground = false);
 
 internal sealed partial class WowRecoveryUi
 {
+    // 71427: the "App is foreground/background" setter and foreground FPS selector
+    // must reference the same byte. Never infer focus from the cursor position.
+    private uint? _foreground;
+
+    internal bool ReadAppForeground()
+    {
+        var address = _foreground ??= ResolveForeground();
+        var value = memory.ReadUncached(memory.ModuleAddress(address), 1)[0];
+        Require(value <= 1, "游戏前台状态无效。");
+        return value == 1;
+    }
+
+    private uint ResolveForeground()
+    {
+        var write = Resolve(memory, 0x3BF09CF, "881D", "4883C4205BC3");
+        var read = Resolve(memory, 0x3BF27B7, "0FB605", "84C0B8080000000F45CA");
+        Require(write == read, "游戏前台状态读写位置不一致。");
+        return read;
+    }
+
     internal LoginStage ReadLoginScreen(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -63,6 +83,7 @@ internal sealed partial class WowRecoveryUi
         if (screen.Kind != String) return new("");
         var name = Text(screen);
         if (name != "charselect") return new(name);
+        if (!ReadAppForeground()) return new(name);
         var viewport = ReadViewport(root);
         var panel = Table(Get(globals, "CharacterSelectCharacterFrame"));
         var scroll = Table(Get(panel, "ScrollBox"));
@@ -84,6 +105,9 @@ internal sealed partial class WowRecoveryUi
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state && Get(root, "currentScreen") == screen &&
             Get(view, "frames") == (TableType, frames) && displayed.AsSpan().SequenceEqual(ReadShownDialogArray(memory, frames)),
             "游戏角色选择界面在读取期间发生变化。");
-        return new(name, rows.ToArray(), scrollArea, NumberField(scroll, "panExtentPercentage"));
+        var position = NumberField(scroll, "panExtentPercentage");
+        var cursor = viewport.Cursor;
+        if (!ReadAppForeground()) return new(name);
+        return new(name, rows.ToArray(), scrollArea, position, cursor, true);
     }
 }

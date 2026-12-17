@@ -122,9 +122,18 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
         if (sites.Count == 0) return new(0, 0, 0);
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
-        var result = Merge(connection, transaction, sites, time);
+        List<(CampNpc Site, string Change)>? changes = log is null ? null : new();
+        var result = Merge(connection, transaction, sites, time, changes);
         if (recordBlocks) Remember(connection, transaction, sites, time, origin);
         transaction.Commit();
+        if (changes is not null)
+            foreach (var (site, change) in changes)
+                log!.Info("taxi.directory.station_changed", new Dictionary<string, object?>
+                {
+                    ["mapId"] = site.MapId, ["entryId"] = site.EntryId, ["change"] = change,
+                    ["x"] = site.Position.X, ["y"] = site.Position.Y, ["z"] = site.Position.Z,
+                    ["observedAt"] = time
+                });
         return result;
     }
 
@@ -132,7 +141,7 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
         ? npc : throw new InvalidDataException("NPC 资料无效。");
 
     private static CampNpcSaveResult Merge(SqliteConnection connection, SqliteTransaction transaction,
-        IReadOnlyList<CampNpc> sites, DateTimeOffset time)
+        IReadOnlyList<CampNpc> sites, DateTimeOffset time, List<(CampNpc Site, string Change)>? changes = null)
     {
         var current = sites.Select(s => (s.MapId, s.ObjectId)).ToHashSet();
         var added = 0;
@@ -186,6 +195,11 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             }
             cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(site with { ObservedAt = time }));
             cmd.ExecuteNonQuery();
+            if (site.Services.HasFlag(CampNpcServices.Flight))
+                changes?.Add((site, old is null ? "added" : "updated"));
+            if (old?.Services.HasFlag(CampNpcServices.Flight) == true &&
+                (old.EntryId != site.EntryId || !site.Services.HasFlag(CampNpcServices.Flight)))
+                changes?.Add((old, "removed"));
         }
         return new(sites.Count, added, updated);
     }

@@ -4,9 +4,9 @@
 
 从 `C:\D\Data\魔兽无限1107\功能目录\GameObject遍历\GameObject遍历.txt` 和 NPC 功能分类笔记入手。71346 沿用已核对的对象管理器和类型表特征码，解析到 RVA `0x80F2288` 和 `0x50F4890`。在 PID 8296 的葬影村会话核对到共享对象表 `manager+0x1A0` 包含 GUID 类型 11 的场景物体，样本对象原生类型 8、模板 179896，显示名为“邮箱”，坐标约 `(-1609.199, 3118.862, 44.829)`。对象表行、实体回链、模板号、GameObject 类型掩码、显示名称和坐标由采集器校验，识别结果通过会话快照发布。
 
-以同会话发布的邮箱坐标为目标，进入 4 码范围并转向后直接按 F，再确认邮箱界面打开。客户端自带的 `InboxFrame.OpenAllMail` 提供领取按钮，`timeUntilNextRetrieval` 提供批量领取运行状态。读取复用已有 FrameScript、按钮启用、视口及光标特征码。从按钮提交后最多用 5 秒核对领取开始和结束。日志中的 `ui_completed` 表示确认客户端批量操作结束。游戏的全部打开会按自身规则跳过需付款和需手动阅读的特殊邮件。 [WoW Forever 邮箱界面源码](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_MailFrame/MailFrame.lua#L1409)
+以同会话发布的邮箱坐标为目标，进入 4 码范围并转向后直接按 F，再确认邮箱界面打开。客户端自带的 `InboxFrame.OpenAllMail` 提供领取按钮，`timeUntilNextRetrieval` 提供批量领取运行状态。读取复用已有 FrameScript、按钮启用、视口及光标特征码。等待按钮并提交最多 5 秒。提交后重新计时，最多用 10 秒核对领取开始和结束。若打开邮箱时已在领取，也最多等 10 秒。日志中的 `ui_completed` 表示确认客户端批量操作结束。游戏的全部打开会按自身规则跳过需付款和需手动阅读的特殊邮件。 [WoW Forever 邮箱界面源码](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_MailFrame/MailFrame.lua#L1409)
 
-自动整备与手动拍卖共用邮箱操作。抵达拍卖师附近时扫描附近邮箱，优先尝试与拍卖师较近且能走到的目标。允许重算路线与重试开窗，已提交的领取命令保持一次。邮箱步骤限时 35 秒，另给关闭尝试最多 3 秒。找不到邮箱、交互失败、领取确认超时或关窗未确认时，记录阶段和结果后继续拍卖。拍卖仍按账号原来的物品筛选、定价和提交确认规则执行。
+自动整备与手动拍卖共用邮箱操作。抵达拍卖师附近时扫描附近邮箱，优先尝试与拍卖师较近且能走到的目标。允许重算路线与重试开窗，已提交的领取命令保持一次。邮箱步骤限时 50 秒，另给关闭尝试最多 3 秒。找不到邮箱、交互失败、领取确认超时或关窗未确认时，记录阶段和结果后继续拍卖。拍卖仍按账号原来的物品筛选、定价和提交确认规则执行。
 
 日志记录 `mailbox.scan`、`mailbox.travel`、`mailbox.open_sent`、`mailbox.opened`、`mailbox.collect_submitted`、`mailbox.collect_started`、`mailbox.collect_confirmation_timeout`、`mailbox.close`、`mailbox.finished`。包括拍卖师和邮箱身份、进程、地图、尝试次数、是否有输入回执和继续拍卖的结果。
 
@@ -31,3 +31,7 @@
 ### 2026-12-16　开窗诊断（隔离测试）
 
 从 mailbox.open_wait 取 sessionGeneration 和 boundaryVersion，对照同会话的 skill.snapshot.mail_window_state。发键后首次发布即使仍关闭也记录，之后只记录窗口或控件变化。只有版本高于边界的发布才能用于确认。skill.snapshot.read 的 mailReadStep 标识控件或步骤，mailReadPass 区分 initial 和 verify，observedMailFrameVisible 只表示首次采集时观察到的主窗状态，null 表示尚未读出，不能用于业务确认。mailbox.open_not_confirmed 和 mailbox.visit_timeout 记录 phase 及 elapsedMs。模拟同地址不同控件短读、发键后仍关闭再打开通过，待实机复现。
+
+## 2026-12-17 暴风城固定路线
+
+71427 客户端，Roadhog，邮箱 696264 位于 (-8815.169, 652.9228, 94.89658)。固定整备按条目和站点 2 码内筛选。10:23:46 第一次打开成功，10:23:47 提交 OpenAll。10 秒内未观察到收取过程，标记 submitted_unconfirmed。10:23:58 确认关窗，继续前往拍卖师。不能据此推断邮箱为空或已收完。

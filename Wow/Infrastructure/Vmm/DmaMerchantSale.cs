@@ -19,7 +19,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
     internal async Task<MerchantSaleResult> ExecuteAsync(AccountProfile account, MaintenanceSettings settings, CancellationToken token)
     {
-        settings = settings.Normalize();
+        settings = StormwindMaintenance.Resolve(settings.Normalize());
         var npc = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
         var hardware = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
         return await guard.UseDmaLeaseAsync(hardware, Path.GetDirectoryName(executable)!, cancellation =>
@@ -51,8 +51,10 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
                     if (start.Session != window.Session)
                         throw new InvalidOperationException("整备期间角色或地图已变化。");
-                    var arrived = await ApproachMerchantAsync(npc, game, navigation, start, exclusive,
-                        settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
+                    var arrived = settings.Stormwind
+                        ? await EnterStormwindAsync(settings, game, navigation, start, logger, exclusive).ConfigureAwait(false)
+                        : await ApproachMerchantAsync(npc, game, navigation, start, exclusive,
+                            settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
                     window = await game.OpenManualMerchantAsync(arrived, npc, exclusive).ConfigureAwait(false);
                 }
 
@@ -106,8 +108,10 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             var departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (departure.Session != session || departure.Life != HuntLife.Alive || departure.OnTaxi != false)
                 throw new InvalidOperationException("角色状态或会话已变化。");
-            arrived = await ApproachAuctioneerAsync(auctioneer, game, navigation, departure, settings.TaxiDistanceThreshold, logger, token)
-                .ConfigureAwait(false);
+            arrived = settings.Stormwind
+                ? await StormwindAuctionAsync(game, navigation, departure, logger, token).ConfigureAwait(false)
+                : await ApproachAuctioneerAsync(auctioneer, game, navigation, departure, settings.TaxiDistanceThreshold, logger, token)
+                    .ConfigureAwait(false);
             logger.Info("maintenance.auction.arrived",
                 new Dictionary<string, object?> { ["entryId"] = auctioneer.EntryId, ["mapId"] = auctioneer.MapId });
         }

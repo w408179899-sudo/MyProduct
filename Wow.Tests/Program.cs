@@ -39,6 +39,8 @@ internal static partial class Program
             return RadarAtlasTests.VerifyBundle(bundle, output);
         if (args.SequenceEqual(["--discover-live"]))
             return DiscoverLive();
+        if (args is ["--verify-stormwind-travel", var stormwindDirectory])
+            return StormwindTravelTests.Verify(stormwindDirectory);
         if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
         {
             NavigationBundleTests.CompareRealRoute(gameDirectory, scriptDirectory);
@@ -121,6 +123,12 @@ internal static partial class Program
             ("雷达复用已发布位置，忙时保留，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("雷达实时路线由后台移动发布并按会话清除", () => HuntTests.RadarPublishesOnlyActiveNavigationRouteAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
+            ("固定整备 暴风城配置保留手动绑定和炉石开关", StormwindTravelTests.FixedSettings),
+            ("固定整备 暴风城四段路线衔接", StormwindTravelTests.FixedLegs),
+            ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
+            ("固定整备 炉石目的地核对", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("stormwind").GetAwaiter().GetResult()),
+            ("精细地形网格 分层、窄门、墙体、动态避让和取消", StormwindTravelTests.GridSafety),
+            ("精细地形网格 挂机整备柜台前停靠仍需复核距离", () => HuntTests.MerchantCounterAsync().GetAwaiter().GetResult()),
             ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
             ("流程续接 去飞行师及购票后重启", () => HuntTests.AuctionFlightRetriesAsync(true).GetAwaiter().GetResult()),
             ("流程续接 修理提交后中断只核对耐久", () => MerchantSaleTests.RestartServiceAsync(true).GetAwaiter().GetResult()),
@@ -346,6 +354,7 @@ internal static partial class Program
             ("非战斗点对点飞行 启动航线不可用走地面", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 手动整备去商人", () => HuntTests.ManualMerchantTravelComparesTaxiAsync().GetAwaiter().GetResult()),
             ("手动整备 确认绑定窗口后才交易", () => MerchantSaleTests.ManualMerchantWindowAsync().GetAwaiter().GetResult()),
+            ("手动整备 直开商人和货物对话", () => MerchantSaleTests.MerchantDialogAsync().GetAwaiter().GetResult()),
             ("手动整备拍卖行 预先打开的绑定商人窗口也要核对关闭", () => MerchantSaleTests.ManualMerchantClosesPreopenedWindowAsync().GetAwaiter().GetResult()),
             ("恢复续跑 手动整备首次读商人面板限时退出", () => MerchantSaleTests.ManualMerchantInitialReadAsync(false).GetAwaiter().GetResult()),
             ("恢复续跑 手动整备首次读商人面板短读后恢复", () => MerchantSaleTests.ManualMerchantInitialReadAsync(true).GetAwaiter().GetResult()),
@@ -424,6 +433,9 @@ internal static partial class Program
             ("商人整备短读 两项不可用时返回已出售的七格", () => MerchantSaleTests.MerchantServiceShortReadAsync(MerchantServices.Repair | MerchantServices.Arrows).GetAwaiter().GetResult()),
             ("商人整备短读 修理结果未确认时禁止重发", () => MerchantSaleTests.MerchantConfirmationShortReadDoesNotReplayAsync(repair: true).GetAwaiter().GetResult()),
             ("交易确认 出售到账晚于三秒且窗口短读", () => MerchantSaleTests.TradeConfirmationSurvivesShortReadsAsync(false).GetAwaiter().GetResult()),
+            ("交易确认 出售原格不变继续卖下一格", () => MerchantSaleTests.SkipUnchangedSaleAsync(false).GetAwaiter().GetResult()),
+            ("交易确认 出售原格不变重启恢复旧单", () => MerchantSaleTests.SkipUnchangedSaleAsync(true).GetAwaiter().GetResult()),
+            ("交易确认 出售原格不变短读重新计时且本轮不重卖", () => MerchantSaleTests.InterruptedSaleNeedsFreshWindowAsync().GetAwaiter().GetResult()),
             ("交易确认 出售提交后取消立刻恢复原单", () => MerchantSaleTests.SaleConfirmationResumesAfterCancellationAsync().GetAwaiter().GetResult()),
             ("交易确认 修理到账晚于三秒且窗口短读", () => MerchantSaleTests.TradeConfirmationSurvivesShortReadsAsync(true).GetAwaiter().GetResult()),
             ("交易确认 上架库存迟到时确认原单并追踪版本", () => MerchantSaleTests.ManualAuctionInputAsync(false, "post-late").GetAwaiter().GetResult()),
@@ -662,6 +674,8 @@ internal static partial class Program
             ("定时计划 优先立即退出并等待进程确认", () => GameAutoExitTests.PrioritizesImmediateExitAndAwaitsProcessAsync().GetAwaiter().GetResult()),
             ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
             ("全局发呆 只重启后台不退出游戏或重新登录", () => GameRecoveryTests.StallReplacesWorkerWithoutGameExitAsync().GetAwaiter().GetResult()),
+            ("账号动作 选怪战斗和飞行切换", () => HuntTests.ActivityChangesAsync().GetAwaiter().GetResult()),
+            ("账号动作 状态计时与中英文显示", HuntTests.ActivityDisplay),
             ("全局发呆 无进展分级处理与确认后复位", HuntTests.ProgressDeadlines),
             ("公共读取恢复 首次怪物列表超时松键且不重载", () => HuntTests.BlockedSurveyWithoutReloadAsync().GetAwaiter().GetResult()),
             ("公共读取恢复 发键前持续无法核实同一目标", () => HuntTests.BlockedTargetWithoutReloadAsync().GetAwaiter().GetResult()),
@@ -700,7 +714,10 @@ internal static partial class Program
             ("掉线恢复 已报告卡死由管理器接管且可取消后续启动", () => WorkerRecoveryTests.WorkerRequestReplacesProcessAndStopCancelsNextReplacementAsync().GetAwaiter().GetResult()),
             ("掉线恢复 游戏身份或角色页变化后回到登录判断", () => GameRecoveryTests.ChangedGameReturnsToLoginWithoutClosingAsync().GetAwaiter().GetResult()),
             ("掉线恢复 技能未获设备确认时不累计", () => HuntTests.StallSpellFeedbackRequiresDeviceAcknowledgementAsync().GetAwaiter().GetResult()),
-            ("自动登录 桌面版本不符记录两份模块信息且不放行", GameAutoLoginTests.DesktopBuildMismatchLogsBothModules),
+            ("自动登录 选角点击复核游戏焦点、角色、会话和光标落点", GameAutoLoginTests.SelectionRequiresFocusedGameCursor),
+            ("自动登录 按当前桌面符号定位并拒绝缺失和越界地址", GameAutoLoginTests.DesktopSymbolsFollowCurrentModule),
+            ("自动登录 仅核实底部任务栏后显示桌面", GameAutoLoginTests.TaskbarRequiresVerifiedLayout),
+            ("自动登录 前台进程消失时重读且不复用旧窗口发键", () => GameAutoLoginTests.MissingDesktopProcessRetriesAsync().GetAwaiter().GetResult()),
             ("自动登录 战网主窗口与版本不符时不提交", GameAutoLoginTests.OnlyTargetsTheKnownBattleNetWindow),
             ("自动登录 其他窗口短读时仍能识别前台战网", GameAutoLoginTests.ActiveBattleNetWindowIsIndependentOfUnreadableSiblings),
             ("自动登录 从桌面到确认指定角色且每步仅提交一次", () => GameAutoLoginTests.StartsThroughLauncherAndConfirmsCharacterAsync().GetAwaiter().GetResult()),
@@ -803,6 +820,13 @@ internal static partial class Program
             ("精英避障 分类短读保留且消失解除", () => HuntTests.EliteRankSurvivesPartialSnapshotAsync().GetAwaiter().GetResult()),
             ("精英避障 整备去程沿地形必经路线通过精英圈", () => HuntTests.MaintenanceUsesMandatoryRouteThroughEliteCircleAsync().GetAwaiter().GetResult()),
             ("精英避障 角色或宝宝遭攻击时自卫后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(false).GetAwaiter().GetResult()),
+            ("精英避障 单怪、双怪、墙体和包围撤离", () => HuntTests.DangerExitDirectionsAsync().GetAwaiter().GetResult()),
+            ("精英避障 撤离中复查路线、缓冲、自卫及会话", () => HuntTests.DangerExitRescansAsync().GetAwaiter().GetResult()),
+            ("精英避障 网格完整撤离", HuntTests.DangerExitOnMesh),
+            ("精英避障 撤离选路避开沿途散怪", () => HuntTests.ExitRiskAsync(23).GetAwaiter().GetResult()),
+            ("精英避障 撤离选路避开出口散怪", () => HuntTests.ExitRiskAsync(59).GetAwaiter().GetResult()),
+            ("精英避障 撤离选路保持方向并响应新怪", () => HuntTests.ExitContinuityAsync().GetAwaiter().GetResult()),
+            ("精英避障 80码圈撤离避开分散主动怪", () => HuntTests.ExitWideCircleAsync().GetAwaiter().GetResult()),
             ("精英避障 被罩进圈后退出并恢复固定路线", () => HuntTests.EliteCircleEscapePrecedesFixedRouteAsync().GetAwaiter().GetResult()),
             ("高三级主动怪避障 已锁目标不动时前方堵路仍重算", () => HuntTests.DangerReplansRemainingChaseAsync(true).GetAwaiter().GetResult()),
             ("高三级主动怪避障 自由与路径挂机跳过圈内目标", () => HuntTests.DangerSkipsUnsafeTargetsAsync(true).GetAwaiter().GetResult()),
@@ -835,6 +859,10 @@ internal static partial class Program
             ("自由打怪回中心 附近仍有可打的怪时先继续打", () => HuntTests.FreeHuntKeepsFightingWhileTargetsRemainAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 到中心没怪时停留，刷怪后开打", () => HuntTests.FreeHuntWaitsAndRescansAtCenterAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 到过中心后离开打怪，没怪仍回同一中心", () => HuntTests.FreeHuntReturnsAfterLeavingCenterAsync().GetAwaiter().GetResult()),
+            ("棕区脱困 46级拾取后回中心", () => HuntTests.OutsideGroundReplay(true)),
+            ("棕区脱困 46级无中心继续探索", () => HuntTests.OutsideGroundReplay(false)),
+            ("棕区脱困 狭道回溯和悬崖", HuntTests.EscapeCorridor),
+            ("棕区脱困 轨迹、绕圈和单次记忆", HuntTests.EscapeMemory),
             ("自由打怪回中心 两码内有支撑的起点短步", HuntTests.FreeHuntReturnsFromNarrowGround),
             ("赶路遇宝宝目标漏扫，停步尝试选怪后恢复原路线", () => HuntTests.PetTargetMissingDuringTravelAsync(false).GetAwaiter().GetResult()),
             ("赶路遇宝宝目标漏扫，迟到的同一锁定可接战", () => HuntTests.PetTargetMissingDuringTravelAsync(true).GetAwaiter().GetResult()),
@@ -978,6 +1006,9 @@ internal static partial class Program
             ("自动穿装装绑绿裤右键后左键确认且核对腿部装备", () => AutoEquipTests.BindsGreenPants().GetAwaiter().GetResult()),
             ("自动穿装绑定确认复核弹窗、槽位、战斗和操作次数", () => AutoEquipTests.BindConfirmationGuards().GetAwaiter().GetResult()),
             ("自动穿装已发出但未确认时不重放或点弹窗", () => AutoEquipTests.DoesNotReplayUnconfirmedInput().GetAwaiter().GetResult()),
+            ("自动扩容 拾取后按实例打开蚌壳并确认", () => BagExpansionTests.OpensLootByInstanceAsync().GetAwaiter().GetResult()),
+            ("自动扩容 打开超时不重放也不阻塞其他实例", () => BagExpansionTests.SkipsUnconfirmedLootAsync().GetAwaiter().GetResult()),
+            ("自动扩容 开物品前复核会话、实例和提示", () => BagExpansionTests.GuardsLootClicksAsync().GetAwaiter().GetResult()),
             ("自动扩容 识别普通背包中英文容量行", BagExpansionTests.RecognizesOrdinaryBagCapacity),
             ("自动扩容 同种只尝试一次，不同编号各尝试一次", () => BagExpansionTests.ExpandsOneOfEachKindAsync().GetAwaiter().GetResult()),
             ("自动扩容 先确认实例和容量，再判断剩余空槽", () => BagExpansionTests.WaitsForActualExpansionAsync().GetAwaiter().GetResult()),
@@ -1004,10 +1035,12 @@ internal static partial class Program
             ("A* 日志记录细网格和普通网格的失败", NavigationBundleTests.LogsFailedStairPlanning),
             ("自由打怪 直走到尸体后拾取、剥皮和继续选怪", () => HuntTests.FreeHuntLootAndSkinAsync().GetAwaiter().GetResult()),
             ("账号主界面按钮、对话框和勾选联动", AccountManagerFlow),
+            ("账号主界面雷达按行打开、复用及关闭", AccountManagerRadar),
             ("账号启动失败 底部显示红色原因并恢复正常颜色", AccountStartErrorIsRed),
             ("账号启动失败 区分 DMA 离线、身份、编号和占用", () => RuntimeTests.WorkerStartReportsDmaCauseAsync().GetAwaiter().GetResult()),
             ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
+            ("账号角色列 按分钟更新等级并补齐缺失职业", () => HuntTests.AccountCharacterPartialReadAsync().GetAwaiter().GetResult()),
             ("背包金币 账号列表只读同会话钱包发布", () => HuntTests.AccountWalletSnapshotAsync().GetAwaiter().GetResult()),
             ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
             ("账号角色列显示等级、职业和名字", AccountCharacterColumn),
@@ -1035,6 +1068,7 @@ internal static partial class Program
             ("Rhythm engine", () => Task.Run(HuntTests.RhythmAsync).GetAwaiter().GetResult()),
             ("Rhythm settings", RhythmSettings),
             ("邮箱 记录控件短读并等待新发布", () => HuntTests.MailboxReadDiagnosticsAsync().GetAwaiter().GetResult()),
+            ("邮箱 等待按钮与收件确认分别限时", HuntTests.MailboxCollectionLimits),
             ("邮箱 注册正式快照通道", HuntTests.RegistersMailboxChannels),
             ("邮箱 只按当前邮箱身份和已核验按钮发键", () => HuntTests.MailboxActionsUseCurrentTargetsAndControlsAsync().GetAwaiter().GetResult()),
             ("邮箱 找不到时交回拍卖流程", () => HuntTests.MailboxFailureLeavesAuctionFreeToContinueAsync(false).GetAwaiter().GetResult()),
@@ -2167,7 +2201,7 @@ internal static partial class Program
         Find<NumericUpDown>(settings, "freeLevelsBelow").Value = 1;
         var pick = Find<Button>(settings, "pickFreeHuntStart");
         HuntRoutePoint? selectedPoint = null;
-        DriveDialog(pick.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
+        UseRadar(pick, dialog =>
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
             PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
@@ -2216,7 +2250,19 @@ internal static partial class Program
                 .Invoke(presetChoices, [EventArgs.Empty]);
         }
 
-        void CheckRadar(Button open) => DriveDialog(open.PerformClick, dialog => dialog.Name == "navigationRadarForm", dialog =>
+        void UseRadar(Button open, Action<NavigationRadarForm> use)
+        {
+            open.PerformClick();
+            var radar = settings.OwnedForms.OfType<NavigationRadarForm>().Single();
+            Require(!radar.Modal && settings.Enabled);
+            open.PerformClick();
+            Require(settings.OwnedForms.OfType<NavigationRadarForm>().Single() == radar);
+            use(radar);
+            radar.Close();
+            PumpUntil(() => radar.IsDisposed);
+        }
+
+        void CheckRadar(Button open) => UseRadar(open, dialog =>
         {
             var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
             PumpUntil(() => canvas.Enabled && scannedDirectory is not null);
@@ -2539,6 +2585,41 @@ internal static partial class Program
             Require(routes.Load().All(x => x.MonsterKillPriorities.Length == 0) && filters.Load().Count == 0);
         });
 
+        var language = UiText.Language;
+        try
+        {
+            foreach (var currentLanguage in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = currentLanguage;
+                filters.Save(filters.Load(), ["鹿", "长毛科多兽"]);
+                InSettings(id, dialog =>
+                {
+                    var list = Find<ListBox>(dialog, "monsterFilters");
+                    var query = Find<TextBox>(dialog, "monsterFilterKeyword");
+                    var add = Find<Button>(dialog, "addMonsterKeyword");
+                    PumpUntil(() => list.Items.Count == 2);
+                    Require(query.Visible && add.Visible && !add.Enabled &&
+                        add.RectangleToScreen(add.ClientRectangle).Bottom <= list.PointToScreen(Point.Empty).Y);
+                    query.Text = " 科多兽 ";
+                    Require(list.Items.Count == 1 && !Find<Button>(dialog, "clearMonsterFilters").Enabled);
+                    add.PerformClick();
+                    WaitForEdit(dialog);
+                    Require(filters.Load().SequenceEqual(["鹿", "长毛科多兽", "*科多兽*"]));
+                    add.PerformClick();
+                    WaitForEdit(dialog);
+                    Require(list.Items.Count == 2 && list.SelectedItem?.ToString() == "*科多兽*");
+                    Find<Button>(dialog, "removeMonsterFilter").PerformClick();
+                    WaitForEdit(dialog);
+                    query.Clear();
+                    Require(list.Items.Cast<string>().SequenceEqual(["鹿", "长毛科多兽"]) &&
+                        filters.Load().SequenceEqual(["鹿", "长毛科多兽"]));
+                });
+            }
+        }
+        finally { UiText.Language = language; }
+        Require(MonsterSelection.OrderEligible(["鹿", "麋鹿", "老科多兽", "Wild Kodo", "兔子"],
+            new[] { "鹿", "*科多兽*", "*kodo*" }, ["老科多兽", "Wild Kodo", "兔子"]).SequenceEqual(["兔子", "麋鹿"]));
+
         void InSettings(Guid accountId, Action<Form> edit)
         {
             using var form = new AccountSettingsForm(accounts.Load().Single(account => account.Id == accountId),
@@ -2664,6 +2745,7 @@ internal static partial class Program
             DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
             {
                 Find<TextBox>(dialog, "accountSchemeName").Text = "带清包路线";
+                Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Path;
                 Find<Button>(dialog, "openCleanupRoute").PerformClick();
                 Require(Find<TabControl>(dialog, "pathSettingsTabs").SelectedTab?.Name == "cleanupRoutePage");
                 Require(Find<ComboBox>(dialog, "cleanupRouteSharedRoutes").Items.Count == 0);
@@ -2887,6 +2969,25 @@ internal static partial class Program
                     toggle.Invoke(cell, [new DataGridViewCellEventArgs(cell.ColumnIndex, row)]);
                 }
 
+                void AssignAndWait(Button button)
+                {
+                    var selected = grid.Rows.Cast<DataGridViewRow>().Where(row => row.Cells["checked"].Value is true)
+                        .Select(row => (string)row.Tag!).Distinct().ToArray();
+                    Require(selected.Length > 0);
+                    button.PerformClick();
+                    PumpUntil(() => tabs.Enabled);
+                    Require(form.HasSaved && status.Text.Contains("已自动保存"));
+                    var saved = accounts.Load().Single();
+                    Require(string.IsNullOrEmpty(saved.SchemeName) && saved.Automation.Maintenance.CleanupNpc is null &&
+                        schemes.Load().Count == 0);
+                    var filter = saved.Automation.Maintenance.BagFilter;
+                    var expected = button == sell ? filter.Sell : button == discard ? filter.Discard :
+                        button == keep ? filter.Keep : filter.Auction!;
+                    var lists = new[] { filter.Sell, filter.Discard, filter.Keep, filter.Auction ?? [] };
+                    Require(!filter.Sell.Contains("零件") && selected.All(item =>
+                        expected.Contains(item) && lists.Count(list => list.Contains(item)) == 1));
+                }
+
                 Toggle(0);
                 Require(sell.Enabled && discard.Enabled && keep.Enabled && addToAuction.Enabled);
                 Toggle(0);
@@ -2895,13 +2996,13 @@ internal static partial class Program
                 Toggle(1);
                 Toggle(3);
                 grid.Rows[4].Selected = true;
-                sell.PerformClick();
+                AssignAndWait(sell);
                 Require(sellMode.Checked && BagEntries(saleList).SequenceEqual(["零件", "弓箭", "轻皮", "亚麻布"]));
                 Require(!sell.Enabled && !discard.Enabled && !keep.Enabled);
 
                 Toggle(0);
                 Toggle(1);
-                discard.PerformClick();
+                AssignAndWait(discard);
                 Require(discardMode.Checked && BagEntries(bagDiscard).SequenceEqual(["破布", "轻皮", "亚麻布"]) &&
                     BagEntries(saleList).SequenceEqual(["零件", "弓箭"]));
 
@@ -2927,7 +3028,7 @@ internal static partial class Program
                 RemoveKeyword(bagAuction, 3);
                 Toggle(0);
                 Toggle(1);
-                keep.PerformClick();
+                AssignAndWait(keep);
                 Require(keepMode.Checked && BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布"]) &&
                     BagEntries(bagDiscard).SequenceEqual(["破布"]) && BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置"]) &&
                     Equals(bagAuction.Rows[0].Cells[pricing.Index].FormattedValue, "手动输入价格") &&
@@ -2938,7 +3039,7 @@ internal static partial class Program
                 Toggle(0);
                 Toggle(1);
                 Toggle(3);
-                addToAuction.PerformClick();
+                AssignAndWait(addToAuction);
                 Require(auctionMode.Checked && bagAuction.Visible && !addToAuction.Enabled &&
                     BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "轻皮", "亚麻布"]) &&
                     BagEntries(bagKeep).SequenceEqual(["弓箭"]) &&
@@ -2948,16 +3049,17 @@ internal static partial class Program
                 SelectPricing(3, 1);
                 Toggle(0);
                 Toggle(3);
-                addToAuction.PerformClick();
+                AssignAndWait(addToAuction);
+                Require(accounts.Load().Single().Automation.Maintenance.BagFilter.AuctionPriceModes?["轻皮"] == AuctionPriceMode.Manual);
                 Require(BagEntries(bagAuction).Count(name => name == "轻皮") == 1 &&
                     Equals(bagAuction.Rows[3].Cells[pricing.Index].FormattedValue, "手动输入价格"));
                 Toggle(0);
                 Toggle(1);
-                keep.PerformClick();
+                AssignAndWait(keep);
                 Require(keepMode.Checked && BagEntries(bagKeep).SequenceEqual(["弓箭", "轻皮", "亚麻布"]));
 
                 Toggle(4);
-                addToAuction.PerformClick();
+                AssignAndWait(addToAuction);
                 Require(auctionMode.Checked && !addToAuction.Enabled &&
                     BagEntries(bagAuction).SequenceEqual(["Auction Roll", "厚皮", "未设置", "赤鳞迅猛龙的羽毛"]));
                 Toggle(4);
@@ -3097,8 +3199,12 @@ internal static partial class Program
             BagStack(4234, "重皮", 0, null, 4, 5, 150),
             BagStack(1015, "狼肋排", 2, "蓝色皮包", 9, 4, 25)
         ]);
+        var attempts = 0;
         using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
-            readInventory: _ => Task.FromResult(inventory));
+            readInventory: _ => Task.FromResult(inventory))
+        {
+            SaveAndRefreshAsync = save => ++attempts == 1 ? throw new InvalidOperationException("配置忙") : save()
+        };
         DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
@@ -3118,7 +3224,13 @@ internal static partial class Program
                 rows[1].Cells["slot"].ToolTipText.Contains("蓝色皮包 · 格位 7") &&
                 rows[1].Cells["slot"].ToolTipText.Contains("蓝色皮包 · 格位 8"));
             rows[1].Cells["checked"].Value = true;
-            Find<Button>(dialog, "maintenanceAddAuction").PerformClick();
+            var add = Find<Button>(dialog, "maintenanceAddAuction");
+            add.PerformClick();
+            Require(!form.HasSaved && add.Enabled && rows[1].Cells["checked"].Value is true &&
+                Find<Label>(dialog, "accountSettingsStatus").Text == "配置忙");
+            add.PerformClick();
+            PumpUntil(() => Find<Button>(dialog, "saveAccountSettings").Enabled);
+            Require(accounts.Load().Single().Automation.Maintenance.BagFilter.Auction is ["狼肋排"]);
             var auction = Find<DataGridView>(dialog, "maintenanceBagAuction");
             Require(auction.Visible && auction.Rows.Count == 1 && Equals(auction.Rows[0].Cells["item"].Value, "狼肋排") &&
                 Equals(rows[1].Cells["checked"].Value, false));
@@ -3158,6 +3270,19 @@ internal static partial class Program
                     var guide = dialog.Controls.Find("maintenanceUsage", true).OfType<Label>().SingleOrDefault()
                         ?? throw new InvalidOperationException("整备页缺少使用说明。");
                     var bindingRow = Find<Button>(dialog, "maintenanceCleanupNpcBind").Parent!;
+                    var fixedCity = Find<CheckBox>(dialog, "maintenanceFixedCity");
+                    var city = Find<ComboBox>(dialog, "maintenanceCityChoice");
+                    var hearth = Find<CheckBox>(dialog, "maintenanceCityHearth");
+                    Require(!fixedCity.Checked && !city.Enabled && !hearth.Enabled && bindingRow.Enabled);
+                    fixedCity.Checked = true;
+                    Require(!bindingRow.Enabled && city.Enabled && hearth.Enabled &&
+                        city.Text == (language == UiText.Chinese ? "暴风城" : "Stormwind"));
+                    foreach (var control in new Control[] { fixedCity, city, hearth })
+                        Require(control.Visible && control.Parent!.ClientRectangle.Contains(control.Bounds));
+                    hearth.Checked = true;
+                    fixedCity.Checked = false;
+                    Require(bindingRow.Enabled && !city.Enabled && !hearth.Enabled);
+                    hearth.Checked = false;
                     Require(guide.Visible && guide.Parent == bindingRow.Parent && guide.Bottom <= bindingRow.Top);
                     Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
                         guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
@@ -3554,12 +3679,24 @@ internal static partial class Program
         runtime.SetKills(first, 4, DateTimeOffset.UtcNow.AddMinutes(-30));
         runtime.SetKills(second, 9, DateTimeOffset.UtcNow.AddHours(-1));
         runtime.SetDeaths(second, 3);
+        runtime.SetActivity(first, "选择目标");
         runtime.SetCharacter(first, new(default, "甲", 46, 3, 1234567));
         runtime.SetCharacter(second, new(default, "乙", 11, 3, 0));
         PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9") &&
             SessionStats(first).Deaths == "0" && SessionStats(second).Deaths == "3");
+        Require(Row(first).Cells["state"].Value?.ToString()?.StartsWith("选择目标 01:") == true &&
+            Row(second).Cells["state"].Value is "后台运行中" &&
+            grid.Columns["state"].Width >= Row(first).Cells["state"].PreferredSize.Width);
+        var language = UiText.Language;
+        try
+        {
+            UiText.Language = UiText.English;
+            var sample = AccountManagerForm.FormatActivity(runtime.Get(first), DateTimeOffset.UtcNow.AddHours(1));
+            Require(TextRenderer.MeasureText(sample, grid.Font).Width <= grid.Columns["state"].Width);
+        }
+        finally { UiText.Language = language; }
         Require(grid.Columns["wallet"].Width >= Row(first).Cells["wallet"].PreferredSize.Width &&
-            grid.Columns["endpoint"].Width >= TextRenderer.MeasureText("fpga://devindex=1", grid.Font).Width);
+            !grid.Columns.Contains("endpoint") && grid.Columns["state"].DisplayIndex == grid.Columns["role"].DisplayIndex + 1);
         Require(Row(first).Cells["wallet"].Value is "123金45银67铜" &&
             Row(second).Cells["wallet"].Value is "0金0银0铜");
         Require(grid.Rows[0].Cells["workerToggle"] is { Visible: true } &&
@@ -3691,8 +3828,8 @@ internal static partial class Program
         });
         PumpUntil(() => grid.Rows.Count == 1 && Find<Label>(form, "accountStatus").Text == "账号已添加。");
         Require(grid.Rows.Count == 1 && grid.Rows[0].Cells["account"].Value is "主界面实测"
-            && grid.Rows[0].Cells["role"].Value is "— | — | 初始角色" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=1");
-        var actions = new[] { "settings", "deviceRole", "workerToggle" };
+            && grid.Rows[0].Cells["role"].Value is "— | — | 初始角色");
+        var actions = new[] { "settings", "radar", "deviceRole", "workerToggle" };
         Require(!grid.Columns.Contains("schedule") &&
             grid.Columns.OfType<DataGridViewButtonColumn>().Select(column => column.Name).SequenceEqual(actions));
         foreach (var column in actions)
@@ -3770,11 +3907,11 @@ internal static partial class Program
         });
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "设备与角色配置已保存。");
         Require(grid.Rows[0].Cells["account"].Value is "修改账号"
-            && grid.Rows[0].Cells["role"].Value is "— | — | 角色甲" && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=5");
+            && grid.Rows[0].Cells["role"].Value is "— | — | 角色甲");
         var editedAccount = accounts.Load().Single();
         var editedHardware = accounts.ListHardware().Single();
         Require(SameAccount(editedAccount, savedAccount with { Name = "修改账号", CharacterName = "角色甲" })
-            && editedHardware.Id == savedHardware.Id && editedHardware.KmBox.IpAddress == "127.0.0.41");
+            && editedHardware.DmaReadEndpoint == "fpga://devindex=5" && editedHardware.Id == savedHardware.Id && editedHardware.KmBox.IpAddress == "127.0.0.41");
         var accountStatus = Find<Label>(form, "accountStatus");
         accountStatus.Text = "";
         DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
@@ -3844,8 +3981,8 @@ internal static partial class Program
                 save.PerformClick();
                 PumpUntil(() => save.Enabled && Find<Label>(hardware, "hardwareMessage").Text == "硬件配置已保存。", timeoutSeconds: 12);
             }));
-        PumpUntil(() => grid.Rows.Count == 1 && grid.Rows[0].Cells["endpoint"].Value is "fpga://devindex=6"
-            && remove.Enabled && !form.IsConfigurationBusy, timeoutSeconds: 12);
+        PumpUntil(() => grid.Rows.Count == 1 && remove.Enabled && !form.IsConfigurationBusy, timeoutSeconds: 12);
+        Require(accounts.ListHardware().Single().DmaReadEndpoint == "fpga://devindex=6");
         Require(grid.Rows[0].Cells["checked"].Value is true);
         DriveDialog(remove.PerformClick, dialog => dialog.Name == "themedMessageDialog",
             dialog => Find<Button>(dialog, "messageOK").PerformClick());
@@ -3867,6 +4004,78 @@ internal static partial class Program
             var dispatch = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
             dispatch.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns[column].Index, 0)]);
         }
+    }
+
+    private static void AccountManagerRadar()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        accounts.Add(Profile(1), "", fixture.Online);
+        var second = accounts.Add(Profile(2), "", fixture.Online);
+        var paths = new WowDataPaths(fixture.Root);
+        var workspace = new ConsoleWorkspace(fixture.Root, paths, new ProductConfiguration(), new FakeAccountRuntime());
+        using var cleanup = new TestWorkspaceCleanup(workspace);
+        var reads = new List<Guid>();
+        using var manager = new AccountManagerForm(accounts, fixture.Setup, workspace,
+            readNavigationPosition: (account, _) =>
+            {
+                reads.Add(account.Id);
+                return Task.FromResult(new RoutePosition(1, new(-40, -50, 20), DateTimeOffset.UtcNow));
+            }, radarMaps: new JsonNavigationRadarStore(paths.RadarMaps, 71139))
+            { ShowInTaskbar = false, Opacity = 0 };
+        manager.Show();
+        var grid = Find<DataGridView>(manager, "accountList");
+        PumpUntil(() => grid.Rows.Count == 2);
+        var row = grid.Rows.Cast<DataGridViewRow>().Single(r => ((AccountProfile)r.Tag!).Id == second);
+        Require(row.Cells["radar"].FormattedValue is "雷达" &&
+            grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, row.Index, false).Right <= grid.ClientSize.Width);
+        var dispatch = typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void ClickRadar() => dispatch.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["radar"].Index, row.Index)]);
+        ClickRadar();
+        PumpUntil(() => reads.Count > 0);
+        static IEnumerable<NavigationRadarForm> Radars() =>
+            System.Windows.Forms.Application.OpenForms.OfType<NavigationRadarForm>();
+        var radar = Radars().Single();
+        Require(radar.Owner is null && !radar.Modal);
+        Require(radar.Text.Contains(((AccountProfile)row.Tag!).Name) && reads.All(id => id == second));
+        ClickRadar();
+        Require(Radars().Single() == radar);
+        radar.Close();
+        PumpUntil(() => radar.IsDisposed);
+        ClickRadar();
+        PumpUntil(() => Radars().Any());
+        Radars().Single().Close();
+        PumpUntil(() => !Radars().Any());
+
+        var pairs = new List<(Guid Id, AccountSettingsForm Settings, NavigationRadarForm Radar)>();
+        foreach (DataGridViewRow item in grid.Rows)
+        {
+            dispatch.Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["settings"].Index, item.Index)]);
+            var settings = System.Windows.Forms.Application.OpenForms.OfType<AccountSettingsForm>()
+                .Single(form => pairs.All(pair => pair.Settings != form));
+            Find<TabControl>(settings, "accountSettingsTabs").SelectTab("huntSettingsPage");
+            Find<ComboBox>(settings, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+            Find<Button>(settings, "pickFreeHuntStart").PerformClick();
+            var picker = settings.OwnedForms.OfType<NavigationRadarForm>().Single();
+            Require(!picker.Modal && picker.Text.Contains(((AccountProfile)item.Tag!).Name));
+            Find<NumericUpDown>(settings, "freeLevelsBelow").Value = pairs.Count + 1;
+            pairs.Add((((AccountProfile)item.Tag!).Id, settings, picker));
+        }
+        Require(manager.Enabled && pairs.Count == 2 && pairs.All(p => p.Settings.Enabled && p.Radar.Visible));
+        foreach (var pair in pairs)
+        {
+            var save = Find<Button>(pair.Settings, "saveAccountSettings");
+            save.PerformClick();
+            PumpUntil(() => pair.Settings.HasSaved && save.Enabled);
+        }
+        var saved = accounts.Load().ToDictionary(account => account.Id);
+        Require(saved[pairs[0].Id].Automation.FreeHunt.LevelsBelow == 1 &&
+            saved[pairs[1].Id].Automation.FreeHunt.LevelsBelow == 2);
+        pairs[0].Settings.Close();
+        PumpUntil(() => pairs[0].Radar.IsDisposed);
+        Require(pairs[1].Settings.Enabled && pairs[1].Radar.Visible);
+        pairs[1].Settings.Close();
+        PumpUntil(() => !Radars().Any());
     }
 
     private static void AccountCharacterColumn()
@@ -3931,7 +4140,7 @@ internal static partial class Program
             Require(grid.Columns["wallet"].HeaderText == "Bag Gold" && grid.Rows[0].Cells["wallet"].Value is "1g 0s 2c" &&
                 grid.GetCellDisplayRectangle(grid.Columns["workerToggle"].Index, 0, false).Right <= grid.ClientSize.Width);
             Require(grid.Columns["runDuration"].HeaderText == "Run Time" && grid.Columns["deathCount"].HeaderText == "Deaths");
-            Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" &&
+            Require(grid.Rows[0].Cells["settings"].FormattedValue is "Settings" && grid.Rows[0].Cells["radar"].FormattedValue is "Radar" &&
                 grid.Rows[0].Cells["state"].Value is "Running" && grid.Rows[0].Cells["checked"].Value is true &&
                 grid.Rows[0].Cells["role"].Value is "25 | Death Knight | 测试角色" && runtime.StopAllCalls == 0);
             Require(!grid.Columns.Contains("schedule") && grid.Columns["workerToggle"].HeaderText == "Action" &&
@@ -4168,7 +4377,7 @@ internal static partial class Program
         public int StopAllCalls { get; private set; }
         public AccountWorkerView Get(Guid id) => _active.TryGetValue(id, out var view) ? view : new("未运行");
         public Task RefreshAsync(Guid id, CancellationToken token) => Task.CompletedTask;
-        public Task StartAsync(Guid id, CancellationToken token, bool scheduled = false)
+        public Task StartAsync(Guid id, CancellationToken token, AccountRunStats? resume = null, bool scheduled = false)
         {
             if (StartFailure is { } error) throw new InvalidOperationException(error);
             _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0, DeathCount: 0));
@@ -4176,6 +4385,8 @@ internal static partial class Program
         }
         internal void SetKills(Guid id, long count, DateTimeOffset started) =>
             _active[id] = _active[id] with { KillCount = count, Started = started };
+        internal void SetActivity(Guid id, string name) =>
+            _active[id] = _active[id] with { Activity = new(name, DateTimeOffset.UtcNow.AddSeconds(-65)) };
         internal void SetDeaths(Guid id, long count) => _active[id] = _active[id] with { DeathCount = count };
         internal void SetCharacter(Guid id, CharacterIdentity character) => _active[id] = _active[id] with { Character = character };
         public Task StopAsync(Guid id, CancellationToken token) { _active.Remove(id); return Task.CompletedTask; }

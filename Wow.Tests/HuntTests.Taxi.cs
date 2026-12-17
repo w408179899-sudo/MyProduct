@@ -67,6 +67,8 @@ internal static partial class HuntTests
                 logger, "manual");
             var player = Guid.NewGuid();
             var directory = new Wow.Infrastructure.Paths.RadarTaxiDirectory(path, logger);
+            Check(logger.Entries.Count(e => e.EventName == "taxi.directory.station_changed") == 2,
+                "仅记录已入库的两名飞行师。");
             var navigation = new FakeHuntNavigation
             {
                 Taxis = directory,
@@ -121,6 +123,26 @@ internal static partial class HuntTests
         Check(returning is { From.EntryId: 3310, To.EntryId: 6726 }, "奥格瑞玛返程应采用葬影村落点。");
         Check(returning!.To.MatchesName("葬影村，凄凉之地") && returning.To.MatchesName("Shadowprey Village, Desolace"),
             "返程应能核对中英文航点提示。");
+
+        using var cancel = new CancellationTokenSource();
+        var trace = new InMemoryAppLogger();
+        navigation.MaintenanceLeg = (_, _, _) =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException(cancel.Token);
+        };
+        try
+        {
+            PointTaxiRoute.Choose(navigation, Position(repair), auction, RouteArrival.Auctioneer, 800, null,
+                HuntMonsterObstacles.Empty, cancel.Token, out _, trace: trace.Info);
+            throw new InvalidOperationException("规划取消必须传播。");
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        var candidates = trace.Entries.Single(e => e.EventName == "candidates").Fields;
+        var leg = trace.Entries.Single(e => e.EventName == "leg").Fields;
+        Check(candidates["pairOrder"] is string order && order.StartsWith("6726>3310,", StringComparison.Ordinal) &&
+            leg["station"] is 6726u && leg["stage"] is "departure" && leg["cancelled"] is true &&
+            leg["result"] is "interrupted" && leg.ContainsKey("legMs"), "取消时应留下未完成的接驳段和剩余候选顺序。");
 
         PointTaxiRoute? Choose(HuntRoutePoint start, HuntRoutePoint end) => PointTaxiRoute.Choose(
             navigation, Position(start), end, RouteArrival.Auctioneer, 800, null, HuntMonsterObstacles.Empty, default, out _);
@@ -255,14 +277,21 @@ internal static partial class HuntTests
         var lowVitals = CareFrame(inCombat: false);
         var healthy = lowVitals with { Player = lowVitals.Player with { Health = new(100, 100), Mana = new(100, 100) } };
         game.Care = healthy;
+        var planningLog = new InMemoryAppLogger();
         var bot = new HuntController(Settings with
         {
             Maintenance = new() { CleanupNpc = merchant },
             Care = new() { Rest = new() { Enabled = recoverAfterLanding } }
         }, game,
-            NoOpAppLogger.Instance, [], [], clock, planner, service, taxi: taxi);
+            planningLog, [], [], clock, planner, service, taxi: taxi);
 
         await TickUntilAsync(bot, clock, () => available ? taxi.Tickets.Count == 1 : service.Work.Count == 1);
+        var id = planningLog.Entries.First(e => e.EventName == "hunt.maintenance.taxi_planned").Fields["planId"];
+        var planning = planningLog.Entries.Where(e => Equals(e.Fields.GetValueOrDefault("planId"), id)).ToArray();
+        Check(planning.Any(e => e.EventName == "hunt.maintenance.taxi_candidates" && e.Fields["budgetMs"] is 25000) &&
+            planning.Any(e => e.EventName == "hunt.maintenance.taxi_leg" && e.Fields["stage"] is "landing") &&
+            planning.Any(e => e.EventName == "hunt.maintenance.taxi_pair" && e.Fields["result"] is "new_best"),
+            "同一次规划的候选站、落地接驳、比较结果和选站结果应可关联。");
         if (available)
         {
             Check(taxi.Tickets.Single() == (origin.EntryId, target.EntryId), "应走到起飞管理员并飞往靠近商人的航点。");

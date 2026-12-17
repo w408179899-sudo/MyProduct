@@ -11,10 +11,11 @@ internal sealed partial class DmaMerchantSale
     private static async Task<MerchantSaleResult> MaintainAsync(MerchantSellUi merchant, MerchantSaleResult result,
         WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger logger, MerchantServices services,
         Func<CancellationToken, Task<bool>>? keepTrading, bool limitStarterStock, PointMouseMovementMode pointMouseMovement,
-        CancellationToken token)
+        CancellationToken token, Action<string>? reportActivity)
     {
         if (services.HasFlag(MerchantServices.Repair))
         {
+            reportActivity?.Invoke("修理装备");
             var resumedRepair = await snapshots.ConfirmPendingRepairAsync(token, RecheckTradingAsync).ConfigureAwait(false);
             var repair = resumedRepair switch
             {
@@ -30,6 +31,7 @@ internal sealed partial class DmaMerchantSale
         if (!services.HasFlag(MerchantServices.Arrows))
             return result;
 
+        reportActivity?.Invoke("补充箭矢");
         var arrowServiceStarted = Stopwatch.GetTimestamp();
         var purchases = 0;
         int? lowestPriceCopper = null;

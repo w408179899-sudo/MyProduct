@@ -58,7 +58,7 @@ internal static partial class Program
             PumpUntil(() => bag.Rows[3].DefaultCellStyle.BackColor.IsEmpty);
             bag.Rows[4].Cells["checked"].Value = true;
             Find<Button>(dialog, "maintenanceAddKeep").PerformClick();
-            PumpUntil(() => bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
+            PumpUntil(() => refresh.Enabled && bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
             refresh.PerformClick();
             Require(bag.Rows[4].DefaultCellStyle.BackColor == colors[0]);
         });

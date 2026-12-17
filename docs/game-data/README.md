@@ -1,5 +1,7 @@
 # WOW 数据资料索引
 
+[WOWwow 待办清单](../TODO.md) · 战斗中优先躲怪与宝宝撤离方案待讨论。
+
 客户端基础资料位于 `C:\D\Data\魔兽无限1107`。目录里有 `功能目录` 与 `CALL目录`，多份报告针对 1.60.1.70862。当前项目使用 1.60.1.71427 的布局，入口集中在 [客户端偏移目录](../../Wow/Infrastructure/Vmm/WowClientOffsets.cs) 和 [71427 特征码](../../Wow/Infrastructure/Vmm/Wow71427CodeSignatures.cs)。
 
 | 功能 | 笔记 |

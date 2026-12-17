@@ -106,7 +106,7 @@ internal interface IWowCarriedArrowObservationSource
 
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null, Action<SkillGameSession, HuntLife>? observePlayerLife = null,
-    Action<CampNpc>? observeMerchant = null)
+    Action<CampNpc>? observeMerchant = null, TimeProvider? clock = null)
     : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
     internal static WowSkillSnapshotProvider Create(WowReadOnlyVmm device, IAppLogger log) =>
@@ -120,6 +120,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private static readonly Channel<CharacterIdentity> Character = new("character",
         (source, session, _, token) => ((IWowCharacterObservationSource)source).ObserveCharacter(session, token),
         (now, prior) => now.Value with { Level = now.Value.Level ?? prior.Level, ClassId = now.Value.ClassId ?? prior.ClassId });
+    private static readonly Channel<CharacterIdentity> AccountCharacter = Character with { Name = "account.character" };
     private static readonly Channel<SkillCombatFrame> Combat = new("combat", (source, session, _, token) => source.ObserveCombat(session, token), MergeCombat);
     private static readonly Channel<HuntWorld> World = new("hunt.world",
         (source, session, _, token) => ((IWowHuntObservationSource)source).ObserveHuntWorld(session, token), MergeWorld);
@@ -200,25 +201,31 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     public Task<CharacterIdentity> ReadCharacterAsync(CancellationToken token) => ReadAsync(Character, token);
 
+    private readonly TimeProvider _accountClock = clock ?? TimeProvider.System;
+    private static readonly TimeSpan AccountRefreshInterval = TimeSpan.FromMinutes(1);
+    private long? _lastAccountLevelAttempt;
+    private long? _lastAccountWalletAttempt;
+
     async Task<CharacterIdentity> IWorkerSnapshotSource.ReadCharacterAsync(CancellationToken token)
     {
-        // Only the account list needs the wallet. Keep login, exit and character probes independent.
         while (true)
         {
-            var character = await ReadCharacterAsync(token).ConfigureAwait(false);
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-            budget.CancelAfter(TimeSpan.FromMilliseconds(120));
+            var character = (await ReadPublishedAsync(AccountCharacter, token).ConfigureAwait(false))!;
+            await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var wallet = await ReadPublishedAsync(Wallet, budget.Token, expectedSession: character.Session)
-                    .ConfigureAwait(false);
-                if (wallet is not null) return character with { WalletCopper = wallet.Value.Copper };
-                // The session changed between publications. Read the new character before pairing.
+                if (character.Stamp.Generation != _publicationGeneration) continue;
+                // Throttle only display reads, including failed attempts. Trades still verify their own balance.
+                var now = _accountClock.GetTimestamp();
+                if (_lastAccountWalletAttempt is not { } last || _accountClock.GetElapsedTime(last, now) >= AccountRefreshInterval)
+                {
+                    _lastAccountWalletAttempt = now;
+                    CapturePublication(Wallet, token);
+                    if (character.Stamp.Generation != _publicationGeneration) continue;
+                }
+                return character.Value with { WalletCopper = GetPublication(Wallet)?.Value.Copper };
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
-            {
-                return character;
-            }
+            finally { _gate.Release(); }
         }
     }
 
@@ -344,7 +351,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         int minimumSampleMs = 0, bool forHunt = false) where T : class
     {
         // Submitted actions keep their confirmation protocol. Taxi already owns its UI recovery.
-        var budgeted = _huntStep.Value && after is null && channel.UiReloadFailure is null && !HasPendingTrade();
+        var budgeted = _huntStep.Value && after is null && channel.UiReloadFailure is null && !HasActiveTrade();
         if (!forHunt && !budgeted)
             return await WaitForPublicationAsync(channel, token, partition, after, expectedSession, minimumSampleMs, null)
                 .ConfigureAwait(false);
@@ -382,7 +389,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             var cold = pending.IsCompleted && wait.Session is not null && after is null && !_uiReloadInProgress &&
                 (ReferenceEquals(channel, World) || ReferenceEquals(channel, Nearby)) &&
                 !_lastHuntRead.ContainsKey(channel.Name) && wait.EligibleForRestart &&
-                !HasPendingTrade();
+                !HasActiveTrade();
             throw new HuntSnapshotTimeoutException(channel.Name, partition, cold);
         }
     }
@@ -664,6 +671,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     Publish(Catalog, Guid.Empty, recoveredCatalog);
             }
             if (session is not { } scope) return null;
+            // Validate the session before reusing display fields. Login and exit use the independent Character channel.
+            if (ReferenceEquals(channel, AccountCharacter))
+            {
+                var now = _accountClock.GetTimestamp();
+                if (_lastAccountLevelAttempt is { } last && _accountClock.GetElapsedTime(last, now) < AccountRefreshInterval &&
+                    GetPublication(channel) is { } cached) return cached;
+                _lastAccountLevelAttempt = now;
+            }
             if (ReferenceEquals(channel, StartupCatalog) && !reader.NeedsCombatBindings &&
                 GetPublication(channel) is { } startup) return startup;
             var radarSurvey = input is null && ReferenceEquals(channel, Nearby) && RadarSurveyDue;
@@ -687,6 +702,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                         repair.Trace.Stamp.Generation != _publicationGeneration) return null;
                     observed = (SkillObservation<T>)(object)((IWowTransactionObservationSource)reader).ObserveRepairResult(scope, repair.Ids, token);
                 }
+                else if (ReferenceEquals(channel, AccountCharacter) && GetPublication(AccountCharacter) is { } known)
+                    observed = (SkillObservation<T>)(object)((IWowCharacterObservationSource)reader)
+                        .ObserveCharacter(scope, token, known.Value);
                 else if (radarSurvey)
                     observed = (SkillObservation<T>)(object)((IWowHuntObservationSource)reader).ObserveRadarMonsters(scope, token);
                 else if (reader is IWowInventoryAccessSource &&
@@ -1085,8 +1103,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
         _publicationGeneration = Guid.NewGuid();
         _published.Clear();
+        _lastAccountLevelAttempt = null;
+        _lastAccountWalletAttempt = null;
         _pending.Clear();
         _pendingArrowPurchase = null;
+        Volatile.Write(ref _deferredTrade, null);
         _pendingSale = null;
         _pendingRepair = null;
         _pendingAuction = null;

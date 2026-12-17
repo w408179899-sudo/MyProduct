@@ -53,7 +53,7 @@ internal sealed partial class WowSkillSnapshotProvider
         logger.Info("maintenance.trade.restored");
     }
 
-    internal async Task<bool> ReconcileTradeAsync(SkillGameSession expected, CancellationToken token)
+    internal async Task<bool> ReconcileTradeAsync(SkillGameSession expected, CancellationToken token, bool wait = true)
     {
         if (TradeStore is null) return true;
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -66,6 +66,8 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (_session != expected || intent.Player != expected.Player) return false;
                 RestorePendingTrade(expected, intent);
             }
+            else if (_session != expected) return false;
+            if (!wait) Volatile.Write(ref _deferredTrade, CurrentTrade);
         }
         finally { _gate.Release(); }
 
@@ -75,9 +77,10 @@ internal sealed partial class WowSkillSnapshotProvider
             return !HasPendingTrade() && TradeStore.Read<TradeIntent>(TradeKey(expected.Player)) is null;
         }
         if (_pendingSale is not null)
-            return await ConfirmPendingSaleAsync(token).ConfigureAwait(false) is { Confirmed: true };
+            return await ConfirmPendingSaleAsync(token, wait: wait).ConfigureAwait(false) is
+                { Outcome: SaleOutcome.Confirmed or SaleOutcome.Skipped };
         if (_pendingRepair is not null)
-            return await ConfirmPendingRepairAsync(token).ConfigureAwait(false) == true;
-        return await ConfirmPendingArrowPurchaseAsync(token).ConfigureAwait(false) is { Stock: not null };
+            return await ConfirmPendingRepairAsync(token, wait: wait).ConfigureAwait(false) == true;
+        return await ConfirmPendingArrowPurchaseAsync(token, wait: wait).ConfigureAwait(false) is { Stock: not null };
     }
 }

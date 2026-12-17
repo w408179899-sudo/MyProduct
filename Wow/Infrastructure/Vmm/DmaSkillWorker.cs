@@ -18,7 +18,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
     Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null, string? npcFile = null,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
-    Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null)
+    Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null,
+    Action<string>? reportActivity = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -41,6 +42,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                 async Task<bool> RunConnectionAsync(Action reconnect, CancellationToken exclusive)
                 {
+                    reportActivity?.Invoke("连接设备");
                     using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(hardware.DmaReadEndpoint).ToString(), logger, readCachePeriod);
                     var address = hardware.KmBox;
                     using var keyboard = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
@@ -84,6 +86,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task<GameLoginSnapshot> LoginAsync(CancellationToken cancellationToken)
                             {
+                                reportActivity?.Invoke("登录中");
                                 if (hasEntered)
                                 {
                                     await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
@@ -103,6 +106,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task ExitAsync(GameLoginSnapshot target, Action onExitDispatched, CancellationToken cancellationToken)
                             {
+                                reportActivity?.Invoke("退出游戏");
                                 await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
                                 using var exit = new WowExitSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger,
                                     target, login.ReadRecoveryAsync);
@@ -134,9 +138,11 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task RestAsync(CancellationToken ct)
                             {
+                                reportActivity?.Invoke("在线休息");
                                 var game = new DmaHuntSession(session, keyboard, keyboard, logger: logger,
                                     cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
-                                var defense = new HuntController(automation, game, logger, excludedNames, priorities);
+                                var defense = new HuntController(automation, game, logger, excludedNames, priorities,
+                                    reportActivity: reportActivity);
                                 var rest = new OnlineRest();
                                 logger.Info("schedule.rest.started");
                                 while (authorized())
@@ -153,6 +159,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         (!automation.AutoHuntEnabled ||
                                          !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
                                     {
+                                        reportActivity?.Invoke("在线休息");
                                         await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger).ConfigureAwait(false);
                                     }
                                     await Task.Delay(300, ct).ConfigureAwait(false);
@@ -161,11 +168,11 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
                             {
-                                var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasPendingTrade);
+                                var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasActiveTrade);
                                 using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                                 session.TradeConfirmed += stall.Progress.Confirmed;
                                 var monitor = automation.AutoHuntEnabled
-                                    ? stall.Progress.WatchAsync(session.HasPendingTrade, stall.RequestRecovery, logger, watch.Token)
+                                    ? stall.Progress.WatchAsync(session.HasActiveTrade, stall.RequestRecovery, logger, watch.Token)
                                     : Task.CompletedTask;
                                 try { await RunSkillsAsync(stall, cancellationToken).ConfigureAwait(false); }
                                 finally
@@ -178,6 +185,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task RunSkillsAsync(HuntStallTracker stall, CancellationToken cancellationToken)
                             {
+                                reportActivity?.Invoke("准备挂机");
                                 reader.ConfigureCombatSkills(automation);
                                 var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
                                     logger, cancellationToken).ConfigureAwait(false);
@@ -187,18 +195,24 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
-                                    actions: actions);
+                                    actions: actions, reportActivity: reportActivity);
                                 if (!runAutomation.AutoHuntEnabled)
                                 {
+                                    reportActivity?.Invoke("技能循环");
                                     await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken)
                                         .ConfigureAwait(false);
                                     return;
                                 }
                                 if (workflows is not null)
+                                {
+                                    reportActivity?.Invoke("核对交易");
                                     await game.ReconcileTradeOnStartAsync(ReleaseForTransitionAsync, cancellationToken).ConfigureAwait(false);
+                                }
+                                reportActivity?.Invoke("等待数据");
                                 using var huntNavigation = createHuntNavigation?.Invoke();
                                 await new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                         navigation: huntNavigation, actions: actions, maintenance: game, bagExpansion: game,
+                                        reportActivity: reportActivity,
                                         onKillConfirmed: () =>
                                         {
                                             stall.Observe(TimeSpan.Zero, progressed: true);

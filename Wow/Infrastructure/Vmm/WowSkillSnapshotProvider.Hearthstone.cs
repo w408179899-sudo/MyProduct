@@ -25,19 +25,21 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
 
-    internal async Task<HearthstoneUseResult?> CheckHearthstoneDestinationAsync(SkillGameSession session, CancellationToken token)
+    internal async Task<HearthstoneUseResult?> CheckHearthstoneDestinationAsync(SkillGameSession session, CancellationToken token, bool stormwind = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { return CheckHearthstoneDestination(session, token); }
+        try { return CheckHearthstoneDestination(session, token, stormwind: stormwind); }
         finally { _gate.Release(); }
     }
 
     private HearthstoneUseResult? CheckHearthstoneDestination(SkillGameSession session, CancellationToken token,
-        RoutePosition? current = null)
+        RoutePosition? current = null, bool stormwind = false)
     {
-        if (reader is not IWowHearthstoneBindingSource) return null;
+        if (reader is not IWowHearthstoneBindingSource) return stormwind ? HearthstoneUseResult.Unavailable : null;
         var binding = Capture(HearthstoneHome, token, requireComplete: true);
         if (binding?.Session != session) return HearthstoneUseResult.Deferred;
+        if (stormwind) return session.Map == 0 && StormwindMaintenance.InCity(binding.Point)
+            ? null : HearthstoneUseResult.Unavailable;
         if (binding.MapId != session.Map) return null;
 
         current ??= Capture(Position, token, requireComplete: true);
@@ -48,12 +50,12 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryOpenHearthstoneBagAsync(HuntWorld expected, BagItem item, string key,
-        Func<string, CancellationToken, Task> press, CancellationToken token, bool onlineRest = false)
+        Func<string, CancellationToken, Task> press, CancellationToken token, bool onlineRest = false, bool stormwind = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!CanUseHearthstone(expected, item, token, onlineRest) ||
+            if (!CanUseHearthstone(expected, item, token, onlineRest, stormwind) ||
                 Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != expected.Session ||
                 ui.BagKey != key || ui.Find(item.Bag, item.Slot) is not null) return false;
             await press(key, token).ConfigureAwait(false);
@@ -63,12 +65,12 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryClickHearthstoneAsync(HuntWorld expected, BagItem item, Rectangle bounds,
-        Func<CancellationToken, Task> dispatch, CancellationToken token, bool onlineRest = false)
+        Func<CancellationToken, Task> dispatch, CancellationToken token, bool onlineRest = false, bool stormwind = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!CanUseHearthstone(expected, item, token, onlineRest) ||
+            if (!CanUseHearthstone(expected, item, token, onlineRest, stormwind) ||
                 Capture(GearUi, token) is not { Blocked: false } ui || ui.Session != expected.Session ||
                 !ui.IsHovering(item, bounds)) return false;
             token.ThrowIfCancellationRequested();
@@ -83,7 +85,7 @@ internal sealed partial class WowSkillSnapshotProvider
             { Life: HuntLife.Alive, InCombat: false, Casting: false } access &&
         access.Session == session && !HoldsDefense(access.Selected);
 
-    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token, bool onlineRest)
+    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token, bool onlineRest, bool stormwind)
     {
         if (item is not { EntryId: HearthstoneEntryId, Quantity: 1 }) return false;
         if (!onlineRest)
@@ -100,6 +102,6 @@ internal sealed partial class WowSkillSnapshotProvider
                 Capture(BagExpansion, token) is { CanEquip: true } inventory && inventory.Session == expected.Session) &&
             Capture(World, token) is { Life: HuntLife.Alive } world && world.Session == expected.Session &&
             PathRecordingBuffer.Distance(world.Position.Point, expected.Position.Point) <= 1.5 &&
-            CheckHearthstoneDestination(world.Session, token, world.Position) is null;
+            CheckHearthstoneDestination(world.Session, token, world.Position, stormwind) is null;
     }
 }

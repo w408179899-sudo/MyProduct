@@ -11,6 +11,36 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task MerchantCounterAsync()
+    {
+        foreach (var distance in new[] { 3.2m, 4.1m })
+        {
+            var game = MaintenanceGame();
+            var clock = new Clock();
+            var merchant = Merchant(1298, 40);
+            var stand = merchant.Position!.Value with { X = 40 - distance };
+            var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000), ExpectedStand = stand };
+            var reaches = new List<double>();
+            var nav = new FakeHuntNavigation
+            {
+                MaintenanceLeg = (position, goal, reach) =>
+                {
+                    reaches.Add(reach);
+                    return reach < 4 ? null : GroundRoute(position, stand);
+                }
+            };
+            var bot = new HuntController(Settings with { EnableLoot = false, Maintenance = new() { CleanupNpc = merchant } },
+                game, NoOpAppLogger.Instance, [], [], clock, nav, service);
+            for (var tick = 0; tick < 8 && !service.WindowOpen; tick++)
+            {
+                await bot.TickAsync(default);
+                clock.Advance(250);
+            }
+            Check(reaches.FirstOrDefault() == 4 && service.WindowOpen == (distance <= 4),
+                $"柜台停靠 {distance} 码，寻路半径 {string.Join(',', reaches)}，打开商人 {service.WindowOpen}");
+        }
+    }
+
     internal static async Task WaitForMaintenanceBeforeHuntAsync()
     {
         var clock = new Clock();
@@ -147,7 +177,8 @@ internal static partial class HuntTests
                 service.AuctionWindowClosed = true;
                 await bot.TickAsync(default);
                 Check(game.World.Position.Point == auctionPoint, "窗口消失不能证明成交");
-                service.AuctionPostConfirmed = true;
+                service.HasPendingTrade = true;
+                clock.Advance(31000);
             }
         }
 
@@ -157,6 +188,19 @@ internal static partial class HuntTests
         if (scenario == "open_retry") expectedSteps = [.. expectedSteps, "auction:8673"];
         Check(service.Events.SequenceEqual(expectedSteps), $"实际整备顺序：{string.Join(", ", service.Events)}");
         Check(game.World.Position.Point == Start, "拍卖行最后一站处理后返回原挂机点。");
+        if (scenario == "pending")
+        {
+            clock.Advance(31000);
+            await bot.TickAsync(default);
+            Check(service.AuctionCloseInputs == 0 && service.TradeChecks == 1 && service.HasPendingTrade &&
+                bot.State != HuntState.MaintenanceBlocked, "待确认上架应保留原单，返程后继续挂机并复查。");
+            await bot.TickAsync(default);
+            Check(service.TradeChecks == 1, "不能每帧反复核对旧单。");
+            service.AuctionPostConfirmed = true;
+            clock.Advance(3100);
+            await bot.TickAsync(default);
+            Check(!service.HasPendingTrade && service.TradeChecks == 2, "迟到的成交确认应解除交易限制。");
+        }
         if (scenario == "pending_recovers")
             Check(service.AuctionConfirmationChecks > 0 && service.AuctionCloseInputs == 1 &&
                 logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.auction_reconciled"),
@@ -2025,6 +2069,7 @@ internal static partial class HuntTests
         internal List<string> Events { get; } = [];
         internal List<MerchantServices> Work { get; } = [];
         internal bool CanOpen = true;
+        internal HuntRoutePoint? ExpectedStand;
         internal bool CanClose = true;
         internal bool WindowOpen;
         internal bool CloseBlockedByPopup;
@@ -2037,6 +2082,14 @@ internal static partial class HuntTests
         internal int AuctionCloseInputs;
         internal bool AuctionPostConfirmed;
         internal int AuctionConfirmationChecks;
+        public bool HasPendingTrade { get; set; }
+        internal int TradeChecks;
+        public Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token)
+        {
+            TradeChecks++;
+            HasPendingTrade = !AuctionPostConfirmed;
+            return Task.FromResult(!HasPendingTrade);
+        }
 
         internal bool SupplyTimeout;
         public Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token) =>
@@ -2054,7 +2107,7 @@ internal static partial class HuntTests
             Supplies.Session, Supplies.Arrows, BackpackArrows));
         public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token)
         {
-            Check(expected.Session == game.World.Session && !WindowOpen && game.World.Position.Point == npc.Position,
+            Check(expected.Session == game.World.Session && !WindowOpen && game.World.Position.Point == (ExpectedStand ?? npc.Position),
                 "确认在正确商人处才打开。");
             Events.Add($"open:{npc.EntryId}");
             WindowOpen = CanOpen;

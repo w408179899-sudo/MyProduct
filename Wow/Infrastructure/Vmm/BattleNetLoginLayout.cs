@@ -32,6 +32,10 @@ internal static class BattleNetLoginLayout
         var shown = windows.Where(candidate => candidate.UsableTopLevel).ToArray();
         if (shown.Length != 1) return null;
         var selected = shown[0];
+        // A paged-out title is distinct from a readable empty or different title.
+        if (selected.Title is null)
+            return selected is { Handle: > 0, Style: 0x17CF0000 } &&
+                selected.Client == new Rectangle(-1, -1, 1282, 680) ? selected : null;
         return selected.Title is "战网" or "Battle.net" && selected.Client.Size == MaximizedClient ? selected : null;
     }
 

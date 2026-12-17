@@ -23,7 +23,7 @@ internal interface IWowMerchantInteractionSource
 internal sealed record MerchantInteraction(SkillGameSession Session, bool Alive, HuntRoutePoint Position, Guid Target,
     CleanupNpcBinding? Npc, string? SelectFriendlyKey)
 {
-    internal const double Reach = 4;
+    internal const double Reach = (double)RouteArrival.MerchantInteractionReach;
 
     internal bool CanInteractWith(CleanupNpcBinding binding) =>
         Alive && Target != Guid.Empty &&
@@ -387,7 +387,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 expected.Controls!.Page + (action == MerchantPageAction.Previous ? -1 : 1)), token);
 
     internal async Task<ArrowPurchaseConfirmation?> ConfirmPendingArrowPurchaseAsync(CancellationToken token,
-        Func<CancellationToken, Task>? checkTrading = null)
+        Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
         PendingArrowPurchase? purchase;
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -434,6 +434,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 }
                 finally { _gate.Release(); }
 
+                if (!wait) return null;
                 var elapsedAt = Environment.TickCount64;
                 if (elapsedAt >= nextReport)
                 {

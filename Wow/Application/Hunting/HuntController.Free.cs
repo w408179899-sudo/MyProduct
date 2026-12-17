@@ -67,6 +67,7 @@ internal sealed partial class HuntController
             _freeCenterLanding is { } landing && IsAtNavigationPoint(point, landing, FreeCenterReach)))
         {
             _blocks.Arrived(center.Point);
+            if (_escape is not null) ResetEscape("center_reached", point);
             WaitAtFreeCenter();
             if (!allowFlight && observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
             return;
@@ -106,15 +107,27 @@ internal sealed partial class HuntController
         if (route is null)
         {
             // Probe only after a failed plan. The route without monsters is never executed.
-            var waiting = _blocks.CoolingDown(point, _clock.GetUtcNow()) ||
+            var cooling = _blocks.CoolingDown(point, _clock.GetUtcNow());
+            var waiting = cooling ||
                 dynamicObstacles.Circles.Count > 0 && PlanGround(WithBlocks(HuntMonsterObstacles.Empty)) is not null;
             var attempt = waiting || _clock.GetUtcNow() < _nextNavigationRecovery || frame.PlayerCastingOrChanneling ||
                 frame.Target.Defending ? 0 : _blocks.Record(point, center.Point, null, _clock.GetUtcNow());
+            if (attempt > 0 && (_escape is not null || attempt > HuntBlockMemory.Limit) &&
+                FreeNavigation.IsOutsideWalkableGround(frame.Position, token))
+            {
+                await EscapeGroundAsync(frame, center.Point, monsterObstacles, token).ConfigureAwait(false);
+                return;
+            }
             var canRecover = attempt is > 0 and <= HuntBlockMemory.Limit;
             logger.Warn("hunt.free.start_unreachable", new Dictionary<string, object?>
             {
                 ["mapId"] = center.MapId, ["recoveryAttempts"] = Math.Clamp(attempt - 1, 0, HuntBlockMemory.Limit),
-                ["retryOnly"] = !canRecover
+                ["retryOnly"] = !canRecover, ["start"] = point, ["goal"] = center.Point,
+                ["reason"] = cooling ? "block_cooldown" : waiting ? "monster_detour" :
+                    _clock.GetUtcNow() < _nextNavigationRecovery ? "recovery_cooldown" :
+                    frame.PlayerCastingOrChanneling ? "casting" : frame.Target.Defending ? "defense" :
+                    canRecover ? "short_recovery" : "outside_not_confirmed",
+                ["escapeId"] = _escape?.Id
             });
             // A short step can get us back onto the mesh. It does not prove the destination is connected.
             if (canRecover)
@@ -126,6 +139,7 @@ internal sealed partial class HuntController
             return;
         }
 
+        LogEscapeRoute(route);
         var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
         if (moved == HuntMove.Blocked)
@@ -142,6 +156,7 @@ internal sealed partial class HuntController
         }
 
         _freeCenterLanding = route.ProjectedGoal;
+        if (_escape is not null) ResetEscape("center_reached", current.Position.Point);
         _blocks.Arrived(center.Point);
         WaitAtFreeCenter();
         logger.Info("hunt.free.start_reached", new Dictionary<string, object?> { ["mapId"] = center.MapId });
@@ -739,14 +754,23 @@ internal sealed partial class HuntController
         {
             _nextExploration = _clock.GetUtcNow() + ExplorationRetry;
             if (_recentExploration.Count > 1) _recentExploration.Dequeue();
-            if (!_blocks.CoolingDown(frame.Position.Point, _clock.GetUtcNow()))
-                await TryRecoverNavigationAsync(frame, null, KeepExploringAsync, token).ConfigureAwait(false);
+            if (_blocks.CoolingDown(frame.Position.Point, _clock.GetUtcNow())) return;
+            if (_escape is null && await TryRecoverNavigationAsync(frame, null, KeepExploringAsync, token)
+                    .ConfigureAwait(false) != HuntMove.Blocked) return;
+            if (!frame.PlayerCastingOrChanneling && !frame.Target.Defending &&
+                FreeNavigation.IsOutsideWalkableGround(frame.Position, token))
+                await EscapeGroundAsync(frame, null, monsterObstacles, token).ConfigureAwait(false);
             return;
         }
 
+        LogEscapeRoute(route);
         routeProgress = new();
         var result = await FollowFreeRouteAsync(frame, route, KeepExploringAsync, token, routeProgress: routeProgress).ConfigureAwait(false);
-        if (result == HuntMove.Arrived) _blocks.Arrived(route.Waypoints[^1]);
+        if (result == HuntMove.Arrived)
+        {
+            _blocks.Arrived(route.Waypoints[^1]);
+            if (_escape is not null) ResetEscape("exploration_arrived");
+        }
         if (result is HuntMove.Arrived or HuntMove.Blocked)
             RememberExploration(ExplorationCell(route.Waypoints[^1]));
         if (result == HuntMove.Blocked)

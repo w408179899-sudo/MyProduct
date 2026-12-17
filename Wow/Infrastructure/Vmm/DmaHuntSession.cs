@@ -20,7 +20,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
-    bool keepRightMouseDown = false) :
+    bool keepRightMouseDown = false, Action<string>? reportActivity = null) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {

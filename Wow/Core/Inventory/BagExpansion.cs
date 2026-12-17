@@ -10,6 +10,9 @@ internal sealed record BagExpansionCandidate(Guid Id, uint EntryId, string Name,
 internal sealed record BagExpansionInventory(SkillGameSession Session, bool CanEquip, int Capacity,
     Guid[] EquippedBags, BagExpansionCandidate[] Candidates)
 {
+    internal BagExpansionCandidate[] OpenableItems { get; init; } = [];
+    internal IReadOnlySet<Guid> CarriedIds { get; init; } = new HashSet<Guid>();
+    internal bool CanOpenItems => CanEquip && CarriedIds.Count < Capacity && OpenableItems.Length != 0;
     internal bool HasOpenSlot => EquippedBags.Contains(Guid.Empty);
 }
 
@@ -31,6 +34,13 @@ internal interface IHuntBagExpansionSession
 
 internal static partial class BagExpansionRules
 {
+    internal static bool CanOpen(string name, IReadOnlyList<GearTooltipLine> lines)
+    {
+        if (lines.Count < 2 || AutoEquipRules.CleanTooltipText(lines[0].Left) != name) return false;
+        return lines.Skip(1).Any(line => AutoEquipRules.CleanTooltipText(line.Left) is
+            "<右键点击打开>" or "<Right Click to Open>" or "右键点击打开" or "Right Click to Open");
+    }
+
     internal const int MaximumContainerSlots = 128;
 
     internal static int? ReadCapacity(string name, IReadOnlyList<GearTooltipLine> lines)

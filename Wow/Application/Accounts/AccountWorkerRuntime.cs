@@ -48,6 +48,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             if (status is null)
             {
                 state.Disarm(generation);
+                state.Previous = null;
                 _statuses.TryRemove(accountId, out _);
                 return;
             }
@@ -55,11 +56,11 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
                 MayRecover(state, generation))
             {
                 state.WorldRestart = status.RecoveryRequested ? 0 : status.RequestedWorldRestart;
-                RequestRecovery(accountId, state, state.WorldRestart == 0 ? "worker_requested" : "world_snapshot");
+                RequestRecovery(accountId, state, state.WorldRestart == 0 ? "worker_requested" : "world_snapshot", status);
                 await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
                 return;
             }
-            var view = ToView(status);
+            var view = ToView(status, state.Previous);
             if (await TryReadCharacterAsync(accountId, token).ConfigureAwait(false) is { } character)
                 view = view with { Character = character };
             if (state.Generation == generation) _statuses[accountId] = view;
@@ -67,10 +68,13 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         finally { state.Gate.Release(); }
     }
 
-    private void RequestRecovery(Guid id, RecoveryState state, string reason)
+    private void RequestRecovery(Guid id, RecoveryState state, string reason, WorkerProcessStatus? finalStatus = null)
     {
         state.RestartPending = true;
-        _statuses[id] = new("后台自动恢复中", Active: true);
+        // Freeze the outgoing worker's totals once, even when replacement takes several retries.
+        var totals = finalStatus is null ? Get(id) : ToView(finalStatus, state.Previous);
+        state.Previous = totals.Stats;
+        _statuses[id] = totals with { Status = "后台自动恢复中", ProcessId = null, Character = null, Activity = null };
         logger.Warn("manager.worker_recovery_requested", new Dictionary<string, object?> { ["workerId"] = id, ["reason"] = reason });
     }
 
@@ -80,7 +84,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         if (state.WorldRestart == 0 && state.Budget.RetryAt(DateTimeOffset.UtcNow) is { } next)
         {
             state.RetryAt = next;
-            _statuses[id] = new("后台重启冷却中", Active: true);
+            _statuses[id] = Get(id) with { Status = "后台重启冷却中" };
             logger.Warn("manager.worker_recovery_limited", new Dictionary<string, object?>
                 { ["workerId"] = id, ["retryAt"] = next });
             return;
@@ -95,7 +99,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             state.UnresponsivePolls = 0;
             state.RestartFailures = 0;
             state.RetryAt = default;
-            _statuses[id] = ToView(status);
+            _statuses[id] = ToView(status, state.Previous);
             logger.Info("manager.worker_recovered", new Dictionary<string, object?> { ["workerId"] = id, ["processId"] = status.ProcessId });
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !MayRecover(state, generation)) { }
@@ -132,10 +136,15 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         }
     }
 
-    private static AccountWorkerView ToView(WorkerProcessStatus status) =>
-        new("后台运行中", status.ProcessId, status.StartedAt, true, status.KillCount, DeathCount: status.DeathCount);
+    private static AccountWorkerView ToView(WorkerProcessStatus status, AccountRunStats? previous) =>
+        new("后台运行中", status.ProcessId, previous?.Started ?? status.StartedAt, true,
+            Total(previous?.KillCount, status.KillCount), DeathCount: Total(previous?.DeathCount, status.DeathCount),
+            Activity: status.Activity);
 
-    public async Task StartAsync(Guid accountId, CancellationToken token, bool scheduled = false)
+    private static long? Total(long? previous, long? current) =>
+        current is null ? previous : (previous ?? 0) + current.Value;
+
+    public async Task StartAsync(Guid accountId, CancellationToken token, AccountRunStats? resume = null, bool scheduled = false)
     {
         RecoveryState state;
         long generation;
@@ -152,7 +161,8 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
                 !(await license.InitializeAsync(token).ConfigureAwait(false)).IsAuthorized)
                 throw new InvalidOperationException("请在全局设置中激活许可证后启动后台任务。");
             if (state.Generation != generation) return;
-            var status = await workers.StartIfAsync(accountId, () => state.Generation == generation, token, scheduled: scheduled).ConfigureAwait(false);
+            var status = await workers.StartIfAsync(accountId, () => state.Generation == generation, token,
+                scheduled: scheduled).ConfigureAwait(false);
             if (status is null) return;
             if (requireAuthorization && !license.IsAuthorized)
             {
@@ -160,7 +170,8 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
                 throw new InvalidOperationException("授权状态已变化，后台进程已退出。");
             }
             if (!state.Arm(generation)) return;
-            _statuses[accountId] = ToView(status);
+            state.Previous = resume;
+            _statuses[accountId] = ToView(status, state.Previous);
             logger.Info("manager.worker_started", new Dictionary<string, object?> { ["workerId"] = accountId });
         }
         finally { state.Gate.Release(); }
@@ -196,6 +207,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         private long _observedGeneration = -1;
 
         internal SemaphoreSlim Gate { get; } = new(1);
+        internal AccountRunStats? Previous { get; set; }
         internal int WorldRestart { get; set; }
         internal bool RestartPending { get; set; }
         internal int UnresponsivePolls { get; set; }

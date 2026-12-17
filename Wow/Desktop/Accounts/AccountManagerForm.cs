@@ -72,6 +72,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Button _removeSelected = Button("removeSelected");
     private readonly Button _openAccountLogs = Button("openAccountLogs", primary: true);
     private readonly Dictionary<Guid, AccountSettingsForm> _settingsWindows = [];
+    private readonly Dictionary<Guid, NavigationRadarForm> _radarWindows = [];
     private GridSelectionHeader _selectionHeader = null!;
     private bool _filling;
 
@@ -194,14 +195,14 @@ internal sealed partial class AccountManagerForm : Form
         _selectionHeader = new GridSelectionHeader(checkedColumn) { Name = "selectAllAccounts" };
         AddText("account", 92);
         AddText("role", 135);
-        AddText("endpoint", 124);
-        AddText("state", 84);
+        AddText("state", 174);
         AddStatistic(WalletColumn, 138);
         AddStatistic(KillCountColumn, 92);
         AddStatistic(KillsPerHourColumn, 86);
         AddStatistic(RunDurationColumn, 94);
         AddStatistic(DeathCountColumn, 82);
         AddAction("settings", 70);
+        AddAction("radar", 68);
         AddAction("deviceRole", 97);
         AddAction(WorkerToggleColumn, 64, useColumnText: false);
         _grid.CellFormatting += (_, e) =>
@@ -210,12 +211,6 @@ internal sealed partial class AccountManagerForm : Form
             if (columnName == WorkerToggleColumn && e.Value is bool active)
             {
                 e.Value = UiText.Get(active ? "停止" : "启动");
-                e.FormattingApplied = true;
-            }
-            else if (columnName == "endpoint" && e.Value is null &&
-                _grid.Rows[e.RowIndex].Tag is AccountProfile account)
-            {
-                e.Value = UiText.Get(account.HardwareProfileId.HasValue ? "配置已删除" : "未绑定");
                 e.FormattingApplied = true;
             }
         };
@@ -263,7 +258,6 @@ internal sealed partial class AccountManagerForm : Form
         _selectionHeader.AccessibleName = UiText.Get("选择列表中的所有项目");
         SetColumnText("account", "账号");
         SetColumnText("role", "角色");
-        SetColumnText("endpoint", "读取编号");
         SetColumnText("state", "状态");
         SetColumnText(WalletColumn, "背包金币");
         SetColumnText(KillCountColumn, "累计击杀");
@@ -271,6 +265,7 @@ internal sealed partial class AccountManagerForm : Form
         SetColumnText(RunDurationColumn, "运行时长");
         SetColumnText(DeathCountColumn, "死亡次数");
         SetColumnText("settings", "设置");
+        SetColumnText("radar", "雷达");
         SetColumnText("deviceRole", "设备/角色");
         SetColumnText(WorkerToggleColumn, "操作");
         if (_tray?.ContextMenuStrip is { } trayMenu)
@@ -293,8 +288,7 @@ internal sealed partial class AccountManagerForm : Form
 
     private async Task ReloadAsync(CancellationToken token, Guid? focus = null)
     {
-        var (profiles, devices) = await Task.Run(() =>
-            (_accounts.Load(), _accounts.ListHardware().ToDictionary(device => device.Id)), token);
+        var profiles = await Task.Run(() => _accounts.Load(), token);
         token.ThrowIfCancellationRequested();
         var checkedIds = CheckedIds();
         _filling = true;
@@ -303,9 +297,7 @@ internal sealed partial class AccountManagerForm : Form
             _grid.Rows.Clear();
             foreach (var account in profiles)
             {
-                var endpoint = account.HardwareProfileId is Guid id && devices.TryGetValue(id, out var device)
-                    ? device.DmaReadEndpoint : null;
-                var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name, null, endpoint);
+                var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name);
                 var row = _grid.Rows[index];
                 row.Tag = account;
                 UpdateWorkerRow(row, account);
@@ -329,11 +321,45 @@ internal sealed partial class AccountManagerForm : Form
         return _grid.Columns[e.ColumnIndex].Name switch
         {
             "settings" => RunUiAsync(token => OpenAccountSettingsAsync(account, token)),
+            "radar" => RunUiAsync(_ => OpenAccountRadarAsync(account)),
             "deviceRole" => ConfigureAndReportAsync(token => EditDeviceRoleAsync(account, token)),
             WorkerToggleColumn when row.Cells[WorkerToggleColumn].Value is bool active =>
                 RunWorkersAsync([account.Id], start: !active, toggleAccountId: account.Id),
             _ => Task.CompletedTask
         };
+    }
+
+    private async Task OpenAccountRadarAsync(AccountProfile account)
+    {
+        if (_radarWindows.TryGetValue(account.Id, out var existing))
+        {
+            if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        var position = _readNavigationPosition ?? _readRoutePosition;
+        if (position is null || _radarMaps is null) throw new InvalidOperationException(UiText.Get("雷达不可用。"));
+        var settings = account.Automation.Normalize();
+        var directory = _workspace.ReadNavigationDirectory();
+        INavigationRadarStore maps = settings.PortableRules is { } portable
+            ? new CloudNavigationRadarStore(WowNavigationMaps.DataBuild.Revision, portable.RadarMaps ?? [])
+            : _radarMaps;
+        await using var terrain = string.IsNullOrWhiteSpace(directory) ? null : new ClientRadarTerrain(directory);
+        using var radar = new NavigationRadarForm(maps, token => position(account, token), _inspectRadar, _validateRadarDoor,
+            directory, settings.Obstacle, RadarPreviewKind.ClientMesh,
+            readMonsters: _readMonsters is null ? null : token => _readMonsters(account, token),
+            readTerrain: terrain is null ? null : terrain.ReadAsync,
+            watchPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token),
+            viewportCache: _workspace.RadarViews,
+            navigate: _navigate is null ? null : (request, progress, token) => _navigate(account,
+                request.Walk ? request with { CameraCalibration = settings.CameraCalibration } : request, progress, token),
+            npcFile: _workspace.Paths.CampNpcs, logger: _workspace.Logger, navigationCache: _workspace.NavigationCache,
+            scanCampNpcs: _scanCampNpcs is null ? null : token => _scanCampNpcs(account, token),
+            accountName: account.Name, readOnlyMap: settings.PortableRules is not null);
+        _radarWindows.Add(account.Id, radar);
+        await radar.ShowModelessAsync(() => _radarWindows.Remove(account.Id));
+        await _workspace.RadarViews.SaveAsync();
     }
 
     private async Task OpenAccountSettingsAsync(AccountProfile account, CancellationToken managerToken)

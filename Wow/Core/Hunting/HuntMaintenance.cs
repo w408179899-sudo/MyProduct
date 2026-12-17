@@ -9,7 +9,7 @@ internal interface IAuctionMailboxSession
 {
     internal const decimal AreaReach = 38m;
     Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
-        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken token);
+        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken token, uint? fixedEntry = null);
 }
 
 internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
@@ -40,9 +40,13 @@ internal sealed class MerchantTradingPausedException() : Exception("角色状态
 
 internal interface IHuntMaintenanceSession
 {
+    bool HasPendingTrade => false;
+    Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) => Task.FromResult(true);
     Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
     Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
+    Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
+        TryUseHearthstoneAsync(expected, token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
     Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token);
     Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) => ReadCarriedArrowsAsync(token);

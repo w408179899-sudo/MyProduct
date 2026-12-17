@@ -14,7 +14,7 @@ internal sealed partial class DmaMerchantSale
         IKeyboardInput input, IAppLogger logger, CancellationToken token,
         MerchantServices services = MerchantServices.Sale | MerchantServices.Arrows | MerchantServices.Repair,
         MerchantSellUi? expectedWindow = null, Func<CancellationToken, Task<bool>>? keepTrading = null, bool limitStarterStock = false,
-        PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard)
+        PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, Action<string>? reportActivity = null)
     {
         var vendor = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
         using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -47,11 +47,20 @@ internal sealed partial class DmaMerchantSale
         }
         if (ui.BlockingPopup || ui.EntryId != vendor.EntryId || ui.Session.Map != vendor.MapId)
             throw new InvalidOperationException("当前窗口与已绑定的清包商人不一致。");
+        if (services.HasFlag(MerchantServices.Sale)) reportActivity?.Invoke("出售物品");
         var result = services.HasFlag(MerchantServices.Sale)
             ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
             : new MerchantSaleResult(0, [], [], null);
+        if (settings.Stormwind && result.Unconfirmed is null && services.HasFlag(MerchantServices.Arrows) &&
+            services.HasFlag(MerchantServices.Repair))
+        {
+            result = await MaintainAsync(ui, result, snapshots, input, logger, MerchantServices.Arrows, keepTrading,
+                limitStarterStock, pointMouseMovement, token, reportActivity).ConfigureAwait(false);
+            if (result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed) return result;
+            services = MerchantServices.Repair;
+        }
         return result.Unconfirmed is not null ? result :
-            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, pointMouseMovement, token).ConfigureAwait(false);
+            await MaintainAsync(ui, result, snapshots, input, logger, services, keepTrading, limitStarterStock, pointMouseMovement, token, reportActivity).ConfigureAwait(false);
     }
 
     private static async Task<MerchantSaleResult> SellBagItemsAsync(MerchantSellUi merchant, MaintenanceSettings settings,
@@ -60,12 +69,14 @@ internal sealed partial class DmaMerchantSale
         CancellationToken token)
     {
         List<BagItem> sold = [];
+        var skipped = 0;
         var resumed = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
         if (resumed is not null)
         {
-            ReportSale(resumed.Item, resumed.Confirmed, resumed: true);
-            if (!resumed.Confirmed) return new(1, [], [], resumed.Item);
-            sold.Add(resumed.Item);
+            ReportSale(resumed.Item, resumed.Outcome, resumed: true);
+            if (resumed.Outcome == SaleOutcome.Unconfirmed) return new(1, [], [], resumed.Item);
+            if (resumed.Outcome == SaleOutcome.Confirmed) sold.Add(resumed.Item);
+            else skipped++;
         }
         var resumedCount = sold.Count;
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -111,6 +122,8 @@ internal sealed partial class DmaMerchantSale
             foreach (var item in candidates)
             {
                 if (item.HasNoVendorValue == true) continue;
+                if (resumed is { Outcome: SaleOutcome.Skipped } &&
+                    (item.Id == resumed.Item.Id || (item.Bag, item.Slot) == (resumed.Item.Bag, resumed.Item.Slot))) continue;
                 ui = await snapshots.ReadSaleWindowAsync(token).ConfigureAwait(false);
                 visibleSlots = ui.Slots.Length;
                 if (!CurrentMerchant(merchant, ui))
@@ -140,9 +153,14 @@ internal sealed partial class DmaMerchantSale
                 }
                 submissions++;
                 var confirmation = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
-                var confirmed = confirmation is { Confirmed: true } && confirmation.Item.Id == item.Id;
-                ReportSale(item, confirmed, resumed: false);
-                if (!confirmed)
+                var sale = confirmation?.Item.Id == item.Id ? confirmation.Outcome : SaleOutcome.Unconfirmed;
+                ReportSale(item, sale, resumed: false);
+                if (sale == SaleOutcome.Skipped)
+                {
+                    skipped++;
+                    continue;
+                }
+                if (sale != SaleOutcome.Confirmed)
                 {
                     outcome = "unconfirmed";
                     return new(candidateCount, sold.ToArray(), noValue, item);
@@ -159,7 +177,7 @@ internal sealed partial class DmaMerchantSale
                 ["entryId"] = merchant.EntryId, ["processId"] = merchant.Session.ProcessId, ["outcome"] = outcome,
                 ["inventoryItems"] = inventory.Items.Length, ["candidates"] = candidateCount, ["noVendorValue"] = noValue.Length,
                 ["visibleSlots"] = visibleSlots, ["unmatchedSlots"] = unmatchedSlots, ["inputRejected"] = inputRejected,
-                ["submitted"] = submissions, ["sold"] = sold.Count,
+                ["submitted"] = submissions, ["sold"] = sold.Count, ["skippedUnchanged"] = skipped,
                 ["firstUnmatchedItemEntryId"] = firstUnmatched?.EntryId, ["firstUnmatchedBag"] = firstUnmatched?.Bag,
                 ["firstUnmatchedSlot"] = firstUnmatched?.Slot, ["firstUnmatchedExpectedQuantity"] = firstUnmatched?.Quantity,
                 ["firstUnmatchedObservedQuantity"] = firstObservedQuantity
@@ -168,10 +186,15 @@ internal sealed partial class DmaMerchantSale
 
         Task CheckSafetyAsync(CancellationToken cancellation) => CheckTradingAsync(keepTrading, cancellation);
 
-        void ReportSale(BagItem item, bool confirmed, bool resumed) => logger.Info(
-            confirmed ? "maintenance.sale.confirmed" : "maintenance.sale.unconfirmed",
+        void ReportSale(BagItem item, SaleOutcome result, bool resumed) => logger.Info(
+            result switch
+            {
+                SaleOutcome.Confirmed => "maintenance.sale.confirmed",
+                SaleOutcome.Skipped => "maintenance.sale.skipped_unchanged",
+                _ => "maintenance.sale.unconfirmed"
+            },
             new Dictionary<string, object?> { ["itemId"] = item.Id, ["entryId"] = item.EntryId, ["item"] = item.Name,
-                ["quantity"] = item.Quantity, ["resumed"] = resumed });
+                ["bag"] = item.Bag, ["slot"] = item.Slot, ["quantity"] = item.Quantity, ["resumed"] = resumed });
     }
 
     private static bool CurrentMerchant(MerchantSellUi expected, MerchantSellUi ui) =>

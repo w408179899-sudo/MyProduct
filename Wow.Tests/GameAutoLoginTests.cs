@@ -9,49 +9,73 @@ namespace Wow.Tests;
 
 internal static class GameAutoLoginTests
 {
-    internal static void DesktopBuildMismatchLogsBothModules()
+    internal static void DesktopSymbolsFollowCurrentModule()
     {
-        var log = new InMemoryAppLogger();
-        var desktop = new VmmProcess.ModuleEntry { vaBase = 1, cbImageSize = 0x2D6000 };
-        var kernel = new VmmProcess.ModuleEntry { vaBase = 2, cbImageSize = 0x1045000 };
-        const string guid = "12345678-1234-1234-1234-123456789abc";
-        var detail = desktop;
-        detail.VersionInfo = new() { fValid = true, sFileVersion = "10.0.19041.1234 (WinBuild.1)" };
-        detail.DebugInfo = new() { fValid = true, sGuid = guid, dwAge = 2 };
-        var other = kernel;
-        other.VersionInfo = new() { fValid = true, sFileVersion = "10.0.19041.1235" };
-        var queries = 0;
-        VmmProcess.ModuleEntry[] Details() { queries++; return [other, detail]; }
-
-        WowLoginWindows.VerifyDesktopBuild(log, desktop, kernel, () => true, () => true, Details, () => 19041);
-        Require(queries == 0 && log.Entries.Count == 0);
-        Reject(() => true, () => false, Details, () => 19041);
-        var entry = log.Entries.Single();
-        Require(entry.EventName == "windows.desktop.version_mismatch" && entry.Level == "warn" && queries == 1);
-        Require(Equals(entry.Fields["failedCheck"], "ntoskrnl.exe.codeView") &&
-            Equals(entry.Fields["windowsBuild"], "19041") &&
-            Equals(entry.Fields["win32kbaseFileVersion"], "10.0.19041.1234") &&
-            Equals(entry.Fields["win32kbaseCodeView"], guid + "/2") &&
-            Equals(entry.Fields["ntoskrnlFileVersion"], "10.0.19041.1235") &&
-            Equals(entry.Fields["ntoskrnlCodeView"], "unknown"));
-        Reject(() => false, () => throw new Exception("不应继续校验"), () => [], () => 19041);
-        Require(Equals(log.Entries.Last().Fields["failedCheck"], "win32kbase.sys.codeView"));
-        kernel.cbImageSize++;
-        Reject(() => throw new Exception(), () => throw new Exception(), () => throw new IOException(), () => throw new IOException());
-        var failed = log.Entries.Last().Fields;
-        Require(Equals(failed["failedCheck"], "ntoskrnl.exe.imageSize") &&
-            Equals(failed["ntoskrnlImageSize"], "0x1045001") && Equals(failed["windowsBuild"], "unknown") &&
-            Equals(failed["win32kbaseFileVersion"], "unknown"));
-        desktop.cbImageSize++;
-        Reject(() => throw new Exception(), () => throw new Exception(), Details, () => 19041);
-        Require(Equals(log.Entries.Last().Fields["failedCheck"], "win32kbase.sys.imageSize"));
-
-        void Reject(Func<bool> screenMatch, Func<bool> kernelMatch, Func<VmmProcess.ModuleEntry[]> details, Func<ulong> build)
+        var module = new VmmProcess.ModuleEntry { vaBase = 0x10000000, cbImageSize = 0x2D8000 };
+        var desktop = Guid.Parse("72012522-5718-4899-4b73-ae5c3ad2407f");
+        Require(WowLoginWindows.OfflineSymbols(desktop, 1, module.cbImageSize) == new SessionSymbolRvas(0x254C60, 0x252E30, 0x24FBE8));
+        Require(WowLoginWindows.OfflineSymbols(desktop, 2, module.cbImageSize) is null);
+        Require(WowLoginWindows.OfflineSymbols(Guid.Empty, 1, module.cbImageSize) is null);
+        var symbols = new Dictionary<string, ulong>
         {
-            try { WowLoginWindows.VerifyDesktopBuild(log, desktop, kernel, screenMatch, kernelMatch, details, build); }
-            catch (InvalidOperationException e) when (e.Message == "目标 Windows 的桌面模块版本不受支持。") { return; }
-            throw new Exception("版本不符时必须保留原拦截。");
+            ["gptiForeground"] = module.vaBase + 0x250000,
+            ["gptCursorAsync"] = module.vaBase + 0x251000,
+            ["gpqForeground"] = module.vaBase + 0x252000
+        };
+        SessionSymbolRvas? Resolve() => WowLoginWindows.TryResolveSymbols(module, name => symbols[name]);
+        Require(Resolve() == new SessionSymbolRvas(0x250000, 0x251000, 0x252000));
+        foreach (var invalid in new ulong[] { 0, module.vaBase - 8, module.vaBase + module.cbImageSize - 4,
+                     symbols["gptiForeground"], module.vaBase + 3 })
+        {
+            symbols["gpqForeground"] = invalid;
+            Require(Resolve() is null);
         }
+    }
+
+    internal static async Task MissingDesktopProcessRetriesAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var attempts = 0;
+        using var channel = new WowDesktopSnapshotChannel<int, GameLoginSnapshot>(
+            "login.ui", () => 1, (_, _, _) =>
+            {
+                if (++attempts == 1) WowLoginWindows.RequireProcess(null);
+                return Task.FromResult(new GameLoginSnapshot(LoginStage.Launcher));
+            }, NoOpAppLogger.Instance);
+        Require((await channel.ReadAsync(limit.Token)).Stage == LoginStage.Launcher && attempts == 2);
+        attempts = 0;
+        Require(!await channel.VerifyAsync(_ => true, limit.Token));
+    }
+
+    internal static void TaskbarRequiresVerifiedLayout()
+    {
+        var bar = new LoginWindow(42, 0x96000000, new(0, 680, 1280, 40), "");
+        var frame = new WowLoginSnapshotProvider.LoginFrame(Guid.NewGuid(), new(10, 20, 30), ExplorerActive: bar);
+        var action = frame.Decision("路");
+        Require(action.Action == LoginAction.ShowDesktop && action.Identity == 42 && bar.Client.Contains(action.Bounds));
+        Require((frame with { ExplorerActive = bar with { Client = new(0, 0, 1280, 40) } }).Decision("路").Action == LoginAction.None);
+        Require((frame with { ExplorerActive = null }).Decision("路").Action == LoginAction.None);
+        Require((frame with { Desktop = 43 }).Decision("路").Action == LoginAction.OpenBattleNet);
+    }
+
+    internal static void SelectionRequiresFocusedGameCursor()
+    {
+        var bounds = new Rectangle(100, 50, 80, 20);
+        var selectionFrame = new WowLoginSnapshotProvider.LoginFrame(Guid.NewGuid(), new(10, 20, 30),
+            Selection: new("charselect", [new("Roadhog", 42, bounds)],
+                Cursor: new(new(110, 55), new(0, 0, 1280, 720)), Foreground: true));
+        var expected = selectionFrame.Decision("Roadhog");
+        Require(expected.Action == LoginAction.EnterCharacter && selectionFrame.MatchesPointer(expected, "Roadhog"));
+        var background = selectionFrame with { Selection = selectionFrame.Selection! with { Foreground = false } };
+        Require(background.Decision("Roadhog").Action == LoginAction.None);
+        Require(background.CursorFor(expected, "Roadhog") is null && !background.MatchesPointer(expected, "Roadhog"));
+        Require(!(selectionFrame with { Selection = selectionFrame.Selection! with { Cursor = null } })
+            .MatchesPointer(expected, "Roadhog"));
+        Require(!selectionFrame.MatchesPointer(expected with { SessionGeneration = Guid.NewGuid() }, "Roadhog"));
+        Require(!selectionFrame.MatchesPointer(expected with { ForegroundProcessIdentity = 21 }, "Roadhog"));
+        Require(!selectionFrame.MatchesPointer(expected, "Other"));
+        Require(!(selectionFrame with { Selection = selectionFrame.Selection! with
+            { Cursor = new(new(180, 55), new(0, 0, 1280, 720)) } }).MatchesPointer(expected, "Roadhog"));
     }
 
     internal static async Task CharacterListProgressRequiresPublishedWindowAsync()
@@ -74,9 +98,10 @@ internal static class GameAutoLoginTests
                     failValidation = true;
                     observedPosition = 1;
                 }
-                var selection = new CharacterSelectionView("charselect", ScrollArea: area, ScrollPosition: observedPosition);
+                var selection = new CharacterSelectionView("charselect", ScrollArea: area, ScrollPosition: observedPosition,
+                    Foreground: true);
                 return Task.FromResult(new WowLoginSnapshotProvider.LoginFrame(generation, default, Selection: selection,
-                    InForeground: true, PreviouslyScannedDown: progress.ScannedDown(generation)));
+                    PreviouslyScannedDown: progress.ScannedDown(generation)));
             }, NoOpAppLogger.Instance, frame => progress.OnPublish(frame, "路"));
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         Require((await channel.ReadAsync(limit.Token)).Decision("路").ScrollDirection == -1 && captures == 2);
@@ -97,6 +122,8 @@ internal static class GameAutoLoginTests
 
     internal static void ActiveBattleNetWindowIsIndependentOfUnreadableSiblings()
     {
+        Require(WowLoginWindows.ReadSharedTable(1, 2, id => id == 1 ? throw new IOException("0/24") : id) == 2);
+        Require(WowLoginWindows.ReadSharedTable(1, 2, id => id == 1 ? id : throw new Exception("不应额外读取")) == 1);
         const ulong entries = 0x2000000, mapping = 0x1930000, desktop = 4;
         const uint thread = 6372, handle = 0x20001;
         const ulong unreadable = 0x1A960, active = 0x29180;
@@ -117,6 +144,25 @@ internal static class GameAutoLoginTests
         var table = new LoginWindowTable(entries, 2, mapping, desktop, thread);
         var windows = WowLoginWindows.ReadWindowEntries(table, ReadTable, ReadWindow, default, readTitles: true, expectedHandle: handle);
         Require(BattleNetLoginLayout.SelectWindow(windows)?.Handle == handle);
+        byte[] WithoutTitle(ulong at, int length) => length == 4 ? throw new IOException("无关标题短读") : ReadWindow(at, length);
+        var partial = WowLoginWindows.ReadWindowEntries(table, ReadTable, WithoutTitle, default, true, handle).Single();
+        Require(partial.Title is null);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, WithoutTitle, default, true, handle, desktopOnly: true).Count == 0);
+        var desktopHeader = header.ToArray();
+        WriteUInt32LittleEndian(desktopHeader.AsSpan(0x1C), 0x96000000);
+        desktopHeader.AsSpan(0x68, 8).Clear();
+        WriteInt32LittleEndian(desktopHeader.AsSpan(0x70), 1280);
+        WriteInt32LittleEndian(desktopHeader.AsSpan(0x74), 720);
+        byte[] Desktop(ulong at, int length) => length == 0x78 ? desktopHeader : WithoutTitle(at, length);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, Desktop, default, true, handle, desktopOnly: true).Count == 0);
+        WriteUInt16LittleEndian(title, 0);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, Desktop, default, true, handle, desktopOnly: true).Single().Handle == handle);
+        WriteUInt16LittleEndian(title, 30);
+        byte[] Shell(ulong at, int length) => length == 30 ? System.Text.Encoding.Unicode.GetBytes("Program Manager") : Desktop(at, length);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, Shell, default, true, handle, desktopOnly: true).Single().Handle == handle);
+        byte[] Other(ulong at, int length) => length == 30 ? new byte[30] : Desktop(at, length);
+        Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, Other, default, true, handle, desktopOnly: true).Count == 0);
+        WriteUInt16LittleEndian(title, 4);
         Require(WowLoginWindows.ReadWindowEntries(table, ReadTable, ReadWindow, default, true, expectedHandle: 0x30001).Count == 0);
         Require(WowLoginWindows.ReadWindowEntries(table with { ThreadId = thread + 1 }, ReadTable, ReadWindow, default, true,
             expectedHandle: handle).Count == 0);
@@ -172,8 +218,14 @@ internal static class GameAutoLoginTests
         Require(updated is { Window: 0x2039C } &&
             updated.PlayButton == new System.Drawing.Rectangle(63, 567, 176, 36));
         Require(BattleNetLoginLayout.Read(image, [window with { Title = "登录" }]) is null);
+        var exact = new LoginWindow(42, 0x17CF0000, new(-1, -1, 1282, 680), null);
+        Require(BattleNetLoginLayout.Read(image, [exact])?.Window == 42);
+        Require(BattleNetLoginLayout.Read(image, [exact with { Style = 0x17CF0001 }]) is null);
+        Require(BattleNetLoginLayout.Read(image, [exact with { Client = new(0, 0, 1282, 680) }]) is null);
+        Require(BattleNetLoginLayout.Read(image, [exact with { Title = "" }]) is null);
         Require(BattleNetLoginLayout.Read(image, [window with { Client = new(-1, -1, 1024, 680) }]) is null);
         image[0x88] ^= 1;
+        Require(BattleNetLoginLayout.Read(image, [exact]) is null);
         Require(!BattleNetLoginLayout.MatchesImage(image));
 
         WriteUInt32LittleEndian(image.AsSpan(0x88), 0x6B18C005);

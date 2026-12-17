@@ -787,7 +787,7 @@ internal static partial class HuntTests
             "登机角色快照只发布会话、存活、飞行状态和位置，不携带选中或软交互目标。");
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
-        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
+        Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "EquipmentItems", "GearPointer", "GearUi", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryEquipment",
                 "RecoveryUi", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
@@ -803,7 +803,7 @@ internal static partial class HuntTests
             Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! ==
                 (field.Name is "AuctionBag" or "CampNpcs" or "Loot" or "RepairResult" or "TransactionItem"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
+            var partialChannels = new[] { "AccountCharacter", "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
             Check((type.GetProperty("UiReloadFailure")!.GetValue(channel) is not null) == (field.Name == "TaxiMap"),
@@ -1224,8 +1224,13 @@ internal static partial class HuntTests
         internal Func<CareAction, SkillObservation<HuntCareSnapshot>>? CareInputRead;
         internal Func<SkillObservation<CharacterIdentity>>? CharacterRead;
         internal int PositionReads;
-        public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token) =>
-            Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
+        internal Action<CharacterIdentity?>? CharacterRequested;
+        public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
+            CharacterIdentity? known = null)
+        {
+            CharacterRequested?.Invoke(known);
+            return Observe(CharacterRead?.Invoke() ?? throw new NotSupportedException());
+        }
         public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>
             Observe(CareRead?.Invoke() ?? throw new NotSupportedException());
         public SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>

@@ -1,0 +1,174 @@
+﻿using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Application.Hunting;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Infrastructure.Paths;
+using Wow.Infrastructure.Vmm;
+
+namespace Wow.Tests;
+
+internal static class StormwindTravelTests
+{
+    internal static void CityFlights()
+    {
+        var navigation = new HuntTests.FakeHuntNavigation();
+        var field = new HuntRoutePoint(-10430.687m, 875.247m, 44.48m);
+        var master = StormwindMaintenance.Flight;
+        PointTaxiRoute? Choose(HuntRoutePoint from, HuntRoutePoint to, string purpose) =>
+            PointTaxiRoute.Choose(navigation, new(0, from, DateTimeOffset.UnixEpoch), to, RouteArrival.Ground(2.25),
+                5000, null, HuntMonsterObstacles.Empty, default, out _, purpose: purpose);
+        if (Choose(field, master, "city_in") is not { From.EntryId: 523, To.EntryId: 352 } ||
+            Choose(master, field, "city_out") is not { From.EntryId: 352, To.EntryId: 523 } ||
+            Choose(field, master, "maintenance") is not null)
+            throw new InvalidOperationException("固定路线应独立选择往返航线。");
+    }
+
+    internal static void FixedLegs()
+    {
+        var navigation = new HuntTests.FakeHuntNavigation
+        {
+            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("已在录制路线上，不应重新规划。")
+        };
+        var start = new RoutePosition(0, StormwindMaintenance.Flight, DateTimeOffset.UnixEpoch);
+        foreach (var (goal, arrival) in new[]
+        {
+            (StormwindMaintenance.Merchant.Position!.Value, RouteArrival.Ground(4)),
+            (StormwindMaintenance.Mail, RouteArrival.Ground(3)),
+            (StormwindMaintenance.Auction.Position!.Value, RouteArrival.Auctioneer),
+            (StormwindMaintenance.Flight, RouteArrival.FlightMaster)
+        })
+        {
+            var route = StormwindMaintenance.Plan(start, goal, navigation, null, default);
+            if (route is not { DetailedGround: true, Waypoints.Count: > 5 } ||
+                !arrival.Contains(route.Waypoints[^1], goal)) throw new InvalidOperationException(goal.ToString());
+            start = new(0, route.Waypoints[^1], start.CapturedAt);
+        }
+        if (StormwindMaintenance.Plan(start with { MapId = 1 }, StormwindMaintenance.Mail, navigation, null, default) is not null)
+            throw new InvalidOperationException("地图错误时不应套用固定路线。");
+    }
+
+    internal static void FixedSettings()
+    {
+        var settings = System.Text.Json.JsonSerializer.Deserialize<MaintenanceSettings>(
+            """{"FixedCity":"Stormwind","UseCityHearthstone":true}""")! with
+        {
+            CleanupNpc = new(1668, "Original", 0) { Position = new(10, 20, 30) }
+        };
+        var saved = MaintenanceNpcSettings.From(settings).Normalize().ApplyTo(new()).Normalize();
+        var json = System.Text.Json.JsonSerializer.Serialize(saved);
+        if (!json.Contains("\"FixedCity\":\"Stormwind\"") || !json.Contains("\"UseCityHearthstone\":true") ||
+            saved.CleanupNpc != settings.CleanupNpc) throw new InvalidOperationException(json);
+    }
+
+    internal static void GridSafety()
+    {
+        var geometry = new TriangleGeometry();
+        void Floor(float z)
+        {
+            var i = geometry.VertexCount;
+            geometry.AddVertex(new(-10, z, -8));
+            geometry.AddVertex(new(-10, z, 8));
+            geometry.AddVertex(new(10, z, 8));
+            geometry.AddVertex(new(10, z, -8));
+            geometry.AddTriangle(i, i + 1, i + 2);
+            geometry.AddTriangle(i, i + 2, i + 3);
+        }
+        void Wall(float from, float to)
+        {
+            var i = geometry.VertexCount;
+            geometry.AddVertex(new(0, 0, from));
+            geometry.AddVertex(new(0, 3, from));
+            geometry.AddVertex(new(0, 3, to));
+            geometry.AddVertex(new(0, 0, to));
+            geometry.AddTriangle(i, i + 1, i + 2);
+            geometry.AddTriangle(i, i + 2, i + 3);
+        }
+        Floor(0);
+        Floor(5);
+        Wall(-8, 2);
+        Wall(5, 8);
+        var start = new RoutePosition(0, new(-8, 0, 0), DateTimeOffset.UnixEpoch);
+        HuntRoutePoint goal = new(8, 0, 0);
+        CollisionWalkGrid Build() => new(start.Point, goal, (_, _, _, _) => geometry, default);
+        var grid = Build();
+        var path = grid.Search(start, goal, .5, null, default);
+        if (path == null || !path.Waypoints.Any(p => p.Y > 2 && p.Y < 5) || path.Waypoints.Any(p => p.Z != 0))
+            throw new InvalidOperationException("Expected a detour through the lower doorway.");
+        var hazard = HuntMonsterObstacles.Empty.WithTerrainExclusion(new(0, 3.5m, 0));
+        if (grid.Search(start, goal, .5, hazard, default) != null ||
+            grid.Search(start, goal with { Z = 5 }, .5, null, default) != null ||
+            grid.Search(start, goal, .5, null, default) == null)
+            throw new InvalidOperationException("A search crossed floors or reused a dynamic exclusion.");
+        Wall(2, 5);
+        if (Build().Search(start, goal, .5, null, default) != null)
+            throw new InvalidOperationException("A closed wall was traversed.");
+        try { grid.Search(start, goal, .5, null, new CancellationToken(true)); }
+        catch (OperationCanceledException) { return; }
+        throw new InvalidOperationException("Grid search ignored cancellation.");
+    }
+
+    internal static int Verify(string directory)
+    {
+        var log = new InMemoryAppLogger();
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "stormwind-test-mesh"));
+        using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, log);
+        HuntRoutePoint flight = new(-8832.475m, 484.288m, 109.6137m);
+        HuntRoutePoint merchant = new(-8795.484m, 709.1133m, 102.2838m);
+        HuntRoutePoint auction = new(-8824.283m, 665.7112m, 97.38406m);
+        HuntRoutePoint mailbox = new(-8815.169m, 652.9228m, 94.89658m);
+        (string Name, HuntRoutePoint From, HuntRoutePoint To, RouteArrival Arrival)[] cases =
+        [
+            ("radar", new(-8848.679m, 496.1458m, 109.6048m), auction, RouteArrival.Auctioneer),
+            ("merchant", new(-8833.517m, 483.4529m, 109.6122m), merchant, RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach)),
+            ("mail", new(-8795.801m, 705.2503m, 102.2821m), mailbox, RouteArrival.Ground(2.8)),
+            ("auction", new(-8813.843m, 651.8971m, 94.89671m), auction, RouteArrival.Auctioneer),
+            ("return", new(-8821.511m, 666.876m, 95.42579m), flight, RouteArrival.FlightMaster),
+            ("street", new(-8833.517m, 483.4529m, 109.6122m), new(-8837.802m, 541.7248m, 97.44958m), RouteArrival.Coordinate(false)),
+            ("offGround", new(-8833.517m, 483.4529m, 109.6122m), new(-8850, 577, 94), RouteArrival.Coordinate(false))
+        ];
+        var failures = 0;
+        // Service coordinates identify the ends of a leg. The next walk starts where the previous
+        // one landed, since a counter or raised platform may separate the NPC from the player.
+        (string Name, HuntRoutePoint Point, RouteArrival Arrival)[] stops =
+        [
+            ("flight", flight, RouteArrival.FlightMaster),
+            ("merchant", merchant, RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach)),
+            ("mail", mailbox, RouteArrival.Ground(2.8)),
+            ("auction", auction, RouteArrival.Auctioneer)
+        ];
+        var stand = flight;
+        for (var i = 0; i < stops.Length; i++)
+        {
+            var source = stops[i];
+            var target = stops[(i + 1) % stops.Length];
+            var leg = nav.PlanTravelLeg(new(0, stand, DateTimeOffset.UnixEpoch), target.Point, target.Arrival.Radius, default);
+            if (leg is not { MapId: 0, Waypoints.Count: > 0 } || leg.Start != stand ||
+                !source.Arrival.Contains(leg.Start, source.Point) || !target.Arrival.Contains(leg.Waypoints[^1], target.Point))
+                throw new InvalidOperationException($"Unreachable service leg {source.Name} to {target.Name} from {stand}.");
+            stand = leg.Waypoints[^1];
+            Console.WriteLine($"{source.Name} {source.Point} -> {target.Name} {target.Point} stand={stand}");
+        }
+        foreach (var (name, from, to, arrival) in cases)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var route = nav.PlanTravelLeg(new(0, from, DateTimeOffset.UnixEpoch), to, arrival.Radius, default);
+            var ok = route is { MapId: 0, Waypoints.Count: > 0 } && arrival.Contains(route.Waypoints[^1], to);
+            Console.WriteLine($"{name} ok={ok} elapsed={watch.ElapsedMilliseconds}ms length={route?.Length:F1} points={route?.Waypoints.Count} last={route?.Waypoints.LastOrDefault()}");
+            if (name == "offGround" ? route != null : !ok) failures++;
+            if (to == mailbox && ok && PathRecordingBuffer.Distance(route!.Waypoints[^1], to) < 1) failures++;
+            if (name == "street" && ok && PathRecordingBuffer.Distance(route!.Waypoints[^1], to) +
+                (double)route.ToWalkRequest().ReachDistance > arrival.Radius + .00001) failures++;
+            if (name is "radar" or "merchant")
+            {
+                var request = new CoordinateNavigationRequest(directory, to, true) { ServiceArrival = arrival };
+                var preview = DmaHuntNavigation.PreviewRadar(directory, new(0, from, DateTimeOffset.UnixEpoch), to,
+                    new(0, WowNavigationMaps.DataBuild.Revision, [], []), new(), cache, log, default, serviceArrival: arrival);
+                var previewOk = preview.Reached && preview.Route.Length > 0 && request.Arrival.Contains(preview.Route[^1], to);
+                Console.WriteLine($"preview {name} ok={previewOk} points={preview.Route.Length}");
+                if (!previewOk) failures++;
+            }
+        }
+        return failures;
+    }
+}

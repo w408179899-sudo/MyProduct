@@ -206,7 +206,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 {
                     committed = true;
                     submitted();
-                    await ClickTaxiAsync(cancel).ConfigureAwait(false);
+                    await ClickServiceAsync(cancel).ConfigureAwait(false);
                 }, token, fare).ConfigureAwait(false)) Unavailable("purchase_guard");
             return null;
         }
@@ -287,7 +287,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                         }, cancel =>
                         {
                             var started = Stopwatch.GetTimestamp();
-                            return ClickTaxiAsync(cancel, (down, up) => logger?.Info("hunt.maintenance.taxi_service_click",
+                            return ClickServiceAsync(cancel, (down, up) => logger?.Info("hunt.maintenance.taxi_service_click",
                                 new Dictionary<string, object?>
                                 {
                                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
@@ -452,7 +452,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         }
     }
 
-    private async Task ClickTaxiAsync(CancellationToken cancellation,
+    private async Task ClickServiceAsync(CancellationToken cancellation,
         Action<OperationResult?, OperationResult?>? report = null)
     {
         OperationResult? down = null;

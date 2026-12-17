@@ -47,6 +47,7 @@ internal sealed partial class HuntController
             error is (TimeoutException or IOException or HuntInputReleaseException or OperationCanceledException))
         {
             var read = error as HuntSnapshotTimeoutException;
+            reportActivity?.Invoke(read is null ? "尝试恢复" : "等待数据");
             if (read is { MissingInitialWorldObjects: true } && workflows is not null &&
                 _maintenanceTrip is null && _pointTaxi?.Snapshot is null && _hearthstoneAttempt is null)
             {

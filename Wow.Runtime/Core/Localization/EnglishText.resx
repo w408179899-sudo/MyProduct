@@ -1336,6 +1336,12 @@
   <data name="打开路径文件夹" xml:space="preserve">
     <value>Open Routes Folder</value>
   </data>
+  <data name="雷达" xml:space="preserve">
+    <value>Radar</value>
+  </data>
+  <data name="雷达不可用。" xml:space="preserve">
+    <value>Radar is unavailable.</value>
+  </data>
   <data name="打开雷达" xml:space="preserve">
     <value>Open Radar</value>
   </data>
@@ -2623,6 +2629,9 @@
   <data name="账号设置和方案「{0}」已保存。" xml:space="preserve">
     <value>Saved account settings and preset “{0}”.</value>
   </data>
+  <data name="已自动保存所选物品的处理方式。其他修改请单独保存。" xml:space="preserve">
+    <value>Selected item rules saved automatically. Save other changes separately.</value>
+  </data>
   <data name="账号设置已保存。" xml:space="preserve">
     <value>Account settings saved.</value>
   </data>
@@ -3130,4 +3139,131 @@
   <data name="休息结束" xml:space="preserve"><value>Until</value></data>
   <data name="请添加休息区间或取消在线休息。" xml:space="preserve"><value>Add a rest window or turn off online rest.</value></data>
   <data name="休息区间重叠，请调整休息时间。" xml:space="preserve"><value>Rest windows overlap. Adjust the rest times.</value></data>
+  <data name="搜索名单或输入关键字" xml:space="preserve"><value>Search or enter keyword</value></data>
+  <data name="添加关键字" xml:space="preserve"><value>Add keyword</value></data>
+  <data name="输入可搜索名单。添加 *科多兽* 后，名字含“科多兽”的怪物都会被过滤。" xml:space="preserve"><value>Type to search. Adding *Kodo* excludes all names containing “Kodo”.</value></data>
+  <data name="寻找怪物" xml:space="preserve">
+    <value>Searching</value>
+  </data>
+  <data name="巡逻中" xml:space="preserve">
+    <value>Patrol</value>
+  </data>
+  <data name="接近怪物" xml:space="preserve">
+    <value>Closing in</value>
+  </data>
+  <data name="拾取中" xml:space="preserve">
+    <value>Looting</value>
+  </data>
+  <data name="返回中心" xml:space="preserve">
+    <value>Returning</value>
+  </data>
+  <data name="释放灵魂" xml:space="preserve">
+    <value>Releasing</value>
+  </data>
+  <data name="跑尸中" xml:space="preserve">
+    <value>Corpse run</value>
+  </data>
+  <data name="复活中" xml:space="preserve">
+    <value>Reviving</value>
+  </data>
+  <data name="复活返程" xml:space="preserve">
+    <value>Returning</value>
+  </data>
+  <data name="前往挂机点" xml:space="preserve">
+    <value>To hunt</value>
+  </data>
+  <data name="探索中" xml:space="preserve">
+    <value>Exploring</value>
+  </data>
+  <data name="前往商人" xml:space="preserve">
+    <value>To vendor</value>
+  </data>
+  <data name="商人整备" xml:space="preserve">
+    <value>At vendor</value>
+  </data>
+  <data name="整备返程" xml:space="preserve">
+    <value>Returning</value>
+  </data>
+  <data name="整备等待" xml:space="preserve">
+    <value>On hold</value>
+  </data>
+  <data name="恢复中" xml:space="preserve">
+    <value>Recovery</value>
+  </data>
+  <data name="炉石回城" xml:space="preserve">
+    <value>Hearthing</value>
+  </data>
+  <data name="灵魂医者" xml:space="preserve">
+    <value>Spirit healer</value>
+  </data>
+  <data name="前往拍卖行" xml:space="preserve">
+    <value>To auction</value>
+  </data>
+  <data name="拍卖上架" xml:space="preserve">
+    <value>Listing</value>
+  </data>
+  <data name="休息中" xml:space="preserve">
+    <value>Resting</value>
+  </data>
+  <data name="前往休息点" xml:space="preserve">
+    <value>To rest</value>
+  </data>
+  <data name="复活宠物" xml:space="preserve">
+    <value>Revive pet</value>
+  </data>
+  <data name="治疗宠物" xml:space="preserve">
+    <value>Heal pet</value>
+  </data>
+  <data name="吃喝中" xml:space="preserve">
+    <value>Eating</value>
+  </data>
+  <data name="乘坐飞机" xml:space="preserve">
+    <value>In flight</value>
+  </data>
+  <data name="尝试脱困" xml:space="preserve">
+    <value>Unsticking</value>
+  </data>
+  <data name="收取邮件" xml:space="preserve">
+    <value>Mail</value>
+  </data>
+  <data name="出售物品" xml:space="preserve">
+    <value>Selling</value>
+  </data>
+  <data name="修理装备" xml:space="preserve">
+    <value>Repairing</value>
+  </data>
+  <data name="补充箭矢" xml:space="preserve">
+    <value>Restocking</value>
+  </data>
+  <data name="等待数据" xml:space="preserve">
+    <value>Waiting</value>
+  </data>
+  <data name="尝试恢复" xml:space="preserve">
+    <value>Recovering</value>
+  </data>
+  <data name="登录中" xml:space="preserve">
+    <value>Login</value>
+  </data>
+  <data name="退出游戏" xml:space="preserve">
+    <value>Logging out</value>
+  </data>
+  <data name="技能循环" xml:space="preserve">
+    <value>Rotation</value>
+  </data>
+  <data name="待命中" xml:space="preserve">
+    <value>Idle</value>
+  </data>
+  <data name="连接设备" xml:space="preserve">
+    <value>Connecting</value>
+  </data>
+  <data name="准备挂机" xml:space="preserve">
+    <value>Preparing</value>
+  </data>
+  <data name="核对交易" xml:space="preserve">
+    <value>Checking</value>
+  </data>
+  <data name="使用固定整备路线" xml:space="preserve"><value>Fixed service route</value></data>
+  <data name="使用炉石回程" xml:space="preserve"><value>Use Hearthstone</value></data>
+  <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
+  <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
 </root>

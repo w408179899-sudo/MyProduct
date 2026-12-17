@@ -220,6 +220,7 @@ internal sealed partial class WowSkillUnits
         var equipment = kindOfRead == InventoryRead.Equipment;
         var expansion = kindOfRead == InventoryRead.BagExpansion;
         var bagCandidates = expansion ? new List<BagExpansionCandidate>() : null;
+        List<BagExpansionCandidate>? openable = expansion ? [] : null;
         var equippedOrdinary = expansion ? Enumerable.Range(0, ordinaryBagEquipmentSlots)
             .Select(index => new Guid(equipped.AsSpan(index * guidSize, guidSize))).ToArray() : [];
         var arrowStacks = ImmutableArray.CreateBuilder<QuiverArrowStack>();
@@ -295,7 +296,8 @@ internal sealed partial class WowSkillUnits
         return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { Stacks = arrowStacks.ToImmutable() },
             unobservedDetails.ToImmutable(), unobservedPrices.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
             candidates.ToArray(), worn.ToArray(), bagCandidates is null ? null :
-                new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray()));
+                new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray())
+                { OpenableItems = openable!.ToArray(), CarriedIds = listed });
 
         bool TransactionItemsLocated() => itemOnly && items.Count != 0 || damaged is not null && listed.Count == damaged.Count;
 
@@ -381,6 +383,8 @@ internal sealed partial class WowSkillUnits
                 {
                     if (catalog.Kind(entry) == (1u, 0u) && catalog.Name(entry) is { } name)
                         bagCandidates.Add(new(id, entry, name, bag, i + 1));
+                    else if (catalog.HasLootFlag(entry) && catalog.Name(entry) is { } title)
+                        openable!.Add(new(id, entry, title, bag, i + 1));
                     continue;
                 }
                 if (readWorn)

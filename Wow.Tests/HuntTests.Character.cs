@@ -70,10 +70,12 @@ internal static partial class HuntTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var token = deadline.Token;
         var identity = new CharacterIdentity(Scope, "甲", 46, 3);
+        var requests = new List<CharacterIdentity?>();
         var reads = 0;
         ulong? copper = 1234567;
         var reader = new FakeReader
         {
+            CharacterRequested = requests.Add,
             CharacterRead = () => new(identity, true),
             TaxiWalletRead = session =>
             {
@@ -81,17 +83,60 @@ internal static partial class HuntTests
                 return copper is { } value ? new(session, value) : throw new IOException("模拟短读");
             }
         };
-        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var clock = new Clock();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, clock: clock);
         IWorkerSnapshotSource worker = provider;
         Check(await provider.ReadCharacterAsync(token) == identity && reads == 0, "独立角色资料读取不附加钱包读取。");
-        Check((await worker.ReadCharacterAsync(token)).WalletCopper == copper, "账号列表使用正式钱包余额。");
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == copper && reads == 1, "账号首次刷新立即发布余额。");
+        requests.Clear();
+        copper = 42;
+        identity = identity with { Level = 47 };
+        clock.Advance(59999);
+        Check(await worker.ReadCharacterAsync(token) == (identity with { Level = 46, WalletCopper = 1234567 }) &&
+            reads == 1 && requests.Count == 0, "一分钟内角色资料与钱包不重复读取。");
+        clock.Advance(1);
+        Check(await worker.ReadCharacterAsync(token) == (identity with { WalletCopper = 42 }) && reads == 2 &&
+            requests is [{ Name: "甲", ClassId: 3 }], "满一分钟更新等级与余额，复用已发布的姓名和职业。");
         copper = null;
-        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 1234567, "同会话短读保留已发布余额。");
+        clock.Advance(60000);
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 42 && reads == 3, "同会话短读保留已发布余额。");
+        clock.Advance(2000);
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 42 && reads == 3, "短读后不随每轮状态刷新重试。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         identity = new(reader.Scope, "乙", 11, 3);
-        Check(await worker.ReadCharacterAsync(token) == identity, "换角后钱包未发布仍显示新角色，不沿用旧余额。");
+        Check(await worker.ReadCharacterAsync(token) == identity && reads == 4 && requests[^1] is null,
+            "换角立即重新采集姓名和职业，未发布不沿用旧余额。");
         copper = 0;
-        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 0, "真实零余额更新。");
+        clock.Advance(60000);
+        Check((await worker.ReadCharacterAsync(token)).WalletCopper == 0 && reads == 5, "真实零余额更新。");
+    }
+
+    internal static async Task AccountCharacterPartialReadAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var token = deadline.Token;
+        var clock = new Clock();
+        var identity = new CharacterIdentity(Scope, "甲", 46);
+        var requests = new List<CharacterIdentity?>();
+        var reader = new FakeReader
+        {
+            CharacterRequested = requests.Add,
+            CharacterRead = () => new(identity, identity.ClassId.HasValue && identity.Level.HasValue)
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, clock: clock);
+        IWorkerSnapshotSource worker = provider;
+        Check((await worker.ReadCharacterAsync(token)).ClassId is null, "职业未读到时不编造默认值。");
+        clock.Advance(60000);
+        identity = identity with { Level = null, ClassId = 3 };
+        Check(await worker.ReadCharacterAsync(token) is { ClassId: 3, Level: 46 } &&
+            requests[^1] is { Name: "甲", ClassId: null }, "补齐职业并保留原等级和姓名。");
+        clock.Advance(60000);
+        identity = identity with { Level = 47 };
+        Check(await worker.ReadCharacterAsync(token) is { ClassId: 3, Level: 47 } &&
+            requests[^1] is { Name: "甲", ClassId: 3 }, "已发布的职业和姓名传给采集器复用。");
+        identity = identity with { Level = 48 };
+        Check(await provider.ReadCharacterInSessionAsync(Scope, token) == identity && requests[^1] is null,
+            "登录退出核验不受账号列表的轮询间隔影响。");
     }
 
     internal static async Task CharacterSnapshotUsesOnlyCurrentSessionAsync()

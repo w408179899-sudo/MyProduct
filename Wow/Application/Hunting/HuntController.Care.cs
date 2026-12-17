@@ -63,7 +63,7 @@ internal sealed partial class HuntController
             {
                 if (improved) progressMonitor?.Confirmed();
                 else progressMonitor?.Waiting();
-                SetState(HuntState.Care);
+                SetState(HuntState.Care, recovery.Food ? "吃喝中" : null);
                 return true;
             }
 
@@ -105,9 +105,9 @@ internal sealed partial class HuntController
                 var mana = rule.Subject is CareSubject.PlayerMana or CareSubject.PetMana;
                 var goal = Math.Max(rule.BelowPercent, mana ? settings.Care.Rest.ResumeMana : settings.Care.Rest.ResumeHealth);
                 _careRecovery = new(recipient.Id, rule.TargetsPet, recipient.Health, recipient.Mana,
-                    mana ? 0 : goal, mana ? goal : 0, rule.UsesAura ? rule.AuraId : 0, now, now);
+                    mana ? 0 : goal, mana ? goal : 0, rule.UsesAura ? rule.AuraId : 0, now, now, Food: true);
                 _careAttempt = _careAttempt with { Deadline = now + (rule.UsesAura ? FoodAuraWait : RecoveryProgressWait) };
-                SetState(HuntState.Care);
+                SetState(HuntState.Care, "吃喝中");
             }
             _lastProgress = now;
             return true;
@@ -186,5 +186,6 @@ internal sealed partial class HuntController
     private sealed record CareAttempt(CareRule Rule, Guid Recipient, long? Before, DateTimeOffset Deadline);
     private sealed record PetRest(Guid Id, CareResource Health, int ResumeHealth);
     private sealed record CareRecovery(Guid Recipient, bool Pet, CareResource? Health, CareResource? Mana,
-        int ResumeHealth, int ResumeMana, uint AuraId, DateTimeOffset Started, DateTimeOffset LastProgress, PetRest? RestingPet = null);
+        int ResumeHealth, int ResumeMana, uint AuraId, DateTimeOffset Started, DateTimeOffset LastProgress, PetRest? RestingPet = null,
+        bool Food = false);
 }

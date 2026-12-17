@@ -138,6 +138,7 @@ internal interface IHuntSession : ISkillCombatSession
 
 internal interface IHuntNavigation
 {
+    bool AllowsFixedRoute(CoordinateRoute route) => true;
     ITaxiDirectory? Taxis => null;
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
@@ -154,6 +155,8 @@ internal interface IHuntNavigation
     // Returns the first directly reachable destination in input order, or -1.
     int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token);
     bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token);
+    EscapeStep? PlanEscape(RoutePosition start, HuntRoutePoint? goal, HuntEscape memory,
+        HuntMonsterObstacles obstacles, CancellationToken token) => null;
     IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
         bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
 }

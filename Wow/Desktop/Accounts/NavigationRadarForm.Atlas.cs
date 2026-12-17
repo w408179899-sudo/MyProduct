@@ -171,7 +171,7 @@ internal sealed partial class NavigationRadarForm
             _map = _saved = next;
             _position = null;
             _target = _anchor = null;
-            _auctioneer = false;
+            _serviceArrival = null;
             _history.Clear();
             _canvas.Player = null;
             _canvas.Terrain = null;
@@ -302,7 +302,10 @@ internal sealed partial class NavigationRadarForm
 
     private void SetServiceTarget(RadarMark mark)
     {
-        _auctioneer = mark.Kind.HasFlag(RadarLayer.Auction);
+        _serviceArrival = mark.Kind.HasFlag(RadarLayer.Auction) ? RouteArrival.Auctioneer :
+            mark.Kind.HasFlag(RadarLayer.Flight) ? RouteArrival.FlightMaster :
+            (mark.Kind & (RadarLayer.Vendor | RadarLayer.Repair)) != 0
+                ? RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach) : null;
         if (!mark.Place)
             _log.Info("radar.npc.selected", new Dictionary<string, object?> {
                 ["map"] = _map?.MapId, ["entry"] = mark.Entry, ["name"] = mark.Name, ["services"] = mark.Kind.ToString(),
@@ -316,7 +319,7 @@ internal sealed partial class NavigationRadarForm
         foreach (var height in heights)
             menu.Items.Add($"目标 Z {height:F2}", null, (_, _) =>
             {
-                _auctioneer = false;
+                _serviceArrival = null;
                 _target = point with { Z = height };
                 _floorMode.SelectedIndex = 2;
                 _floor.Value = height;

@@ -9,11 +9,12 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class DmaHuntSession : IAuctionMailboxSession
 {
-    private static readonly TimeSpan MailConfirmationLimit = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan MailVisitLimit = TimeSpan.FromSeconds(35);
+    internal static TimeSpan MailCollectionLimit(bool submittedOrCollecting) =>
+        TimeSpan.FromSeconds(submittedOrCollecting ? 10 : 5);
+    internal static readonly TimeSpan MailVisitLimit = TimeSpan.FromSeconds(50);
 
     public async Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
-        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry = null)
     {
         await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
         if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
@@ -40,7 +41,9 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 MailboxSurvey? survey = null;
                 try { survey = await snapshots.ReadMailboxesAsync(frame.Session, scan.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested && scan.IsCancellationRequested) { }
-                var candidates = survey?.Objects.Where(box => PathRecordingBuffer.Distance(box.Position, anchor) <= 75)
+                var candidates = survey?.Objects.Where(box => fixedEntry.HasValue
+                    ? box.EntryId == fixedEntry && PathRecordingBuffer.Distance(box.Position, StormwindMaintenance.Mail) <= 2
+                    : PathRecordingBuffer.Distance(box.Position, anchor) <= 75)
                     .OrderBy(box => PathRecordingBuffer.Distance(box.Position, anchor)).Take(5).ToArray() ?? [];
                 Log("mailbox.scan", ("attempt", attempt), ("candidates", candidates.Length));
                 foreach (var box in candidates)
@@ -170,9 +173,10 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         async Task<string> CollectAsync(MailboxWindow window)
         {
             using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            confirmation.CancelAfter(MailConfirmationLimit);
             WowSnapshotStamp? stamp = null;
             var sawCollecting = window.Collecting;
+            var limit = MailCollectionLimit(sawCollecting);
+            confirmation.CancelAfter(limit);
             try
             {
                 if (!sawCollecting)
@@ -191,7 +195,8 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                         Log("mailbox.collect_retry", ("attempt", attempt), ("reason", "click_not_sent"));
                     }
                     if (stamp is null) return "click_not_sent";
-                    confirmation.CancelAfter(MailConfirmationLimit);
+                    limit = MailCollectionLimit(submittedOrCollecting: true);
+                    confirmation.CancelAfter(limit);
                 }
                 var finished = await WaitAsync(stamp, ui =>
                 {
@@ -205,7 +210,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
             catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested)
             {
                 Log("mailbox.collect_confirmation_timeout", ("submitted", stamp is not null), ("observedCollecting", sawCollecting),
-                    ("seconds", (int)MailConfirmationLimit.TotalSeconds));
+                    ("seconds", (int)limit.TotalSeconds));
                 return stamp is not null || sawCollecting ? "submitted_unconfirmed" : "button_unconfirmed";
             }
         }

@@ -42,7 +42,7 @@ internal sealed partial class NavigationRadarForm
         var request = new CoordinateNavigationRequest(_clientDirectory, target, Walk: true)
         {
             ExpectedMapId = map.MapId,
-            Auctioneer = _auctioneer,
+            ServiceArrival = _serviceArrival,
             RadarDoors = map.Doors,
             WalkDistanceLimit = _walkDistanceLimit.Value
         };
