@@ -1,3 +1,4 @@
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
@@ -293,16 +294,24 @@ internal sealed partial class HuntController
         var target = attempt.Target;
         var noDefense = DefenseMovementGuard();
         var interruptedForDefense = false;
-        var approaching = !loot.CorpseWithinReach;
+        var clear = ClearLootLine(loot.Position, position, token);
+        var approaching = !loot.CorpseWithinReach || !clear;
+        var walkingStraight = false;
         var reachedInteractionRange = false;
         if (approaching)
         {
             if (now < attempt.NextApproach) return true;
+            attempt.Faced = false;
             var moved = await ApproachCorpseAsync().ConfigureAwait(false);
+            if (walkingStraight && moved == HuntMove.Blocked) attempt.PlanApproach = true;
             if (!interruptedForDefense && !reachedInteractionRange && moved is HuntMove.Blocked or HuntMove.Interrupted)
             {
                 if (attempt.NextApproach == default)
-                    logger.Info("hunt.loot.approach", new Dictionary<string, object?> { ["target"] = target, ["result"] = moved.ToString() });
+                    logger.Info("hunt.loot.approach", new Dictionary<string, object?>
+                    {
+                        ["target"] = target, ["result"] = moved.ToString(), ["clearLine"] = clear,
+                        ["movement"] = walkingStraight ? "straight" : "planned"
+                    });
                 if (bestEffort) return false;
                 attempt.NextApproach = _clock.GetUtcNow() + InputWait;
             }
@@ -323,7 +332,8 @@ internal sealed partial class HuntController
         var priorSubmission = attempt.WasSubmitted;
         attempt.SetPhase(action == HuntLootAction.Loot ? LootPhase.WaitLoot : LootPhase.WaitSkin, now);
         attempt.WasSubmitted = true;
-        if (await game.TryLootAsync(loot, action, token).ConfigureAwait(false))
+        if (await game.TryLootAsync(loot, action, token, current => current.Corpse is { } live &&
+            ClearLootLine(current.Position, live.Position, token)).ConfigureAwait(false))
         {
             if (action == HuntLootAction.Loot) attempt.Since = _clock.GetUtcNow();
             LogLoot(action == HuntLootAction.Loot ? "hunt.loot.request" : "hunt.skin.request", attempt.Target);
@@ -343,18 +353,40 @@ internal sealed partial class HuntController
 
         async Task<HuntMove> ApproachCorpseAsync()
         {
-            Func<HuntWorld, CancellationToken, Task<bool>> guard = KeepCorpseAsync;
-            if (IsFreeHunt)
+            if (navigation is null) return HuntMove.Blocked;
+            var start = frame with { Position = loot.Position };
+            var obstacles = await ReadMovementMonsterObstaclesAsync(start, token).ConfigureAwait(false);
+            if (obstacles is null) return HuntMove.Interrupted;
+            if (clear && !attempt.PlanApproach && !obstacles.Blocks(start.Position.Point, position))
             {
-                var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
-                if (obstacles is null || obstacles.Blocks(frame.Position.Point, position)) return HuntMove.Interrupted;
-                guard = GuardMovementAgainstMonsterGroups(frame, guard,
+                walkingStraight = true;
+                var guard = GuardMovementAgainstMonsterGroups(start, KeepCorpseAsync,
                     (current, observed) => !observed.Blocks(current.Position.Point, position));
+                var request = SinglePoint(start, position, .85m) with { PreciseNavigation = true };
+                return await MoveAsync(start, request, guard, token).ConfigureAwait(false);
             }
 
-            // Aim at the corpse itself and let the loot snapshot stop movement at three-dimensional reach.
-            var request = SinglePoint(frame, position, .85m) with { PreciseNavigation = true };
-            return await MoveAsync(frame, request, guard, token).ConfigureAwait(false);
+            var observedAt = _clock.GetTimestamp();
+            var avoid = WithBlocks(obstacles);
+            var route = navigation.PlanLootApproach(start.Position, position, avoid, AcceptLanding, token);
+            if (route is null || route.MapId != start.Position.MapId || route.Waypoints.Count == 0 ||
+                avoid.Blocks(route) || !AcceptLanding(route.Waypoints[^1])) return HuntMove.Blocked;
+
+            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
+                PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
+                !await KeepCorpseAsync(current, token).ConfigureAwait(false)) return HuntMove.Interrupted;
+            var progress = new HuntRouteProgress();
+            var follow = GuardMovementAgainstMonsterGroups(current, KeepCorpseAsync,
+                (next, live) => !progress.Blocks(next, live), observedAt);
+            LogPlannedPoint(route);
+            var walk = route.ToWalkRequest();
+            return await MoveAsync(current, progress.Track(walk with { ReachDistance = Math.Min(.3m, walk.ReachDistance) }),
+                follow, token).ConfigureAwait(false);
+
+            bool AcceptLanding(HuntRoutePoint point) =>
+                PathRecordingBuffer.Distance(point, position) <= (double)HuntLoot.Reach &&
+                ClearLootLine(start.Position with { Point = point }, position, token);
         }
 
         async Task<bool> KeepCorpseAsync(HuntWorld current, CancellationToken cancellation)
@@ -365,14 +397,22 @@ internal sealed partial class HuntController
                 return false;
             }
             var value = await game.ReadLootAsync(target, cancellation).ConfigureAwait(false);
-            var sameCorpse = value.Session == current.Session && value.Id == target && value.Life == HuntLife.Alive &&
-                (value.Selected == Guid.Empty || value.Selected == target) && value.Corpse is { } corpse &&
-                (action == HuntLootAction.Loot ? corpse.Lootable : !corpse.Lootable && corpse.Skinnable);
-            if (!approaching || !sameCorpse) return sameCorpse;
-            reachedInteractionRange = value.CorpseWithinReach;
-            return !reachedInteractionRange;
+            if (value.Session != frame.Session || current.Session != frame.Session || value.Id != target ||
+                value.Life != HuntLife.Alive || value.Selected != Guid.Empty && value.Selected != target ||
+                value.Corpse is not { } corpse ||
+                (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable)) return false;
+            if (!approaching) return true;
+            if (!walkingStraight && !value.CorpseWithinReach) return true;
+            var visible = ClearLootLine(value.Position, corpse.Position, cancellation);
+            reachedInteractionRange = value.CorpseWithinReach && visible;
+            if (reachedInteractionRange) return false;
+            return (!walkingStraight || visible) && PathRecordingBuffer.Distance(position, corpse.Position) < .5;
         }
     }
+
+    private bool ClearLootLine(RoutePosition from, HuntRoutePoint corpse, CancellationToken token) =>
+        navigation is not null && game.IsDirectMovementClear(from, corpse) &&
+        navigation.HasClearShot(from, null, corpse, HuntLoot.CorpseRayHeight, token);
 
     private void ScheduleLootInventoryChecks()
     {
@@ -430,6 +470,7 @@ internal sealed partial class HuntController
         internal bool WasSubmitted;
         internal bool SkinCastSeen;
         internal bool Faced;
+        internal bool PlanApproach;
         private DateTimeOffset? _pausedAt;
 
         internal void Pause(DateTimeOffset now) => _pausedAt ??= now;
@@ -453,6 +494,7 @@ internal sealed partial class HuntController
             WindowSeen = false;
             WasSubmitted = false;
             Faced = false;
+            PlanApproach = false;
         }
     }
 

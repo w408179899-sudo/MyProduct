@@ -2,7 +2,10 @@ using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
-internal sealed record RouteCamera(double Yaw, double PitchDown, DateTimeOffset CapturedAt);
+internal sealed record RouteCamera(double Yaw, double PitchDown, DateTimeOffset CapturedAt)
+{
+    internal CameraProjection? Projection { get; init; }
+}
 internal sealed record RouteFollowPose(RoutePosition Position, RouteCamera Camera, bool IsDead);
 internal sealed record RadarActiveRoute(Guid Id, HuntRoutePoint Start, IReadOnlyList<HuntRoutePoint> Waypoints, int NextWaypoint);
 internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal ReachDistance, bool FromStart = false,

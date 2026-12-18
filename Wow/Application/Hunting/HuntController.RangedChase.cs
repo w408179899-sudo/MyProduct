@@ -35,6 +35,8 @@ internal sealed partial class HuntController
             combat.CastingSpell != 0 || combat.ChannelSpell != 0) return "combat_changed";
 
         var needsCloserRange = _skills.OpeningApproachRange(combat) is > 0 || !combat.HasReadySkill && combat.ApproachRange is > 0;
+        if (StraightShot && frame.TargetWithinSkillReach && (_skills.HasReadyOpening(combat) ||
+            !needsCloserRange && combat.HasReadySkill)) return "cast_distance";
         if (frame.TargetDistance is <= HuntWorld.RangedStopDistance && !needsCloserRange) return "cast_distance";
 
         var yaw = frame.ForwardYaw;

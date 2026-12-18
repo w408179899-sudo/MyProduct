@@ -63,17 +63,17 @@ internal sealed partial class HuntController
                     DeferPendingTrade(interrupted);
                 else
                     return now < _nextSupplyCheck ? _waitingForCriticalSupplies :
-                        await CheckDurabilityOnlyAsync(frame, token, throttle: true).ConfigureAwait(false);
+                        await CheckRepairReturnAsync(frame, "pending_trade", token).ConfigureAwait(false);
             }
         }
         if (_maintenanceTrip is null)
         {
-            if (frame.PlayerLevel is not >= MinimumMerchantMaintenanceLevel || navigation is null)
-                return await CheckDurabilityOnlyAsync(frame, token).ConfigureAwait(false);
             if (now < _nextSupplyCheck) return _waitingForCriticalSupplies;
+            if (navigation is null)
+                return await CheckRepairReturnAsync(frame, "navigation", token).ConfigureAwait(false);
             var effective = CityRoute.Resolve(settings.Maintenance);
             if (effective.City is { } selected && frame.Position.MapId != selected.MapId)
-                return await CheckDurabilityOnlyAsync(frame, token, throttle: true).ConfigureAwait(false);
+                return await CheckRepairReturnAsync(frame, "city_map", token).ConfigureAwait(false);
             var cleanup = effective.City is not null ? effective.CleanupNpc : CleanupMerchant(frame.Position.MapId);
             var configuredRepair = effective.RepairNpc is { IsValid: true, CanRepair: true, Position: not null } npc &&
                 npc.MapId == frame.Position.MapId ? npc : null;
@@ -95,7 +95,15 @@ internal sealed partial class HuntController
                         new Dictionary<string, object?> { ["mapId"] = frame.Position.MapId });
                     _hearthstoneResume = null;
                 }
-                return await CheckDurabilityOnlyAsync(frame, token, throttle: true).ConfigureAwait(false);
+                return await CheckRepairReturnAsync(frame, "no_vendor", token).ConfigureAwait(false);
+            }
+            var repairOnly = frame.PlayerLevel is not >= MinimumMerchantMaintenanceLevel;
+            if (repairOnly && !await maintenance.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false))
+            {
+                _waitingForCriticalSupplies = false;
+                if (State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
+                ResetHearthstone();
+                return false;
             }
             var stock = await ReadMaintenanceSuppliesAsync(token).ConfigureAwait(false);
             _nextSupplyCheck = now + SupplyCheckInterval;
@@ -107,22 +115,19 @@ internal sealed partial class HuntController
             }
             _waitingForCriticalSupplies = stock.NeedsRepair;
             if (!stock.NeedsRepair && State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
-            var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
-                ? home : frame.Position.Point;
-            if (IsFreeHunt && !_freeStarted &&
-                settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
-                resume = start.Point;
-            if (await TryStartHearthstoneAsync(frame, stock, resume, token).ConfigureAwait(false)) return true;
-            if (!hasLocalMerchant || stock.NeedsRepair && repair is null)
+            var resume = MaintenanceResume(frame);
+            if (await TryStartHearthstoneAsync(frame, stock.NeedsRepair, !repairOnly && stock.BagsFull, resume, token).ConfigureAwait(false)) return true;
+            if (stock.NeedsRepair && repair is null)
             {
-                if (stock.NeedsRepair) SetState(HuntState.MaintenanceBlocked);
-                return stock.NeedsRepair;
+                WaitForRepair(frame, "no_repair_vendor");
+                return true;
             }
-            var bagsFull = cleanup is not null && stock.BagsFull;
+            if (!hasLocalMerchant) return false;
+            var bagsFull = !repairOnly && cleanup is not null && stock.BagsFull;
             var lowDurability = stock.NeedsRepair;
             if (!bagsFull && !lowDurability) return false;
 
-            var refillArrows = arrow is not null && stock.CanRefillArrows;
+            var refillArrows = !repairOnly && arrow is not null && stock.CanRefillArrows;
             if (refillArrows && CarriedArrowStock.HasStarterLimit(frame.PlayerLevel))
             {
                 var carried = await maintenance.ReadCarriedArrowsAsync(token).ConfigureAwait(false);
@@ -131,18 +136,18 @@ internal sealed partial class HuntController
             }
 
             if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
-            var sell = cleanup is not null && (bagsFull || lowDurability);
+            var sell = !repairOnly && cleanup is not null && (bagsFull || lowDurability);
             var repairStop = (sell && refillArrows && SameMerchantLocation(cleanup, arrow) ? configuredRepair : null) ??
                 (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
             var fromInn = effective.City is { } city && city.DirectFromHearthstone(
-                _hearthstoneResume?.MapId == city.MapId, frame.Position);
+                _hearthstoneResume is not null, frame.Position);
             _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null, fromInn),
                 bagsFull, lowDurability, refillArrows)
             {
                 City = effective.City,
-                Auctioneer = effective.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
+                Auctioneer = !repairOnly && effective.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
                     auctioneer.MapId == frame.Position.MapId ? auctioneer : null
             };
             SaveWorkflow();
@@ -479,17 +484,44 @@ internal sealed partial class HuntController
         logger.Warn("hunt.maintenance.auction_retry");
     }
 
-    private async Task<bool> CheckDurabilityOnlyAsync(HuntWorld frame, CancellationToken token, bool throttle = false)
+    private HuntRoutePoint MaintenanceResume(HuntWorld frame)
+    {
+        var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
+            ? home : frame.Position.Point;
+        if (IsFreeHunt && !_freeStarted &&
+            settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
+            resume = start.Point;
+        return resume;
+    }
+
+    private async Task<bool> CheckRepairReturnAsync(HuntWorld frame, string reason, CancellationToken token)
     {
         _waitingForCriticalSupplies = await maintenance!.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false);
-        if (throttle) _nextSupplyCheck = _clock.GetUtcNow() + SupplyCheckInterval;
+        _nextSupplyCheck = _clock.GetUtcNow() + SupplyCheckInterval;
         if (_waitingForCriticalSupplies)
         {
-            if (State != HuntState.MaintenanceBlocked) logger.Warn("hunt.maintenance.repair_required");
-            SetState(HuntState.MaintenanceBlocked);
+            if (await TryStartHearthstoneAsync(frame, true, false, MaintenanceResume(frame), token).ConfigureAwait(false))
+                return true;
+            WaitForRepair(frame, reason);
         }
-        else if (State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
+        else
+        {
+            ResetHearthstone();
+            if (State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
+        }
         return _waitingForCriticalSupplies;
+    }
+
+    private void WaitForRepair(HuntWorld frame, string reason)
+    {
+        if (State != HuntState.MaintenanceBlocked)
+            logger.Warn("hunt.maintenance.repair_required", new Dictionary<string, object?>
+            {
+                ["reason"] = reason, ["mapId"] = frame.Position.MapId, ["city"] = settings.Maintenance.FixedCity,
+                ["playerLevel"] = frame.PlayerLevel, ["hearthstoneTried"] = _hearthstoneTried
+            });
+        SetState(HuntState.MaintenanceBlocked);
+        progressMonitor?.WaitingForTargets();
     }
 
     private void DeferUnresolvedSupplies(MaintenanceTrip trip, bool critical)

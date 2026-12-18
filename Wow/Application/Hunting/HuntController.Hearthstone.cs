@@ -31,20 +31,20 @@ internal sealed partial class HuntController
             settings.Maintenance.ArrowNpc is { IsValid: true, CanRepair: true, SellsGoods: true, Position: not null };
     }
 
-    private async Task<bool> TryStartHearthstoneAsync(HuntWorld frame, HuntMaintenanceSupplies stock,
+    private async Task<bool> TryStartHearthstoneAsync(HuntWorld frame, bool needsRepair, bool bagsFull,
         HuntRoutePoint resume, CancellationToken token)
     {
         var city = settings.Maintenance.City;
-        if (city is not null && (!settings.Maintenance.UseCityHearthstone || frame.Position.MapId != city.MapId ||
+        if (city is not null && (!settings.Maintenance.UseCityHearthstone || frame.Position.MapId == city.MapId &&
             city.InCity(frame.Position.Point))) return false;
-        if (!stock.NeedsRepair && !(city is not null && stock.BagsFull))
+        if (!needsRepair && !(city is not null && bagsFull))
         {
             ResetHearthstone();
             return false;
         }
-        if (_hearthstoneTried || city is null && (!stock.HasBrokenEquipment || !HasConfiguredRepairVendor())) return false;
+        if (_hearthstoneTried || city is null && !HasConfiguredRepairVendor()) return false;
 
-        var result = city is not null ? await maintenance!.TryCityHearthstoneAsync(frame, token).ConfigureAwait(false) :
+        var result = city is not null ? await maintenance!.TryCityHearthstoneAsync(frame, city, token).ConfigureAwait(false) :
             await maintenance!.TryUseHearthstoneAsync(frame, token).ConfigureAwait(false);
         var now = _clock.GetUtcNow();
         if (result == HearthstoneUseResult.Deferred)

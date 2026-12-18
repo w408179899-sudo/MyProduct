@@ -30,7 +30,7 @@ internal sealed partial class WowSkillReader
     private WowPetCombatLayout? _petCombat;
     private WowRecoveryUi? _recoveryUi;
     private readonly WowRoutePositionProbe.PositionCapture _huntPose = new(vmm);
-    private readonly WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
+    private WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {

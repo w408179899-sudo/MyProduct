@@ -10,6 +10,122 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task ElitePatrolAsync()
+    {
+        var elite = EliteAt(new(50, 0, 0));
+        var game = FreeGame(elite);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation { Local = (_, _, _) => null };
+        var bot = FreeBot(game, clock, nav);
+        foreach (var x in new[] { 50, 48, 46 })
+        {
+            game.Monsters = new(Scope, [elite with { Position = new(x, 0, 0) }]);
+            if (x == 46) nav.Local = (position, point, _) => GroundRoute(position, point);
+            await bot.TickAsync(default);
+            clock.Advance(700);
+        }
+        Check(game.Moves.Count == 1 && Math.Abs(game.Moves[0].Route.Points[^1].Y) > 35,
+            "迎面巡逻精英尚在圈外也要提前侧向撤离。");
+
+        game = FreeGame(elite);
+        clock = new Clock();
+        nav.Local = (_, _, _) => null;
+        bot = FreeBot(game, clock, nav);
+        foreach (var x in new[] { -4, -2, 0 })
+        {
+            NearbyMonster moving = elite with { Position = new(x, 55, 0) };
+            game.Monsters = new(Scope, x == 0 ? [moving, FreeMonster("狼", 15, 7), FreeMonster("狼", 15, -12)] : [moving]);
+            await bot.TickAsync(default);
+            clock.Advance(700);
+        }
+        Check(game.FacedPoints.LastOrDefault().X == -12, "同优先级优先逆巡逻方向找怪。");
+
+        var tracker = new ElitePatrol();
+        var frame = FrameWorld();
+        HuntMonsterObstacles Observe(int ms, int x)
+        {
+            NearbyMonster[] units = [elite with { Position = new(x, 0, 0) }];
+            return tracker.Observe(frame, units, HuntMonsterObstacles.From(units), MonsterAvoidanceSettings.Default, Now.AddMilliseconds(ms));
+        }
+        Observe(0, 50);
+        Observe(700, 48);
+        Check(Observe(1400, 46).CoversDanger(Start), "预计经过角色。");
+        Check(!Observe(1600, 47).CoversDanger(Start), "掉头立即撤销预测。");
+        Check(Observe(2300, 49).Patrols.Single().X > 0, "掉头后预测新方向。");
+        Check(Observe(3600, 49).Patrols.Count == 0, "停步后只保留实际圈。");
+        Observe(4300, 47);
+        Observe(5000, 45);
+        frame = frame with { Session = Scope with { World = Scope.World + 1 } };
+        Check(!Observe(5700, 43).CoversDanger(Start), "换会话丢弃旧方向。");
+        var actual = HuntMonsterObstacles.From([EliteAt(new(30, 0, 0))]);
+        var surrounded = actual.WithPatrols([new(new(-20, 50, 0), 0, -1, 30, 40, 3),
+            new(new(-20, -50, 0), 0, 1, 30, 40, 3)]);
+        var limits = new DangerExit(Start, surrounded).Limits(surrounded);
+        Check(limits.Circles.Single(c => !c.Predicted).Radius == 40, "预测包围不能放宽真实精英距离。");
+    }
+
+    internal static void ReplayElitePatrol(string directory)
+    {
+        using var nav = GroupNavigation(directory, new(Path.Combine(AppContext.BaseDirectory, "patrol-cache")));
+        var start = new HuntRoutePoint(-1408.83m, -2433, 95.99m);
+        var danger = HuntMonsterObstacles.From([EliteAt(start with { X = start.X - 39 })]);
+        var retreat = new DangerExit(start, danger);
+        var choices = nav.PlanLocal(new(1, start, Now), retreat.Destinations, true, default, danger);
+        var slope = retreat.Choose(1, choices, danger);
+        Check(slope is { AtFootOfSlope: true } && !danger.Blocks(slope) &&
+            DangerExit.SafeEnd(slope.Waypoints[^1], danger), "实际地形能选中安全山脚。");
+        Console.WriteLine($"map=1 slope={slope!.Waypoints[^1]} length={slope.Length:F2}");
+        foreach (var origin in new HuntRoutePoint[] { new(-1408.83m, -2433, 95.99m), new(-2759.171m, -2186.006m, 95.89912m) })
+        foreach (var count in new[] { 1, 2 })
+        {
+            var position = new RoutePosition(1, origin, Now);
+            var frame = FrameWorld() with { Position = position, Session = Scope with { Map = 1 } };
+            var tracker = new ElitePatrol();
+            var units = Enumerable.Range(0, count).Select(_ => EliteAt(origin)).ToArray();
+            var obstacles = HuntMonsterObstacles.Empty;
+            for (var i = 0; i < 3; i++)
+            {
+                var offset = 50 - i * 2;
+                units[0] = units[0] with { Position = origin with { X = origin.X + offset } };
+                if (count == 2) units[1] = units[1] with { Position = origin with { Y = origin.Y + offset } };
+                obstacles = tracker.Observe(frame, units, HuntMonsterObstacles.From(units), MonsterAvoidanceSettings.Default, Now.AddMilliseconds(i * 700));
+            }
+            var exit = new DangerExit(origin, obstacles);
+            var routes = nav.PlanLocal(position, exit.Destinations, true, default, exit.Limits(obstacles));
+            var best = exit.Choose(1, routes, obstacles);
+            Check(obstacles.Patrols.Count == count && best != null && !obstacles.Blocks(best) &&
+                DangerExit.SafeEnd(best.Waypoints[^1], obstacles), $"地图1 {origin} {count}只精英撤离失败。");
+            // Move the simulated player at 7 yd/s while the patrols continue for ten seconds.
+            var minimum = double.PositiveInfinity;
+            for (var tick = 0; tick <= 100; tick++)
+            {
+                var remaining = tick * .7;
+                var player = origin;
+                foreach (var next in best!.Waypoints)
+                {
+                    var length = PathRecordingBuffer.Distance(player, next);
+                    if (remaining < length)
+                    {
+                        var t = (decimal)(remaining / length);
+                        player = new(player.X + t * (next.X - player.X), player.Y + t * (next.Y - player.Y), player.Z);
+                        break;
+                    }
+                    player = next;
+                    remaining -= length;
+                }
+                foreach (var patrol in obstacles.Patrols)
+                {
+                    var distance = tick * 2d / 7;
+                    var dx = (double)(player.X - patrol.Origin.X) - patrol.X * distance;
+                    var dy = (double)(player.Y - patrol.Origin.Y) - patrol.Y * distance;
+                    minimum = Math.Min(minimum, Math.Sqrt(dx * dx + dy * dy));
+                }
+            }
+            Check(minimum > 40, $"移动中进入精英圈 {minimum:F2}");
+            Console.WriteLine($"map=1 start={origin} patrols={count} end={best!.Waypoints[^1]} length={best.Length:F2} clearance={obstacles.Clearance(best.Waypoints[^1]):F2} minimum={minimum:F2}");
+        }
+    }
+
     internal static void EliteObstacleBoundaries()
     {
         var center = new HuntRoutePoint(60, 0, 0);
@@ -36,8 +152,8 @@ internal static partial class HuntTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2823A1F] = Convert.FromHexString("488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000"),
-            [0x2823B3B] = Convert.FromHexString("488B83200100000FB68080000000")
+            [0x28726FF] = Convert.FromHexString("488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000"),
+            [0x287281B] = Convert.FromHexString("488B83200100000FB68080000000")
         };
         var layout = WowMonsterRankLayout.Resolve((rva, size) => signatures[rva].AsSpan(0, size).ToArray());
         const ulong unit = 0x10000;
@@ -54,7 +170,7 @@ internal static partial class HuntTests
         fields[template + 0x80][0] = 240;
         Check(Read() is null, "未知分类不应猜测为普通怪或精英。");
 
-        signatures[0x2823B3B][10] = 0x88;
+        signatures[0x287281B][10] = 0x88;
         try { WowMonsterRankLayout.Resolve((rva, size) => signatures[rva].AsSpan(0, size).ToArray()); }
         catch (InvalidDataException) { return; }
         Check(false, "拒绝不匹配的分类指令。");

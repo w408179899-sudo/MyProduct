@@ -310,7 +310,7 @@ internal static class MerchantSaleTests
         var hearthstone = new BagItem(Guid.NewGuid(), 6948, "炉石", 0, null, 7, 1);
         var source = new BoundHearthstoneMaintenanceSource(vendor, [hearthstone], point)
         {
-            Gear = [new(Guid.NewGuid(), 0, 40), new(Guid.NewGuid(), 30, 30)],
+            Gear = [new(Guid.NewGuid(), scenario == "far" ? 5u : 0u, 40), new(Guid.NewGuid(), 30, 30)],
             HasRepair = true,
             BagsOpen = false,
             BindingMap = scenario == "other-map" ? 0u : 1u,
@@ -330,11 +330,19 @@ internal static class MerchantSaleTests
             source.World = source.World with { Session = source.Session, Position = source.World.Position with { MapId = 0 } };
             source.BindingMap = 0;
             source.BindingPoint = new(-10650.56m, 1166.948m, 34.41299m);
-            Check(await session.TryCityHearthstoneAsync(source.World, timeout.Token) == HearthstoneUseResult.Unavailable &&
+            Check(await session.TryCityHearthstoneAsync(source.World, StormwindMaintenance.Route, timeout.Token) == HearthstoneUseResult.Unavailable &&
                 clicks == 0 && input.Keys.Count == 0, "非暴风城绑定不能用炉石。");
             source.BindingPoint = StormwindMaintenance.Mail;
-            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: true) is null,
+            source.BindingMap = 1;
+            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route)
+                == HearthstoneUseResult.Unavailable, "绑定坐标相同但地图错误必须拦截");
+            source.BindingMap = 0;
+            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route) is null,
                 "暴风城绑定可以继续核验施放条件。");
+            source.Session = source.Session with { Map = 1 };
+            source.World = source.World with { Session = source.Session, Position = source.World.Position with { MapId = 1 } };
+            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route) is null,
+                "从卡利姆多回暴风城核对目标城市而非出发大陆。");
         }
         else if (scenario == "rest")
         {
@@ -429,7 +437,7 @@ internal static class MerchantSaleTests
     internal static void HearthstoneBindingReadsMapAndCoordinates()
     {
         var scope = new SkillGameSession(1, 0x140000000, 1, Guid.NewGuid(), 1);
-        var code = Convert.FromHexString("4883EC388B15424A30054C8D4C24404533C0488D0D97362D03E8621155FD");
+        var code = Convert.FromHexString("4883EC388B15823130054C8D4C24404533C0488D0DF71D2D03E8426E4FFD");
         var record = new byte[24];
         WriteSingleLittleEndian(record.AsSpan(8), -1594.5f);
         WriteSingleLittleEndian(record.AsSpan(12), 3149.25f);
@@ -437,8 +445,8 @@ internal static class MerchantSaleTests
         WriteUInt32LittleEndian(record.AsSpan(20), 2408);
         byte[] Read(uint rva, int size) => rva switch
         {
-            0x308ED40 when size == code.Length => code,
-            0x8393778 when size == record.Length => record,
+            0x30D9600 when size == code.Length => code,
+            0x83DC778 when size == record.Length => record,
             _ => throw new InvalidOperationException($"意外的炉石绑定地址 {rva:X}，长度 {size}。")
         };
 
@@ -517,6 +525,20 @@ internal static class MerchantSaleTests
         };
         var off = new BagFilterSettings();
         Check(!off.CanSell(white), "默认关闭白色装备出售。");
+        var hot = new Source(npc, [white, cloth]);
+        var hotInput = new Input(hot);
+        using (var hotProvider = new WowSkillSnapshotProvider(hot, NoOpAppLogger.Instance)
+        {
+            ReadBagRules = original => hotInput.Clicks == 0 ? original : original with { Auction = [cloth.Name!] }
+        })
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var hotResult = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc, BagFilter = rules },
+                hotProvider, hotInput, NoOpAppLogger.Instance, deadline.Token, services: MerchantServices.Sale);
+            Check(hotResult.Sold.SequenceEqual([white]) && hot.Bags.SequenceEqual([cloth]) && hotInput.Clicks == 1,
+                "第一笔提交后改为拍卖，确认第一笔并保护已排队的第二件。");
+        }
+
         var source = new Source(npc, [white, cloth, material, green, unknown, keep, discard, noValue]);
         var input = new Input(source);
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
@@ -1816,7 +1838,7 @@ internal static class MerchantSaleTests
             source.Open = source.Selling = false;
             source.FailSellTab = true;
         }
-        source.Foreground = scenario != "unsafe";
+        source.ReloadBlocked = scenario == "unsafe";
         source.FailAuctionWindow = scenario == "preopen";
         source.RecheckSlot = item =>
         {
@@ -1921,10 +1943,10 @@ internal static class MerchantSaleTests
     {
         internal Func<BagItem, bool>? RecheckSlot;
         internal bool FailAuctionWindow, FailSellTab, FailSellState, ChatOpen;
-        internal bool Foreground = true;
+        internal bool ReloadBlocked;
         internal ulong UiGeneration = 1;
         public SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token) =>
-            new(new(session, (UiGeneration, 1), Foreground, false, ChatOpen ? 123UL : 0), true);
+            new(new(session, (UiGeneration, 1), ReloadBlocked, ChatOpen ? 123UL : 0), true);
         internal static Rectangle Tab => new(280, 110, 30, 20);
         internal static Rectangle Post => new(280, 250, 45, 20);
         internal static Rectangle CloseHit => new(477, 106, 18, 18);
@@ -2079,16 +2101,16 @@ internal static class MerchantSaleTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2E9E2A0] = Convert.FromHexString("48391D799851057631488BC30F1F40004869C89800000048030D5A985105E81DFCFFFF84C07506FF0563985105"),
-            [0x2E9F793] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
-            [0x2E9D4ED] = Convert.FromHexString("458B66104C8BE848897C2478"),
-            [0x2E9D6EC] = Convert.FromHexString("498B0E0F57C04885C9"),
-            [0x2E9D722] = Convert.FromHexString("418B46148986B4000000418B5618E83B16BEFF"),
-            [0xB5ABCC] = Convert.FromHexString("488B5D40F683580200000F0F954530")
+            [0x2EE8D60] = Convert.FromHexString("48391DB97D51057631488BC30F1F40004869C89800000048030D9A7D5105E81DFCFFFF84C07506FF05A37D5105"),
+            [0x2EEA293] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
+            [0x2EE7FAD] = Convert.FromHexString("458B66104C8BE848897C2478"),
+            [0x2EE81AC] = Convert.FromHexString("498B0E0F57C04885C9"),
+            [0x2EE81E2] = Convert.FromHexString("418B46148986B4000000418B5618E8DB2EBEFF"),
+            [0xB5484C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
         };
         WowMerchantLayout Resolve() => WowMerchantLayout.Resolve((rva, length) => signatures[rva].AsSpan(0, length).ToArray());
-        Check(Resolve() == new WowMerchantLayout(0x83B7B18, 0x258, 15), "按 71427 指令解析货物表和商人按钮状态。");
-        signatures[0xB5ABCC][10] = 7;
+        Check(Resolve() == new WowMerchantLayout(0x8400B18, 0x258, 15), "按 71542 指令解析货物表和商人按钮状态。");
+        signatures[0xB5484C][10] = 7;
         var rejected = false;
         try { Resolve(); }
         catch (InvalidDataException) { rejected = true; }

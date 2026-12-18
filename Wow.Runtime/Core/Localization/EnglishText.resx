@@ -3114,7 +3114,7 @@
   <data name="默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。" xml:space="preserve"><value>The default time zone is Beijing time. To change it, open Time zone and enter the difference from UTC in minutes. For example, use 540 for UTC+9.</value></data>
   <data name="请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。" xml:space="preserve"><value>Enter the full item name. Matching ignores case. Linen Cloth will not match Bolt of Linen Cloth.</value></data>
   <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If Linen Cloth appears under both Keep and Sell, it stays in your bag.</value></data>
-  <data name="「出售」是卖给商人。「丢弃」会把物品从背包扔掉。添加前可以在「背包物品」里先核对名字。" xml:space="preserve"><value>Sell goes to a vendor. Discard throws the item away. Check the name under Bag items before adding it.</value></data>
+  <data name="「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。遇到放弃任务提示时默认选「否」。" xml:space="preserve"><value>Sell sends items to a vendor. Discard destroys matching stacks when hunting starts and after looting. The script selects No by default if deletion would abandon quests.</value></data>
   <data name="比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。" xml:space="preserve"><value>If you set health to sit below 40% and stand at 90%, ending a fight at 35% triggers sitting. At 90%, your health is ready for standing.</value></data>
   <data name="只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。" xml:space="preserve"><value>Set Sit below to 0 for any row you want to ignore, such as mana or pet health.</value></data>
   <data name="在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。" xml:space="preserve"><value>Pick the same key you use to sit and stand in the game.</value></data>
@@ -3267,4 +3267,20 @@
   <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
   <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
   <data name="奥格瑞玛" xml:space="preserve"><value>Orgrimmar</value></data>
+  <data name="所有账号共享名单。按物品全名匹配，保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>All accounts share these lists. Exact names only. Keep, Discard and Auction override Sell.</value></data>
+  <data name="鼠标左键" xml:space="preserve"><value>Left click</value></data>
+  <data name="重置吸附参数" xml:space="preserve"><value>Reset snap settings</value></data>
+  <data name="瞄准高度（码）" xml:space="preserve"><value>Aim height (yd)</value></data>
+  <data name="落点容差（像素）" xml:space="preserve"><value>Tolerance (px)</value></data>
+  <data name="每次移动（毫秒）" xml:space="preserve"><value>Move duration (ms)</value></data>
+  <data name="最多修正次数" xml:space="preserve"><value>Max corrections</value></data>
+  <data name="屏幕边缘留白（像素）" xml:space="preserve"><value>Screen margin (px)</value></data>
+  <data name="水平视场角（0 自动）" xml:space="preserve"><value>Horizontal FOV (0 auto)</value></data>
+  <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
+  <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. If off screen or misaligned, neither click nor Tab is sent.</value></data>
+  <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。容差 3 表示横纵误差都不超过 3 像素才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. A tolerance of 3 allows up to 3 pixels on each axis.</value></data>
+  <data name="移动时间越短越快。修正次数为 0 时只移动一次。边缘留白用于避开屏幕四周的按钮，不能识别遮挡。" xml:space="preserve"><value>Shorter moves are faster. Zero corrections allows one move. Margins avoid screen edges but cannot detect obstructions.</value></data>
+  <data name="视场角建议用 0 自动读取。需要手动校准时可填 30 至 140 度，例如 70。" xml:space="preserve"><value>Use 0 for automatic FOV or enter 30 to 140 degrees, for example 70.</value></data>
+  <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>
+  <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。射程内直接起手，超出射程时直走到能起手的位置，不绕路。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Open immediately in range, or walk straight into range without a detour.</value></data>
 </root>

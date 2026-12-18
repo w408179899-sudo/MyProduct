@@ -36,7 +36,11 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
         {
             // The character-selection double-click threshold belongs to the game UI.
             await Task.Delay(65, token).ConfigureAwait(false);
-            if (await snapshots.VerifyForegroundPointerAsync(expected, token).ConfigureAwait(false))
+            // Multiple desktop windows share the Explorer process. Recheck the handle between clicks.
+            var verified = expected.DesktopCandidates > 1
+                ? await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false)
+                : await snapshots.VerifyForegroundPointerAsync(expected, token).ConfigureAwait(false);
+            if (verified)
             {
                 CheckAuthorization(token);
                 await ClickAsync(token).ConfigureAwait(false);

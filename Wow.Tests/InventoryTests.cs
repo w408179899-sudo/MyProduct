@@ -20,6 +20,7 @@ internal static class InventoryTests
     internal static void ReadsActionBarHotkeyDuringBindingShortRead() => VerifyUi(shortNodeTail: false, actionBar: true);
 
     internal static void FieldPanels() => VerifyUi(false, scenario: "field");
+    internal static void SelectionPanels() => VerifyUi(false, scenario: "selection");
     internal static void ShortcutPanels() => VerifyUi(false, scenario: "shortcut");
     internal static void ClosedAuction() => VerifyUi(false, scenario: "auction");
     internal static void HiddenExitPopup() => VerifyUi(false, scenario: "exit");
@@ -36,10 +37,10 @@ internal static class InventoryTests
         var state = Allocate(0x100);
         var render = Allocate(0x50);
         var cursor = Allocate(0xE40);
-        Code(0x6C97D0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
-        Code(0x1B0DF12, "488B15", "488D45E833DB488945E8", 0x2010);
-        Code(0x1586A4E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
-        Code(0x136E0F7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        Code(0x6BA1D0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x1B55622, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x15B18FE, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x138E9A7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
         instructions[module + 0x2000] = BitConverter.GetBytes(state);
         instructions[module + 0x2010] = BitConverter.GetBytes(render);
         instructions[module + 0x2020] = BitConverter.GetBytes(cursor);
@@ -88,14 +89,14 @@ internal static class InventoryTests
 
         if (repairOnly)
         {
-            Code(0x2E9C9E0, "4883EC28E8", "C744243005000000C644243401", 0x3000);
+            Code(0x2EE75A0, "4883EC28E8", "C744243005000000C644243401", 0x3000);
             Code(0x3020, "488D05", "4883C428C3", 0x2038);
             var guid = new byte[16];
             WriteUInt64LittleEndian(guid.AsSpan(8), (8UL << 58) | (3488UL << 6));
             instructions[module + 0x2048] = guid;
-            instructions[module + 0x9AB57C] = Convert.FromHexString("488B5D408B8348010000894538");
-            instructions[module + 0x9BE97C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
-            instructions[module + 0xB5ABCC] = Convert.FromHexString("488B5D40F683580200000F0F954530");
+            instructions[module + 0x99F4CC] = Convert.FromHexString("488B5D408B8348010000894538");
+            instructions[module + 0x9B2F5C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+            instructions[module + 0xB5484C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
             var merchantFrame = Frame();
             WriteSingleLittleEndian(At(merchantFrame + 0x44, 4), .6f);
             var merchant = Table(merchantFrame);
@@ -152,7 +153,7 @@ internal static class InventoryTests
             }
             if (scenario == "exit")
             {
-                instructions[module + 0x9BE980] = Convert.FromHexString("8B831C010000D1E84022C7");
+                instructions[module + 0x9B2F60] = Convert.FromHexString("8B831C010000D1E84022C7");
                 var hidden = Table(0x50005000);
                 Set(globals, "StaticPopup1", 5, hidden);
                 var menu = Frame();
@@ -168,6 +169,23 @@ internal static class InventoryTests
             Set(globals, "GossipFrame", 5, Table(0x50005000));
             Set(globals, "QuestFrame", 5, Table(0x50006000));
             Set(globals, "TaxiFrame", 5, Table(0x50007000));
+            if (scenario == "selection")
+            {
+                At(bagFrame + 0x11C, 1)[0] = 0;
+                var closedGossip = Frame();
+                At(closedGossip + 0x11C, 1)[0] = 0;
+                var selectionGossip = Table(closedGossip);
+                var selectionTaxi = Table(0x50007000);
+                Set(globals, "GossipFrame", 5, selectionGossip);
+                Set(globals, "TaxiFrame", 5, selectionTaxi);
+                Check(!ui.ReadPanels(session, selection: true).Blocked, "休眠飞行窗口原生页未映射时允许选怪");
+                foreach (var selectionPanel in new[] { selectionTaxi, selectionGossip, vendor })
+                {
+                    Set(panels, "left", 5, selectionPanel);
+                    Check(ui.ReadPanels(session, selection: true).Blocked, "活动飞行、对话或商人窗口必须阻止选怪");
+                }
+                return;
+            }
             if (scenario == "shortcut")
             {
                 At(bagFrame + 0x11C, 1)[0] = 0;

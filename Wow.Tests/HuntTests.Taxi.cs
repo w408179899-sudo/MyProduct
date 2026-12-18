@@ -406,7 +406,7 @@ internal static partial class HuntTests
         var fixture = new TaxiBoardingFixture
         {
             ReloadPopup = scenario == "popup",
-            ReloadInForeground = scenario != "foreground",
+            ReloadChatOpen = scenario == "chat_open",
             KeepOldReloadUi = scenario == "old_ui",
             SimulateLoading = scenario == "recovers",
             ChangeSessionOnReload = scenario == "new_role",
@@ -1126,7 +1126,7 @@ internal static partial class HuntTests
         internal Func<TaxiWindow, TaxiWindow> ObserveWindow { get; set; } = window => window;
         internal Action? BeforeInteractionRead { get; set; }
         internal bool ReloadPopup { get; init; }
-        internal bool ReloadInForeground { get; init; } = true;
+        internal bool ReloadChatOpen { get; init; }
         internal bool KeepOldReloadUi { get; init; }
         internal bool SimulateLoading { get; init; }
         internal bool ChangeSessionOnReload { get; init; }
@@ -1208,7 +1208,7 @@ internal static partial class HuntTests
                 {
                     ReloadObservation?.Invoke();
                     return new(Scope, ReloadCommands == 0 || KeepOldReloadUi ? (1UL, 2UL) : (3UL, 4UL),
-                        ReloadInForeground, ReloadPopup, ReloadEnterKeys % 2 == 0 ? 0UL : 1UL);
+                        ReloadPopup, !ReloadChatOpen && ReloadEnterKeys % 2 == 0 ? 0UL : 1UL);
                 },
                 TaxiInteractionRead = () =>
                 {
@@ -1562,13 +1562,13 @@ internal static partial class HuntTests
     {
         var flags = new Dictionary<uint, byte[]>
         {
-            [0x1EEFB8B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
-            [0x2827EE6] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8E3")
+            [0x1F4AA4B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
+            [0x2876BB6] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8F3")
         };
         byte[] Read(uint rva, int count) => flags[rva][..count];
         var layout = WowTaxiLayout.Resolve(Read);
         Check(layout == new WowTaxiLayout(0x1E58, 0x00100000, 0x1D04, 0x2000), "飞行和管理员的标志须从验证通过的指令解析。");
-        flags[0x1EEFB8B][0] ^= 1;
+        flags[0x1F4AA4B][0] ^= 1;
         try { WowTaxiLayout.Resolve(Read); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("飞行指令不匹配时不得沿用旧字段。");

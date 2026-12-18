@@ -29,7 +29,7 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
             ["fromCache"] = loaded.FromCache,
             ["downloadedAt"] = loaded.DownloadedAt
         });
-        return new(loaded.Settings.Automation, loaded.Settings.ExcludedMonsters, loaded.Settings.RevivePriorities,
+        return new(loaded.Settings.Automation.WithLists(SharedBagRules.Rules(account).Normalize()), loaded.Settings.ExcludedMonsters, loaded.Settings.RevivePriorities,
             loaded.Settings.RadarMaps);
     }
 

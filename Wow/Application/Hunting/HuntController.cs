@@ -15,7 +15,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
     HuntProgressMonitor? progressMonitor = null,
     Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null,
-    HuntActionEngine? actions = null, Action<string>? reportActivity = null)
+    HuntActionEngine? actions = null, Action<string>? reportActivity = null, Func<bool>? settingsPending = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -102,6 +102,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
     }
 
+    private bool _switchSettings;
+
+    internal static bool CanSwitchSettings(HuntWorld frame, HuntState state, bool busy) =>
+        !busy && frame.Life == HuntLife.Alive && frame.OnTaxi != true && !frame.PlayerCastingOrChanneling &&
+        !frame.Target.Defending && state is not (HuntState.Fight or HuntState.Approach or HuntState.Loot or
+            HuntState.ReleaseSpirit or HuntState.ReachCorpse or HuntState.ReclaimCorpse or HuntState.ReviveReturn or
+            HuntState.SpiritHealer or HuntState.HearthstoneReturn);
+
     private async Task RunLoopAsync(CancellationToken token)
     {
         while (true)
@@ -141,6 +149,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 await Task.Delay(TimeSpan.FromMilliseconds(500), _clock, token).ConfigureAwait(false);
             }
             finally { _stepDeadline = null; }
+            if (_switchSettings) return;
             await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
         }
     }
@@ -198,6 +207,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ResetEngagement();
             ClearLoot();
             ResetBagExpansion();
+            _bagExpansionPending = bagExpansion is not null && settings.Maintenance.BagFilter.Discard.Count != 0;
             ResetMaintenance();
             _pointTaxi = null;
             _nextAutoEquip = default;
@@ -207,6 +217,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         RecordTrail(frame);
         RestoreWorkflow(frame);
+        if (settingsPending?.Invoke() == true && CanSwitchSettings(frame, State,
+            _maintenanceTrip is not null || _pointTaxi?.Snapshot is not null || _hearthstoneAttempt is not null ||
+            _recoveryState is not null || _inputReleasePending || _engaged != Guid.Empty ||
+            _huntLoot.Active is not null || _huntLoot.Pending.Count > 0))
+        {
+            _switchSettings = true;
+            return;
+        }
         if (frame.Life != HuntLife.Alive)
         {
             CancelBreak();
@@ -310,7 +328,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (await TickMaintenanceAsync(frame, token).ConfigureAwait(false)) return;
         TrackStartup("loot");
         if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
-        if (await TickCareAsync(frame, allowRecovery: true, token).ConfigureAwait(false)) return;
+        if (await WaitBeforeHuntingAsync(frame, token).ConfigureAwait(false)) return;
         if (actions is not null && await TickBreakAsync(frame, survey, token).ConfigureAwait(false)) return;
 
         if (IsFreeHunt)
@@ -348,6 +366,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         ReportStartupReady(nearby.Count, settings.Mode == HuntMode.Path ? "patrol" :
             settings.ReturnHomeWhenIdle ? "return_home" : "wait_for_target");
+        _selectingTarget = Guid.Empty;
         _nominated = Guid.Empty;
         if (settings.Mode == HuntMode.Path)
             await PatrolAsync(frame, token).ConfigureAwait(false);
@@ -490,6 +509,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (_nominated != unit.Id)
         {
+            _selectingTarget = Guid.Empty;
             _nominated = unit.Id;
             _lastProgress = _clock.GetUtcNow();
         }
@@ -505,6 +525,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private async Task EngageAsync(HuntWorld frame, DateTimeOffset? pressed, bool defense, CancellationToken token,
         bool clearingAggressor = false, bool deferCombat = false)
     {
+        _selectingTarget = Guid.Empty;
         _engaged = _nominated = frame.Target.Id;
         _engagedClearingAggressor = clearingAggressor;
         StartEngagementProgress(frame);
@@ -523,7 +544,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         bool petSupport, CancellationToken token)
     {
         var closestDistance = RouteFollower.Distance(frame.Position.Point, position);
-        var acquireDistance = (double)settings.TargetAcquireDistance;
+        var inRange = InAcquireRange(frame, position, candidate);
         var nextScan = _clock.GetUtcNow() + MovingScanInterval;
         var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (obstacles is null || obstacles.CoversDanger(position)) return;
@@ -533,7 +554,20 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await MoveToPlannedPointAsync(frame, position, settings.TargetAcquireDistance, MaintainCandidateAsync, token).ConfigureAwait(false);
             return;
         }
-        if (closestDistance > acquireDistance || !game.IsDirectMovementClear(frame.Position, position))
+        if (inRange && CanShootDirectly(frame, await SelectionViewAsync(frame, token).ConfigureAwait(false), position, token))
+        {
+            SetState(HuntState.Acquire);
+            var ready = await PrepareDirectSelectionAsync(frame, candidate, position, token).ConfigureAwait(false);
+            if (ready is null) return;
+            if (IsSelectedFreeCandidate(ready, candidate) || await SelectEnemyAsync(ready, token, candidate: candidate, directShot: true).ConfigureAwait(false))
+            {
+                _straightShotTarget = candidate;
+                _selectedAt = _clock.GetUtcNow();
+            }
+            return;
+        }
+        _straightShotTarget = Guid.Empty;
+        if (!inRange || !game.IsDirectMovementClear(frame.Position, position))
         {
             SetState(HuntState.Approach);
             var guard = GuardMovementAgainstMonsterGroups(frame, MaintainCandidateAsync,
@@ -545,13 +579,14 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         SetState(HuntState.Acquire);
+        BeginSelection(candidate);
         var faced = await game.FaceAsync(frame, position, MaintainCandidateAsync, token).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
-            RouteFollower.Distance(current.Position.Point, position) > acquireDistance ||
+            !InAcquireRange(current, position, candidate) ||
             !game.IsDirectMovementClear(current.Position, position) ||
             !await CheckCandidateAsync(current, token, checkNow: petSupport).ConfigureAwait(false)) return;
         if (petSupport && current.Target.Id == candidate && current.Target is { Eligible: true, Health: > 0 })
@@ -705,7 +740,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var approachObstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
         if (approachObstacles is null) return true;
-        if (IsFreeHunt || approachObstacles.BlocksDanger(frame.Position.Point, position))
+        if (StraightShot || IsFreeHunt || approachObstacles.BlocksDanger(frame.Position.Point, position))
         {
             await FollowLockedTargetAsync(frame, position, range, token).ConfigureAwait(false);
             return true;
@@ -750,15 +785,15 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         var survey = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         return survey is not null &&
-            !HuntMonsterObstacles.From(survey.Units, frame.PlayerLevel, includeAggressiveGroups: false, settings: _monsterAvoidance)
-                .CoversDanger(target);
+            !MonsterObstacles(frame, survey.Units).CoversDanger(target);
     }
 
     private NearbyMonster? Nominate(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby, HuntMonsterObstacles obstacles)
     {
         var byDistance = nearby.Where(unit => IsSelectable(frame, unit) &&
                 (frame.IsDefenseTarget(unit) || !obstacles.CoversDanger(unit.Position!.Value)))
-            .OrderBy(unit => RouteFollower.Distance(frame.Position.Point, unit.Position!.Value)).ToArray();
+            .OrderBy(unit => RouteFollower.Distance(frame.Position.Point, unit.Position!.Value) +
+                (frame.IsDefenseTarget(unit) ? 0 : obstacles.PatrolPenalty(frame.Position.Point, unit.Position.Value))).ToArray();
         if (frame.LocalPets.Count > 0 && byDistance
             .Where(unit => !_excludedNames.Contains(unit.Name) && frame.PetCombatPriority(unit) > 0)
             .MaxBy(frame.PetCombatPriority) is { } petTarget)
@@ -916,6 +951,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private void ResetEngagement()
     {
+        _straightShotTarget = Guid.Empty;
+        _selectingTarget = Guid.Empty;
         _engaged = _nominated = Guid.Empty;
         _nominatedClearsFor = Guid.Empty;
         _engagedClearingAggressor = false;

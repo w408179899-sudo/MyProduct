@@ -13,7 +13,14 @@ internal sealed class WorkerWorkflowStore(string folder) : IWorkflowStore
         var path = FileFor(key);
         if (!AtomicJsonFile.Exists(path)) return null;
         using var file = AtomicJsonFile.OpenRead(path);
-        return JsonSerializer.Deserialize<T>(file, Options) ?? throw new InvalidDataException("后台任务记录为空。");
+        try
+        {
+            return JsonSerializer.Deserialize<T>(file, Options) ?? throw new InvalidDataException("后台任务记录为空。");
+        }
+        catch (Exception error) when (key == "hunt" && error is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            throw new InvalidDataException("挂机进度无法反序列化。", error);
+        }
     }
 
     private readonly HashSet<string> _inheritedTrades = new(StringComparer.OrdinalIgnoreCase);

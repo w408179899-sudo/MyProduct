@@ -83,7 +83,7 @@ internal sealed partial class DmaMerchantSale
         opening.CancelAfter(snapshots.SalePreparationTimeout);
         var open = opening.Token;
         var inventory = await snapshots.ReadSaleInventoryAsync(merchant.Session, open).ConfigureAwait(false);
-        var candidates = inventory.Items.Where(settings.BagFilter.MatchesSaleRule)
+        var candidates = inventory.Items.Where(snapshots.CurrentRules(settings.BagFilter).MatchesSaleRule)
             .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
         var candidateCount = candidates.Length + resumedCount;

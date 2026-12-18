@@ -12,15 +12,15 @@ internal static partial class HuntTests
     {
         var instructions = new Dictionary<uint, byte[]>
         {
-            [0x282B986] = Convert.FromHexString("488D531048896C24204C8D0D7A4AFDFF41B80D000000E86F42D9FF"),
-            [0x282B9F0] = Convert.FromHexString("488D4311E987010000"),
-            [0x25BFC46] = Convert.FromHexString("41B001488D0D50F79003E86B36E9FD"),
-            [0x4532D3] = Convert.FromHexString("488D71284C8BC2488BDA488D542420488BCEE8D687F2FF488B4424204885C00F95C24885C0741DF680E00100000174144883C018"),
-            [0x37BAFA] = Convert.FromHexString("48BECD8C55EDD7AF51FF48897C241848BF53EC851AFEB9CEC4"),
-            [0x37BB71] = Convert.FromHexString("4803C8488D43FF4823C8498B04CA498D14CA488BCA4885C0741C0F1F4400004C3B580875064C3B4010740B488BC8488B00")
+            [0x287A635] = Convert.FromHexString("488D531048897C24204C8D0D7B4AFDFF41B80D000000E8E0D9D9FF"),
+            [0x287A69F] = Convert.FromHexString("488D4311E976010000"),
+            [0x2618066] = Convert.FromHexString("41B001488D0D50039003E8BBBCE2FD"),
+            [0x443D43] = Convert.FromHexString("488D71284C8BC2488BDA488D542420488BCEE856B9F2FF488B4424204885C00F95C24885C0741DF680E00100000174144883C018"),
+            [0x36F6EA] = Convert.FromHexString("48BECD8C55EDD7AF51FF48897C241848BF53EC851AFEB9CEC4"),
+            [0x36F761] = Convert.FromHexString("4803C8488D43FF4823C8498B04CA498D14CA488BCA4885C0741C0F1F4400004C3B580875064C3B4010740B488BC8488B00")
         };
         var layout = WowCharacterNameLayout.Resolve((rva, size) => instructions[rva].AsSpan(0, size).ToArray());
-        Check(layout == new WowCharacterNameLayout(0x5ECF3C8, 0x1E0, 0x29, 1), "按 71427 的调用和相对位移解析名字缓存。");
+        Check(layout == new WowCharacterNameLayout(0x5F183E8, 0x1E0, 0x29, 1), "按 71542 的调用和相对位移解析名字缓存。");
         const ulong buckets = 0x10000, other = 0x20000, player = 0x30000;
         var header = new byte[16];
         WriteUInt64LittleEndian(header, 8);
@@ -42,7 +42,7 @@ internal static partial class HuntTests
         active[0] = 1;
         text.AsSpan().Fill((byte)'a');
         Expect<InvalidDataException>(() => layout.Read(Scope.Player, Header, Read));
-        instructions[0x282B986][0] = 0x90;
+        instructions[0x287A635][0] = 0x90;
         Expect<InvalidDataException>(() => WowCharacterNameLayout.Resolve((rva, size) => instructions[rva].AsSpan(0, size).ToArray()));
 
         byte[] Header(uint rva, int length) => rva == layout.Table && length == header.Length

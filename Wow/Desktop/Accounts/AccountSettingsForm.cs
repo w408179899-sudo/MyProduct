@@ -67,6 +67,7 @@ internal sealed partial class AccountSettingsForm : Form
         Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
     {
         _account = account;
+        _bagBaseline = SharedBagRules.Rules(account).Normalize();
         _accounts = accounts;
         _schemes = schemes;
         _monsterRoutes = sharedRoutes;
@@ -489,6 +490,34 @@ internal sealed partial class AccountSettingsForm : Form
         return [.. original.Where(map => !edited.ContainsKey((map.ClientBuild, map.MapId))), .. edited.Values];
     }
 
+    private string? _savedMessage;
+
+    private void TrackSavedSettings()
+    {
+        if (_workspace?.Runtime.Get(_account.Id) is not { Active: true } worker) return;
+        _savedMessage = _status.Text;
+        UpdateSettingsReceipt(worker);
+    }
+
+    internal void UpdateSettingsReceipt(AccountWorkerView worker)
+    {
+        if (_savedMessage is null || _workspace is null) return;
+        if (!worker.Active || _status.Text != _savedMessage)
+        {
+            _savedMessage = null;
+            return;
+        }
+        var english = UiText.Language == UiText.English;
+        var activity = worker.Activity;
+        var received = activity?.SettingsStamp == Infrastructure.Config.WorkerLiveSettings.Stamp(_workspace.Paths);
+        var applied = received && activity is { SettingsPending: false, SettingsFailed: false };
+        _status.Text = !received ? (english ? "Saved. Waiting for worker confirmation." : "已保存，等待挂机进程确认。")
+            : activity!.SettingsFailed ? (english ? "Reload failed. Retrying with previous settings active." : "更新失败，沿用原设置并重试。")
+            : applied ? (english ? "Applied. Character changes take effect on next login." : "已保存并生效。角色变更在下次登录时使用。")
+            : (english ? "Bag rules applied. Other changes are pending." : "背包规则已生效，其他设置等待当前操作完成。");
+        _savedMessage = applied ? null : _status.Text;
+    }
+
     private async Task SaveAsync()
     {
         RequireIdleRoutes();
@@ -500,10 +529,12 @@ internal sealed partial class AccountSettingsForm : Form
         if (_cloudSource.Checked)
         {
             await SaveCloudBindingAsync();
+            if (HasSaved) TrackSavedSettings();
             return;
         }
         var name = AccountScheme.NormalizeName(_schemeName.Text);
         var settings = ReadAutomationSettings();
+        var baseline = _bagBaseline;
         var character = _loginCharacter.Text;
         var schedule = _scheduleDraft;
         var pointMouseMovement = ReadPointMouseMovement();
@@ -512,9 +543,10 @@ internal sealed partial class AccountSettingsForm : Form
         {
             if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
                 _workspace?.NavigationClient.ReadConfiguredDirectory();
-            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule, pointMouseMovement);
+            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule, pointMouseMovement, baseline);
         });
 
+        _bagBaseline = settings.Maintenance.BagFilter.Normalize();
         HasSaved = true;
         foreach (var editor in _routeEditors) editor.MarkDraftSaved();
         _loading = true;
@@ -526,6 +558,7 @@ internal sealed partial class AccountSettingsForm : Form
             _status.Text = name.Length == 0 ? UiText.Get("账号设置已保存。") : UiText.Format("账号设置和方案「{0}」已保存。", name);
         }
         finally { _loading = false; }
+        TrackSavedSettings();
         await RefreshSchemesAsync(name);
     }
 
@@ -545,7 +578,7 @@ internal sealed partial class AccountSettingsForm : Form
         _loading = true;
         try
         {
-            ApplySettings(scheme.Settings);
+            ApplySettings(scheme.Settings.WithLists(ReadMaintenanceSettings().BagFilter));
             _schemeName.Text = scheme.Name;
             _currentScheme.Text = SchemeCaption(scheme.Name);
         }

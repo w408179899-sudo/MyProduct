@@ -5,6 +5,7 @@ namespace Wow.Core.Hunting;
 
 internal readonly record struct HuntMonsterCircle(HuntRoutePoint Center, decimal Radius, decimal HalfHeight, bool IsDanger)
 {
+    internal bool Predicted { get; init; }
     internal bool ContainsDistanceSquared(decimal distanceSquared) => IsDanger
         ? distanceSquared <= Radius * Radius : distanceSquared < Radius * Radius;
 }
@@ -13,22 +14,33 @@ internal sealed class HuntMonsterObstacles
 {
     private readonly HashSet<Guid> _grouped;
 
-    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles, IReadOnlyList<HuntMonsterCircle>? exitRisks = null)
+    private HuntMonsterObstacles(HashSet<Guid> grouped, HuntMonsterCircle[] circles, IReadOnlyList<HuntMonsterCircle>? exitRisks = null,
+        IReadOnlyList<PatrolDirection>? patrols = null)
     {
         _grouped = grouped;
         Circles = circles;
         ExitRisks = exitRisks ?? [];
+        Patrols = patrols ?? [];
     }
 
     internal static HuntMonsterObstacles Empty { get; } = new([], []);
     internal IReadOnlyList<HuntMonsterCircle> Circles { get; }
-    // Soft costs only for leaving a danger circle. Never block normal hunting or travel.
+    internal IReadOnlyList<PatrolDirection> Patrols { get; }
+    internal HuntMonsterObstacles WithPatrols(IReadOnlyList<PatrolDirection> patrols) =>
+        new(_grouped, [.. Circles, .. patrols.SelectMany(p => p.Project())], ExitRisks, patrols);
+    internal double PatrolPenalty(HuntRoutePoint start, HuntRoutePoint end)
+    {
+        var cost = 0d;
+        foreach (var patrol in Patrols) cost = Math.Max(cost, patrol.Penalty(start, end));
+        return cost;
+    }
+    // Soft costs for retreat and patrol avoidance. Never block normal hunting or travel.
     internal IReadOnlyList<HuntMonsterCircle> ExitRisks { get; }
     internal HuntMonsterObstacles WithExitLimits(IReadOnlyDictionary<HuntMonsterCircle, decimal> limits) =>
         limits.Count == 0 ? this : new(_grouped, Circles.Select(circle =>
-            limits.TryGetValue(circle, out var radius) ? circle with { Radius = radius } : circle).ToArray(), ExitRisks);
+            limits.TryGetValue(circle, out var radius) ? circle with { Radius = radius } : circle).ToArray(), ExitRisks, Patrols);
     internal HuntMonsterObstacles WithTerrainExclusion(HuntRoutePoint point) =>
-        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)], ExitRisks);
+        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)], ExitRisks, Patrols);
 
     internal bool Contains(Guid id) => _grouped.Contains(id);
     internal bool CoversDanger(HuntRoutePoint point) => BlocksDanger(point, point);

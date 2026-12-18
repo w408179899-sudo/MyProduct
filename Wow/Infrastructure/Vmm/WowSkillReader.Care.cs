@@ -19,8 +19,8 @@ internal interface IWowHuntCareObservationSource
 
 internal sealed partial class WowSkillReader
 {
-    private readonly CareRule[] _careRules = care?.Rules.Where(rule => rule.IsConfigured).ToArray() ?? [];
-    private readonly CareAction[] _careActions = care?.Rules.Where(rule => rule.IsConfigured)
+    private CareRule[] _careRules = care?.Rules.Where(rule => rule.IsConfigured).ToArray() ?? [];
+    private CareAction[] _careActions = care?.Rules.Where(rule => rule.IsConfigured)
         .Select(rule => rule.Action).Distinct().ToArray() ?? [];
 
     public SkillObservation<HuntCareSnapshot> ObserveCare(SkillGameSession session, CancellationToken token) =>

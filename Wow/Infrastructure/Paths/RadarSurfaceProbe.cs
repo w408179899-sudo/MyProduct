@@ -117,6 +117,10 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         return found;
     }
 
+    internal bool ClearShot(Vector3 player, Vector3? camera, Vector3 target) =>
+        geometry.Triangles.Count > 0 && !Intersects(player, target) &&
+        (camera is not { } eye || !Intersects(eye, target));
+
     private bool Intersects(Vector3 start, Vector3 end)
     {
         var direction = end - start;

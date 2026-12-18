@@ -7,7 +7,8 @@ namespace Wow.Application.Accounts;
 internal sealed class LoginCharacterReadCanceledException(CancellationToken token) : OperationCanceledException(token);
 internal sealed class LoginCharacterTimeoutException() : InvalidOperationException("自动登录超时，未能核实在线角色身份。");
 
-internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked, Disconnected, GameClosed }
+internal sealed class DesktopMatchTimeoutException(string? detail) : TimeoutException($"自动登录无法确认桌面。{detail}");
+internal enum LoginStage { Waiting, Desktop, Launcher, CharacterSelection, InWorld, Blocked, Disconnected, GameClosed, AmbiguousDesktop }
 internal enum LoginAction { None, OpenBattleNet, LaunchGame, EnterCharacter, ScrollCharacterList, ShowDesktop }
 
 internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = LoginAction.None,
@@ -16,6 +17,7 @@ internal sealed record GameLoginSnapshot(LoginStage Stage, LoginAction Action = 
 {
     internal Guid SessionGeneration { get; init; }
     internal ulong ForegroundProcessIdentity { get; init; }
+    internal int DesktopCandidates { get; init; }
     internal SkillGameSession? Actor { get; init; }
 }
 
@@ -27,7 +29,7 @@ internal interface IGameLoginSession
 }
 
 internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
-    Func<TimeSpan, CancellationToken, Task>? delay = null)
+    Func<TimeSpan, CancellationToken, Task>? delay = null, TimeSpan? timeout = null)
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
     internal const string CharacterNameRequired = "请在账号设置中填写角色名，再启动游戏登录。";
@@ -36,7 +38,7 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
     {
         var name = configuredCharacter.Trim();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(Timeout);
+        deadline.CancelAfter(timeout ?? Timeout);
         var submitted = new HashSet<(LoginAction Action, ulong Identity)>();
         var wait = delay ?? Task.Delay;
         GameLoginSnapshot? last = null;
@@ -47,7 +49,7 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
                 deadline.Token.ThrowIfCancellationRequested();
                 var current = await game.ReadAsync(name, deadline.Token).ConfigureAwait(false);
                 var ready = current.Action != LoginAction.LaunchGame || current == last;
-                if (current.Stage != last?.Stage || current.Detail != last.Detail)
+                if (current.Stage != last?.Stage || current.Detail != last.Detail || current.Action != last.Action)
                     logger.Info("login.stage", Fields(current));
                 last = current;
 
@@ -82,13 +84,16 @@ internal sealed class GameAutoLogin(IGameLoginSession game, IAppLogger logger,
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
         {
+            if (last?.Stage == LoginStage.AmbiguousDesktop) throw new DesktopMatchTimeoutException(last.Detail);
             throw new InvalidOperationException($"自动登录等待超时。{last?.Detail ?? "未能核实游戏界面。"}");
         }
 
         static Dictionary<string, object?> Fields(GameLoginSnapshot snapshot) => new()
         {
             ["stage"] = snapshot.Stage.ToString(), ["action"] = snapshot.Action.ToString(),
-            ["processId"] = snapshot.ProcessId, ["characterName"] = snapshot.CharacterName, ["detail"] = snapshot.Detail
+            ["processId"] = snapshot.ProcessId, ["characterName"] = snapshot.CharacterName, ["detail"] = snapshot.Detail,
+            ["desktopCandidates"] = snapshot.DesktopCandidates,
+            ["desktopHandle"] = snapshot.Action == LoginAction.OpenBattleNet ? snapshot.Identity : null
         };
     }
 

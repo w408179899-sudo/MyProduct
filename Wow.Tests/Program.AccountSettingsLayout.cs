@@ -116,6 +116,14 @@ internal static partial class Program
             {
                 var standard = Find<RadioButton>(dialog, "pointMouseStandard");
                 var planned = Find<RadioButton>(dialog, "pointMouseSegmented");
+                var mouse = Find<RadioButton>(dialog, "snapMouse");
+                var tab = Find<RadioButton>(dialog, "snapTab");
+                Require(tab.Checked == segmented && mouse.Checked != segmented);
+                if (!mouse.Checked) Require(dialog.Controls.Find("snapHeight", true).Length == 0);
+                (segmented ? mouse : tab).PerformClick();
+                var height = Find<NumericUpDown>(dialog, "snapHeight");
+                Require(mouse.Checked == segmented && height.Enabled == segmented && height.Visible == segmented);
+                if (segmented) height.Value = .75m;
                 var hold = Find<RadioButton>(dialog, "holdRightAlways");
                 var moving = Find<RadioButton>(dialog, "holdRightMoving");
                 Require(hold.Visible && moving.Visible && hold.Checked == segmented && moving.Checked == !segmented);
@@ -130,6 +138,8 @@ internal static partial class Program
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
                 Require(schemes.Load().Single().Settings.KeepRightMouseDown == !segmented);
+                var snap = accounts.Load().Single().Automation.MonsterSnap;
+                Require(snap.UseLeftClick == segmented && snap.Height == .75m && schemes.Load().Single().Settings.MonsterSnap == snap);
             });
         }
     }
@@ -333,6 +343,16 @@ internal static partial class Program
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+                    var snapMouse = Find<RadioButton>(dialog, "snapMouse");
+                    Require(snapMouse.Text == (language == UiText.English ? "Left click" : "鼠标左键") &&
+                        snapMouse.Right <= snapMouse.Parent!.ClientSize.Width);
+                    snapMouse.PerformClick();
+                    foreach (var snapName in new[] { "snapHeight", "snapTolerance", "snapMoveMs", "snapCorrections", "snapEdge", "snapFov" })
+                    {
+                        var field = Find<NumericUpDown>(dialog, snapName);
+                        Require(field.Visible && field.Enabled && field.Parent!.Right <= field.Parent.Parent!.ClientSize.Width);
+                    }
+                    Find<RadioButton>(dialog, "snapTab").PerformClick();
                     var standardMouse = Find<RadioButton>(dialog, "pointMouseStandard");
                     var segmentedMouse = Find<RadioButton>(dialog, "pointMouseSegmented");
                     var hold = Find<RadioButton>(dialog, "holdRightAlways");

@@ -11,9 +11,9 @@ internal sealed partial class HuntController
     private Guid _clearedLowAggressor;
 
     private FreeCandidate? FindFreeTargetWithLowAggressor(HuntWorld frame, IReadOnlyList<NearbyMonster> candidates,
-        IReadOnlyList<NearbyMonster> nearby, CancellationToken token, HuntMonsterObstacles obstacles, bool excludeUnreachable = true)
+        IReadOnlyList<NearbyMonster> nearby, CancellationToken token, HuntMonsterObstacles obstacles, MonsterView? view, bool excludeUnreachable = true)
     {
-        while (FindFreeTarget(frame, candidates, token, obstacles, excludeUnreachable) is { } choice)
+        while (FindFreeTarget(frame, candidates, token, obstacles, view, excludeUnreachable) is { } choice)
         {
             var original = choice.Monster;
             if (frame.CombatPriority(original) > 0) return choice;
@@ -22,7 +22,7 @@ internal sealed partial class HuntController
 
             var available = blockers.Where(unit => IsSelectable(frame, unit, allowBelowLevel: true) &&
                 !obstacles.BlocksTarget(unit.Id, unit.Position)).ToArray();
-            if (FindFreeTarget(frame, available, token, obstacles, excludeUnreachable) is { } clear)
+            if (FindFreeTarget(frame, available, token, obstacles, view, excludeUnreachable) is { } clear)
                 return clear with { ClearsFor = original.Id };
 
             if (excludeUnreachable) Skip(original.Id);

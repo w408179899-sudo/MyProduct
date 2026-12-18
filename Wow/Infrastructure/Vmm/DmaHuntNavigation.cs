@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using Wow.Application.Hunting;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
@@ -35,6 +36,11 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     public CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null)
         => PlanRoute("near", start, destination, token, Math.Max(0, reach - .85), monsterObstacles);
+
+    public CoordinateRoute? PlanLootApproach(RoutePosition start, HuntRoutePoint corpse, HuntMonsterObstacles obstacles,
+        Func<HuntRoutePoint, bool> acceptLanding, CancellationToken token)
+        => PlanRoute("loot", start, corpse, token, (double)HuntLoot.Reach, obstacles,
+            acceptLanding: acceptLanding);
 
     public CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
         IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null)
@@ -393,6 +399,40 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         }
     }
 
+    private (uint Map, Vector3 Min, Vector3 Max, RadarSurfaceProbe Probe)? _shotArea;
+
+    public bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
+        CancellationToken token)
+    {
+        // Only mouse selection needs a second ray from the camera.
+        var player = RadarSurfaceProbe.ToMesh(origin.Point) + Vector3.UnitY * 1.5f;
+        var eye = camera is null ? player : new Vector3(camera.Eye.X, camera.Eye.Z, camera.Eye.Y);
+        var aim = RadarSurfaceProbe.ToMesh(target) + Vector3.UnitY * Math.Max(.05f, (float)height);
+        var min = Vector3.Min(eye, Vector3.Min(player, aim));
+        var max = Vector3.Max(eye, Vector3.Max(player, aim));
+        try
+        {
+            var archive = GetArchive(token);
+            if (_shotArea is not { } area || area.Map != origin.MapId || min.X < area.Min.X ||
+                min.Z < area.Min.Z || max.X > area.Max.X || max.Z > area.Max.Z)
+            {
+                // Bound the cache to one local area and reuse it across nearby candidates.
+                var padding = new Vector3(24, 0, 24);
+                var lower = min - padding;
+                var upper = max + padding;
+                var mesh = new WowMapGeometry(archive, origin.MapId).Read(lower.X, lower.Z, upper.X, upper.Z, token);
+                area = (origin.MapId, lower, upper, new RadarSurfaceProbe(mesh));
+                _shotArea = area;
+            }
+            return area.Probe.ClearShot(player, camera is null ? null : eye, aim);
+        }
+        catch (Exception error) when (error is InvalidDataException || IsNavigationFailure(error))
+        {
+            LogFailure(origin.MapId, error);
+            return false;
+        }
+    }
+
     public int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token)
     {
         if (destinations.Count == 0) return -1;
@@ -508,6 +548,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
 
     private void ReleaseArchive()
     {
+        _shotArea = null;
         _walkGrid = null;
         var archive = _archive;
         _archive = null;

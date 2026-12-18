@@ -41,10 +41,10 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         _lastMeleeDecision = null;
     }
 
-    public async Task RunAsync(Func<bool> authorized, CancellationToken token)
+    public async Task RunAsync(Func<bool> authorized, CancellationToken token, Func<bool>? settingsPending = null)
     {
         var authorizationCheck = _clock.GetTimestamp();
-        while (true)
+        while (settingsPending?.Invoke() != true)
         {
             token.ThrowIfCancellationRequested();
             if (_clock.GetElapsedTime(authorizationCheck) >= TimeSpan.FromSeconds(1))

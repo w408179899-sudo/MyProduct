@@ -115,7 +115,7 @@ internal static partial class HuntTests
 
     internal static async Task CharacterRecoveryAsync()
     {
-        foreach (var mode in new[] { "persistent", "held", "transient", "healthy", "background", "combat", "changed", "blocked" })
+        foreach (var mode in new[] { "persistent", "held", "transient", "healthy", "combat", "changed", "blocked" })
         {
             var input = new RecordingInput();
             var reads = 0;
@@ -133,7 +133,7 @@ internal static partial class HuntTests
                     return new(new(Scope, "路", 48, 3), true);
                 },
                 UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
-                    mode != "background", mode == "blocked", input.Keys.Count(k => k == "Enter") % 2 == 1 ? 1UL : 0UL)
+                    mode == "blocked", input.Keys.Count(k => k == "Enter") % 2 == 1 ? 1UL : 0UL)
             };
             var logger = new InMemoryAppLogger();
             using var provider = new WowSkillSnapshotProvider(reader, logger);
@@ -157,7 +157,7 @@ internal static partial class HuntTests
         var input = new RecordingInput();
         var reader = new FakeReader { World = FrameWorld() with { OnTaxi = false } };
         reader.UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
-            true, false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
+            false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
         reader.MonsterRead = () => new(new(Scope, []), false)
             { Issue = "阵营声望索引无效或重复。" };
         var logger = new InMemoryAppLogger();
@@ -186,7 +186,7 @@ internal static partial class HuntTests
         var target = new NearbyMonster(Guid.NewGuid(), 1, "甲", Point1);
         reader.Monsters = new(new(Scope, [target]), true);
         reader.UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
-            true, false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
+            false, input.Keys.Count(key => key == "Enter") % 2 == 1 ? 1UL : 0UL);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         var game = new DmaHuntSession(provider, input, input, stall: new HuntStallTracker(() => { }));
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(8));
@@ -208,7 +208,7 @@ internal static partial class HuntTests
     {
         var input = new RecordingInput();
         var reader = new FakeReader { World = FrameWorld() with { OnTaxi = false } };
-        reader.UiReloadRead = () => new(reader.Scope, (1, 2), true, false, input.Keys.Count % 2 == 1 ? 1UL : 0UL);
+        reader.UiReloadRead = () => new(reader.Scope, (1, 2), false, input.Keys.Count % 2 == 1 ? 1UL : 0UL);
         reader.RecoveryUiRead = () => throw new IOException("模拟窗口不可读");
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         var tracker = new HuntStallTracker(() => { });

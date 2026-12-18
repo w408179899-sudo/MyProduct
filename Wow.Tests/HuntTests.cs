@@ -83,7 +83,7 @@ internal static partial class HuntTests
         var tapped = new NearbyMonster(Guid.NewGuid(), 113, "归属怪", new(3, 0, 0), Tapped: true);
         var excluded = new NearbyMonster(Guid.NewGuid(), 114, "排除怪", new(4, 0, 0));
         var game = new Fake { Monsters = new(Scope, [tapped, excluded, other, preferred]) };
-        var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [excluded.Name], [preferred.Name], clock);
+        var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [excluded.Name], [preferred.Name], clock, new FakeHuntNavigation());
 
         await bot.TickAsync(default);
         Check(game.Faces == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "转向后进入选怪");
@@ -143,7 +143,6 @@ internal static partial class HuntTests
             game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
             await bot.TickAsync(default);
 
-            game.DirectMovementClear = false;
             game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
             var point = unit.Position!.Value;
             var loot = LootFrame(unit.Id, Start, new(point, true, true)) with { SoftInteract = unit.Id };
@@ -210,8 +209,52 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.Moves.Count == 2 && game.LootActions.SequenceEqual([HuntLootAction.Loot]),
             "保留原尸体并在进入 3 米后拾取。");
-        Check(nav.StartCalls == startCalls && nav.NearObstacles.Count == 0 && nav.LocalCalls.Count == localCalls &&
-            nav.DirectCalls.Count == directCalls && nav.RecoveryCalls == 0, "拾取接近和受阻重试均不查导航。");
+        Check(nav.StartCalls == startCalls + 1 && nav.NearObstacles.Count == 1 && nav.LocalCalls.Count == localCalls &&
+            nav.DirectCalls.Count == directCalls && nav.RecoveryCalls == 0 &&
+            game.Moves[1].Route.Points.SequenceEqual([landing]), "直走卡住后通过地面寻路接近可交互落点。");
+    }
+
+    internal static async Task LootBehindWallAsync()
+    {
+        foreach (var distance in new[] { 2, 8 })
+        foreach (var skin in new[] { false, true })
+        {
+            var unit = FreeMonster("墙后尸体", 15, distance);
+            var corpse = unit.Position!.Value;
+            var corner = new HuntRoutePoint(0, 4, 0);
+            var landing = new HuntRoutePoint(distance, 1, 0);
+            var game = FreeGame(unit);
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation
+            {
+                ClearLoot = (from, _) => from.Point == landing,
+                Near = (from, goal, _) => GroundRoute(from, goal) with { Waypoints = [corner, landing] }
+            };
+            var bot = FreeBot(game, clock, nav);
+            await bot.TickAsync(default);
+            ConfirmTarget(game, unit);
+            await bot.TickAsync(default);
+            game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
+            game.Monsters = new(Scope, []);
+            game.LootRead = (id, _) => Task.FromResult(LootFrame(id, game.World.Position.Point,
+                new(corpse, !skin, true)) with { SoftInteract = id });
+            await bot.TickAsync(default);
+            if (skin)
+            {
+                clock.Advance(600);
+                await bot.TickAsync(default);
+            }
+            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.SequenceEqual([corner, landing]) &&
+                game.LootActions.Count == 0, $"隔墙 {distance} 码应绕行，途中不能穿墙交互");
+            nav.ClearLoot = (_, _) => false;
+            await bot.TickAsync(default);
+            Check(game.LootActions.Count == 0 && game.Moves.Count == 1, "抵达后重新受阻时拒绝交互和无效落点");
+            nav.ClearLoot = (_, _) => true;
+            clock.Advance(500);
+            await bot.TickAsync(default);
+            Check(game.LootActions.SequenceEqual([skin ? HuntLootAction.Skin : HuntLootAction.Loot]),
+                "抵达可交互位置后再拾取或剥皮");
+        }
     }
 
     internal static async Task LootInputChecksThreeDimensionalDistanceAsync()
@@ -228,6 +271,9 @@ internal static partial class HuntTests
             var published = await game.ReadLootAsync(id, default);
             Check(await game.TryLootAsync(published, action, default), $"{action} 可在 3 米边界发键。");
 
+            reader.Loot = new(loot with { Position = Position(new(1, 0, 0)) }, true);
+            Check(!await game.TryLootAsync(published, action, default, current => current.Position.Point == Start)
+                && input.Keys.SequenceEqual(["F"]), $"{action} 发键前使用新位置复核遮挡。");
             reader.Loot = new(loot with { Position = Position(new(0, 0, 1)) }, true);
             Check(!await game.TryLootAsync(published, action, default) && input.Keys.SequenceEqual(["F"]),
                 $"{action} 发键前发现三维距离超出 3 米时拦截交互。");
@@ -286,7 +332,7 @@ internal static partial class HuntTests
         var game = FreeGame(unit);
         game.Combat = Frame(unit.Id);
         var bot = new HuntController(Settings with { Mode = mode }, game, NoOpAppLogger.Instance, [], [], clock,
-            mode == HuntMode.Free ? new FakeHuntNavigation() : null);
+            new FakeHuntNavigation());
         await bot.TickAsync(default);
         game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
         await bot.TickAsync(default);
@@ -764,17 +810,17 @@ internal static partial class HuntTests
         Check(WowLootLayout.RemainingItem(rows) == 0, "存在其他物品时不离开。");
         var code = new Dictionary<uint, string>
         {
-            [0x306E110] = "488b0d29971203488b052a971203493bcc",
-            [0x2BF90C2] = "488b05a7548a030fb6fa4c8bc983f8ff750f4c8b051d4d8a038b050f4d8a03eb074c8d05064d8a038bc0486bc878",
-            [0x2BF9E64] = "488b050d538a0383f8ff0f440503478a03660f6ec8",
-            [0x2849790] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+            [0x30B8860] = "488b0d49801203488b054a801203493bcc",
+            [0x2C452A2] = "488b05e7228a030fb6fa4c8bc983f8ff750f4c8b055d1b8a038b054f1b8a03eb074c8d05461b8a038bc0486bc878",
+            [0x2C46044] = "488b054d218a0383f8ff0f440543158a03660f6ec8",
+            [0x2897F80] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
         };
         var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { SoftInteract: 0x6197840, Sources: 0x649DDF0, SourceSelector: 0x649E570,
-            Slots: 0x649E578, SlotSelector: 0x649F178, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+        Check(layout is { SoftInteract: 0x61E08B0, Sources: 0x64E6E10, SourceSelector: 0x64E7590,
+            Slots: 0x64E7598, SlotSelector: 0x64E8198, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
             SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
-            "解析 71427 的拾取来源、软交互和剥皮标志");
-        code[0x2849790] = code[0x2849790].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+            "解析 71542 的拾取来源、软交互和剥皮标志");
+        code[0x2897F80] = code[0x2897F80].Replace("0000407403", "0000207403", StringComparison.Ordinal);
         try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
@@ -851,6 +897,10 @@ internal static partial class HuntTests
             var content = File.ReadAllText(file);
             var name = Path.GetFileName(file);
             var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
+            if (!providerDirectory || name is not ("WowSkillReader.UiRecovery.cs" or "WowSkillSnapshotProvider.UiRecovery.cs"))
+                Check(!content.Contains("ObserveHuntReloadSafety(", StringComparison.Ordinal) &&
+                    !content.Contains("ReadReloadSafety(", StringComparison.Ordinal),
+                    $"挂机重载安全检查只能经 Provider 发布 · {path}");
             if (!providerDirectory || name != "DmaHuntSession.UiRecovery.cs")
                 Check(!content.Contains("\"/reload\"", StringComparison.Ordinal), $"重载命令必须共用会话输入入口 · {path}");
             if (!providerDirectory || name is not ("DmaHuntSession.Taxi.cs" or "DmaHuntSession.Maintenance.cs" or
@@ -918,15 +968,15 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x1EDDBE4] = "f6848ee02a2e05407438f680d826000010742f400fb6c7",
-            [0x1EA9EEB] = "4885c07412f780581e0000000008007406400fb6c7",
-            [0x1EE901B] = "4885c0740ff68094000000107406400fb6c7",
-            [0x281480D] = "f68194000000047406b801000000c3",
-            [0x1135723] = "488d0d46f5df04f30f7f45e7e8cc7e8601f30f106d97",
-            [0x299D906] = "f20f104340f20f11078b4348894708e9"
+            [0x1F38864] = "f6848e00983205407438f680d826000010742f400fb6c7",
+            [0x1F03F2B] = "4885c07412f780581e0000000008007406400fb6c7",
+            [0x1F43D8B] = "4885c0740ff68094000000107406400fb6c7",
+            [0x286338D] = "f68194000000047406b801000000c3",
+            [0x114AF23] = "488d0d662de304f30f7f45e7e8bce08901f30f106d97",
+            [0x29E92EC] = "f20f104340f20f11078b4348894708e9"
         };
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5F34C70, CorpseX: 0x40, CorpseZ: 0x48 },
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5F7DC90, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
         var record = new byte[0x4C];
         BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
@@ -938,7 +988,7 @@ internal static partial class HuntTests
         record[0x28] = 1;
         Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
 
-        code[0x1EDDBE4] = code[0x1EDDBE4].Replace("10", "20", StringComparison.Ordinal);
+        code[0x1F38864] = code[0x1F38864].Replace("10", "20", StringComparison.Ordinal);
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");
@@ -1044,6 +1094,9 @@ internal static partial class HuntTests
 
     private sealed partial class Fake : IHuntSession, IHuntCareSession, ISpiritHealerRecoverySession
     {
+        internal MonsterView? SelectionView { get; set; }
+        public Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token) =>
+            Task.FromResult(SelectionView);
         internal HuntWorld World = FrameWorld();
         internal bool? RecoveryEquipmentBroken = false;
         internal HuntSpiritHealer? Healer;
@@ -1089,6 +1142,7 @@ internal static partial class HuntTests
         internal HuntCareSnapshot Care = null!;
         internal readonly List<CareRule> CareActions = [];
         internal readonly List<bool> CarePosture = [];
+        internal bool AcceptCarePosture = true;
 
         public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => Task.FromResult(Care);
         public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
@@ -1099,7 +1153,7 @@ internal static partial class HuntTests
         public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
         {
             CarePosture.Add(sit);
-            return Task.FromResult(true);
+            return Task.FromResult(AcceptCarePosture);
         }
 
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => WorldRead?.Invoke(token) ?? Task.FromResult(World);
@@ -1141,8 +1195,9 @@ internal static partial class HuntTests
                 SoftInteract = Corpses.ContainsKey(id) && World.Target.Id == Guid.Empty ? id : Guid.Empty
             });
         }
-        public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token)
+        public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null)
         {
+            if (canInteract?.Invoke(expected) == false) return Task.FromResult(false);
             LootActions.Add(action);
             LootTargets.Add(expected.Id);
             return Task.FromResult(action != RejectedLootAction);
@@ -1156,9 +1211,11 @@ internal static partial class HuntTests
             return Task.FromResult<SkillCombatFrame?>(Combat);
         }
         internal Func<Guid, CancellationToken, Task<bool>>? AuthorizeCandidate;
+        internal decimal? LastSelectionReach;
         public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false)
+            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null)
         {
+            LastSelectionReach = selectionReach;
             if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return false;
             if (requireAttacker && !Monsters.Units.Any(unit => unit.Id == candidate && World.IsDefenseTarget(unit))) return false;
             if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&

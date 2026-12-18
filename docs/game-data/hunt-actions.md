@@ -105,3 +105,17 @@ hunt.panel.open_requested 记录原键、计划时长和发送结果。hunt.pane
 ## 2026-12-17 快捷面板按活动窗口核验
 
 开关随机面板时使用活动面板集合识别服务窗口冲突，采集前后复核集合，不再逐个访问商人、银行、拍卖、NPC 对话、任务和飞行地图的原生窗口。保留地图、背包、拾取、游戏菜单和活动弹窗核验。参考 [界面面板登记](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_UIParentPanelManager/Mainline/UIPanelWindows.lua) 和 [飞行面板登记](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_UIPanels_Game/Shared/TaxiFrame.lua)。模拟未映射原生页和活动拍卖行阻挡通过，未实机开关面板。
+
+## 2026-12-17 账号设置热更新（隔离验证）
+
+挂机进程按账号读取已经保存的配置，同时跟踪共享怪物过滤、路径优先级和整备方案。未保存的页面草稿不生效。云端方案沿用账号绑定和加载流程，旧请求晚到时丢弃结果。更新状态随原有进程状态返回，日志使用 settings.pending、settings.applied 和 settings.reload_failed。
+
+背包名单在交易提交前复核。其他挂机设置在安全时机切换，等待战斗、拾取、飞行、跑尸、整备行程和未确认交易结束。在线休息期间保留当前休息进度，恢复挂机后切换。登录角色在下次登录时读取。切换复用当前设备、快照提供层和随机动作引擎。模式、自由挂机起点或对应路线变化时重新规划，普通设置保留路径进度。
+
+隔离测试覆盖真实配置文件写入、损坏回退、跨账号隔离、连续保存、延迟返回、技能施放和飞行期间暂缓切换。随机面板测试按当前节奏的最长等待时间推进模拟时钟。没有更改客户端布局或偏移，未实机操作。
+
+## 2026-12-18 混淆发布包恢复挂机进度
+
+客户日志在进入世界后连续 1901 次报告 Checkpoint 构造参数绑定失败。隔离构建使用原 ConfuserExNG 规则和全新存档复现同一异常。发布规则现保留 Checkpoint、TripCheckpoint、MerchantStop、HearthstoneAttempt、Flight 的 JSON 成员名。更新启动检查在独立临时目录写入并读回含整备、飞行和炉石字段的测试存档，修复后的混淆包通过检查。
+
+恢复时若挂机 JSON 无法反序列化或内容为 null，记录一次 hunt.workflow.discarded（invalid_checkpoint），从当前会话重新规划，下次正常保存时更新进度。文件访问异常不按坏存档处理。交易记录继续独立核对。仅做本地隔离验证，未操作游戏。

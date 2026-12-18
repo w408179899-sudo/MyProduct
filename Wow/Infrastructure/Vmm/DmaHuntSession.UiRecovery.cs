@@ -6,7 +6,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession
 {
     public Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) =>
-        stall is null ? step(token) : snapshots.RunHuntStepAsync(step, token);
+        stall is null ? step(token) : snapshots.RunHuntStepAsync(step, token,
+            input is ITextInput ? ReloadGameUiAsync : null, stall.RequestRecovery);
 
     public async Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token)
     {

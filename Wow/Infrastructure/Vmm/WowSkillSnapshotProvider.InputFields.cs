@@ -24,7 +24,7 @@ internal sealed partial class WowSkillSnapshotProvider
         internal bool CareBagItem { get; init; }
         internal CareFields Player { get; init; }
         internal CareFields Pet { get; init; }
-        internal bool EquipmentDamage { get; init; }
+        internal bool RepairNeed { get; init; }
         internal bool ItemDetails { get; init; }
         internal bool ItemPrice { get; init; }
         internal bool ItemEquipment { get; init; }
@@ -61,7 +61,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 Player = VerifyCareFields(care.Player),
                 Pet = VerifyCareFields(care.Pet)
             },
-            MaintenanceSupplyFields supplies => fields with { EquipmentDamage = supplies.HasBrokenEquipment.HasValue },
+            MaintenanceSupplyFields supplies => fields with { RepairNeed = supplies.NeedsRepair.HasValue },
             BagInventory bags when bags.Items.SingleOrDefault(item => item.Id == subject.ItemId) is { } item =>
                 fields with
                 {

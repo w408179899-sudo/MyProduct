@@ -47,16 +47,17 @@ internal sealed partial class WowRecoveryUi
         ["PlayerTalentFrame"] = [], ["TalentFrame"] = [], ["EncounterJournal"] = []
     };
 
-    internal HuntPanels ReadPanels(SkillGameSession session)
+    internal HuntPanels ReadPanels(SkillGameSession session, bool selection = false)
     {
         var (state, globals) = ReadFrameScript();
         bool Visible(string key) => PanelShown(globals, key);
         var map = Visible("WorldMapFrame");
         var active = ReadManagedPanels(globals).Where(panel => panel.Kind == TableType).ToHashSet();
-        var frames = !map && active.Count != 0
+        // Selection only needs to know whether a panel is active. Dormant service frames can be unmapped.
+        var frames = !selection && !map && active.Count != 0
             ? ShortcutFrames.Keys.Where(key => active.Contains(Get(globals, key))).ToArray() : [];
         var other = frames.Length != 0;
-        var bags = !map && !other && (Visible("ContainerFrameCombinedBags") ||
+        var bags = !map && !other && (!selection || active.Count == 0) && (Visible("ContainerFrameCombinedBags") ||
             Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
         var blocked = !map && !bags && !other && (active.Count != 0 || ShownDialogs(globals).Length != 0 ||
             Visible("LootFrame") || Visible("GameMenuFrame"));
@@ -70,6 +71,8 @@ internal interface IWowPanelSource
 {
     SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session);
     SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntPanels> ObserveSelectionPanels(SkillGameSession session, CancellationToken token) =>
+        ObservePanels(session, token);
 }
 
 internal sealed partial class WowSkillReader : IWowPanelSource
@@ -78,6 +81,12 @@ internal sealed partial class WowSkillReader : IWowPanelSource
     {
         var memory = EquipmentMemory(session);
         return new((_equipmentUi ??= new(memory)).ReadMapWindow(session), true);
+    }
+
+    public SkillObservation<HuntPanels> ObserveSelectionPanels(SkillGameSession session, CancellationToken token)
+    {
+        var memory = EquipmentMemory(session);
+        return new((_equipmentUi ??= new(memory)).ReadPanels(session, selection: true), true);
     }
 
     public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token)

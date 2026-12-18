@@ -25,7 +25,7 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
 
-    internal async Task<HearthstoneUseResult?> CheckHearthstoneDestinationAsync(SkillGameSession session, CancellationToken token, bool fixedCity = false)
+    internal async Task<HearthstoneUseResult?> CheckHearthstoneDestinationAsync(SkillGameSession session, CancellationToken token, CityRoute? fixedCity = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try { return CheckHearthstoneDestination(session, token, fixedCity: fixedCity); }
@@ -33,18 +33,14 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     private HearthstoneUseResult? CheckHearthstoneDestination(SkillGameSession session, CancellationToken token,
-        RoutePosition? current = null, bool fixedCity = false)
+        RoutePosition? current = null, CityRoute? fixedCity = null)
     {
-        if (reader is not IWowHearthstoneBindingSource) return fixedCity ? HearthstoneUseResult.Unavailable : null;
+        if (reader is not IWowHearthstoneBindingSource) return fixedCity is not null ? HearthstoneUseResult.Unavailable : null;
         var binding = Capture(HearthstoneHome, token, requireComplete: true);
         if (binding?.Session != session) return HearthstoneUseResult.Deferred;
-        if (fixedCity) return (session.Map switch
-        {
-            0 => StormwindMaintenance.Route.InCity(binding.Point),
-            1 => TaxiStation.InOrgrimmar(binding.Point),
-            _ => false
-        })
-            ? null : HearthstoneUseResult.Unavailable;
+        if (fixedCity is not null)
+            return binding.MapId == fixedCity.MapId && fixedCity.InCity(binding.Point)
+                ? null : HearthstoneUseResult.Unavailable;
         if (binding.MapId != session.Map) return null;
 
         current ??= Capture(Position, token, requireComplete: true);
@@ -55,7 +51,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryOpenHearthstoneBagAsync(HuntWorld expected, BagItem item, string key,
-        Func<string, CancellationToken, Task> press, CancellationToken token, bool onlineRest = false, bool fixedCity = false)
+        Func<string, CancellationToken, Task> press, CancellationToken token, bool onlineRest = false, CityRoute? fixedCity = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -70,7 +66,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<bool> TryClickHearthstoneAsync(HuntWorld expected, BagItem item, Rectangle bounds,
-        Func<CancellationToken, Task> dispatch, CancellationToken token, bool onlineRest = false, bool fixedCity = false)
+        Func<CancellationToken, Task> dispatch, CancellationToken token, bool onlineRest = false, CityRoute? fixedCity = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -90,13 +86,13 @@ internal sealed partial class WowSkillSnapshotProvider
             { Life: HuntLife.Alive, InCombat: false, Casting: false } access &&
         access.Session == session && !HoldsDefense(access.Selected);
 
-    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token, bool onlineRest, bool fixedCity)
+    private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token, bool onlineRest, CityRoute? fixedCity)
     {
         if (item is not { EntryId: HearthstoneEntryId, Quantity: 1 }) return false;
         if (!onlineRest)
         {
             var supplies = CaptureInputPublication(MaintenanceSupplies, token, default, out var fields)?.Value;
-            if (!fields.EquipmentDamage || supplies is not { HasBrokenEquipment: true } || supplies.Session != expected.Session)
+            if (!fields.RepairNeed || supplies is not { NeedsRepair: true } || supplies.Session != expected.Session)
                 return false;
         }
         return Capture(Inventory, token)?.Items.Any(current => current.Id == item.Id &&

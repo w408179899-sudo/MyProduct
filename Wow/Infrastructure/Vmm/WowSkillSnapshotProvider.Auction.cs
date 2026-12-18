@@ -297,7 +297,7 @@ internal sealed partial class WowSkillSnapshotProvider
                         !bounds.Contains(ui.View.Cursor.Position) ? "cursor_outside" :
                         current is null ? "item_missing" :
                         (current.EntryId, current.Bag, current.Slot, current.Quantity) != (item.EntryId, item.Bag, item.Slot, item.Quantity)
-                            ? "item_changed" : !filter.CanAuctionAtLowestPrice(current) ? "filter_changed" : null;
+                            ? "item_changed" : !CurrentRules(filter).CanAuctionAtLowestPrice(current) ? "filter_changed" : null;
                     if (rejected is not null)
                     {
                         logger.Warn("maintenance.auction.input_rejected", new Dictionary<string, object?>

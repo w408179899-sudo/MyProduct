@@ -26,4 +26,8 @@
       <argument name="renameArgs" value="false" />
     </protection>
   </rule>
+  <!-- Positional records bind constructor parameters to property names in System.Text.Json. -->
+  <rule pattern="match('Wow[.]Application[.]Hunting[.](HuntController/(Checkpoint|TripCheckpoint|MerchantStop|HearthstoneAttempt)|TaxiTravel/Flight)([/:]|$)')">
+    <protection id="rename" action="remove" />
+  </rule>
 </project>

@@ -255,6 +255,9 @@ internal sealed partial class HuntController
     private async Task<bool> TryInterceptReviveReturnAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles obstacles, CancellationToken token)
     {
+        if (RequiresHealthCheck && (_careRecovery is not null || _nominated != Guid.Empty ||
+            Nominate(frame, nearby, obstacles) is not null) &&
+            await WaitBeforeHuntingAsync(frame, token, resourcesOnly: true).ConfigureAwait(false)) return true;
         if (await TryFinishSelectionAsync(frame, nearby, token, obstacles).ConfigureAwait(false)) return true;
         if (Nominate(frame, nearby, obstacles) is not { } target) return false;
         await ApproachCandidateAsync(frame, target, defense: false, token).ConfigureAwait(false);

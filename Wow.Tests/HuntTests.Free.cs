@@ -610,6 +610,25 @@ internal static partial class HuntTests
             "离开中心打怪后，没怪时仍回同一个配置中心。");
     }
 
+    internal static void LootRouteAroundObstruction()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(0, 40, 0, 40, 7), (17, 23, 13, 27, 7.9f)], (directory, cache) =>
+        {
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            var origin = new RoutePosition(34, new(-8, -20, 7), DateTimeOffset.UnixEpoch);
+            var corpse = new HuntRoutePoint(-32, -20, 7);
+            bool Visible(HuntRoutePoint from) => nav.HasClearShot(origin with { Point = from }, null, corpse, HuntLoot.CorpseRayHeight, default);
+            Check(!Visible(origin.Point), "三维射线应被中间凸台遮挡");
+            var route = nav.PlanLootApproach(origin, corpse, HuntMonsterObstacles.Empty,
+                point => PathRecordingBuffer.Distance(point, corpse) <= 3 && Visible(point), default);
+            Check(route is { Waypoints.Count: > 1 } && Visible(route.Waypoints[^1]) &&
+                route.Waypoints.Any(point => Math.Abs(point.Y + 20) > 6),
+                "地面导航绕过障碍，并以视线畅通的尸体附近为终点");
+            Check(nav.PlanLootApproach(origin, corpse, HuntMonsterObstacles.Empty, _ => false, default) is null,
+                "不存在可交互落点时拒绝规划");
+        });
+    }
+
     internal static void FreeHuntReturnsFromNarrowGround()
     {
         NavigationBundleTests.WithHuntPlatforms([(2, 40, 0, 40, 7), (0, 2, 19.5f, 20.5f, 7)], (directory, cache) =>
@@ -1076,11 +1095,11 @@ internal static partial class HuntTests
         const ulong unit = 0x12340000;
         var bytes = new Dictionary<uint, byte[]>
         {
-            [0x292FE20] = Convert.FromHexString("0FB6813C1E0000C3"),
-            [0x2847870] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
+            [0x297BD50] = Convert.FromHexString("0FB6813C1E0000C3"),
+            [0x2896250] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
         };
         var layout = WowUnitLevelLayout.Resolve((rva, _) => bytes[rva]);
-        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71427 特征码提取字段");
+        Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71542 特征码提取字段");
         var fields = new byte[8];
         BinaryPrimitives.WriteInt32LittleEndian(fields, 15);
         Check(layout.Read(unit, Read) == 15, "没有有效等级覆盖时取原始等级");
@@ -1090,7 +1109,7 @@ internal static partial class HuntTests
         Check(layout.Read(unit, Read) == 12, "有覆盖值时不依赖原始等级");
         BinaryPrimitives.WriteInt32LittleEndian(fields.AsSpan(4), -1);
         Check(Rejects(() => layout.Read(unit, Read)), "无效的等级字段不能进入业务");
-        bytes[0x2847870][5] ^= 0xFF;
+        bytes[0x2896250][5] ^= 0xFF;
         Check(Rejects(() => WowUnitLevelLayout.Resolve((rva, _) => bytes[rva])), "错误版本指令不允许继续解析");
 
         byte[] Read(ulong address, int length)
@@ -1276,6 +1295,10 @@ internal static partial class HuntTests
         internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
         internal Func<RoutePosition, HuntRoutePoint, HuntMonsterObstacles?, CoordinateRoute?>? RecoverSide;
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
+        internal Func<RoutePosition, HuntRoutePoint, bool> ClearLoot = (_, _) => true;
+        internal bool ClearShot { get; set; }
+        public bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
+            CancellationToken token) => height == HuntLoot.CorpseRayHeight ? ClearLoot(origin, target) : ClearShot;
         internal bool OutsideWalkableGround;
         public bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token) => OutsideWalkableGround;
         internal Func<RoutePosition, HuntRoutePoint, bool, CoordinateRoute?> Local =

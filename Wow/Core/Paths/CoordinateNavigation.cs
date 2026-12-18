@@ -43,6 +43,7 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     bool ThroughDoor = false)
 {
     internal HuntRoutePoint? ProjectedGoal { get; init; }
+    internal bool AtFootOfSlope { get; init; }
     internal bool DetailedGround { get; init; }
     internal IReadOnlyCollection<HuntRoutePoint> CenteredCorners { get; init; } = [];
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];

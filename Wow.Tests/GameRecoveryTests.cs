@@ -228,6 +228,31 @@ internal static class GameRecoveryTests
         Require(logins == 2 && readsAtLogin >= 5, "Returning the same cached publication must not confirm the character selection screen.");
     }
 
+    internal static async Task StopsRepeatedDesktopTimeoutsAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路");
+        var screen = online with { Stage = LoginStage.Disconnected };
+        var logins = 0;
+        var exits = 0;
+        var logger = new InMemoryAppLogger();
+        try
+        {
+            await new GameRecovery(logger, (_, token) => Task.Delay(1, token)).RunAsync(
+                _ => ++logins == 1 ? Task.FromResult(online) :
+                    Task.FromException<GameLoginSnapshot>(new DesktopMatchTimeoutException("多个候选")),
+                _ => Task.FromResult(screen), (_, token) => Task.Delay(Timeout.Infinite, token),
+                (_, dispatched, _) => { exits++; dispatched(); return Task.CompletedTask; }, stop.Token);
+            throw new Exception("连续桌面识别超时必须停止重试");
+        }
+        catch (InvalidOperationException error) when (error.InnerException is DesktopMatchTimeoutException)
+        {
+            Require(logins == 4 && exits == 1 &&
+                logger.Entries.Count(entry => entry.EventName == "game_recovery.desktop_unresolved") == 1,
+                "三次桌面识别超时退出恢复，不能重新提交退出游戏");
+        }
+    }
+
     internal static async Task RetriesLoginWithoutRepeatingExitAsync()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));

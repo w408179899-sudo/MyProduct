@@ -227,6 +227,9 @@ internal static partial class ClientGroundNavigation
         var mesh = LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token);
         DtNavMesh? detourMesh = null;
         var tolerance = projectGround ? 12f : 2.5f;
+        var terrain = projectGround && monsterObstacles?.Circles.Any(c => c.IsDanger) == true
+            ? new DtNavMeshQuery(mesh) : null;
+        var filter = new DtQueryDefaultFilter();
         for (var index = 0; index < targets.Length; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -241,9 +244,34 @@ internal static partial class ClientGroundNavigation
                 route = PlanOn(detourMesh, end);
                 if (route is not null && monsterObstacles.Blocks(route)) continue;
             }
+            if (terrain is not null && route is { Waypoints.Count: > 0 } && AtFoot(ToMesh(route.Waypoints[^1])))
+                route = route with { AtFootOfSlope = true };
             results[index] = route;
         }
         return results;
+
+        bool AtFoot(RcVec3f point)
+        {
+            // A level shelf below a rising slope, with flat ground on the opposite side.
+            for (var i = 0; i < 8; i++)
+            {
+                var angle = i * MathF.PI / 4;
+                var dx = MathF.Cos(angle);
+                var dz = MathF.Sin(angle);
+                if (Sample(9, out var high) && high >= 3 && Sample(5, out var mid) && mid >= 1 && mid < high &&
+                    Sample(2, out var near) && Math.Abs(near) <= .8f &&
+                    Sample(-6, out var open) && Math.Abs(open) <= 1.5f) return true;
+
+                bool Sample(float distance, out float rise)
+                {
+                    var ok = Project(terrain!, filter, new(point.X + dx * distance, point.Y, point.Z + dz * distance),
+                        out _, out var projected, 8, .75f);
+                    rise = projected.Y - point.Y;
+                    return ok;
+                }
+            }
+            return false;
+        }
 
         CoordinateRoute? PlanOn(DtNavMesh navigation, RcVec3f end)
         {

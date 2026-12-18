@@ -11,6 +11,86 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task RepairHearthstoneAsync()
+    {
+        foreach (var scenario in new[] { "cross", "pending", "level", "local" })
+        {
+            var game = MaintenanceGame();
+            if (scenario == "level") game.World = game.World with { PlayerLevel = 2 };
+            var service = new MaintenanceFake(game)
+            {
+                HasPendingTrade = scenario == "pending",
+                Supplies = Supplies(4, 2000) with { NeedsRepair = true },
+                HearthResult = HearthstoneUseResult.Sent
+            };
+            var config = Settings with
+            {
+                Maintenance = scenario == "local"
+                    ? new() { RepairNpc = Merchant(3488, 40) with { CanRepair = true } }
+                    : new() { FixedCity = scenario == "cross" ? "Stormwind" : "Orgrimmar", UseCityHearthstone = true }
+            };
+            var log = new InMemoryAppLogger();
+            var bot = new HuntController(config, game, log, [], [], new Clock(), new FakeHuntNavigation(), service);
+            await bot.TickAsync(default);
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.HearthstoneReturn && service.HearthCalls == 1 &&
+                service.Work.Count == 0 && game.Moves.Count == 0, scenario + " must wait for hearthstone arrival");
+            if (scenario is not ("cross" or "pending")) continue;
+            var city = config.Maintenance.City!;
+            var landed = Scope with { Map = city.MapId };
+            game.World = game.World with
+            {
+                Session = landed, Position = new(city.MapId, city.Mail, Now.AddSeconds(12))
+            };
+            game.Monsters = new(landed, []);
+            service.Supplies = service.Supplies with { Session = landed };
+            await bot.TickAsync(default);
+            Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.hearthstone_confirmed") &&
+                service.HearthCalls == 1, "新位置确认回城且不再使用炉石");
+            if (scenario == "pending")
+                Check(service.HasPendingTrade && service.Work.Count == 0 && bot.State == HuntState.MaintenanceBlocked,
+                    "回城后保留待确认记录，不再交易");
+            else
+                Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.started"), "跨图抵达目的地后开始整备");
+        }
+    }
+
+    internal static async Task RepairWaitAsync()
+    {
+        foreach (var level in new int?[] { 1, 2, null })
+        {
+            var starter = MaintenanceGame();
+            starter.World = starter.World with { PlayerLevel = level };
+            var merchant = Merchant(3158, 55);
+            var low = new MaintenanceFake(starter) { Supplies = Supplies(0, 200) with { NeedsRepair = true } };
+            var timer = new Clock();
+            var controller = new HuntController(Settings with
+            {
+                Maintenance = new() { CleanupNpc = merchant, RepairNpc = merchant, ArrowNpc = merchant }
+            }, starter, NoOpAppLogger.Instance, [], [], timer, new FakeHuntNavigation(), low);
+            await TickUntilAsync(controller, timer, () => low.Work.Count > 0);
+            Check(low.Work.Single() == MerchantServices.Repair && !starter.Inputs.Contains(HuntInput.SelectEnemy),
+                "低等级或等级未知时只执行维修");
+        }
+
+        var clock = new Clock();
+        var monitor = new HuntProgressMonitor(clock);
+        var game = MaintenanceGame();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(4, 2000) with { NeedsRepair = true } };
+        var bot = new HuntController(Settings with { Maintenance = new() }, game, new InMemoryAppLogger(),
+            [], [], clock, new FakeHuntNavigation(), service, progressMonitor: monitor);
+        for (var i = 0; i < 36; i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(2100);
+            Check(monitor.Poll(false) == HuntRecoveryAction.None && bot.State == HuntState.MaintenanceBlocked &&
+                !game.Inputs.Contains(HuntInput.SelectEnemy) && service.HearthCalls == 0, "无维修商人时等待，不重启或乱用炉石");
+        }
+        service.Supplies = Supplies(4, 2000);
+        await bot.TickAsync(default);
+        Check(bot.State != HuntState.MaintenanceBlocked, "手动维修后解除等待");
+    }
+
     internal static async Task OrgrimmarRestartAsync()
     {
         var city = OrgrimmarMaintenance.Route;
@@ -105,6 +185,30 @@ internal static partial class HuntTests
         clock.Advance(2500);
         await bot.TickAsync(default);
         Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.started"), "耐久恢复可读后应先去维修");
+    }
+
+    internal static async Task InvalidWorkflowAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var trade = Path.Combine(folder.FullName, "workflow-trade-pending.json");
+            File.WriteAllText(trade, "pending");
+            foreach (var data in new[] { "{", "null" })
+            {
+                File.WriteAllText(Path.Combine(folder.FullName, "workflow-hunt.json"), data);
+                store.Begin(recovery: true);
+                var log = new InMemoryAppLogger();
+                var bot = new HuntController(Settings, new Fake(), log, [], [], new Clock(), new FakeHuntNavigation(), workflows: store);
+                await bot.TickAsync(default);
+                await bot.TickAsync(default);
+                Check(log.Entries.Count(e => e.EventName == "hunt.workflow.discarded") == 1 &&
+                    store.Read<HuntController.Checkpoint>("hunt")?.Player == Scope.Player &&
+                    File.ReadAllText(trade) == "pending", "仅跳过损坏的挂机进度一次并保存新进度");
+            }
+        }
+        finally { folder.Delete(true); }
     }
 
     internal static async Task PatrolWorkflowAsync()
@@ -1007,6 +1111,15 @@ internal static partial class HuntTests
             AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["手动中皮"] = AuctionPriceMode.Manual }
         }.Normalize();
         List<(Guid Id, uint Quantity)> attempts = [];
+        var changed = await DmaAuctionListing.RunQueueAsync(new([first, second, third with { Name = "中毛皮" }]),
+            filter with { Auction = ["中皮", "中毛皮"] }, (item, _) =>
+            {
+                attempts.Add((item.Id, item.Quantity));
+                return Task.FromResult(new AuctionItemResult(new(null, item.Quantity), true, null));
+            }, default, original => attempts.Count == 0 ? original : original with { Keep = ["中皮"] });
+        Check(changed is { Candidates: 2, Listed: 2, Quantity: 21 } &&
+            attempts.Select(x => x.Id).SequenceEqual([first.Id, third.Id]), "中途改为保留应跳过排队的同名物品并继续其他上架。");
+        attempts.Clear();
         var result = await DmaAuctionListing.RunQueueAsync(new([first, protectedItem, manual, discard, second, third]), filter,
             (item, _) =>
             {
@@ -1080,7 +1193,7 @@ internal static partial class HuntTests
             var vendor = Merchant(3158, 55);
             var hunter = mode != HuntMode.Stationary;
             var game = FreeGame(FreeMonster("新手怪", 2, 5));
-            var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 200) with { NeedsRepair = true } };
+            var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 200) };
             var bot = new HuntController(Settings with
             {
                 Mode = mode, HunterEnabled = hunter, FreeHunt = new() { Start = new(1, Start) },
@@ -1093,9 +1206,9 @@ internal static partial class HuntTests
                 clock.Advance(3000);
                 await bot.TickAsync(default);
                 Check(game.Moves.Count == 0 && service.Events.Count == 0,
-                    $"{mode} 的等级 {level?.ToString() ?? "未确认"} 即使满包、缺箭、低耐久也不前往商人。");
+                    $"{mode} 的等级 {level?.ToString() ?? "未确认"} 只满包、缺箭时不前往商人。");
             }
-            Check(!game.Inputs.Contains(HuntInput.SelectEnemy), $"{mode} 的低级角色耐久不足不能选怪。");
+            service.Supplies = service.Supplies with { NeedsRepair = true };
 
             game.World = game.World with { PlayerLevel = 3 };
             game.Monsters = new(Scope, []);
@@ -2142,8 +2255,13 @@ internal static partial class HuntTests
         public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => SupplyTimeout
             ? throw new HuntSnapshotTimeoutException("inventory.maintenance_supplies", Guid.Empty)
             : Task.FromResult(Supplies);
-        public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
-            Task.FromResult(HearthstoneUseResult.Unavailable);
+        internal HearthstoneUseResult HearthResult;
+        internal int HearthCalls;
+        public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token)
+        {
+            HearthCalls++;
+            return Task.FromResult(HearthResult);
+        }
         public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
             GunEquipped ? throw new InvalidOperationException("持枪不应查战斗箭量。") : ReadCarriedArrowsAsync(token);
         public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) =>

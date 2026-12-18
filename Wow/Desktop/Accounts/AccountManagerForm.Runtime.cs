@@ -135,6 +135,8 @@ internal sealed partial class AccountManagerForm
     private void UpdateWorkerRow(DataGridViewRow row, AccountProfile account)
     {
         var worker = _workspace.Runtime.Get(account.Id);
+        if (_settingsWindows.TryGetValue(account.Id, out var settings) && !settings.IsDisposed)
+            settings.UpdateSettingsReceipt(worker);
         var character = worker.Active ? worker.Character : null;
         var kills = worker.Active ? worker.KillCount : null;
         var deaths = worker.Active ? worker.DeathCount : null;

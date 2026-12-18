@@ -64,6 +64,12 @@ internal sealed partial class HuntController
         SetState(HuntState.Approach);
         var lastObserved = frame;
         var stopDistance = openingRange ?? HunterCombatDistance.MeleeReach;
+        if (StraightShot)
+        {
+            var result = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
+            LogMeleeApproach(combat, lastObserved, distance, result ?? HuntMove.Interrupted, "straight", stopDistance, outOfArrows);
+            return;
+        }
         var straight = IsFreeHunt
             ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: true).ConfigureAwait(false)
             : null;

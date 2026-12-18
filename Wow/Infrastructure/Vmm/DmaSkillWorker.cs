@@ -9,6 +9,7 @@ using Wow.Core.Hardware;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Radar;
+using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
 using Wow.Infrastructure.Paths;
@@ -19,7 +20,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null, string? npcFile = null,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
     Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null,
-    Action<string>? reportActivity = null)
+    Action<string>? reportActivity = null, WorkerLiveSettings? live = null,
+    Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -29,15 +31,19 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
             async lease =>
             {
                 var recoveryCharacter = loginCharacter.Trim();
-                var actions = automation.AutoHuntEnabled
-                    ? new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared), readRhythm: readRhythm) : null;
-                if (actions is not null)
+                var currentRadar = radarMaps;
+                var engine = new Lazy<HuntActionEngine>(() =>
+                {
+                    var selected = new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared), readRhythm: readRhythm);
                     logger.Info("hunt.actions.selected", new Dictionary<string, object?>
                     {
-                        ["randomJumps"] = actions.JumpsEnabled,
-                        ["first"] = actions.Panels.First.ToString(),
-                        ["second"] = actions.Panels.Second?.ToString() ?? "Bags"
+                        ["randomJumps"] = selected.JumpsEnabled,
+                        ["first"] = selected.Panels.First.ToString(),
+                        ["second"] = selected.Panels.Second?.ToString() ?? "Bags"
                     });
+                    return selected;
+                });
+                var actions = automation.AutoHuntEnabled ? engine.Value : null;
                 return await new DmaReadRecovery(logger).RunAsync(RunConnectionAsync, lease).ConfigureAwait(false);
 
                 async Task<bool> RunConnectionAsync(Action reconnect, CancellationToken exclusive)
@@ -60,7 +66,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect);
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
                     using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe,
-                        observeMerchant: collector is null ? null : collector.Offer) { TradeStore = workflows };
+                        observeMerchant: collector is null ? null : collector.Offer) { TradeStore = workflows, ReadBagRules = live is null ? null : live.Filter };
                     return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
                     async Task<bool> RunAutomationAsync()
@@ -76,7 +82,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             var desktopReader = new WowSkillReader(vmm, requestReconnect: reconnect);
                             using var login = new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
                             var hasEntered = false;
-                            if (automation.HasSkillWork)
+                            var originalCharacter = loginCharacter.Trim();
+                            if (automation.HasSkillWork || live is not null)
                                 await new GameRecovery(logger, requestWorkerRestart: requestWorkerRestart,
                                     worldRestarts: worldRestarts, requestWorldRestart: automation.AutoHuntEnabled ? requestWorldRestart : null)
                                     .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunScheduledAsync, ExitAsync, exclusive)
@@ -93,7 +100,13 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
                                     await session.ResetGameSessionAsync(cancellationToken).ConfigureAwait(false);
                                 }
-                                using var pinnedLogin = recoveryCharacter == loginCharacter.Trim() ? null :
+                                live?.Poll();
+                                if (live is not null && live.Character != loginCharacter)
+                                {
+                                    loginCharacter = live.Character;
+                                    recoveryCharacter = loginCharacter.Trim();
+                                }
+                                using var pinnedLogin = recoveryCharacter == originalCharacter ? null :
                                     new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
                                 var loginSession = new WowGameLoginSession(pinnedLogin ?? login, keyboard, authorized, pointMouseMovement);
                                 var current = await new GameAutoLogin(loginSession, logger).RunAsync(recoveryCharacter, cancellationToken)
@@ -149,6 +162,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 while (authorized())
                                 {
                                     ct.ThrowIfCancellationRequested();
+                                    live?.Poll();
                                     await rest.JumpIfDueAsync(() => game.RestJumpAsync(ct), logger).ConfigureAwait(false);
                                     if (rest.Arrived)
                                     {
@@ -167,7 +181,64 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                             }
 
+                            bool SettingsPending()
+                            {
+                                live?.Poll();
+                                return live?.Pending is not null && !session.HasPendingTrade();
+                            }
+
                             async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
+                            {
+                                AccountAutomationSettings? resolved = null;
+                                var reconcile = true;
+                                while (authorized())
+                                {
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (!automation.HasSkillWork)
+                                    {
+                                        reportActivity?.Invoke("待命中");
+                                        while (authorized() && !SettingsPending())
+                                            await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        if (resolved is null)
+                                        {
+                                            reportActivity?.Invoke("准备挂机");
+                                            await session.ConfigureAutomationAsync(automation, cancellationToken).ConfigureAwait(false);
+                                            resolved = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
+                                                logger, cancellationToken).ConfigureAwait(false);
+                                        }
+                                        await session.ConfigureAutomationAsync(resolved, cancellationToken).ConfigureAwait(false);
+                                        await RunPhaseAsync(requestRecovery, resolved, reconcile, cancellationToken).ConfigureAwait(false);
+                                        if (resolved.AutoHuntEnabled) reconcile = false;
+                                    }
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (live?.Pending is not { } change || !authorized()) return;
+                                    await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
+                                    var run = change.Configuration;
+                                    var next = run.Automation;
+                                    if (WorkerLiveSettings.RouteChanged(automation, next))
+                                        workflows?.Clear("hunt");
+                                    actions = next.AutoHuntEnabled ? engine.Value : null;
+                                    resolved = resolved is not null && next.HasSkillWork &&
+                                        automation.AutoHuntEnabled == next.AutoHuntEnabled &&
+                                        automation.UsesHunterMelee == next.UsesHunterMelee &&
+                                        WorkerLiveSettings.Same(automation.Skills, next.Skills)
+                                        ? next with { Skills = resolved.Skills } : null;
+                                    automation = next;
+                                    excludedNames = run.ExcludedMonsters;
+                                    priorities = run.RevivePriorities;
+                                    pointMouseMovement = change.Movement;
+                                    currentRadar = updateNavigation?.Invoke(run) ?? radarMaps;
+                                    if (!next.HasSkillWork)
+                                        await session.ConfigureAutomationAsync(next, cancellationToken).ConfigureAwait(false);
+                                    live.Apply(change);
+                                }
+                            }
+
+                            async Task RunPhaseAsync(Action requestRecovery, AccountAutomationSettings runAutomation, bool reconcile,
+                                CancellationToken cancellationToken)
                             {
                                 var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasActiveTrade);
                                 using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -175,7 +246,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 var monitor = automation.AutoHuntEnabled
                                     ? stall.Progress.WatchAsync(session.HasActiveTrade, stall.RequestRecovery, logger, watch.Token)
                                     : Task.CompletedTask;
-                                try { await RunSkillsAsync(stall, cancellationToken).ConfigureAwait(false); }
+                                try { await RunSkillsAsync(stall, runAutomation, reconcile, cancellationToken).ConfigureAwait(false); }
                                 finally
                                 {
                                     watch.Cancel();
@@ -184,27 +255,29 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                             }
 
-                            async Task RunSkillsAsync(HuntStallTracker stall, CancellationToken cancellationToken)
+                            async Task RunSkillsAsync(HuntStallTracker stall, AccountAutomationSettings runAutomation, bool reconcile,
+                                CancellationToken cancellationToken)
                             {
-                                reportActivity?.Invoke("准备挂机");
-                                reader.ConfigureCombatSkills(automation);
-                                var runAutomation = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
-                                    logger, cancellationToken).ConfigureAwait(false);
-                                reader.ConfigureCombatSkills(runAutomation);
+                                using var pointer = runAutomation.AutoHuntEnabled && runAutomation.MonsterSnap?.UseLeftClick == true
+                                    ? new WowDesktopPointerProvider(new WowLoginWindows(vmm, logger), logger) : null;
                                 var game = new DmaHuntSession(session, keyboard, keyboard,
-                                    radarMaps, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
+                                    currentRadar, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
-                                    actions: actions, reportActivity: reportActivity);
+                                    actions: actions, reportActivity: reportActivity,
+                                    monsterSnap: runAutomation.MonsterSnap, verifyGame: pointer is null ? null : pointer.VerifyGameAsync)
+                                {
+                                    DiscardRules = runAutomation.Maintenance.BagFilter.Normalize()
+                                };
                                 if (!runAutomation.AutoHuntEnabled)
                                 {
                                     reportActivity?.Invoke("技能循环");
-                                    await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken)
+                                    await new SkillRotation(runAutomation.Skills, game, logger).RunAsync(authorized, cancellationToken, SettingsPending)
                                         .ConfigureAwait(false);
                                     return;
                                 }
-                                if (workflows is not null)
+                                if (workflows is not null && (reconcile || session.HasPendingTrade()))
                                 {
                                     reportActivity?.Invoke("核对交易");
                                     await game.ReconcileTradeOnStartAsync(ReleaseForTransitionAsync, cancellationToken).ConfigureAwait(false);
@@ -221,7 +294,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                             onKillConfirmed();
                                         }, taxi: game, progressMonitor: stall.Progress,
                                         observeIdle: collector is null ? null :
-                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows)
+                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows, settingsPending: SettingsPending)
                                     .RunAsync(authorized, cancellationToken).ConfigureAwait(false);
                             }
                         }

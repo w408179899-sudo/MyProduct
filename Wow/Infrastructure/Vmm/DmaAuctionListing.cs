@@ -59,13 +59,14 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             async Task<AuctionListingResult> RunBatchAsync(bool review)
             {
                 var inventory = await InventoryAsync().ConfigureAwait(false);
+                filter = snapshots.CurrentRules(filter);
                 var before = completed.Count;
                 var registered = snapshots.RegisteredItem(arrived.Session);
                 var remaining = inventory.Items.Where(item => !completed.Contains(item.Id))
                     .OrderByDescending(item => item.Id == registered?.Id).ToArray();
                 if (review) logger?.Info("maintenance.auction.review", new Dictionary<string, object?>
                     { ["listed"] = before, ["remaining"] = remaining.Count(filter.CanAuctionAtLowestPrice) });
-                var batch = await RunQueueAsync(new(remaining), filter, ListItemAsync, token).ConfigureAwait(false);
+                var batch = await RunQueueAsync(new(remaining), filter, ListItemAsync, token, snapshots.ReadBagRules).ConfigureAwait(false);
                 quantity += batch.Quantity;
                 return batch with { Listed = completed.Count, Candidates = before + batch.Candidates, Quantity = quantity };
             }
@@ -83,7 +84,7 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                     var stock = await InventoryAsync().ConfigureAwait(false);
                     var current = stock.Items.SingleOrDefault(candidate => candidate.Id == item.Id);
                     if (current is null || current.EntryId != item.EntryId || current.Quantity != item.Quantity ||
-                        !filter.CanAuctionAtLowestPrice(current))
+                        !snapshots.CurrentRules(filter).CanAuctionAtLowestPrice(current))
                         return new(null, false, "待登记物品已移除、数量或拍卖条件已变化。");
                     if (attempt >= RegistrationRetries)
                     {
@@ -120,10 +121,12 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
     }
 
     internal static async Task<AuctionListingResult> RunQueueAsync(BagInventory inventory, BagFilterSettings filter,
-        Func<BagItem, CancellationToken, Task<AuctionItemResult>> list, CancellationToken token)
+        Func<BagItem, CancellationToken, Task<AuctionItemResult>> list, CancellationToken token,
+        Func<BagFilterSettings, BagFilterSettings>? readRules = null)
     {
         var candidates = inventory.Items.Where(filter.CanAuctionAtLowestPrice).ToArray();
         var listed = 0;
+        var eligible = candidates.Length;
         long quantity = 0;
         foreach (var item in candidates)
         {
@@ -131,15 +134,20 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             while (remaining is not null)
             {
                 token.ThrowIfCancellationRequested();
+                if (readRules is not null && !readRules(filter).CanAuctionAtLowestPrice(remaining))
+                {
+                    eligible--;
+                    break;
+                }
                 var outcome = await list(remaining, token).ConfigureAwait(false);
                 if (outcome.Confirmation is not { } confirmation)
-                    return new(candidates.Length, listed, quantity, outcome.Submitted ? remaining : null, outcome.Failure);
+                    return new(eligible, listed, quantity, outcome.Submitted ? remaining : null, outcome.Failure);
                 quantity += confirmation.Quantity;
                 remaining = confirmation.Remaining;
             }
-            listed++;
+            if (remaining is null) listed++;
         }
-        return new(candidates.Length, listed, quantity);
+        return new(eligible, listed, quantity);
     }
 
     internal async Task<AuctionWindowUi> OpenAsync(HuntWorld arrived, CleanupNpcBinding auctioneer, CancellationToken token)

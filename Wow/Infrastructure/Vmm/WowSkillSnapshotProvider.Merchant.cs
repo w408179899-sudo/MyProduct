@@ -277,6 +277,9 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
+    internal Func<BagFilterSettings, BagFilterSettings>? ReadBagRules { get; init; }
+    internal BagFilterSettings CurrentRules(BagFilterSettings filter) => ReadBagRules?.Invoke(filter) ?? filter;
+
     internal async Task<WowSnapshotStamp?> TrySellBagItemAsync(MerchantSellUi expected, BagItem item, MerchantBagSlot slot,
         BagFilterSettings filter, Func<CancellationToken, Task> dispatch, CancellationToken token)
     {
@@ -295,7 +298,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
                 _ when !fields.ItemDetails || !fields.ItemPrice => "item_details_unverified",
                 // Keep named sale rules usable when the current classification cannot be confirmed.
-                _ when !filter.CanSell(current with { IsEquipment = fields.ItemEquipment ? current.IsEquipment : null }) =>
+                _ when !CurrentRules(filter).CanSell(current with { IsEquipment = fields.ItemEquipment ? current.IsEquipment : null }) =>
                     "sale_rule_rejected",
                 _ => null
             };

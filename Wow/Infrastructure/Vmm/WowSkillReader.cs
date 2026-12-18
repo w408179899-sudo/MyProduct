@@ -37,6 +37,23 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
 
+    internal void ConfigureAutomation(AccountAutomationSettings automation)
+    {
+        var hunt = automation.AutoHuntEnabled;
+        var free = hunt && automation.Mode == HuntMode.Free;
+        if (freeHunt != free) _huntMonsters = new(vmm, hunting: true, free);
+        freeHunt = free;
+        contest = !hunt || automation.ContestMonster;
+        checkPetSummon = hunt && automation.HunterEnabled;
+        limitHuntSkillReach = hunt;
+        observeCombatLife = !hunt;
+        statusSkills = automation.Skills.Enabled ? automation.Skills.Status : [];
+        care = automation.Care;
+        _careRules = care.Rules.Where(rule => rule.IsConfigured).ToArray();
+        _careActions = _careRules.Select(rule => rule.Action).Distinct().ToArray();
+        ConfigureCombatSkills(automation);
+    }
+
     internal void ConfigureCombatSkills(AccountAutomationSettings automation)
     {
         var settings = automation.Skills.ForAttack();

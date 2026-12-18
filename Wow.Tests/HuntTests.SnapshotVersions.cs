@@ -213,7 +213,17 @@ internal static partial class HuntTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查读数边界。");
         var vmm = Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm");
+        var reload = File.ReadAllText(Path.Combine(vmm, "WowSkillReader.UiRecovery.cs"));
+        Check(!reload.Contains("WowLoginWindows") && !reload.Contains("ReadForeground(") &&
+            !typeof(GameUiReloadState).GetProperties().Any(property => property.Name == "Foreground"),
+            "界面重载只依赖游戏快照，不应读取桌面前台或依赖 Windows 符号。");
         var exit = File.ReadAllText(Path.Combine(vmm, "WowExitSnapshotProvider.cs"));
+        var normal = exit[..exit.IndexOf("private async Task<GameExitSnapshot> CaptureCloseAsync", StringComparison.Ordinal)];
+        Check(!exit.Contains("WowDesktopPointerProvider") && !normal.Contains("ReadForeground(") &&
+            !normal.Contains("ReadVerifiedForegroundWindow(") && !exit.Contains("DesktopBounds"),
+            "正常退出只用游戏 UI 和游戏光标，桌面前台检查只用于 Alt+F4。");
+        Check(!File.ReadAllText(Path.Combine(vmm, "WowRecoveryUi.Login.cs")).Contains("ReadAppForeground") &&
+            typeof(CharacterSelectionView).GetProperty("Foreground") is null, "选角不依赖前台标志。");
         Check(!exit.Contains("_windows.ReadWindows(", StringComparison.Ordinal) &&
             exit.Contains("_windows.ReadVerifiedForegroundWindow(", StringComparison.Ordinal),
             "退出只核验当前激活窗口，不能依赖其他窗口可读。");
@@ -254,7 +264,7 @@ internal static partial class HuntTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查交易读数边界。");
         var files = new[] { "DmaMerchantSale.Workflow.cs", "DmaMerchantSale.Maintenance.cs", "DmaAuctionListing.cs",
-            "DmaHuntSession.Maintenance.cs" };
+            "DmaHuntSession.Maintenance.cs", "DmaHuntSession.Discard.cs" };
         foreach (var name in files)
         {
             var code = File.ReadAllText(Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", name));

@@ -1,3 +1,4 @@
+using Wow.Core.Paths;
 using Wow.Application.Input;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
@@ -13,8 +14,8 @@ internal sealed partial class DmaHuntSession
     internal Task<HearthstoneUseResult> RestHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
         UseHearthstoneAsync(expected, token, onlineRest: true);
 
-    public Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
-        UseHearthstoneAsync(expected, token, onlineRest: true, fixedCity: true);
+    public Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CityRoute city, CancellationToken token) =>
+        UseHearthstoneAsync(expected, token, onlineRest: true, fixedCity: city);
 
     internal async Task<bool> RestJumpAsync(CancellationToken token)
     {
@@ -22,7 +23,7 @@ internal sealed partial class DmaHuntSession
         return (await input.PressKeyAsync("Space", Tap, token).ConfigureAwait(false)).Success;
     }
 
-    private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest, bool fixedCity = false)
+    private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest, CityRoute? fixedCity = null)
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
         if (expected.Life != HuntLife.Alive) return HearthstoneUseResult.Deferred;

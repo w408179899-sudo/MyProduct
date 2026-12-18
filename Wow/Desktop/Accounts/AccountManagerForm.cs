@@ -300,6 +300,8 @@ internal sealed partial class AccountManagerForm : Form
                 var index = _grid.Rows.Add(checkedIds.Contains(account.Id), account.Name);
                 var row = _grid.Rows[index];
                 row.Tag = account;
+                if (_settingsWindows.TryGetValue(account.Id, out var window))
+                    window.RefreshSharedBagLists(SharedBagRules.Rules(account));
                 UpdateWorkerRow(row, account);
                 if (account.Id == focus)
                     _grid.CurrentCell = row.Cells["account"];

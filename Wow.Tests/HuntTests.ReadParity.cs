@@ -183,10 +183,17 @@ internal static partial class HuntTests
                 Monsters = new(new(Scope, []), true) };
             var store = new WorkerWorkflowStore(folder.FullName);
             var log = new InMemoryAppLogger();
-            using var provider = new WowSkillSnapshotProvider(reader, log) { TradeStore = store };
+            var clock = new Clock();
+            using var provider = new WowSkillSnapshotProvider(reader, log, clock: clock)
+                { TradeStore = store, HuntReadTimeout = TimeSpan.FromMilliseconds(80) };
             await provider.ReadHuntMonstersAsync(stop.Token);
             await provider.ResetGameSessionAsync(stop.Token);
-            reader.MonsterRead = () => throw new IOException("模拟重新进场后首次周围对象读取超时");
+            reader.UiReloadRead = () => new(Scope, (1, 2), true, 0);
+            reader.MonsterRead = () =>
+            {
+                clock.Advance(2000);
+                throw new IOException("模拟重新进场后首次周围对象读取超时");
+            };
             var tracker = new HuntStallTracker(() => throw new Exception("不能按普通发呆处理"));
             var game = new DmaHuntSession(provider, input, input, logger: log, stall: tracker);
             var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, log, [], [],
@@ -201,9 +208,10 @@ internal static partial class HuntTests
                         (_, token) => bot.RunAsync(() => true, token), (_, _, _) => throw new Exception("不应提前退出"), stop.Token);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            Check(request == 1 && input.Releases > 0 && input.SubmittedText.Count == 0 &&
+            var blocked = log.Entries.Count(e => e.EventName == "game.ui_reload.skipped" && Equals(e.Fields["reason"], "ui_blocked"));
+            Check(request == 1 && input.Releases > 0 && input.SubmittedText.Count == 0 && blocked == 2 &&
                 store.Read<HuntController.Checkpoint>("hunt")?.Player == Scope.Player,
-                "首份周围对象缺失应先释放输入、保存任务，再交给 Worker 管理器。");
+                $"首份周围对象缺失应先释放输入、保存任务，再交给 Worker 管理器。请求={request} 拦截={blocked} 释放={input.Releases}");
         }
         finally { folder.Delete(true); }
     }

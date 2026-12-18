@@ -63,6 +63,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
         var exitDispatched = false;
         var readyForLogin = false;
         var failures = 0;
+        var desktopTimeouts = 0;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -89,6 +90,14 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
             catch (Exception error) when (!token.IsCancellationRequested &&
                 error is InvalidOperationException or TimeoutException or IOException)
             {
+                desktopTimeouts = error is DesktopMatchTimeoutException ? desktopTimeouts + 1 : 0;
+                if (desktopTimeouts >= 3)
+                {
+                    var stopped = Fields(reason, online.ProcessId);
+                    stopped["attempt"] = desktopTimeouts;
+                    logger.Error("game_recovery.desktop_unresolved", error, stopped);
+                    throw new InvalidOperationException("连续三次登录超时仍无法确认桌面，请切到战网主窗口后重新启动账号。", error);
+                }
                 var retry = TimeSpan.FromSeconds(++failures switch { 1 => 3, 2 => 10, _ => 30 });
                 var fields = Fields(reason, online.ProcessId);
                 fields["attempt"] = failures;

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
@@ -185,18 +186,44 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         internal SkillGameSession? Session;
         internal bool EligibleForRestart;
+        internal HuntWait? Fault;
     }
 
-    internal async Task RunHuntStepAsync(Func<CancellationToken, Task> step, CancellationToken token)
+    internal async Task RunHuntStepAsync(Func<CancellationToken, Task> step, CancellationToken token,
+        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>>? dispatch = null,
+        Action? restart = null)
     {
         var previous = _huntStep.Value;
+        var outer = _waitScope.Value;
+        var scope = dispatch is null ? null : new WaitScope(dispatch, restart);
         _huntStep.Value = true;
+        _waitScope.Value = scope;
         try { await step(token).ConfigureAwait(false); }
-        finally { _huntStep.Value = previous; }
+        catch (HuntSnapshotTimeoutException)
+        {
+            if (scope?.Recover is { } retry && !token.IsCancellationRequested)
+                await retry(token).ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            _huntStep.Value = previous;
+            _waitScope.Value = outer;
+        }
+        // Exit the operation and release its input locks before attempting recovery.
+        if (scope?.Recover is { } recover && !token.IsCancellationRequested)
+            await recover(token).ConfigureAwait(false);
     }
 
     internal TimeSpan HuntReadTimeout { get; init; } = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RadarPositionReuse = TimeSpan.FromMilliseconds(180);
+    internal async Task ConfigureAutomationAsync(AccountAutomationSettings automation, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try { ((WowSkillReader)reader).ConfigureAutomation(automation); }
+        finally { _gate.Release(); }
+    }
+
     private readonly SemaphoreSlim _gate = new(1);
     private SkillCatalog? _initialCatalog = initialCatalog;
     private SkillGameSession? _session;
@@ -425,10 +452,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 ["lastReadAt"] = _lastHuntRead.TryGetValue(channel.Name, out var last) ? last : null,
                 ["sessionAvailable"] = _sessionAvailable
             });
-            var cold = pending.IsCompleted && wait.Session is not null && after is null && !_uiReloadInProgress &&
+            var cold = (wait.Fault is null || _accountClock.GetElapsedTime(wait.Fault.Start) >= HuntProgressMonitor.RestartDelay) &&
+                pending.IsCompleted && wait.Session is not null && after is null && !_uiReloadInProgress &&
                 (ReferenceEquals(channel, World) || ReferenceEquals(channel, Nearby)) &&
                 !_lastHuntRead.ContainsKey(channel.Name) && wait.EligibleForRestart &&
                 !HasActiveTrade();
+            if (!cold && pending.IsCompleted && wait.Fault is { } fault && _waitScope.Value is { } scope &&
+                fault.Due(_accountClock.GetElapsedTime(fault.Start)))
+                scope.Recover = ct => RecoverWaitAsync(channel, action, fault, scope, ct);
             throw new HuntSnapshotTimeoutException(channel.Name, partition, cold);
         }
     }
@@ -472,6 +503,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (current is not null && (observation || current.Stamp.Version > before) &&
                     (after is null || current.Stamp.IsAfter(after.Value)))
                 {
+                    _huntWaits.Remove((channel, partition));
                     _lastHuntRead[channel.Name] = DateTimeOffset.UtcNow;
                     if (request is not null) request.Published = current.Stamp;
                     return current;
@@ -484,6 +516,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (wait is not null)
                 {
                     wait.Session = _session;
+                    if (_waitScope.Value is not null && after is null && channel.UiReloadFailure is null &&
+                        _session is { } active && active.Player != Guid.Empty && !_uiReloadInProgress && !HasPendingTrade())
+                        wait.Fault = TrackWait(channel, partition, active);
                     wait.EligibleForRestart = GetPublication(World)?.Value is not
                         ({ OnTaxi: true } or { PlayerCastingOrChanneling: true });
                 }
@@ -589,10 +624,26 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         logger.Info(melee ? "skill.melee.input_blocked" : "skill.ranged.input_blocked", fields);
     }
 
+    internal async Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (Capture(Pose, token, requireComplete: true) is not
+                { Fields: { IsDead: false, Camera.Projection: { } projection } } pose || pose.Session != session)
+                return null;
+            var pointer = Capture(GearPointer, token, requireComplete: true);
+            return pointer?.Session == session ? new(projection, pointer.Cursor.Bounds) : null;
+        }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<bool> TryHuntInputAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> dispatch,
         CancellationToken token, Func<HuntWorld, bool>? canDispatch = null, HuntInput? action = null,
         bool verifyPetLevel = false, bool verifyPetMana = false, Guid selection = default, decimal? selectionReach = null,
-        Action<PublishedWowSnapshot<HuntWorld>>? onDispatched = null, bool requireAttacker = false)
+        Action<PublishedWowSnapshot<HuntWorld>>? onDispatched = null, bool requireAttacker = false,
+        Func<HuntWorld, MonsterAim, CancellationToken, Task<bool>>? aim = null, Action? onSelectionOutOfRange = null,
+        ShotGuard? tabShotGuard = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -624,14 +675,37 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 _ when verifyPetLevel && !fields.PlayerLevel => "pet_level_unverified",
                 _ when verifyPetMana && !fields.PlayerMana => "pet_mana_unverified",
                 _ when requireAttacker && (candidate is null || !observed.IsDefenseTarget(candidate)) => "candidate_no_longer_attacking",
-                _ when selectionReach is { } reach && (candidate?.Position is not { } aim ||
-                    PathRecordingBuffer.Distance(observed.Position.Point, aim) > (double)reach) => "candidate_outside_acquire_range",
+                _ when selectionReach is { } reach && (candidate?.Position is not { } destination ||
+                    PathRecordingBuffer.Distance(observed.Position.Point, destination) > (double)reach) => "candidate_outside_acquire_range",
                 _ when canDispatch?.Invoke(observed) == false => "guard_rejected",
                 _ => null
             };
+            if (worldBlock == "candidate_outside_acquire_range") onSelectionOutOfRange?.Invoke();
             if (worldBlock is not null) return RejectInput(worldBlock);
             token.ThrowIfCancellationRequested();
-            var dispatched = await dispatch(observed!, token).ConfigureAwait(false);
+            bool dispatched;
+            if (aim is not null)
+            {
+                if (candidate?.Position is not { } point) return RejectInput("candidate_missing");
+                var panels = CaptureInputPublication(Panels, token, default, out var panelFields)?.Value;
+                if (panels?.Session != expected.Session || !panelFields.Complete) return RejectInput("panels_unavailable");
+                if (panels.Bags) return RejectInput("bags_open");
+                if (panels.Map || panels.OtherOpen || panels.Blocked) return RejectInput("panel_open");
+                if (Capture(Pose, token, requireComplete: true) is not
+                    { Fields: { IsDead: false, Camera.Projection: { } projection } } pose ||
+                    pose.Session != expected.Session) return RejectInput("projection_unavailable");
+                if (Capture(RecoveryUi, token, requireComplete: true) is not
+                    { PopupOpen: false, GossipOpen: false } ui || ui.Session != expected.Session)
+                    return RejectInput("cursor_blocked");
+                token.ThrowIfCancellationRequested();
+                dispatched = await aim(observed!, new(point, projection, ui.Cursor), token).ConfigureAwait(false);
+            }
+            else
+            {
+                if (tabShotGuard is not null && (candidate?.Position is not { } target ||
+                    !tabShotGuard(observed!, null, target, token))) return RejectInput("shot_obstructed");
+                dispatched = await dispatch(observed!, token).ConfigureAwait(false);
+            }
             if (dispatched) onDispatched?.Invoke(publication!);
             return dispatched;
         }
@@ -640,22 +714,23 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         bool RejectInput(string reason)
         {
             if (action == HuntInput.SelectEnemy)
-                LogSelectionInput(expected, selection, "preflight", "blocked", reason: reason);
+                LogSelectionInput(expected, selection, "preflight", "blocked", reason: reason, mouse: aim is not null);
             return false;
         }
     }
 
     internal void LogSelectionInput(HuntWorld expected, Guid candidate, string stage, string result, string? reason = null,
-        string? error = null, string? inputDevice = null, double? elapsedMs = null)
+        string? error = null, string? inputDevice = null, double? elapsedMs = null, bool mouse = false, string? aimTrace = null)
     {
         const string name = "hunt.select.input";
         var fields = new Dictionary<string, object?>
         {
             ["processId"] = expected.Session.ProcessId, ["mapId"] = expected.Session.Map,
-            ["targetId"] = candidate, ["selectedId"] = expected.Target.Id, ["key"] = HuntWorld.SelectEnemyKey,
+            ["targetId"] = candidate, ["selectedId"] = expected.Target.Id, ["key"] = mouse ? "MouseLeft" : HuntWorld.SelectEnemyKey,
             ["stage"] = stage, ["result"] = result, ["reason"] = reason,
             ["inputDevice"] = inputDevice, ["error"] = error, ["elapsedMs"] = elapsedMs
         };
+        if (aimTrace is { Length: > 0 }) fields["aimTrace"] = aimTrace;
         if (result == "acknowledged") logger.Info(name, fields);
         else logger.Warn(name, fields);
     }
@@ -758,6 +833,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 }
                 if (request?.Plan.Observe is { } observe)
                     observed = observe(request.Round, scope, token);
+                else if (ReferenceEquals(channel, Panels) && input is not null)
+                    observed = (SkillObservation<T>)(object)((IWowPanelSource)reader).ObserveSelectionPanels(scope, token);
                 else if (ReferenceEquals(channel, RepairResult))
                 {
                     if (_pendingRepair is not { } repair || repair.Trace.Stamp.Partition != partition ||
@@ -1174,6 +1251,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
         _publicationGeneration = Guid.NewGuid();
         _published.Clear();
+        _huntWaits.Clear();
         _lastAccountLevelAttempt = null;
         _lastAccountWalletAttempt = null;
         _pending.Clear();

@@ -4,7 +4,12 @@ using System.Text.Json;
 
 namespace Wow.Infrastructure.WorkerProcesses;
 
-public sealed record WorkerActivity(string Name, DateTimeOffset Since);
+public sealed record WorkerActivity(string Name, DateTimeOffset Since)
+{
+    public long? SettingsStamp { get; init; }
+    public bool SettingsPending { get; init; }
+    public bool SettingsFailed { get; init; }
+}
 
 public sealed record WorkerProcessStatus(int ProcessId, DateTimeOffset StartedAt, long Completed)
 {

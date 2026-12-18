@@ -348,11 +348,16 @@ internal sealed class WowLoginWindows(WowReadOnlyVmm vmm, IAppLogger logger)
             throw new IOException("尚未取得当前桌面模块的符号标识。");
         if (OfflineSymbols(guid, debug.dwAge, module.cbImageSize) is { } offline)
             return Report("known", offline);
-        var identity = guid.ToString("N").ToUpperInvariant() + debug.dwAge.ToString("X");
+        return Report("cache", ReadCachedSymbols(guid, debug.dwAge, module.cbImageSize));
+    }
+
+    internal static SessionSymbolRvas ReadCachedSymbols(Guid guid, uint age, uint imageSize)
+    {
+        var identity = guid.ToString("N").ToUpperInvariant() + age.ToString("X");
         var file = new FileInfo(Path.Combine(AppContext.BaseDirectory, "Symbols", "win32kbase.pdb", identity, "win32kbase.pdb"));
         if (!file.Exists || file.Length > 64 * 1024 * 1024)
-            throw new InvalidOperationException($"缺少匹配的桌面符号文件 win32kbase.pdb ({identity})。");
-        return Report("cache", CachedPdbSessionSymbols.Read(File.ReadAllBytes(file.FullName), guid, debug.dwAge, module.cbImageSize));
+            throw new IOException($"桌面符号文件 win32kbase.pdb ({identity}) 缺失或过大，暂停桌面操作。若正在登录，请手动启动游戏并进入角色。");
+        return CachedPdbSessionSymbols.Read(File.ReadAllBytes(file.FullName), guid, age, imageSize);
     }
 
     internal static SessionSymbolRvas? TryResolveSymbols(VmmProcess.ModuleEntry module, Func<string, ulong> lookup)

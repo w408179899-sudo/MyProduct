@@ -37,9 +37,23 @@ internal static partial class BagExpansionRules
     internal static bool CanOpen(string name, IReadOnlyList<GearTooltipLine> lines)
     {
         if (lines.Count < 2 || AutoEquipRules.CleanTooltipText(lines[0].Left) != name) return false;
-        return lines.Skip(1).Any(line => AutoEquipRules.CleanTooltipText(line.Left) is
-            "<右键点击打开>" or "<Right Click to Open>" or "右键点击打开" or "Right Click to Open");
+        var canOpen = false;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if (!string.IsNullOrEmpty(line.Right) && LockHint().IsMatch(AutoEquipRules.CleanTooltipText(line.Right)))
+                return false;
+            if (i == 0) continue;
+            var text = AutoEquipRules.CleanTooltipText(line.Left);
+            if (LockHint().IsMatch(text)) return false;
+            canOpen |= text is "<右键点击打开>" or "<Right Click to Open>" or "右键点击打开" or "Right Click to Open";
+        }
+        return canOpen;
     }
+
+    [GeneratedRegex(@"已锁|上锁|加锁|锁定|锁住|钥匙|开锁|撬锁|\b(?:locked|keys?|lock\s*picking)\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex LockHint();
 
     internal const int MaximumContainerSlots = 128;
 

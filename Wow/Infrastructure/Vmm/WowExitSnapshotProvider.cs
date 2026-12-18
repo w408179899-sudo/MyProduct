@@ -11,7 +11,7 @@ internal sealed class WowExitSnapshotProvider : IDisposable
     private readonly WowSkillReader _reader;
     private readonly WowSkillSnapshotProvider _snapshots;
     private readonly WowLoginWindows _windows;
-    private readonly WowDesktopPointerProvider _pointer;
+    private readonly WowReadOnlyVmm _vmm;
     private readonly WowDesktopSnapshotChannel<ExitScope, ExitFrame> _exit;
     private readonly WowDesktopSnapshotChannel<ExitScope, GameExitSnapshot> _close;
     private readonly string _characterName;
@@ -31,7 +31,7 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         _original = original;
         _readLogin = readLogin;
         _windows = new(vmm, logger);
-        _pointer = new(_windows, logger);
+        _vmm = vmm;
         _exit = new("exit.ui", ReadScope, CaptureAsync, logger,
             frame =>
             {
@@ -48,16 +48,26 @@ internal sealed class WowExitSnapshotProvider : IDisposable
     internal async Task<GameExitSnapshot> ReadAsync(CancellationToken token) =>
         Decide(await _exit.ReadAsync(token).ConfigureAwait(false));
     internal Task<GameExitSnapshot> ReadCloseAsync(CancellationToken token) => _close.ReadAsync(token);
-    internal Task<CursorSnapshot> ReadCursorAsync(CancellationToken token) => _pointer.ReadAsync(token);
+    internal async Task<CursorSnapshot> ReadCursorAsync(GameExitSnapshot expected, CancellationToken token)
+    {
+        CursorSnapshot? cursor = null;
+        if (!await _exit.VerifyAsync(frame => (cursor = CursorFor(frame, expected)) is not null, token).ConfigureAwait(false))
+            throw new IOException("退出界面、会话或游戏光标已变化。");
+        return cursor!;
+    }
+
     internal Task<bool> VerifyAsync(GameExitSnapshot expected, CancellationToken token) =>
         expected.Action == GameExitAction.CloseWindow
             ? _close.VerifyAsync(current => current == expected, token)
             : _exit.VerifyAsync(current => Decide(current) == expected, token);
-    internal async Task<bool> VerifyPointerAsync(GameExitSnapshot expected, CancellationToken token) =>
-        await _exit.VerifyAsync(current => Decide(current) == expected && current.GameCursor is { } cursor &&
-            expected.Bounds.Contains(cursor), token).ConfigureAwait(false) &&
-        await _pointer.VerifyAsync(expected.ProcessId, _original?.ForegroundProcessIdentity ?? _process.Process, expected.Bounds, token)
-            .ConfigureAwait(false);
+    internal Task<bool> VerifyPointerAsync(GameExitSnapshot expected, CancellationToken token) =>
+        _exit.VerifyAsync(frame => CursorFor(frame, expected) is { } cursor && expected.Bounds.Contains(cursor.Position), token);
+
+    private CursorSnapshot? CursorFor(ExitFrame frame, GameExitSnapshot expected) =>
+        expected.Action is GameExitAction.ExitGame or GameExitAction.QuitNow &&
+        frame.View?.Cursor is { } cursor && cursor.Bounds.Contains(cursor.Position) && Decide(frame) == expected
+            ? cursor : null;
+
     internal void MarkExitRequested() => _exitRequested = true;
 
     private ExitScope ReadScope()
@@ -94,19 +104,8 @@ internal sealed class WowExitSnapshotProvider : IDisposable
             frame = frame with { Character = identity.Name };
         }
 
-        if (_windows.ReadForeground(token) is not { } foreground || DesktopProcessIdentity.From(foreground.Owner) != game)
-            return frame;
-        var view = _reader.ObserveGameExit(foreground.Process, token);
-        frame = frame with { View = view };
-        if (view.Bounds.IsEmpty) return frame;
-
-        if (_windows.ReadVerifiedForegroundWindow(foreground, token) is not { UsableTopLevel: true } active ||
-            active.Client.Size != view.Cursor.Bounds.Size) return frame;
-        var location = active.Client.Location;
-        var bounds = view.Bounds;
-        bounds.Offset(location);
-        var cursor = Point.Add(view.Cursor.Position, (Size)location);
-        return frame with { Window = active.Handle, Bounds = bounds, GameCursor = cursor };
+        var view = _reader.ObserveGameExit(_vmm.GetProcessByPID(game.Pid), token);
+        return frame with { View = view };
     }
 
     private async Task<GameExitSnapshot> CaptureCloseAsync(ExitScope scope, Guid generation, CancellationToken token)
@@ -163,8 +162,19 @@ internal sealed class WowExitSnapshotProvider : IDisposable
             return Waiting("\u7b49\u5f85\u6838\u5b9e\u6e38\u620f\u5185\u7684\u89d2\u8272\u3002");
         if (published.Character is { } name && !GameAutoLogin.Matches(name, _characterName))
             return Decision(GameExitStage.Blocked, detail: $"\u5f53\u524d\u89d2\u8272\u662f\u300c{name}\u300d\uff0c\u914d\u7f6e\u89d2\u8272\u662f\u300c{_characterName}\u300d\u3002");
-        if (published.View is not { } view)
-            return Waiting("\u7b49\u5f85\u9b54\u517d\u7a97\u53e3\u53d6\u5f97\u524d\u53f0\u7126\u70b9\u3002");
+        if (published.View is not { } view) return Waiting("等待游戏退出界面。");
+        return DecideView(view, game.Pid, published.Generation);
+
+        GameExitSnapshot Decision(GameExitStage stage, string? detail = null) =>
+            new(stage, ProcessId: game.Pid, Detail: detail) { SessionGeneration = published.Generation };
+
+        GameExitSnapshot Waiting(string detail) => _exitRequested
+            ? Decision(GameExitStage.Exiting, detail: "\u7b49\u5f85\u6e38\u620f\u8fdb\u7a0b\u7ed3\u675f\u3002")
+            : Decision(GameExitStage.Waiting, detail: detail);
+    }
+
+    internal static GameExitSnapshot DecideView(GameExitView view, uint processId, Guid generation)
+    {
         if (view.Panel == ExitPanel.World) return Decision(GameExitStage.World, GameExitAction.OpenMenu);
         if (view.Panel == ExitPanel.OtherPopup)
             return Decision(GameExitStage.Waiting, detail: "\u6709\u5176\u4ed6\u6e38\u620f\u5f39\u7a97\uff0c\u7b49\u5f85\u9000\u51fa\u754c\u9762\u3002");
@@ -172,29 +182,24 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         var stage = confirmation ? GameExitStage.Confirmation : GameExitStage.Menu;
         if (view.Bounds.IsEmpty)
             return Decision(stage, detail: confirmation ? "\u7b49\u5f85\u8bc6\u522b\u7acb\u523b\u9000\u51fa\u6309\u94ae\u3002" : "\u7b49\u5f85\u8bc6\u522b\u9000\u51fa\u6e38\u620f\u6309\u94ae\u3002");
-        if (published.Window == 0 || !WowLoginWindows.DesktopBounds.Contains(published.Bounds))
-            return Decision(GameExitStage.Waiting, detail: "\u7b49\u5f85\u6838\u5bf9\u6e38\u620f\u7a97\u53e3\u5ba2\u6237\u533a\u3002");
+        if (view.Frame == 0 || !view.Cursor.Bounds.Contains(view.Bounds))
+            return Decision(GameExitStage.Waiting, detail: "等待核对游戏退出按钮范围。");
         return Decision(stage, confirmation ? GameExitAction.QuitNow : GameExitAction.ExitGame,
-            frame: view.Frame, bounds: published.Bounds, window: published.Window);
+            frame: view.Frame, bounds: view.Bounds);
 
         GameExitSnapshot Decision(GameExitStage stage, GameExitAction action = GameExitAction.None,
-            string? detail = null, ulong frame = 0, Rectangle bounds = default, uint window = 0) =>
-            new(stage, action, game.Pid, frame, bounds, detail, window) { SessionGeneration = published.Generation };
-
-        GameExitSnapshot Waiting(string detail) => _exitRequested
-            ? Decision(GameExitStage.Exiting, detail: "\u7b49\u5f85\u6e38\u620f\u8fdb\u7a0b\u7ed3\u675f\u3002")
-            : Decision(GameExitStage.Waiting, detail: detail);
+            string? detail = null, ulong frame = 0, Rectangle bounds = default) =>
+            new(stage, action, processId, frame, bounds, detail) { SessionGeneration = generation };
     }
 
     public void Dispose()
     {
         _exit.Dispose();
         _close.Dispose();
-        _pointer.Dispose();
     }
 
     private readonly record struct ExitScope(DesktopProcessIdentity Game, DesktopProcessIdentity Explorer,
         int GameCount, SkillGameSession? Actor);
     private sealed record ExitFrame(ExitScope Scope, Guid Generation, string? Character = null, GameExitView? View = null,
-        uint Window = 0, Rectangle Bounds = default, Point? GameCursor = null, bool LoginReady = false);
+        bool LoginReady = false);
 }

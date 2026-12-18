@@ -12,6 +12,71 @@ namespace Wow.Tests;
 
 internal static partial class Program
 {
+    private static void SharedBagCompatibility()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var a = accounts.Add(Profile(1), "甲", fixture.Online);
+        var b = accounts.Add(Profile(2), "乙", fixture.Online);
+        var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+        var store = new JsonAccountProfileStore(fixture.AccountsPath);
+        var first = new BagFilterSettings
+        {
+            Keep = [" 留下 "], Sell = ["冲突", "轻皮", "Wool"], Discard = ["破布"],
+            Auction = ["铜矿"], AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["铜矿"] = AuctionPriceMode.Manual }
+        };
+        var second = new BagFilterSettings
+        {
+            Keep = ["留下"], Sell = ["wool"], Discard = ["冲突", "留下"], Auction = ["轻皮", "铜矿"],
+            SellGreenEquipment = true
+        };
+        var old = store.Load().Select(p => p with
+        {
+            Automation = new() { Maintenance = new() { BagFilter = p.Id == a ? first : second } }
+        }).ToArray();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        File.WriteAllText(fixture.AccountsPath, JsonSerializer.Serialize(new { version = 1, profiles = old }, options));
+        var baseline = SharedBagRules.Rules(accounts.Load().First());
+        Require(baseline.Keep.SequenceEqual(["留下", "冲突"]) && baseline.Sell.SequenceEqual(["Wool"]) &&
+            baseline.Discard.SequenceEqual(["破布"]) && baseline.Auction!.SequenceEqual(["铜矿", "轻皮"]) &&
+            baseline.AuctionPriceModes!["铜矿"] == AuctionPriceMode.Manual);
+        Require(store.ReadPublished().All(p => SharedBagRules.SameLists(baseline, SharedBagRules.Rules(p))));
+        var initial = accounts.Load().Last();
+        AccountRunConfiguration Resolve(AccountProfile profile) =>
+            AccountRunConfiguration.FromLocal(profile.Automation, null, null);
+        long revision = 1;
+        var worker = new WorkerLiveSettings(initial, Resolve(initial), revision, () => revision, _ =>
+        {
+            var updated = store.ReadPublished().Single(p => p.Id == b);
+            return Task.FromResult((updated, Resolve(updated)));
+        }, NoOpAppLogger.Instance);
+        using var other = new AccountSettingsForm(initial, accounts, schemes);
+        other.Opacity = 0;
+        other.ShowInTaskbar = false;
+        other.Show();
+        var tabs = Find<TabControl>(other, "accountSettingsTabs");
+        tabs.SelectedTab = Find<TabPage>(other, "maintenanceSettingsPage");
+        var grid = Find<DataGridView>(other, "maintenanceBagKeep");
+        grid.Rows.Add("草稿");
+        accounts.SaveBagAssignments(a, new HashSet<string> { "破布" }, new() { Sell = ["破布", "不要保存"] });
+        revision++;
+        Require(worker.Filter(baseline) is { Sell: ["Wool", "破布"], Discard: [], SellGreenEquipment: true } &&
+            worker.Pending is null);
+        other.RefreshSharedBagLists(SharedBagRules.Rules(accounts.Load().Last()));
+        Require(grid.Rows.Cast<DataGridViewRow>().Any(r => Equals(r.Cells["item"].Value, "草稿")) &&
+            Find<DataGridView>(other, "maintenanceBagDiscard").Rows.Count == 0);
+        var stale = baseline with { Sell = [], Keep = [.. baseline.Keep, "草稿"], SellGreenEquipment = true };
+        accounts.SaveConfiguration(b, "", new() { Maintenance = new() { BagFilter = stale } }, schemes, bagBaseline: baseline);
+        using var document = JsonDocument.Parse(File.ReadAllText(fixture.AccountsPath));
+        Require(document.RootElement.GetProperty("version").GetInt32() == 1);
+        var legacy = document.RootElement.GetProperty("profiles").Deserialize<AccountProfile[]>(options)!;
+        Require(legacy.All(p => SharedBagRules.Rules(p) is { Sell: ["破布"], Discard: [], Keep: ["留下", "冲突", "草稿"] } &&
+            SharedBagRules.Rules(p).SellGreenEquipment == (p.Id == b)));
+        accounts.SaveConfiguration(a, "", new(), schemes);
+        accounts.Add(Profile(3), "丙", fixture.Online);
+        Require(accounts.Load().All(p => SharedBagRules.Rules(p) is { Keep: [], Sell: [], Discard: [], Auction: null }));
+    }
+
     private static void MaintenanceSchemeCompatibility()
     {
         var reference = Guid.Parse("b2182141-857f-4fb7-9bee-84bd35f6f920");
@@ -75,9 +140,8 @@ internal static partial class Program
         {
             var runtime = await AccountRunConfiguration.ResolveAsync(saved, cloud, null!, null!, NoOpAppLogger.Instance,
                 default, store);
-            var expectedKeep = saved.Id == first ? "轻皮" : "亚麻布";
             Require(MaintenanceNpcSettings.From(runtime.Automation.Maintenance) == changed &&
-                runtime.Automation.Maintenance.BagFilter.Keep.SequenceEqual([expectedKeep]) &&
+                runtime.Automation.Maintenance.BagFilter.Keep.SequenceEqual(["亚麻布"]) &&
                 runtime.Automation.Maintenance.BagFilter.SellWhiteEquipment);
             Require(MaintenanceNpcSettings.From(saved.Automation.Maintenance) == original);
         }

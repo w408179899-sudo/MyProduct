@@ -43,7 +43,17 @@ internal sealed partial class HuntController
     private void RestoreWorkflow(HuntWorld frame)
     {
         if (workflows is null || _restored) return;
-        var saved = workflows.Read<Checkpoint>("hunt");
+        Checkpoint? saved;
+        try { saved = workflows.Read<Checkpoint>("hunt"); }
+        catch (InvalidDataException error)
+        {
+            _restored = true;
+            logger.Warn("hunt.workflow.discarded", new Dictionary<string, object?>
+            {
+                ["reason"] = "invalid_checkpoint", ["error"] = error.GetBaseException().Message
+            });
+            return;
+        }
         _restored = true;
         if (saved is null) return;
         if (saved.Player != frame.Session.Player || saved.Map != frame.Session.Map || saved.Mode != settings.Mode)

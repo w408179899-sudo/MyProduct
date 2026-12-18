@@ -32,6 +32,26 @@ internal static class GameAutoLoginTests
         }
     }
 
+    internal static async Task MissingDesktopSymbolsRetriesAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var scope = 0;
+        var published = 0;
+        using var channel = new WowDesktopSnapshotChannel<int, GameLoginSnapshot>(
+            "login.ui", () => scope, (current, _, _) =>
+            {
+                if (current == 0)
+                {
+                    scope = 1;
+                    WowLoginWindows.ReadCachedSymbols(Guid.Empty, 1, 0x2D8000);
+                }
+                return Task.FromResult(new GameLoginSnapshot(LoginStage.InWorld));
+            }, NoOpAppLogger.Instance, _ => published++);
+        Require((await channel.ReadAsync(limit.Token)).Stage == LoginStage.InWorld && published == 1);
+        scope = 0;
+        Require(!await channel.VerifyAsync(_ => true, limit.Token) && published == 1);
+    }
+
     internal static async Task MissingDesktopProcessRetriesAsync()
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -47,6 +67,52 @@ internal static class GameAutoLoginTests
         Require(!await channel.VerifyAsync(_ => true, limit.Token));
     }
 
+    internal static async Task MultipleDesktopWindowsAsync()
+    {
+        var generation = Guid.NewGuid();
+        var first = new LoginWindow(41, 0x96000000, WowLoginWindows.DesktopBounds, "");
+        var second = first with { Handle = 42, Title = "Program Manager" };
+        var bar = first with { Handle = 43, Client = new(0, 680, 1280, 40) };
+        GameLoginSnapshot Resolve(LoginWindow? active) => WowLoginSnapshotProvider.ResolveDesktop(
+            generation, new(4012, 20, 30), [first, second], () => active).Decision("路");
+        var selected = Resolve(second);
+        Require(selected.Action == LoginAction.OpenBattleNet && selected.Identity == 42 && selected.DesktopCandidates == 2);
+        Require(Resolve(first).Identity == 41 && Resolve(first).Action == LoginAction.OpenBattleNet);
+        Require(Resolve(bar).Action == LoginAction.ShowDesktop);
+        foreach (var other in new LoginWindow?[] { null, first with { Handle = 99 }, second with { Title = "" },
+                     second with { Style = 0 }, second with { Client = new(0, 0, 100, 100) } })
+            Require(Resolve(other) is { Action: LoginAction.None, Detail: not null });
+        Require(WowLoginSnapshotProvider.ResolveDesktop(generation, new(4012, 20, 30), [first],
+            () => throw new InvalidOperationException()).Decision("路").Identity == 41);
+        var game = new Session(Resolve(bar), Resolve(null), selected, selected,
+            new(LoginStage.Launcher, LoginAction.LaunchGame), new(LoginStage.Launcher, LoginAction.LaunchGame),
+            new(LoginStage.InWorld, CharacterName: "路"));
+        await Runner(game, new InMemoryAppLogger()).RunAsync("路", default);
+        Require(game.Inputs.SequenceEqual([LoginAction.ShowDesktop, LoginAction.OpenBattleNet, LoginAction.LaunchGame]));
+
+        var ambiguous = new Session(Resolve(null));
+        try
+        {
+            await new GameAutoLogin(ambiguous, NoOpAppLogger.Instance,
+                (_, token) => Task.Delay(Timeout.Infinite, token), TimeSpan.FromMilliseconds(200))
+                .RunAsync("路", default);
+            Require(false);
+        }
+        catch (DesktopMatchTimeoutException error)
+        {
+            Require(ambiguous.Inputs.Count == 0 && error.Message.Contains("2 个桌面候选"));
+        }
+
+        var current = second;
+        using var channel = new WowDesktopSnapshotChannel<int, WowLoginSnapshotProvider.LoginFrame>(
+            "login.ui", () => 1, (_, id, _) => Task.FromResult(WowLoginSnapshotProvider.ResolveDesktop(
+                id, new(4012, 20, 30), [first, second], () => current)), NoOpAppLogger.Instance);
+        var expected = (await channel.ReadAsync(default)).Decision("路");
+        Require(await channel.VerifyAsync(frame => frame.Decision("路") == expected, default));
+        current = first;
+        Require(!await channel.VerifyAsync(frame => frame.Decision("路") == expected, default));
+    }
+
     internal static void TaskbarRequiresVerifiedLayout()
     {
         var bar = new LoginWindow(42, 0x96000000, new(0, 680, 1280, 40), "");
@@ -58,17 +124,14 @@ internal static class GameAutoLoginTests
         Require((frame with { Desktop = 43 }).Decision("路").Action == LoginAction.OpenBattleNet);
     }
 
-    internal static void SelectionRequiresFocusedGameCursor()
+    internal static void SelectionUsesGameCursor()
     {
         var bounds = new Rectangle(100, 50, 80, 20);
         var selectionFrame = new WowLoginSnapshotProvider.LoginFrame(Guid.NewGuid(), new(10, 20, 30),
             Selection: new("charselect", [new("Roadhog", 42, bounds)],
-                Cursor: new(new(110, 55), new(0, 0, 1280, 720)), Foreground: true));
+                Cursor: new(new(110, 55), new(0, 0, 1280, 720))));
         var expected = selectionFrame.Decision("Roadhog");
         Require(expected.Action == LoginAction.EnterCharacter && selectionFrame.MatchesPointer(expected, "Roadhog"));
-        var background = selectionFrame with { Selection = selectionFrame.Selection! with { Foreground = false } };
-        Require(background.Decision("Roadhog").Action == LoginAction.None);
-        Require(background.CursorFor(expected, "Roadhog") is null && !background.MatchesPointer(expected, "Roadhog"));
         Require(!(selectionFrame with { Selection = selectionFrame.Selection! with { Cursor = null } })
             .MatchesPointer(expected, "Roadhog"));
         Require(!selectionFrame.MatchesPointer(expected with { SessionGeneration = Guid.NewGuid() }, "Roadhog"));
@@ -98,8 +161,7 @@ internal static class GameAutoLoginTests
                     failValidation = true;
                     observedPosition = 1;
                 }
-                var selection = new CharacterSelectionView("charselect", ScrollArea: area, ScrollPosition: observedPosition,
-                    Foreground: true);
+                var selection = new CharacterSelectionView("charselect", ScrollArea: area, ScrollPosition: observedPosition);
                 return Task.FromResult(new WowLoginSnapshotProvider.LoginFrame(generation, default, Selection: selection,
                     PreviouslyScannedDown: progress.ScannedDown(generation)));
             }, NoOpAppLogger.Instance, frame => progress.OnPublish(frame, "路"));

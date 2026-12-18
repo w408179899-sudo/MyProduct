@@ -292,7 +292,7 @@ internal static partial class HuntTests
         CheckGroupRoute(Start, game.Moves[0].Route.Points, [first.Position!.Value, second.Position!.Value]);
     }
 
-    internal static async Task AggressiveGroupLootWaitsForStraightApproachAsync()
+    internal static async Task AggressiveGroupLootDetoursAsync()
     {
         var target = FreeMonster("同一具尸体", 15, 90);
         var game = FreeGame(target);
@@ -313,15 +313,15 @@ internal static partial class HuntTests
         nav.Near = (position, destination, _) =>
             new(position.MapId, position.Point, [new(17, 26, 0), new(74, 26, 0), destination], 120);
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.Loot && game.Moves.Count == 0 && nav.NearObstacles.Count == 0,
-            "怪群挡住直线时保留待拾取尸体，等待直线可以通过。");
+        Check(bot.State == HuntState.Loot && game.Moves.Count == 1 && nav.NearObstacles.Count == 1 &&
+            game.Moves[0].Route.Points.Count == 3, "怪群挡住直线时绕开怪群接近尸体。");
 
         game.Monsters = new(Scope, []);
         clock.Advance(1000);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.Moves.Single().Route.Points.SequenceEqual([target.Position!.Value]) && game.LootTargets.SequenceEqual([target.Id]),
-            "道路清空后直走接近并拾取原尸体。");
+        Check(game.Moves.Single().Route.Points[^1] == target.Position && game.LootTargets.SequenceEqual([target.Id]),
+            "绕行后拾取原尸体。");
     }
 
     internal static async Task AggressiveGroupMaintenanceDetoursRoundTripAsync()

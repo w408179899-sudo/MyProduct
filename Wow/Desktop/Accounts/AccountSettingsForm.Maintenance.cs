@@ -15,6 +15,7 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _maintenanceAuctionNpc = MaintenanceNpcField("maintenanceAuctionNpc");
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
     private readonly CheckBox _sellGreenEquipment = Check(UiText.Get("自动出售绿色装备"), "maintenanceSellGreenEquipment");
+    private BagFilterSettings _bagBaseline = new();
     private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
     private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
     private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
@@ -191,9 +192,10 @@ internal sealed partial class AccountSettingsForm
             [
                 "请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。",
                 "同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。",
-                "「出售」是卖给商人。「丢弃」会把物品从背包扔掉。添加前可以在「背包物品」里先核对名字。"
+                "「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。遇到放弃任务提示时默认选「否」。"
             ],
-            Caption(UiText.Get("每行一个物品全名，精确匹配。保留、丢弃和拍卖行优先于出售。")), selector, editor);
+            Caption(UiText.Get(_cloudDraft is null ? "所有账号共享名单。按物品全名匹配，保留、丢弃和拍卖行优先于出售。" :
+                "每行一个物品全名，精确匹配。保留、丢弃和拍卖行优先于出售。")), selector, editor);
         selector.WrapContents = true;
         return section;
 
@@ -487,8 +489,10 @@ internal sealed partial class AccountSettingsForm
                 var draft = ReadMaintenanceSettings().BagFilter;
                 Task SaveAssignmentsAsync() => Task.Run(() => _accounts.SaveBagAssignments(_account.Id, names, draft));
                 await (SaveAndRefreshAsync?.Invoke(SaveAssignmentsAsync) ?? SaveAssignmentsAsync());
+                _bagBaseline = SharedBagRules.Assign(_bagBaseline, draft, names);
                 HasSaved = true;
                 _status.Text = UiText.Get("已自动保存所选物品的处理方式。其他修改请单独保存。");
+                TrackSavedSettings();
             }
             foreach (var row in rows) row.Cells[selection.Index].Value = false;
         }
@@ -606,13 +610,33 @@ internal sealed partial class AccountSettingsForm
         ApplyMaintenanceNpcSettings(FindMaintenanceScheme(settings.SchemeId)?.Npcs.ApplyTo(settings) ?? settings);
         _sellWhiteEquipment.Checked = settings.BagFilter.SellWhiteEquipment;
         _sellGreenEquipment.Checked = settings.BagFilter.SellGreenEquipment;
-        SetBagEntries(_bagKeep, settings.BagFilter.Keep);
-        SetBagEntries(_bagSell, settings.BagFilter.Sell);
-        SetBagEntries(_bagDiscard, settings.BagFilter.Discard);
-        _bagAuction.Rows.Clear();
-        foreach (var keyword in settings.BagFilter.Auction ?? [])
+        ApplyBagLists(settings.BagFilter);
+    }
+
+    internal void RefreshSharedBagLists(BagFilterSettings saved)
+    {
+        if (_cloudDraft is not null || IsDisposed || Disposing || SharedBagRules.SameLists(_bagBaseline, saved)) return;
+        var loading = _loading;
+        _loading = true;
+        try
         {
-            var mode = settings.BagFilter.AuctionPriceModes?.TryGetValue(keyword, out var savedMode) == true
+            var draft = ReadMaintenanceSettings().BagFilter;
+            var merged = SharedBagRules.Rebase(_bagBaseline, draft, saved);
+            if (!SharedBagRules.SameLists(draft, merged)) ApplyBagLists(merged);
+            _bagBaseline = saved;
+        }
+        finally { _loading = loading; }
+    }
+
+    private void ApplyBagLists(BagFilterSettings filter)
+    {
+        SetBagEntries(_bagKeep, filter.Keep);
+        SetBagEntries(_bagSell, filter.Sell);
+        SetBagEntries(_bagDiscard, filter.Discard);
+        _bagAuction.Rows.Clear();
+        foreach (var keyword in filter.Auction ?? [])
+        {
+            var mode = filter.AuctionPriceModes?.TryGetValue(keyword, out var savedMode) == true
                 ? savedMode : AuctionPriceMode.LowestAuction;
             _bagAuction.Rows.Add(keyword, mode);
         }

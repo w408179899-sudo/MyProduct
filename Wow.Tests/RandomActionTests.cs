@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
@@ -138,13 +139,13 @@ internal static partial class HuntTests
             if (key == PanelKey.L) source.MapShown = !source.MapShown;
             else source.OtherShown = !source.OtherShown;
         };
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         Check(input.Keys.Count == 0, "Existing panel must block a second one");
         source.OtherShown = false;
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         await game.AfterLootAsync(world, default);
         Check((source.OtherShown || source.MapShown) && input.Keys.SequenceEqual([key.ToString()]), "Panel exclusive");
@@ -183,7 +184,7 @@ internal static partial class HuntTests
             Check(result.Action == OptionalAction.Skip, "Invalid or late policy must not issue input");
         }
         var outside = new HuntActionEngine(new ExamplePolicy(PanelKey.K), clock, new SelectFirst(PanelKey.M));
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         Check((await outside.PanelAsync(world, HuntOpportunity.PanelCheck, default)).Action == OptionalAction.Skip,
             "Model cannot open a panel outside this run's selection");
         clock.Now = DateTimeOffset.UnixEpoch;
@@ -199,7 +200,7 @@ internal static partial class HuntTests
         };
         await game.UpdatePanelsAsync(world, true, default);
         Check(input.Keys.Count == 0, "Map cooldown");
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         Check(source.MapShown, "Scheduled map");
         source.PartialPanel = true;
@@ -223,7 +224,7 @@ internal static partial class HuntTests
         await game.UpdatePanelsAsync(world, false, default);
         await game.AfterLootAsync(world, default);
         Check(!source.BagsShown && !game.ViewingBags && input.Keys.Count == 4, "Bags closed and cooldown");
-        clock.Now = clock.Now.AddMinutes(6);
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         await game.UpdatePanelsAsync(world with { Session = Scope with { Player = Guid.NewGuid() } }, false, default);
         Check(input.Keys.Count == 5, "Do not toggle the next character's panel");

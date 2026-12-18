@@ -10,7 +10,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record EquipmentUi(SkillGameSession Session, CursorSnapshot Cursor, bool Blocked,
     MerchantBagSlot[] Bags, bool CharacterShown, IReadOnlyDictionary<HunterGearSlot, Rectangle> Equipped,
     GearTooltipLine[] Tooltip, string? BagKey = null, string? CharacterKey = null,
-    EquipmentBindConfirmation? BindConfirmation = null)
+    EquipmentBindConfirmation? BindConfirmation = null, bool HoldingItem = false,
+    DiscardPrompt? Discard = null)
 {
     internal MerchantBagSlot? Find(BagGear item) =>
         Find(item.Bag, item.Slot);
@@ -23,6 +24,19 @@ internal sealed record EquipmentUi(SkillGameSession Session, CursorSnapshot Curs
     internal bool IsHovering(BagItem item, Rectangle bounds) =>
         Find(item)?.Bounds == bounds && bounds.Contains(Cursor.Position) && Tooltip.Length != 0 &&
         AutoEquipRules.CleanTooltipText(Tooltip[0].Left) == item.Name;
+}
+
+internal sealed record DiscardPrompt(ulong Dialog, string Kind, string Message, string Label, Rectangle Bounds, Rectangle Cancel)
+{
+    internal Rectangle Target(bool allowQuestLoss) =>
+        Kind == "DELETE_ITEM" || Kind == "DELETE_QUEST_ITEM" && allowQuestLoss ? Bounds : Cancel;
+
+    internal bool Matches(BagItem item)
+    {
+        if (Label is not ("是" or "Yes") || item.Name is not { Length: > 0 } name) return false;
+        var first = Message.Split('\n')[0].Trim();
+        return first == $"确定要销毁{name}吗？" || first == $"Do you want to destroy {name}?";
+    }
 }
 
 internal sealed record EquipmentBindConfirmation(ulong Dialog, int Bag, int BagSlot, HunterGearSlot? Destination, Rectangle Bounds)
@@ -54,7 +68,7 @@ internal sealed partial class WowRecoveryUi
         return new(session, viewport.Cursor);
     }
 
-    internal EquipmentUi ReadEquipmentUi(SkillGameSession session, CancellationToken token, bool equipment = true)
+    internal EquipmentUi ReadEquipmentUi(SkillGameSession session, CancellationToken token, bool equipment = true, bool forDiscard = false)
     {
         _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var (state, globals, viewport) = ReadViewport();
@@ -72,16 +86,19 @@ internal sealed partial class WowRecoveryUi
         var hoveredBag = bags.FirstOrDefault(slot => slot.Quantity > 0 && slot.Bounds.Contains(viewport.Cursor.Position));
         var hasItem = hoveredBag is not null ||
             equipped.Values.Any(bounds => bounds.Contains(viewport.Cursor.Position));
-        var tooltip = blocked || !hasItem ? [] : ReadTooltip(hoveredBag is { Quantity: > 1 });
+        var tooltip = blocked || !hasItem ? [] : ReadTooltip(forDiscard || hoveredBag is { Quantity: > 1 });
+        var discard = forDiscard && shown.Length == 1 && !HasBlockingWindow()
+            ? ReadDiscardPrompt(globals, viewport, shown[0]) : null;
         var bindConfirmation = equipment && shown.Length == 1 && !HasBlockingWindow()
             ? ReadEquipmentBindConfirmation(globals, viewport, shown[0]) : null;
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
             shown.AsSpan().SequenceEqual(ShownDialogs(globals)) &&
             panels.SequenceEqual(ReadManagedPanels(globals)) &&
             (blocked || CharacterBounds() == character) &&
-            (blocked || memory.Relative(_merchantCursorMode.Value, 1)[0] == 0) &&
+            (blocked && !forDiscard || (memory.Relative(_merchantCursorMode.Value, 1)[0] != 0) == holdingItem) &&
             (blocked && bindConfirmation is null || !HasBlockingWindow()), "穿装界面在读取期间变化。");
-        return new(session, viewport.Cursor, blocked, bags, !character.IsEmpty, equipped, tooltip, BindConfirmation: bindConfirmation);
+        return new(session, viewport.Cursor, blocked, bags, !character.IsEmpty, equipped, tooltip, BindConfirmation: bindConfirmation,
+            HoldingItem: forDiscard && holdingItem && shown.Length == 0 && !HasBlockingWindow(), Discard: discard);
 
         Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key));
         Rectangle CharacterBounds()
@@ -165,6 +182,37 @@ internal sealed partial class WowRecoveryUi
         return panels;
 
         bool PanelsStable() => Get(manager, "updatingPanels") is { Kind: Nil } or { Kind: Boolean, Address: 0 };
+    }
+
+    private DiscardPrompt? ReadDiscardPrompt(ulong globals, UiViewport viewport, ulong dialog)
+    {
+        var which = Get(dialog, "which");
+        if (which.Kind != String || Text(which) is not ("DELETE_ITEM" or "DELETE_QUEST_ITEM") || !ReadRect(Native(dialog)).Visible ||
+            Get(dialog, "acceptDelay").Kind != Nil) return null;
+        for (var i = 1; i <= 4; i++)
+        {
+            var name = $"StaticPopup{i}";
+            if (Get(globals, name) != (TableType, dialog)) continue;
+            var button = Get(globals, name + "Button1");
+            var font = Get(dialog, "Text");
+            if (font.Kind != TableType) font = Get(globals, name + "Text");
+            if (button.Kind != TableType || font.Kind != TableType) return null;
+            var native = Native(button.Address);
+            var bounds = viewport.Hit(ReadRect(native));
+            var (offset, mask) = _equipmentButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
+            if (bounds.IsEmpty || (memory.Read(native + offset, 1)[0] & mask) == 0) return null;
+            var label = ReadLabel(memory, Native(Table(Get(button.Address, "Text"))));
+            var message = ReadLabel(memory, Native(font.Address), 256);
+            if (Get(dialog, "which") != which || Get(globals, name + "Button1") != button ||
+                viewport.Hit(ReadRect(native)) != bounds || !ReadRect(Native(dialog)).Visible) return null;
+            if (Text(which) == "DELETE_ITEM") return new(dialog, Text(which), message, label, bounds, Rectangle.Empty);
+            var cancel = Get(globals, name + "Button2");
+            if (cancel.Kind != TableType ||
+                ReadLabel(memory, Native(Table(Get(cancel.Address, "Text")))) is not ("否" or "No")) return null;
+            var negative = viewport.Hit(ReadRect(Native(cancel.Address)));
+            return negative.IsEmpty ? null : new(dialog, Text(which), message, label, bounds, negative);
+        }
+        return null;
     }
 
     private EquipmentBindConfirmation? ReadEquipmentBindConfirmation(ulong globals, UiViewport viewport, ulong dialog)

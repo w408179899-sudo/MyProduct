@@ -33,7 +33,7 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
 
         var bounds = expected.Bounds;
         var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        var mover = new FeedbackMouseMover(input, snapshots.ReadCursorAsync, movementMode: pointMouseMovement);
+        var mover = new FeedbackMouseMover(input, cancel => snapshots.ReadCursorAsync(expected, cancel), movementMode: pointMouseMovement);
         try
         {
             await mover.MoveAsync(center, token, arrivalTolerance: 2, targetSize: bounds.Size).ConfigureAwait(false);

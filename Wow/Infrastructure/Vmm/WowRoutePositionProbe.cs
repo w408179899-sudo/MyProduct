@@ -159,7 +159,14 @@ internal static class WowRoutePositionProbe
 
                 var yaw = Math.Atan2(forward.Y, forward.X) * 180 / Math.PI;
                 var pitch = Math.Atan2(-forward.Z, Math.Sqrt(forward.X * forward.X + forward.Y * forward.Y)) * 180 / Math.PI;
-                return new((yaw + 360) % 360, pitch, DateTimeOffset.UtcNow);
+                // 71542: the existing camera block also contains the eye and horizontal FOV candidate.
+                var eye = Vector(0x10);
+                var fov = ReadSingle(data.AsSpan(0x40));
+                return new((yaw + 360) % 360, pitch, DateTimeOffset.UtcNow)
+                {
+                    Projection = float.IsFinite(eye.LengthSquared()) && fov is > 0.5f and < 2.5f
+                        ? new(eye, forward, lateral, up, fov) : null
+                };
 
                 System.Numerics.Vector3 Vector(ulong field)
                 {

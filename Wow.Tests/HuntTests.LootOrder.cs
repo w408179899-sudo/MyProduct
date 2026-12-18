@@ -84,7 +84,7 @@ internal static partial class HuntTests
         var game = FreeGame(kills[0]);
         game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)] };
         var clock = new Clock();
-        var bot = NewBot(game, clock, Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
 
         await bot.TickAsync(default);
         for (var i = 0; i < kills.Length; i++)

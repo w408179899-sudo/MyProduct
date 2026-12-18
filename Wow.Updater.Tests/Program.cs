@@ -290,7 +290,7 @@ internal static class UpdateSmokeTests
         var job = Guid.NewGuid().ToString("N");
         UpdateStorage.Write(fixture.Storage.PendingPath,
             UpdateProtocol.Serialize(new PendingUpdate(job, [new(product.ClientAssembly, null, null)], null, null)));
-        Require(await RunProbe(job) == 0, "the Release apphost starts and constructs the WinForms manager");
+        Require(await RunProbe(job) == 0, "the Release apphost verifies workflow storage and constructs the WinForms manager");
         Require(await RunProbe(Guid.NewGuid().ToString("N")) == 1, "the apphost only accepts the pending probe job");
         fixture.CheckCustomerFiles();
 
@@ -300,15 +300,18 @@ internal static class UpdateSmokeTests
             {
                 WorkingDirectory = fixture.Client,
                 UseShellExecute = false,
+                RedirectStandardError = true,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
             start.ArgumentList.Add("--update-probe");
             start.ArgumentList.Add(id);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start manager.");
+            var errors = process.StandardError.ReadToEndAsync();
             try
             {
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                if (id == job && process.ExitCode != 0) Console.Error.WriteLine(await errors);
                 return process.ExitCode;
             }
             finally

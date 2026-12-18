@@ -20,7 +20,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     CameraTurnCalibration cameraCalibration = default, IProgress<RouteExecutionProgress>? movementProgress = null,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
-    bool keepRightMouseDown = false, Action<string>? reportActivity = null) :
+    bool keepRightMouseDown = false, Action<string>? reportActivity = null,
+    MonsterSnapSettings? monsterSnap = null, Func<uint, CancellationToken, Task<bool>>? verifyGame = null) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
@@ -100,20 +101,34 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         snapshots.TryCarePostureAsync(expected, rest, sit, token);
 
     public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null)
     {
         if (action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse)
             return await ClickResurrectionPopupAsync(expected, action, token).ConfigureAwait(false);
+        if (action == HuntInput.SelectEnemy && monsterSnap is { UseLeftClick: true })
+            return await SelectWithMouseAsync(expected, candidate == Guid.Empty ? petEnemy : candidate, petEnemy,
+                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, token).ConfigureAwait(false);
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
             HuntInput.SelectEnemy => DispatchEnemySelectionAsync(expected, now, petEnemy, candidate, cancellation),
             _ => Task.FromResult(false)
         }, token, action: action, selection: candidate, selectionReach: selectionReach,
-            onDispatched: stall is null ? null : RecordSelection, requireAttacker: requireAttacker).ConfigureAwait(false);
+            onDispatched: stall is null ? null : RecordSelection, requireAttacker: requireAttacker,
+            tabShotGuard: shotGuard, onSelectionOutOfRange: onSelectionOutOfRange).ConfigureAwait(false);
     }
 
     private async Task<bool> DispatchEnemySelectionAsync(HuntWorld expected, HuntWorld now, Guid petEnemy, Guid candidate,
         CancellationToken token)
+    {
+        if (!CanSelect(expected, now, petEnemy, candidate, mouse: false)) return false;
+        var started = Stopwatch.GetTimestamp();
+        var result = await input.PressKeyAsync(HuntWorld.SelectEnemyKey, Tap, token).ConfigureAwait(false);
+        snapshots.LogSelectionInput(expected, candidate, "keyboard", result.Success ? "acknowledged" : "failed",
+            error: result.Error, inputDevice: input.GetType().Name, elapsedMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        return result.Success;
+    }
+
+    private bool CanSelect(HuntWorld expected, HuntWorld now, Guid petEnemy, Guid candidate, bool mouse)
     {
         var blocked = now switch
         {
@@ -122,20 +137,12 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             _ when petEnemy != Guid.Empty && !now.IsPetAttacking(petEnemy) => "pet_target_changed",
             _ => null
         };
-        if (blocked is not null)
-        {
-            snapshots.LogSelectionInput(expected, candidate, "preflight", "blocked", reason: blocked);
-            return false;
-        }
-
-        var started = Stopwatch.GetTimestamp();
-        var result = await input.PressKeyAsync(HuntWorld.SelectEnemyKey, Tap, token).ConfigureAwait(false);
-        snapshots.LogSelectionInput(expected, candidate, "keyboard", result.Success ? "acknowledged" : "failed",
-            error: result.Error, inputDevice: input.GetType().Name, elapsedMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-        return result.Success;
+        if (blocked is null) return true;
+        snapshots.LogSelectionInput(expected, candidate, "preflight", "blocked", reason: blocked, mouse: mouse);
+        return false;
     }
 
-    public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token) =>
+    public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null) =>
         snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>
         {
             if (action == HuntLootAction.StepAway)
@@ -148,7 +155,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             }
             if (now is not { Corpse: { } corpse, Busy: false, WindowOpen: false } ||
                 !now.CanDirectInteraction(action) ||
-                !now.CorpseWithinReach ||
+                !now.CorpseWithinReach || canInteract?.Invoke(now) == false ||
                 (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable))
                 return false;
 

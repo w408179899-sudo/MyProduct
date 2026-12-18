@@ -11,6 +11,60 @@ namespace Wow.Tests;
 
 internal static class BagExpansionTests
 {
+    internal static async Task DiscardGuardsAsync()
+    {
+        var fixture = Bag(1, "历史书", 0, 1, 0);
+        var source = new Source([fixture]);
+        var item = source.Carried = new BagItem(fixture.Item.Id, 1, "历史书", 0, null, 1, 1);
+        var bounds = Source.Bounds(fixture.Item);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var candidates = await provider.ReadDiscardCandidatesAsync(source.Scope, timeout.Token);
+        Check(candidates.SequenceEqual([item]), "其他物品缺名称不影响已知物品。");
+        var sends = 0;
+        WowSnapshotStamp sent = default, drag = default;
+        Task<bool> Drag() => provider.TryDiscardStepAsync(source.Scope, new() { Discard = ["历史书"] },
+            item, bounds, null, null, false, (view, stamp, _) =>
+            {
+                drag = view;
+                sends++;
+                sent = stamp;
+                return Task.CompletedTask;
+            }, timeout.Token);
+        source.Busy = true;
+        Check(!await Drag(), "战斗中跳过。");
+        source.Busy = false;
+        source.Carried = item with { Slot = 2 };
+        Check(!await Drag(), "移格后不能拖拽。");
+        source.Carried = item;
+        source.Complete = false;
+        Check(!await Drag(), "实例未核实不能拖拽。");
+        source.Complete = true;
+        Check(await Drag() && sends == 1 && source.InventoryReads == 0, "只核对目标实例和悬停名称，无需扩容数据。");
+        var ordinary = new DiscardPrompt(1, "DELETE_ITEM", "确定要销毁历史书吗？", "是", bounds, Rectangle.Empty);
+        source.Prompt = ordinary;
+        var shown = await provider.ReadDiscardUiAsync(source.Scope, drag, timeout.Token);
+        Check(shown is not null && shown.Stamp.IsAfter(drag), "弹窗必须来自拖动后的新版本。");
+        Task<bool> Confirm(WowSnapshotStamp after) => provider.TryDiscardStepAsync(source.Scope,
+            new() { Discard = ["历史书"] }, item, bounds, ordinary, after, false,
+            (_, stamp, _) => { sends++; sent = stamp; return Task.CompletedTask; }, timeout.Token);
+        source.Prompt = ordinary with { Message = "确定要销毁其他物品吗？" };
+        Check(!await Confirm(shown!.Stamp), "按钮下的物品变化，拒绝确认。");
+        source.Prompt = ordinary;
+        Check(!await Confirm(shown.Stamp with { Generation = Guid.NewGuid() }), "不能跨会话确认。");
+        Check(await Confirm(shown.Stamp) && sends == 2, "同一销毁弹窗可以确认一次。");
+        var same = await provider.ReadDiscardInventoryAsync(source.Scope, sent, timeout.Token);
+        Check(same?.Value.Item?.Id == item.Id, "原物品仍在。");
+        source.Carried = null;
+        var gone = await provider.ReadDiscardInventoryAsync(source.Scope, same!.Stamp, timeout.Token);
+        Check(gone is not null && gone.Stamp.IsAfter(same.Stamp) && gone.Value.Item is null, "新版本确认物品消失。");
+        var prompt = new DiscardPrompt(1, "DELETE_QUEST_ITEM", "确定要销毁历史书吗？", "是", bounds, new(200, 80, 50, 20));
+        Check(prompt.Matches(item) && !prompt.Matches(item with { Name = "书" }) &&
+            !(prompt with { Label = "否" }).Matches(item) && prompt.Target(false) == prompt.Cancel &&
+            prompt.Target(true) == bounds && (prompt with { Kind = "DELETE_ITEM" }).Target(false) == bounds,
+            "必须核对全名和按钮，任务物品需要单独授权。");
+    }
+
     internal static void RecognizesOrdinaryBagCapacity()
     {
         Check(Read("绿色小包", new("绿色小包"), new("6格容器")) == 6, "识别绿色小包的 6 格提示。");
@@ -193,6 +247,17 @@ internal static class BagExpansionTests
         source.OpenHint = "右键点击装备";
         Check(!await Click(), "物品标志不能替代提示。");
         source.OpenHint = "<右键点击打开>";
+        foreach (var hint in new[] { "|cffff2020已锁定|r", "已上锁", "需要：真银万能钥匙", "需要开锁 (175)",
+                     "Locked", "Requires Lockpicking (175)", "Requires a Key" })
+        {
+            source.LockHint = hint;
+            Check(!await Click() && clicks == 0, $"右键前复核发现 {hint} 时跳过。");
+        }
+        source.LockHint = "";
+        const string chest = "强化钢制宝箱";
+        Check(!BagExpansionRules.CanOpen(chest, [new(chest), new("<右键点击打开>"), new("已锁")]) &&
+            BagExpansionRules.CanOpen(chest, [new(chest), new("已解锁"), new("<右键点击打开>")]),
+            "检查打开提示之后的锁定行，允许已经解锁的同名箱子。");
         source.Bags = [Bag(123, "宝盒", 0, 1, 0)];
         Check(!await Click(), "同名同格换实例时不点。");
         source.Bags = [box];
@@ -207,10 +272,25 @@ internal static class BagExpansionTests
         new(new(Guid.NewGuid(), entryId, name, bag, slot), slots);
 
     private sealed class Source(BagFixture[] bags) :
-        IWowSkillObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource, IWowInventoryAccessSource
+        IWowSkillObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource, IWowInventoryAccessSource,
+        IWowTransactionObservationSource, IWowInventoryObservationSource
     {
         internal SkillGameSession Scope = new(6, 0x10000, 0x34000, Guid.NewGuid(), 1);
         internal BagFixture[] Bags = bags;
+        internal BagItem? Carried;
+        internal DiscardPrompt? Prompt;
+        public SkillObservation<EquipmentUi> ObserveDiscardUi(SkillGameSession session, CancellationToken token)
+        {
+            var ui = ObserveBagUi(session, token);
+            return new(ui.Value with { Discard = Prompt, Blocked = Prompt != null || Blocked }, true);
+        }
+        public SkillObservation<BagInventory> ObserveAuctionInventory(SkillGameSession session, CancellationToken token) =>
+            new(new([Carried!, new(Guid.NewGuid(), 2, null, 0, null, 2, 1)]), false);
+        public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token) =>
+            new(new(session, id, Carried is null ? null : Carried with { Name = null }), Complete);
+        public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged, CancellationToken token) => throw new NotSupportedException();
         internal Guid[] Equipped = new Guid[4];
         internal Point Cursor = new(50, 50);
         internal int Capacity = 20;
@@ -224,6 +304,7 @@ internal static class BagExpansionTests
         internal HuntWorld World => new(Scope, new(Scope.Map, default, DateTimeOffset.UtcNow), HuntLife.Alive,
             new(Guid.Empty, 0, false, false), null, 2);
         internal string OpenHint = "<右键点击打开>";
+        internal string LockHint = "";
         internal BagExpansionInventory Inventory => new(Scope, !Busy, Capacity, [.. Equipped],
             Bags.Where(bag => bag.Slots > 0).Select(bag => bag.Item).ToArray())
         {
@@ -253,7 +334,7 @@ internal static class BagExpansionTests
             var slots = Open ? Bags.Select(bag => new MerchantBagSlot(bag.Item.Bag, bag.Item.Slot, 1, Bounds(bag.Item))).ToArray() : [];
             return new(new(Scope, new(Cursor, new(0, 0, 800, 600)), Blocked, slots, false,
                 new Dictionary<HunterGearSlot, Rectangle>(), hovered is null ? [] :
-                [new(hovered.Item.Name), new(hovered.Slots == 0 ? OpenHint : $"{hovered.Slots}格容器")], BagKey: "B"), true);
+                [new(hovered.Item.Name), new(hovered.Slots == 0 ? OpenHint : $"{hovered.Slots}格容器", LockHint)], BagKey: "B"), true);
         }
         internal static Rectangle Bounds(BagExpansionCandidate item) => new(40 * item.Slot, 36 + 40 * item.Bag, 32, 32);
     }

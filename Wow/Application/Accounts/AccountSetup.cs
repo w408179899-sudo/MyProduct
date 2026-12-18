@@ -59,7 +59,8 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             {
                 GameLoginAccount = loginAccount.Trim(),
                 PointMouseMovement = PointMouseMovementMode.Segmented,
-                Automation = AccountAutomationSettings.ForNewAccount(),
+                Automation = current.Count == 0 ? AccountAutomationSettings.ForNewAccount() :
+                    AccountAutomationSettings.ForNewAccount().WithLists(SharedBagRules.Rules(current[0])),
                 Rhythm = new(),
                 ProtectedGameLoginPassword = encrypted
             }];
@@ -88,32 +89,13 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
     public void SaveBagAssignments(Guid id, IReadOnlySet<string> names, BagFilterSettings draft) =>
         Edit(id, (account, _) =>
         {
-            var automation = account.Automation;
-            var maintenance = automation.Maintenance;
-            var saved = maintenance.BagFilter;
-            string[] Merge(IReadOnlyList<string>? current, IReadOnlyList<string>? edited) =>
-                [.. (current ?? []).Where(name => !names.Contains(name)), .. (edited ?? []).Where(names.Contains)];
-
-            var prices = saved.AuctionPriceModes?.ToDictionary(pair => pair.Key, pair => pair.Value,
-                StringComparer.OrdinalIgnoreCase) ?? new(StringComparer.OrdinalIgnoreCase);
-            foreach (var name in names)
-            {
-                prices.Remove(name);
-                if (draft.AuctionPriceModes?.TryGetValue(name, out var mode) == true) prices[name] = mode;
-            }
-            var filter = saved with
-            {
-                Keep = Merge(saved.Keep, draft.Keep),
-                Sell = Merge(saved.Sell, draft.Sell),
-                Discard = Merge(saved.Discard, draft.Discard),
-                Auction = Merge(saved.Auction, draft.Auction),
-                AuctionPriceModes = prices
-            };
-            return account with { Automation = automation with { Maintenance = maintenance with { BagFilter = filter.Normalize() } } };
-        });
+            var filter = SharedBagRules.Assign(SharedBagRules.Rules(account), draft, names);
+            return account with { Automation = account.Automation.WithLists(filter) };
+        }, shareLists: true);
 
     public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes,
-        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null)
+        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null,
+        BagFilterSettings? bagBaseline = null)
     {
         var normalizedName = AccountScheme.NormalizeName(schemeName);
         var automation = settings.Normalize();
@@ -126,6 +108,12 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
 
         Edit(id, (account, _) =>
         {
+            if (bagBaseline is not null)
+            {
+                var shared = SharedBagRules.Rebase(bagBaseline, automation.Maintenance.BagFilter, SharedBagRules.Rules(account));
+                automation = automation.WithLists(shared);
+                if (candidate is not null) candidate = candidate with { Settings = automation };
+            }
             var updated = ApplySchedule(ApplyCharacterName(account, characterName), schedule) with
             {
                 SchemeName = normalizedName,
@@ -154,7 +142,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
                 var remaining = existing.Where(x => !HasCandidateName(x));
                 return previous is null ? remaining.ToArray() : [.. remaining, previous];
             });
-        });
+        }, shareLists: true);
 
         bool HasCandidateName(AccountScheme scheme) => AccountScheme.NameComparer.Equals(scheme.Name, normalizedName);
     }
@@ -242,13 +230,14 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         return removed;
     }
 
-    private void Edit(Guid id, Func<AccountProfile, IReadOnlyList<AccountProfile>, AccountProfile> change, Action? rollback = null) =>
+    private void Edit(Guid id, Func<AccountProfile, IReadOnlyList<AccountProfile>, AccountProfile> change, Action? rollback = null, bool shareLists = false) =>
         accounts.Update(current =>
         {
             var match = current.SingleOrDefault(item => item.Id == id)
                 ?? throw new InvalidOperationException("账号已不存在，请重新载入列表。");
             var updated = change(match, current);
-            return current.Select(item => item.Id == id ? updated : item).ToArray();
+            return current.Select(item => item.Id == id ? updated : !shareLists ? item :
+                item with { Automation = item.Automation.WithLists(SharedBagRules.Rules(updated)) }).ToArray();
         }, rollback);
 
     private AccountProfile ApplySettings(AccountProfile account, IReadOnlyList<AccountProfile> current, string name,

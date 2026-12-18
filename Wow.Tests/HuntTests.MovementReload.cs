@@ -48,7 +48,7 @@ internal static partial class HuntTests
                     new(0, 10, clock.GetUtcNow()), ghost)), true);
             },
             UiReloadRead = () => new(Scope, input.SubmittedText.Count == 0 ? (1UL, 2UL) : (3UL, 4UL),
-                true, false, input.Keys.Count(key => key == "Enter") % 2 == 0 ? 0UL : 1UL)
+                false, input.Keys.Count(key => key == "Enter") % 2 == 0 ? 0UL : 1UL)
         };
         using var provider = new WowSkillSnapshotProvider(reader, logger);
         var game = new DmaHuntSession(provider, input, input, logger: logger, stall: stall);

@@ -40,7 +40,7 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         CursorSnapshot? cursor = null;
         if (!await _login.VerifyAsync(frame => (cursor = frame.CursorFor(expected, _characterName)) is not null,
             token).ConfigureAwait(false))
-            throw new IOException("选角页面、前台状态或光标已变化。");
+            throw new IOException("选角页面或游戏光标已变化。");
         return cursor!;
     }
     internal async Task<GameLoginSnapshot> ReadAsync(CancellationToken token) =>
@@ -121,11 +121,22 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         }
         if (foreground.Is("explorer.exe"))
         {
-            var desktop = _windows.ReadWindows(foreground, token, desktopOnly: true).SingleOrDefault();
-            return new(generation, process, Desktop: desktop?.Handle ?? 0,
-                ExplorerActive: desktop is null ? _windows.ReadVerifiedForegroundWindow(foreground, token) : null);
+            var candidates = _windows.ReadWindows(foreground, token, desktopOnly: true);
+            return ResolveDesktop(generation, process, candidates, () =>
+                _windows.ReadVerifiedForegroundWindow(foreground, token, readTitles: candidates.Count > 1));
         }
         return new(generation, process);
+    }
+
+    internal static LoginFrame ResolveDesktop(Guid generation, DesktopProcessIdentity process,
+        IReadOnlyList<LoginWindow> candidates, Func<LoginWindow?> readActive)
+    {
+        if (candidates.Count == 1) return new(generation, process, Desktop: candidates[0].Handle, DesktopCandidates: 1);
+        var active = readActive();
+        // Full-screen Explorer windows may share a title and layout. Match the verified active window.
+        if (active is { Handle: > 0 } && candidates.Contains(active))
+            return new(generation, process, Desktop: active.Handle, DesktopCandidates: candidates.Count);
+        return new(generation, process, ExplorerActive: active, DesktopCandidates: candidates.Count);
     }
 
     public void Dispose()
@@ -141,10 +152,10 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
     internal sealed record LoginFrame(Guid Generation, DesktopProcessIdentity Process, string? InWorldCharacter = null,
         CharacterSelectionView? Selection = null, bool PreviouslyScannedDown = false,
         bool Launcher = false, BattleNetLaunchButton? Play = null, uint Desktop = 0, SkillGameSession? Actor = null,
-        bool MultipleGames = false, LoginWindow? ExplorerActive = null)
+        bool MultipleGames = false, LoginWindow? ExplorerActive = null, int DesktopCandidates = 0)
     {
         internal CursorSnapshot? CursorFor(GameLoginSnapshot expected, string characterName) =>
-            Selection is { Foreground: true, Cursor: { } cursor } &&
+            Selection is { Cursor: { } cursor } &&
             expected.Action is LoginAction.EnterCharacter or LoginAction.ScrollCharacterList &&
             Decision(characterName) == expected && cursor.Bounds.Contains(expected.Bounds) &&
             cursor.Bounds.Contains(cursor.Position) ? cursor : null;
@@ -164,8 +175,6 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
                 var rows = (selection.Rows ?? []).Where(row => GameAutoLogin.Matches(row.Name, characterName)).Take(2).ToArray();
                 if (rows.Length > 1)
                     return DecisionFor(LoginStage.Blocked, detail: $"\u89d2\u8272\u9009\u62e9\u9875\u6709\u591a\u4e2a\u540d\u4e3a\u300c{characterName}\u300d\u7684\u89d2\u8272\u3002");
-                if (!selection.Foreground)
-                    return DecisionFor(LoginStage.CharacterSelection, detail: "\u9b54\u517d\u4e16\u754c\u89d2\u8272\u9009\u62e9\u9875\u5c1a\u672a\u53d6\u5f97\u524d\u53f0\u7126\u70b9\u3002");
                 if (rows is [var match])
                     return DecisionFor(LoginStage.CharacterSelection, LoginAction.EnterCharacter, match.Frame, match.Bounds, characterName);
                 if (!selection.ScrollArea.IsEmpty && selection.ScrollPosition is >= 0 and <= 1)
@@ -187,12 +196,16 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
             if (Desktop != 0) return DecisionFor(LoginStage.Desktop, LoginAction.OpenBattleNet, Desktop, DesktopShortcut);
             if (ExplorerActive is { Handle: > 0, Style: 0x96000000 } bar && bar.Client == new Rectangle(0, 680, 1280, 40))
                 return DecisionFor(LoginStage.Desktop, LoginAction.ShowDesktop, bar.Handle, new Rectangle(1275, 695, 5, 10));
+            if (DesktopCandidates > 1)
+                return DecisionFor(LoginStage.AmbiguousDesktop,
+                    detail: $"检测到 {DesktopCandidates} 个桌面候选，未匹配激活窗口（句柄 {ExplorerActive?.Handle ?? 0}），等待桌面或战网前台。");
             return DecisionFor(LoginStage.Waiting, detail: "\u7b49\u5f85\u76ee\u6807\u673a\u663e\u793a\u684c\u9762\u6216\u6218\u7f51\u4e3b\u7a97\u53e3\u3002");
 
             GameLoginSnapshot DecisionFor(LoginStage stage, LoginAction action = LoginAction.None, ulong id = 0,
                 Rectangle bounds = default, string? name = null, string? detail = null, int scrollDirection = 0) =>
                 new(stage, action, Process.Pid, id, bounds, name, detail, scrollDirection)
-                { SessionGeneration = Generation, ForegroundProcessIdentity = Process.Process, Actor = Actor };
+                { SessionGeneration = Generation, ForegroundProcessIdentity = Process.Process, Actor = Actor,
+                    DesktopCandidates = this.DesktopCandidates };
         }
     }
 
@@ -206,7 +219,7 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         internal void OnPublish(LoginFrame frame, string characterName)
         {
             var generation = frame.Generation;
-            _scannedDown = ScannedDown(generation) || frame.Selection is { Foreground: true, Screen: "charselect", ScrollPosition: >= 0.999 } &&
+            _scannedDown = ScannedDown(generation) || frame.Selection is { Screen: "charselect", ScrollPosition: >= 0.999 } &&
                 !frame.Selection.ScrollArea.IsEmpty && !(frame.Selection.Rows ?? []).Any(row => GameAutoLogin.Matches(row.Name, characterName));
             _generation = generation;
         }

@@ -45,7 +45,7 @@ internal interface IHuntMaintenanceSession
     Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
     Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
-    Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CancellationToken token) =>
+    Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CityRoute city, CancellationToken token) =>
         TryUseHearthstoneAsync(expected, token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
     Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token);

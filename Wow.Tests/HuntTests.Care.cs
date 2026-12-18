@@ -233,6 +233,92 @@ internal static partial class HuntTests
         Check(gameWithBuff.CareActions.SequenceEqual([potion, state]), "药水恢复后，缺少的状态交由配置技能补齐。");
     }
 
+    internal static async Task HealthBeforePullRetryAsync()
+    {
+        var enemy = new NearbyMonster(Guid.NewGuid(), 111, "普通怪", new(6, 0, 0));
+        var initial = CareFrame(false);
+        var game = new Fake { Care = initial, Monsters = new(Scope, [enemy]), AcceptCarePosture = false };
+        var bot = NewBot(game, new Clock(), Settings with
+        {
+            Care = new() { Rest = new() { Enabled = true, BelowHealth = 80, BelowPetHealth = 80, BelowMana = 0 } }
+        });
+        await bot.TickAsync(default);
+        Check(game.CarePosture.SequenceEqual([true]) && game.Inputs.Count == 0, "坐下失败不能直接选怪");
+        game.Care = initial with { Player = initial.Player with { Health = null } };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 0, "血量缺失不能清除等待");
+        game.Care = initial with { Player = initial.Player with { Health = new(90, 100) } };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Count == 0, "角色恢复后仍须等待宝宝");
+        game.Care = game.Care with { Pet = initial.Pet! with { Id = Guid.NewGuid(), Health = new(80, 100) } };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "新宝宝正好在触发线，不继承旧宝宝的恢复要求");
+    }
+
+    internal static async Task HealthBeforeRevivePullAsync()
+    {
+        var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead }, Care = CareFrame(true) };
+        var bot = NewBot(game, new Clock(), Settings with
+        {
+            ReviveRoute = new() { MapId = Scope.Map, Points = [Point1, Point2] },
+            Care = new() { Rest = new() { Enabled = true } }
+        });
+        await bot.TickAsync(default);
+        game.World = FrameWorld();
+        game.Monsters = new(Scope, [new NearbyMonster(Guid.NewGuid(), 111, "回程怪", new(6, 0, 0))]);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Care && !game.Inputs.Contains(HuntInput.SelectEnemy), "复活回程不能绕过低血等待");
+        game.Care = game.Care with { Player = game.Care.Player with { Health = new(90, 100) } };
+        await bot.TickAsync(default);
+        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "恢复后允许回程选怪");
+    }
+
+    internal static async Task HealthBeforePullAsync()
+    {
+        var rest = new CareRestSettings { Enabled = true, BelowHealth = 80, BelowPetHealth = 80, BelowMana = 0 };
+        var enemy = new NearbyMonster(Guid.NewGuid(), 111, "下一只", new(6, 0, 0));
+        foreach (var mode in new[] { HuntMode.Free, HuntMode.Path, Settings.Mode })
+        foreach (var pet in new[] { false, true })
+        {
+            var clock = new Clock();
+            var initial = CareFrame(inCombat: true);
+            HuntCareSnapshot At(int hp) => initial with
+            {
+                Player = initial.Player with { Health = new(pet ? 100 : hp, 100) },
+                Pet = initial.Pet! with { Health = new(pet ? hp : 100, 100) }
+            };
+            var game = FreeGame(FreeMonster("雷首翼鹿", 50, 6));
+            game.World = game.World with { PlayerLevel = 50, HasActivePet = true };
+            game.Care = At(79);
+            var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+            {
+                HunterEnabled = true, Mode = mode, Care = new() { Rest = rest },
+                HuntRoute = new() { MapId = Scope.Map, Points = [Point1, Point2] }
+            });
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 0 && game.CarePosture.Count == 0, "残留战斗标志时不能坐下，也不能主动选怪");
+            game.Care = At(89) with { InCombat = false };
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 0, "越过触发线但未达到恢复线时仍不拉怪");
+            game.Care = At(90) with { InCombat = false };
+            await bot.TickAsync(default);
+            Check(game.Inputs.Contains(HuntInput.SelectEnemy), "达到恢复线后恢复主动选怪");
+        }
+
+        var timer = new Clock();
+        var low = new Fake { Care = CareFrame(false), Monsters = new(Scope, [enemy]) };
+        var controller = NewBot(low, timer, Settings with { Care = new() { Rest = rest } });
+        await controller.TickAsync(default);
+        timer.Advance(7100);
+        await controller.TickAsync(default);
+        await controller.TickAsync(default);
+        Check(low.CarePosture.SequenceEqual([true, false]) && low.Inputs.Count == 0, "恢复停滞起身后不能在重试间隔拉怪");
+        low.World = low.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, Defending: true) };
+        low.Combat = Frame(enemy.Id);
+        await controller.TickAsync(default);
+        Check(low.Spells.Count > 0, "低血等待中仍能反击");
+    }
+
     internal static async Task CareRestWaitsForHealthAndManaAndYieldsAsync()
     {
         var rest = new CareRestSettings

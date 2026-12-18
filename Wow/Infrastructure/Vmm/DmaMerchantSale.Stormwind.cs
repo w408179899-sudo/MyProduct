@@ -16,7 +16,7 @@ internal sealed partial class DmaMerchantSale
         var flight = city.Flight;
         if (!city.InCity(frame.Position.Point) && settings.UseCityHearthstone)
         {
-            var outcome = await game.TryCityHearthstoneAsync(frame, token).ConfigureAwait(false);
+            var outcome = await game.TryCityHearthstoneAsync(frame, city, token).ConfigureAwait(false);
             log.Info("maintenance.city.hearth", new Dictionary<string, object?> { ["result"] = outcome.ToString() });
             if (outcome == HearthstoneUseResult.Sent)
             {

@@ -18,7 +18,7 @@ internal sealed partial class WowSkillReader : IWowHearthstoneBindingSource
         Func<uint, int, byte[]> verify)
     {
         // The client's bind-area name lookup passes the last field of this record to AreaTable.
-        const uint areaLookup = 0x308ED40;
+        const uint areaLookup = 0x30D9600;
         const string signature = "48 83 EC 38 8B 15 ?? ?? ?? ?? 4C 8D 4C 24 40 45 33 C0 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ??";
         const int areaOffset = 0x14;
         const int recordSize = 0x18;

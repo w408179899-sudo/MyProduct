@@ -387,19 +387,20 @@ internal static partial class HuntTests
     internal static async Task FreeHuntRechecksRangeBeforeTabAsync()
     {
         var candidate = FreeMonster("转向期间走出锁距的怪", 15, 45);
-        var farther = candidate with { Position = new(47, 0, 0) };
+        var farther = candidate with { Position = new(50.01m, 0, 0) };
         var game = FreeGame(candidate);
         var clock = new Clock();
         var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45 });
         game.OnFace = () => game.Monsters = new(Scope, [farther]);
         await bot.TickAsync(default);
         Check(game.FacedPoints.Single() == candidate.Position && game.Inputs.Count == 0,
-            "转向期间目标退到 47 码时不发 Tab。");
+            "转向期间目标退到 50.01 码时不发 Tab。");
 
-        game.OnFace = null;
+        game.OnFace = () => game.Monsters = new(Scope, [candidate with { Position = new(47, 0, 0) }]);
         game.Monsters = new(Scope, [candidate]);
         await bot.TickAsync(default);
-        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "目标回到锁距边界后再发 Tab。");
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "45 码开始转向，退到 47 码仍发 Tab。");
+        game.OnFace = null;
 
         game.Monsters = new(Scope, [farther]);
         clock.Advance(349);

@@ -11,8 +11,9 @@ internal enum HuntRecoveryAction { None, Local, RestartWorker }
 // The timer requests a worker replacement even if the current step cannot yield.
 internal sealed class HuntProgressMonitor(TimeProvider clock)
 {
-    private static readonly TimeSpan LocalDelay = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan ReadDelay = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan LocalDelay = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
     private HuntWorld? _last;
@@ -50,7 +51,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private readonly PublicationAge _world = new();
     private readonly PublicationAge _monsters = new();
     private Guid _generation;
-    private bool _readLocal;
+    private int _readAttempts;
     private bool _readQueued;
 
     // Only age a channel while the hunt keeps requesting it. An unused survey during
@@ -86,7 +87,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         public void Clear() { AwaitingReload = _held = false; _version = -1; }
         public void Restart(TimeProvider time, long now)
         {
-            AwaitingReload = Age(time) >= LocalDelay;
+            AwaitingReload = Age(time) >= ReadDelay;
             _fresh = now;
         }
     }
@@ -106,9 +107,10 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             read.Observe(clock, version);
             if (resuming && !_world.AwaitingReload && !_monsters.AwaitingReload)
                 _reload = false;
-            if (_readLocal && ReadAge() < LocalDelay)
+            if (_readAttempts > 0 && ReadAge() < ReadDelay)
             {
-                _readLocal = _readQueued = false;
+                _readAttempts = 0;
+                _readQueued = false;
             }
         }
     }
@@ -127,7 +129,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         if (_world.AwaitingReload || _monsters.AwaitingReload) _reload = false;
         _world.Clear();
         _monsters.Clear();
-        _readLocal = _readQueued = false;
+        _readAttempts = 0;
+        _readQueued = false;
     }
 
     private TimeSpan ReadAge() => TimeSpan.FromTicks(Math.Max(_world.Age(clock).Ticks, _monsters.Age(clock).Ticks));
@@ -137,8 +140,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         get
         {
             lock (_gate)
-                return _world.Age(clock) >= LocalDelay ? HuntReadStall.World :
-                    _monsters.Age(clock) >= LocalDelay ? HuntReadStall.Monsters : HuntReadStall.None;
+                return _world.Age(clock) >= ReadDelay ? HuntReadStall.World :
+                    _monsters.Age(clock) >= ReadDelay ? HuntReadStall.Monsters : HuntReadStall.None;
         }
     }
 
@@ -188,7 +191,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             _reload = true;
             _world.Restart(clock, _since);
             _monsters.Restart(clock, _since);
-            _readLocal = _readQueued = false;
+            _readAttempts = 0;
+            _readQueued = false;
         }
     }
 
@@ -210,13 +214,15 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
                 _readQueued = false;
                 return HuntRecoveryAction.RestartWorker;
             }
-            if (!_reload && !_readLocal && age >= LocalDelay)
+            // Keep the original 30s opportunity if combat or UI state blocked the early attempt.
+            if (!_reload && _readAttempts < 2 && age >= (_readAttempts == 0 ? ReadDelay : LocalDelay))
             {
-                _readLocal = _readQueued = true;
+                _readAttempts = age >= LocalDelay ? 2 : 1;
+                _readQueued = true;
                 _local = true;
                 return HuntRecoveryAction.Local;
             }
-            if (_reload || _readLocal || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
+            if (_reload || _readAttempts > 0 || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
             _local = true;
             return _queued = HuntRecoveryAction.Local;
         }
@@ -226,7 +232,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     {
         lock (_gate)
         {
-            var action = _readQueued && ReadAge() >= LocalDelay ? HuntRecoveryAction.Local : _queued;
+            var action = _readQueued && ReadAge() >= ReadDelay ? HuntRecoveryAction.Local : _queued;
             _readQueued = false;
             _queued = HuntRecoveryAction.None;
             return action;

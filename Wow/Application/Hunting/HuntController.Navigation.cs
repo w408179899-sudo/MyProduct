@@ -148,6 +148,7 @@ internal sealed partial class HuntController
                 ["mapId"] = route.MapId, ["startX"] = route.Start.X, ["startY"] = route.Start.Y,
                 ["targetX"] = end.X, ["targetY"] = end.Y, ["length"] = route.Length,
                 ["dangerCount"] = obstacles.Circles.Count(c => c.IsDanger),
+                ["patrolCount"] = obstacles.Patrols.Count, ["footOfSlope"] = route.AtFootOfSlope,
                 ["alongRisk"] = risk.Along, ["exitRisk"] = risk.AtExit, ["priorExit"] = preferred.HasValue,
                 ["result"] = moved?.ToString() ?? "before_move", ["reason"] = stopReason
             });
@@ -178,6 +179,7 @@ internal sealed partial class HuntController
 
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(current, token).ConfigureAwait(false);
         if (monsterObstacles is null || monsterObstacles.Blocks(current.Position.Point, aim)) return null;
+        if (StraightShot && !game.IsDirectMovementClear(current.Position, aim)) return null;
         if (requireDirectPath && (monsterObstacles.CoversDanger(current.Position.Point) ||
             FreeNavigation.FindDirect(current.Position, [aim], token) < 0)) return null;
 
@@ -265,9 +267,14 @@ internal sealed partial class HuntController
     private bool AvoidMonstersDuringMovement(HuntWorld frame, bool ignoreDanger) =>
         frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense && (!ignoreDanger || IsFreeHunt);
 
-    private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool includeDanger = true) =>
-        HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt, settings: _monsterAvoidance,
-            includeDanger: includeDanger);
+    private readonly ElitePatrol _patrol = new();
+
+    private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool includeDanger = true)
+    {
+        var actual = HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt,
+            settings: _monsterAvoidance, includeDanger: includeDanger);
+        return includeDanger ? _patrol.Observe(frame, units, actual, _monsterAvoidance, _clock.GetUtcNow()) : actual;
+    }
 
     private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token,
         bool ignoreDanger = false)

@@ -114,11 +114,15 @@ internal sealed partial class HuntController
     }
 
     private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, bool directShot = false)
     {
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
+        if (settings.MonsterSnap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)
+            selectionReach = AcquisitionLimit(candidate);
         var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy, candidate,
-            selectionReach, requireAttacker).ConfigureAwait(false);
+            selectionReach, requireAttacker, directShot ? CanShootDirectly : null,
+            onSelectionOutOfRange: _selectingTarget != Guid.Empty && candidate == _selectingTarget
+                ? () => _selectingTarget = Guid.Empty : null).ConfigureAwait(false);
         if (travelPetEnemy != Guid.Empty)
             _petDefenseSelection = new(travelPetEnemy, sent ? _clock.GetUtcNow() : null);
         else if (sent && _nominatedDefense && frame.IsPetAttacking(_nominated))
@@ -152,7 +156,7 @@ internal sealed partial class HuntController
             ["stage"] = stage, ["reason"] = reason, ["result"] = result?.ToString(),
             ["distance"] = position is { } point ? Distance(frame, point) : null,
             ["targetAcquireDistance"] = settings.TargetAcquireDistance,
-            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = HuntWorld.SelectEnemyKey
+            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = settings.MonsterSnap?.UseLeftClick == true ? "MouseLeft" : HuntWorld.SelectEnemyKey
         });
     }
 
@@ -214,12 +218,12 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+            if (survey.Session != frame.Session) return Stop("survey_session_changed");
             var monsterObstacles = MonsterObstacles(frame, survey.Units);
             var verified = survey.Units;
-            if (survey.Session != frame.Session) return Stop("survey_session_changed");
             if (HasPriorityCombatTarget(frame, verified, monsterObstacles)) return Stop("priority_target");
             if (routeClear?.Invoke(frame, monsterObstacles) == false) return Stop("route_blocked");
-            var clear = IsFreeHunt ? FindFreeTravelTarget(frame, verified, monsterObstacles, token) is null
+            var clear = IsFreeHunt ? await FindFreeTravelTargetAsync(frame, verified, monsterObstacles, token).ConfigureAwait(false) is null
                 : Nominate(frame, verified, monsterObstacles) is null;
             return clear || Stop("target_found");
         };

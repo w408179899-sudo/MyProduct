@@ -14,6 +14,9 @@ internal sealed class WowDesktopPointerProvider(WowLoginWindows windows, IAppLog
 
     internal Task<CursorSnapshot> ReadAsync(CancellationToken token) => _pointer.ReadAsync(token);
 
+    internal Task<bool> VerifyGameAsync(uint pid, CancellationToken token) =>
+        _foreground.VerifyAsync(value => value.Owner.Pid == pid && value.Owner.Process != 0, token);
+
     internal async Task<bool> VerifyAsync(uint processId, ulong processIdentity, Rectangle bounds, CancellationToken token) =>
         await _foreground.VerifyAsync(foreground => foreground.Owner.Pid == processId &&
             foreground.Owner.Process == processIdentity, token).ConfigureAwait(false) &&

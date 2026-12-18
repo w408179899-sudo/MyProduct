@@ -10,6 +10,8 @@ internal interface IWowEquipmentObservationSource
 {
     SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token);
+    SkillObservation<EquipmentUi> ObserveDiscardUi(SkillGameSession session, CancellationToken token) =>
+        ObserveBagUi(session, token);
     SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token);
 }
@@ -66,11 +68,15 @@ internal sealed partial class WowSkillReader : IWowInventoryAccessSource
     public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token) =>
         ObserveInventoryUi(session, token, equipment: false);
 
-    private SkillObservation<EquipmentUi> ObserveInventoryUi(SkillGameSession session, CancellationToken token, bool equipment)
+    public SkillObservation<EquipmentUi> ObserveDiscardUi(SkillGameSession session, CancellationToken token) =>
+        ObserveInventoryUi(session, token, equipment: false, discard: true);
+
+    private SkillObservation<EquipmentUi> ObserveInventoryUi(SkillGameSession session, CancellationToken token,
+        bool equipment, bool discard = false)
     {
         var memory = EquipmentMemory(session);
-        var ui = (_equipmentUi ??= new(memory)).ReadEquipmentUi(session, token, equipment);
-        if (ui.Blocked) return new(ui, true);
+        var ui = (_equipmentUi ??= new(memory)).ReadEquipmentUi(session, token, equipment, discard);
+        if (ui.Blocked || discard) return new(ui, true);
         return new(ui with
         {
             BagKey = _equipmentBindings.ObserveCommandKey("OPENALLBAGS", "SHIFT-B", token).Key ??

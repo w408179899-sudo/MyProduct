@@ -157,6 +157,7 @@ internal sealed partial class AccountSettingsForm
         routeLinks.SetColumnSpan(_reviveLink, 2);
         routeLinks.Controls.Add(_huntLink, 0, 1);
         routeLinks.Controls.Add(_cleanupLink, 1, 1);
+        var snap = CreateMonsterSnapCard();
         var routes = SettingsLayout.Section(UiText.Get("当前路线"), routeLinks);
         routes.Visible = (_cloudDraft?.Automation ?? _account.Automation)?.Mode != HuntMode.Free;
         _mode.SelectedIndexChanged += (_, _) => routes.Visible = _mode.SelectedIndex != (int)HuntMode.Free;
@@ -176,7 +177,7 @@ internal sealed partial class AccountSettingsForm
             _pointMouseStandard.Checked = !_pointMouseSegmented.Checked;
             _pointMouseSegmented.CheckedChanged += (_, _) => MarkDirty();
             var timing = CreateAccountScheduleSection();
-            _localSections = [hunt, combat, routes];
+            _localSections = [hunt, combat, routes, snap];
             var columns = new TableLayoutPanel
             {
                 ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoScroll = true,
@@ -187,14 +188,14 @@ internal sealed partial class AccountSettingsForm
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, mouse, hunt, combat), 0, 0);
-            columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, scheme, timing), 1, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, snap, scheme, timing), 1, 0);
             page.Controls.Add(columns);
             columns.ResumeLayout(false);
         }
         else
         {
             var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 8, 12, 8) };
-            body.Controls.Add(SettingsLayout.Column(Padding.Empty, hunt, combat, routes, scheme));
+            body.Controls.Add(SettingsLayout.Column(Padding.Empty, hunt, combat, snap, routes, scheme));
             page.Controls.Add(body);
         }
 
@@ -266,6 +267,7 @@ internal sealed partial class AccountSettingsForm
         _pathRadius.Value = settings.PathRadius;
         _lockDistance.Value = settings.TargetAcquireDistance;
         _loot.Checked = settings.EnableLoot;
+        ApplyMonsterSnap(settings.MonsterSnap ?? new());
         _holdRight.Checked = settings.KeepRightMouseDown;
         _holdRightMoving.Checked = !settings.KeepRightMouseDown;
         _autoEquip.Checked = settings.AutoEquip.Enabled;
@@ -331,6 +333,7 @@ internal sealed partial class AccountSettingsForm
         PathRadius = _pathRadius.Value,
         TargetAcquireDistance = _lockDistance.Value,
         EnableLoot = _loot.Checked,
+        MonsterSnap = ReadMonsterSnap(),
         KeepRightMouseDown = _holdRight.Checked,
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
         ContestMonster = _contest.Checked,

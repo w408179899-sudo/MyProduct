@@ -263,9 +263,11 @@ internal static class CloudPlanTests
             var filters = new JsonSharedMonsterFilters(pathsA.SharedMonsterFilters);
             filters.Save(filters.Load(), ["本地屏蔽"]);
             var account = new AccountProfile(Guid.NewGuid(), "A", "本地身份", null)
-            { CloudPlan = binding, Automation = Settings(99).Automation };
+            { CloudPlan = binding, Automation = Settings(99).Automation.WithLists(new() { Keep = ["共享保留"] }) };
             var logger = new InMemoryAppLogger();
             var first = await AccountRunConfiguration.ResolveAsync(account, a, routes, filters, logger, token);
+            Check(first.Automation.Maintenance.BagFilter.Keep.SequenceEqual(["共享保留"]),
+                "A cloud plan replaced the local shared bag lists.");
             Check(first.Automation.HuntRoute.Points[0].X == 1 && first.ExcludedMonsters.SequenceEqual(["云端屏蔽"]),
                 "Worker resolver mixed local content into the cloud plan.");
 
@@ -425,7 +427,9 @@ internal static class CloudPlanTests
             var root = bin;
             while (!File.Exists(Path.Combine(root.FullName, "WOWwow.sln")))
                 root = root.Parent ?? throw new InvalidOperationException("Could not locate the cloud server project.");
-            var backend = Path.Combine(root.FullName, "Wow.Cloud.Server", "bin", bin.Parent!.Name, "net10.0", "Wow.Cloud.Server.exe");
+            var backend = bin.Parent!.Name == "Wow.Tests"
+                ? Path.Combine(bin.Parent.Parent!.FullName, "Wow.Cloud.Server", bin.Name, "Wow.Cloud.Server.exe")
+                : Path.Combine(root.FullName, "Wow.Cloud.Server", "bin", bin.Parent.Name, "net10.0", "Wow.Cloud.Server.exe");
             var start = new ProcessStartInfo(backend)
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true

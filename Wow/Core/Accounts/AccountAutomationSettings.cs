@@ -46,6 +46,7 @@ internal sealed record AccountAutomationSettings
     public decimal PathRadius { get; init; } = 30;
     public decimal TargetAcquireDistance { get; init; } = 29;
     public bool EnableLoot { get; init; } = true;
+    public MonsterSnapSettings MonsterSnap { get; init; } = new();
     public bool KeepRightMouseDown { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();
     public bool ContestMonster { get; init; }

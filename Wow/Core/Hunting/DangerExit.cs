@@ -57,20 +57,25 @@ internal sealed class DangerExit
         }
         // Only allow a limited approach when surrounded. Keep the original limits
         // throughout the walk so repeated scans cannot progressively loosen them.
-        if (Surrounded())
+        if (Surrounded(_inside))
+        {
+            var actuallySurrounded = Surrounded(_inside.Where(c => !c.Predicted));
             foreach (var circle in _inside)
             {
+                // Forecasts alone must never relax the player's distance from a real monster.
+                if (!circle.Predicted && !actuallySurrounded) continue;
                 var distance = (decimal)Distance(start, circle.Center);
                 if (distance > 0) _limits[circle] = Math.Max(distance * .8m, distance - 5);
             }
+        }
         Destinations = candidates.Where(p => _limits.Count > 0 || _inside.All(c =>
             (p.X - start.X) * (start.X - c.Center.X) + (p.Y - start.Y) * (start.Y - c.Center.Y) >= 0)).ToArray();
     }
 
     // A gap of at least half a turn leaves a direction that approaches no center.
-    private bool Surrounded()
+    private bool Surrounded(IEnumerable<HuntMonsterCircle> circles)
     {
-        var angles = _inside.Where(c => c.Center.X != _start.X || c.Center.Y != _start.Y)
+        var angles = circles.Where(c => c.Center.X != _start.X || c.Center.Y != _start.Y)
             .Select(c => Math.Atan2((double)(c.Center.Y - _start.Y), (double)(c.Center.X - _start.X)))
             .Order().ToArray();
         if (angles.Length < 3 || angles[0] + 2 * Math.PI - angles[^1] >= Math.PI - 1e-9) return false;
@@ -137,7 +142,8 @@ internal sealed class DangerExit
             var risk = Risk(_start, route.Waypoints, 0, obstacles);
             // A nearby previous exit can win a close tie, never a riskier route.
             var change = preferred is { } prior ? Math.Min(Buffer, Distance(prior, route.Waypoints[^1]) / 4) : 0;
-            var cost = (risk.Along, risk.AtExit, route.Length + 10 * loss + change);
+            var cost = (risk.Along, risk.AtExit, route.Length + 10 * loss + change +
+                obstacles.PatrolPenalty(_start, route.Waypoints[^1]) + (route.AtFootOfSlope ? 0 : 8));
             if (cost.CompareTo(score) >= 0) continue;
             best = route;
             score = cost;

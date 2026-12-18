@@ -1,0 +1,291 @@
+using System.Drawing;
+using System.Numerics;
+using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+using Wow.Infrastructure.Vmm;
+using Wow.Infrastructure.Paths;
+
+namespace Wow.Tests;
+
+internal static partial class HuntTests
+{
+    internal static async Task MonsterSnapStraightOpeningAsync()
+    {
+        var geometry = new TriangleGeometry();
+        geometry.AddVertex(new(4, 0, -2));
+        geometry.AddVertex(new(4, 0, 2));
+        geometry.AddVertex(new(4, 4, 0));
+        geometry.AddTriangle(0, 1, 2);
+        var probe = new RadarSurfaceProbe(geometry);
+        var start = new Vector3(0, 1, 0);
+        var end = new Vector3(10, 1, 0);
+        var high = new Vector3(0, 9, 0);
+        Check(!probe.ClearShot(start, high, end) && !probe.ClearShot(high, start, end) &&
+            probe.ClearShot(high, high, end), "镜头或角色射线被墙阻挡都不能直锁，高于墙时可以");
+        Check(probe.ClearShot(high, null, end) && !probe.ClearShot(start, null, end),
+            "Tab 仅核对角色射线，角色与目标之间有墙仍然阻挡");
+        await VerifyDirectSelectionAsync(mouse: true);
+    }
+
+    internal static Task TabStraightOpeningAsync() => VerifyDirectSelectionAsync(mouse: false);
+
+    private static async Task VerifyDirectSelectionAsync(bool mouse)
+    {
+        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45, MonsterSnap = new() { UseLeftClick = mouse } };
+        var view = new MonsterView(new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.22f), new(0, 0, 1280, 720));
+        foreach (var scenario in mouse ? new[] { "blocked", "behind", "no_view", "outside" } : new[] { "blocked", "outside" })
+        {
+            var enemy = FreeMonster("普通接近", 15, scenario == "outside" ? 46 : scenario == "behind" ? -44 : 44);
+            var game = FreeGame(enemy);
+            game.SelectionView = scenario == "no_view" ? null : view;
+            var nav = new FakeHuntNavigation { ClearShot = scenario != "blocked", Direct = (_, _) => false };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            await bot.TickAsync(default);
+            Check(nav.LocalCalls.Count > 0 && game.Inputs.Count == 0, $"未满足直锁条件时保留原接近流程：{scenario}");
+        }
+        foreach (var height in new[] { 27m, 27.1m })
+        {
+            var enemy = FreeMonster("坡上的目标", 15, 36) with { Position = new(36, 0, height) };
+            var game = FreeGame(enemy);
+            var nav = new FakeHuntNavigation { ClearShot = true, Direct = (_, _) => false };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            if (mouse) game.SelectionView = view with { Bounds = new(0, 0, 720, 1280) };
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == (height == 27m ? 1 : 0), "三维距离正好 45 码可起选，超出时不选");
+        }
+        foreach (var limit in new[] { 40, 45 })
+        {
+            var enemy = FreeMonster("缓冲目标", 15, limit);
+            var game = FreeGame(enemy);
+            game.SelectionView = mouse ? view : null;
+            var nav = new FakeHuntNavigation { ClearShot = true, Direct = (_, _) => false };
+            var bot = FreeBot(game, new Clock(), nav, settings with { TargetAcquireDistance = limit });
+            game.AuthorizeCandidate = (_, _) => Task.FromResult(false);
+            await bot.TickAsync(default);
+            Check(game.LastSelectionReach == limit + 5, "开始选怪时就允许五码缓冲");
+            game.AuthorizeCandidate = null;
+            game.Monsters = new(Scope, [enemy with { Position = new(limit + 5, 0, 0) }]);
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && nav.LocalCalls.Count == 0,
+                "同一只怪退到缓冲上限仍然直锁");
+        }
+        foreach (var switchTarget in new[] { false, true })
+        {
+            var enemy = FreeMonster("原目标", 15, 45);
+            var game = FreeGame(enemy);
+            game.SelectionView = mouse ? view : null;
+            var nav = new FakeHuntNavigation { ClearShot = true, Direct = (_, _) => false };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            game.AuthorizeCandidate = (_, _) => Task.FromResult(false);
+            await bot.TickAsync(default);
+            game.AuthorizeCandidate = null;
+            game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+            if (switchTarget) enemy = enemy with { Id = Guid.NewGuid() };
+            else
+            {
+                game.Monsters = new(Scope, [enemy with { Position = new(50.01m, 0, 0) }]);
+                await bot.TickAsync(default);
+            }
+            game.Monsters = new(Scope, [enemy with { Position = new(48, 0, 0) }]);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 0 && nav.LocalCalls.Count > 0, "换怪或越过缓冲上限后，48 码不能开始选怪");
+        }
+        foreach (var mode in new[] { HuntMode.Stationary, HuntMode.Path })
+        {
+            var game = FreeGame(FreeMonster("原地直锁", 15, 18));
+            game.SelectionView = mouse ? view : null;
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation { ClearShot = true },
+                settings with { Mode = mode, PathRadius = 40, HuntRoute = new() { Points = [Start, Point1] } });
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Moves.Count == 0 && game.Faces == (mouse ? 0 : 1),
+                $"原地与路径模式也优先直锁：{mode}");
+        }
+        if (!mouse)
+        {
+            var enemy = FreeMonster("指定目标", 15, 32);
+            var game = FreeGame(enemy);
+            var clock = new Clock();
+            var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, settings);
+            await bot.TickAsync(default);
+            game.World = game.World with { Target = new(Guid.NewGuid(), 80, true, false, enemy.Position, 15) };
+            game.Combat = FrameWithOpening(game.World.Target.Id);
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == 0 && game.Inputs.Count == 1 && game.Moves.Count == 0,
+                "Tab 选错目标不能直接起手或追击");
+            clock.Advance(350);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 2 && game.Spells.Count == 0 && game.Moves.Count == 0,
+                "Tab 选错目标等待确认后重试");
+        }
+        if (!mouse)
+        {
+            var enemy = FreeMonster("移动中进入锁距", 15, 55);
+            var game = FreeGame(enemy);
+            var nav = new FakeHuntNavigation { ClearShot = true, Direct = (_, _) => false };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                game.World = game.World with { Position = Position(new(10, 0, 0)) };
+                Check(!await keepMoving(game.World, token), "走到 45 码且射线畅通时中断原路线");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            game.Monsters = new(Scope, [enemy with { Position = new(60, 0, 0) }]);
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Moves.Count == 1 && game.Faces == 1,
+                "移动中开始锁定后保持五码缓冲，转向并按 Tab");
+        }
+        foreach (var distance in new[] { 22, 45 })
+        {
+            var enemy = FreeMonster("能看见的怪", 15, distance);
+            var game = FreeGame(enemy);
+            game.SelectionView = mouse ? view : null;
+            var nav = new FakeHuntNavigation
+            {
+                ClearShot = true, Direct = (_, _) => throw new Exception("射线畅通不要求地面直达"),
+                Local = (_, _, _) => throw new Exception("直锁不应规划 A*")
+            };
+            var bot = FreeBot(game, new Clock(), nav, settings);
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Faces == (mouse ? 0 : 1) && game.Moves.Count == 0 &&
+                game.Spells.Count == 0, "先选怪，确认前不移动不攻击");
+            game.World = game.World with { Target = new(enemy.Id, 80, true, false, enemy.Position, 15) };
+            game.Combat = FrameWithOpening(enemy.Id);
+            if (distance > 35)
+            {
+                game.FollowMovement = async (request, keepMoving, token) =>
+                {
+                    Check(request.Route.Points.Count == 1 && request.Route.Points[0] == enemy.Position,
+                        "直走且仅以怪物为目标");
+                    game.World = game.World with { Position = Position(new(11, 0, 0)) };
+                    Check(!await keepMoving(game.World, token), "起手可用立即停止直走");
+                    return HuntMove.Interrupted;
+                };
+                await bot.TickAsync(default);
+                Check(game.Moves.Count == 1, "超出射程才直走");
+            }
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == 1 && game.Moves.Count == (distance > 35 ? 1 : 0), "进入射程立即起手");
+        }
+    }
+
+    internal static async Task MonsterSnapSelectionAsync()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        var adapter = File.ReadAllText(Path.Combine(root!.FullName, "Wow", "Infrastructure", "Vmm", "DmaHuntSession.MonsterSnap.cs"));
+        Check(adapter.Contains("snapshots.TryHuntInputAsync(") &&
+            !new[] { "MemRead", "WowSkillReader", "ReadForeground(", "ObserveHunt", "SkillObservation", "WowRoutePositionProbe" }
+                .Any(adapter.Contains), "吸附操作只能通过 Provider 核验和发布的快照定位");
+        var settings = new MonsterSnapSettings { UseLeftClick = true };
+        var camera = new CameraProjection(new(3618.2888f, -4380.8267f, 124.40146f),
+            new(.9546418f, .015061628f, -.2973754f), new(-.015775293f, .99987555f, 0),
+            new(.2973384f, .0046911845f, .9547606f), 1.2217305f);
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        Check(camera.Project(new(3664.021m, -4390.448m, 113.0555m), bounds, settings) == new Point(843, 285),
+            "复现实机飞行师投影");
+        camera = new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.2217305f);
+        Check(camera.Project(new(-5,0,0), bounds, settings) is null &&
+            camera.Project(new(10,7,0), bounds, settings) is null, "身后和屏幕边缘不点击");
+        var unit = new NearbyMonster(Guid.NewGuid(), 1, "目标", new(10, 0, -1.15m));
+        var reader = new FakeReader
+        {
+            Monsters = new(new(Scope, [unit]), true),
+            Pose = new(new(Scope, new(Position(Start), new RouteCamera(0, 0, Now) { Projection = camera }, false)), true)
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var foreground = true;
+        var game = new DmaHuntSession(provider, input, input, monsterSnap: settings,
+            verifyGame: (pid, _) => Task.FromResult(pid == Scope.ProcessId && foreground));
+        Task<bool> Select() => game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id);
+        var moves = 0;
+        input.OnMouseMove = (dx, dy) =>
+        {
+            moves++;
+            reader.RecoveryUi = new(Scope, new(new(dx, dy), bounds));
+        };
+        Check(await Select() && moves == 1 && input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0,
+            "只在选怪时吸附并单击");
+        input.LeftButtons.Clear();
+        Check(!await game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+            shotGuard: (_, _, _, _) => false) && input.LeftButtons.Count == 0, "点击前射线被挡则不发送");
+
+        foreground = false;
+        Check(!await Select(), "非前台不点击");
+        foreground = true;
+        reader.BagsShown = true;
+        Check(!await Select(), "背包打开不点击");
+        reader.BagsShown = false;
+        reader.Pose = reader.Pose with { Complete = false };
+        Check(!await Select(), "旧镜头不能授权点击");
+        reader.Pose = reader.Pose with { Complete = true };
+        reader.RecoveryUi = new(Scope, new(new(10, 20), bounds));
+        moves = 0;
+        var outside = false;
+        var retreat = 49m;
+        input.OnMouseMove = (_, _) =>
+        {
+            moves++;
+            reader.RecoveryUi = new(Scope, new(new(640, 360), bounds));
+            reader.Monsters = new(new(Scope, [unit with { Position = new(retreat, 0, -1.15m) }]), true);
+        };
+        Task<bool> SelectBuffered() => game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default,
+            candidate: unit.Id, selectionReach: 50, onSelectionOutOfRange: () => outside = true);
+        Check(await SelectBuffered() && !outside && moves == 1 && input.LeftButtons.SequenceEqual(["down", "up"]),
+            "吸附中退到 49 码，复核通过且只点击一次");
+        input.LeftButtons.Clear();
+        moves = 0;
+        retreat = 50.01m;
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(10, 20), bounds));
+        Check(!await SelectBuffered() && outside && moves == 1 && input.LeftButtons.Count == 0,
+            "吸附后超过缓冲上限，取消点击并清除缓冲");
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(10, 20), bounds));
+        input.OnMouseMove = (_, _) => reader.Monsters = new(new(Scope, []), true);
+        Check(!await Select() && input.LeftButtons.Count == 0 && input.Keys.Count == 0, "移动后怪物消失不点也不按键");
+        reader.Monsters = new(new(Scope, [unit]), true);
+        input.OnMouseMove = (_, _) => moves++;
+        moves = 0;
+        Check(!await Select() && moves == 1 && input.LeftButtons.Count == 0, "光标没有反馈时不得重复推送相同位移");
+        foreach (var gain in new[] { 2, 1 })
+        {
+            moves = 0;
+            reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+            input.OnMouseMove = (dx, dy) =>
+            {
+                moves++;
+                var pos = reader.RecoveryUi.Cursor.Position;
+                reader.RecoveryUi = new(Scope, new(new(pos.X + gain * dx, pos.Y + gain * dy), bounds));
+                if (gain == 1)
+                    reader.Monsters = new(new(Scope, [unit with { Position = new(10, -.11m * moves, -1.15m) }]), true);
+            };
+            Check(await Select() && moves <= 4 && input.LeftButtons.SequenceEqual(["down", "up"]),
+                gain == 2 ? "光标实际位移翻倍后修正，不来回振荡" : "跟上每轮横移约十像素的怪物");
+            input.LeftButtons.Clear();
+        }
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+        input.OnMouseMove = (_, _) => moves++;
+        moves = 0;
+        Check(!await Select() && !await Select() && !await Select() && moves == 2 &&
+            input.LeftButtons.Count == 0, "同一目标连续两次无法定位时暂停重试");
+        reader.PoseRead = () => throw new Exception("Tab 不得读取投影");
+        var tab = new DmaHuntSession(provider, input, input);
+        outside = false;
+        reader.Monsters = new(new(Scope, [unit with { Position = new(50.01m, 0, 0) }]), true);
+        Check(!await tab.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+            selectionReach: 50, shotGuard: (_, _, _, _) => true, onSelectionOutOfRange: () => outside = true)
+            && outside && input.Keys.Count == 0, "发 Tab 前超过 50 码，撤销缓冲且不按键");
+        reader.Monsters = new(new(Scope, [unit]), true);
+        Check(!await tab.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+            selectionReach: 50, shotGuard: (_, _, _, _) => false) && input.Keys.Count == 0,
+            "发 Tab 前重新核验射线，被挡时不按键");
+        Check(await tab.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+            selectionReach: 50, shotGuard: (_, view, position, _) => view is null && position == unit.Position)
+            && input.Keys.SequenceEqual(["Tab"]), "默认沿用 Tab");
+    }
+}

@@ -22,6 +22,53 @@ internal sealed partial class HuntController
     private DateTimeOffset _nextCareRest;
     private DateTimeOffset _nextMovementCare;
     private DateTimeOffset _nextCareRead;
+    private bool _playerNeedsHealth;
+    private Guid? _petNeedingHealth;
+    private bool _healthChecked;
+
+    private bool RequiresHealthCheck => settings.Care.Rest is { IsConfigured: true } rest &&
+        (rest.BelowHealth > 0 || rest.BelowPetHealth > 0);
+
+    private async Task<bool> WaitBeforeHuntingAsync(HuntWorld frame, CancellationToken token, bool resourcesOnly = false)
+    {
+        _healthChecked = false;
+        if (await TickCareAsync(frame, allowRecovery: true, token, resourcesOnly).ConfigureAwait(false)) return true;
+        if (!RequiresHealthCheck) return false;
+        if (_healthChecked && !_playerNeedsHealth && _petNeedingHealth is null) return false;
+
+        progressMonitor?.Waiting();
+        SetState(HuntState.Care, _playerNeedsHealth ? "等待角色回血" :
+            _petNeedingHealth is not null ? "等待宝宝回血" : "等待维护血量");
+        return true;
+    }
+
+    // A posture change, combat interruption or retry timer cannot clear a health requirement.
+    private void ObserveHuntHealth(HuntCareSnapshot snapshot)
+    {
+        var rest = settings.Care.Rest;
+        if (!RequiresHealthCheck) return;
+        var player = snapshot.Player.Health;
+        var pet = snapshot.LivePetHealth;
+        var previousPlayer = _playerNeedsHealth;
+        var previousPet = _petNeedingHealth;
+        if (player is { Maximum: > 0 } hp)
+            _playerNeedsHealth = hp.Below(previousPlayer ? rest.ResumeHealth : rest.BelowHealth);
+        if (snapshot.Pet?.Id != previousPet || snapshot.Pet?.Health is { Current: 0 })
+            _petNeedingHealth = null;
+        if (pet is { Maximum: > 0 } petHp)
+            _petNeedingHealth = petHp.Below(_petNeedingHealth.HasValue ? rest.ResumePetHealth : rest.BelowPetHealth)
+                ? snapshot.Pet!.Id : null;
+        _healthChecked = (rest.BelowHealth == 0 || player is { Maximum: > 0 }) &&
+            (rest.BelowPetHealth == 0 || snapshot.Pet is null || snapshot.Pet.Health is { Maximum: > 0 });
+        if (previousPlayer != _playerNeedsHealth || previousPet != _petNeedingHealth)
+            logger.Info("hunt.care.health_requirement", new Dictionary<string, object?>
+            {
+                ["playerHealth"] = player?.Current, ["playerMax"] = player?.Maximum,
+                ["petHealth"] = pet?.Current, ["petMax"] = pet?.Maximum,
+                ["playerRequired"] = _playerNeedsHealth, ["petRequired"] = _petNeedingHealth,
+                ["inCombat"] = snapshot.InCombat
+            });
+    }
 
     private async Task<bool> TickCareAsync(HuntWorld frame, bool allowRecovery, CancellationToken token, bool resourcesOnly = false)
     {
@@ -44,6 +91,7 @@ internal sealed partial class HuntController
         var snapshot = await ReadCareForHuntAsync(care, frame.Session, token, _careAttempt?.Rule, restFeedback)
             .ConfigureAwait(false);
         if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
+        if (_careAttempt is null && restFeedback is null) ObserveHuntHealth(snapshot);
         var now = _clock.GetUtcNow();
         if (_careRecovery is { } recovery)
         {
@@ -102,6 +150,7 @@ internal sealed partial class HuntController
                 // The effect check has no action bindings. A new intent needs an ordinary snapshot.
                 snapshot = await ReadCareForHuntAsync(care, frame.Session, token).ConfigureAwait(false);
                 if (snapshot is null || snapshot.Session != frame.Session || snapshot.Life != HuntLife.Alive) return false;
+                ObserveHuntHealth(snapshot);
             }
         }
 
@@ -188,6 +237,9 @@ internal sealed partial class HuntController
 
     private void ResetCare(string reason)
     {
+        _playerNeedsHealth = false;
+        _petNeedingHealth = null;
+        _healthChecked = false;
         _nextCareAction.Clear();
         _careAttempt = null;
         _careRecovery = null;

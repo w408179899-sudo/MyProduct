@@ -98,6 +98,7 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
     bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
 {
     internal const decimal Reach = 3;
+    internal const decimal CorpseRayHeight = .3m;
     internal LootPossessionLimit? Limit { get; init; }
     internal bool CanStepAway => WindowOpen && OwnWindow && !Busy && !Skinning && CorpseWithinReach &&
         Life == HuntLife.Alive && (Selected == Guid.Empty || Selected == Id) &&
@@ -111,10 +112,15 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
         (SoftInteract == Id || action == HuntLootAction.Loot && SoftInteract == Guid.Empty && Selected == Id);
 }
 
+internal delegate bool ShotGuard(HuntWorld world, MonsterView? view, HuntRoutePoint target, CancellationToken token);
+internal sealed record MonsterView(CameraProjection Camera, System.Drawing.Rectangle Bounds);
+
 internal interface IHuntSession : ISkillCombatSession
 {
     Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token) => Task.CompletedTask;
     Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) => step(token);
+    Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token) =>
+        Task.FromResult<MonsterView?>(null);
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
     Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
@@ -123,9 +129,9 @@ internal interface IHuntSession : ISkillCombatSession
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
     async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
         await ReadLootAsync(id, token).ConfigureAwait(false);
-    Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token);
+    Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false);
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
@@ -139,10 +145,15 @@ internal interface IHuntSession : ISkillCombatSession
 
 internal interface IHuntNavigation
 {
+    bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
+        CancellationToken token) => false;
     bool AllowsFixedRoute(CoordinateRoute route) => true;
     ITaxiDirectory? Taxis => null;
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
+    CoordinateRoute? PlanLootApproach(RoutePosition start, HuntRoutePoint corpse, HuntMonsterObstacles obstacles,
+        Func<HuntRoutePoint, bool> acceptLanding, CancellationToken token)
+        => PlanNear(start, corpse, (double)HuntLoot.Reach, token, obstacles);
     CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
         IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null) => PlanNear(start, corpse, approachReach, token, exclusions);
     CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,

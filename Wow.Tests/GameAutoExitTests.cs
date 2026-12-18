@@ -1,3 +1,5 @@
+using System.Drawing;
+using Wow.Infrastructure.Vmm;
 using Wow.Application.Accounts;
 using Wow.Core.Diagnostics;
 
@@ -5,6 +7,23 @@ namespace Wow.Tests;
 
 internal static class GameAutoExitTests
 {
+    internal static void ExitUsesGameViewport()
+    {
+        var generation = Guid.NewGuid();
+        var bounds = new Rectangle(1540, 800, 100, 40);
+        var view = new GameExitView(ExitPanel.Menu, new(new(0, 0), new(0, 0, 1920, 1080)), 42, bounds);
+        GameExitSnapshot Decide(GameExitView current) => WowExitSnapshotProvider.DecideView(current, 12, generation);
+        var menu = Decide(view);
+        if (menu != new GameExitSnapshot(GameExitStage.Menu, GameExitAction.ExitGame, 12, 42, bounds)
+            { SessionGeneration = generation } ||
+            Decide(view with { Panel = ExitPanel.World }).Action != GameExitAction.OpenMenu ||
+            Decide(view with { Panel = ExitPanel.Confirmation }).Action != GameExitAction.QuitNow ||
+            Decide(view with { Panel = ExitPanel.OtherPopup }).Action != GameExitAction.None ||
+            Decide(view with { Frame = 0 }).Action != GameExitAction.None ||
+            Decide(view with { Bounds = new(1900, 800, 100, 40) }).Action != GameExitAction.None)
+            throw new InvalidOperationException("退出按钮必须来自当前游戏视口，且无需桌面窗口句柄。");
+    }
+
     internal static async Task PrioritizesImmediateExitAndAwaitsProcessAsync()
     {
         var game = new ExitSession(

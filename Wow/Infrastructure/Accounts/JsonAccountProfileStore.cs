@@ -13,9 +13,9 @@ internal sealed class JsonAccountProfileStore(string path) : IAccountProfileStor
 
     public static string DefaultPath => WowDataPaths.Current.Accounts;
 
-    internal IReadOnlyList<AccountProfile> ReadPublished() => _file.ReadPublished();
-    public IReadOnlyList<AccountProfile> Load() => _file.Load();
+    internal IReadOnlyList<AccountProfile> ReadPublished() => SharedBagRules.Project(_file.ReadPublished());
+    public IReadOnlyList<AccountProfile> Load() => SharedBagRules.Project(_file.Load());
     public IReadOnlyList<AccountProfile> Update(
         Func<IReadOnlyList<AccountProfile>, IReadOnlyList<AccountProfile>> apply, Action? rollback = null) =>
-        _file.Update(apply, rollback);
+        _file.Update(current => apply(SharedBagRules.Project(current)), rollback);
 }

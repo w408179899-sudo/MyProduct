@@ -114,6 +114,7 @@ internal static class Program
             if (args is ["--update-probe", var job])
             {
                 var probePaths = new WowDataPaths(UpdateClient.VerifyProbeJob(root, job));
+                WorkflowProbe.Verify();
                 ApplicationConfiguration.Initialize();
                 workspace = new ConsoleWorkspace(root, probePaths, product);
                 using var probe = CreateForm(workspace, hardwareOnly: false);
@@ -291,6 +292,7 @@ internal static class Program
             {
                 if (!Authorized())
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
+                var initialStamp = WorkerLiveSettings.Stamp(paths);
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
                 var configuration = account is null ? null :
                     await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token, maintenanceSchemes);
@@ -305,10 +307,25 @@ internal static class Program
                         ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
                     var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger);
+                    var live = new WorkerLiveSettings(account, configuration, initialStamp, () => WorkerLiveSettings.Stamp(paths),
+                        async ct =>
+                        {
+                            var updated = accounts.ReadPublished().Single(profile => profile.Id == id);
+                            var run = await AccountRunConfiguration.ResolveAsync(updated, cloud, routes, filters, logger, ct, maintenanceSchemes);
+                            if (run.Automation is { AutoHuntEnabled: true, Mode: HuntMode.Free } && automation.Mode != HuntMode.Free)
+                                ValidateFreeNavigation(new NavigationClientSettings(paths));
+                            return (updated, run);
+                        }, logger, token, activity.Settings);
+                    activity.Settings(initialStamp, false, false);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
                         attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
-                        reportActivity: activity.Report);
+                        reportActivity: activity.Report, live: live, updateNavigation: run =>
+                        {
+                            automation = run.Automation;
+                            radar = run.RadarMaps is { } updatedMaps ? new CloudNavigationRadarStore(radarBuild, updatedMaps) : localRadar;
+                            return radar;
+                        });
                     await worker.RunAsync(automation, binding, Authorized, configuration.ExcludedMonsters,
                         configuration.RevivePriorities, token, snapshotAccess, () => Interlocked.Increment(ref killCount), deaths,
                         account.CharacterName, account.PointMouseMovement, () => Interlocked.Exchange(ref recoveryRequested, 1));
@@ -320,14 +337,16 @@ internal static class Program
                     {
                         var cache = new NavigationMeshCache(paths.NavigationCache, Path.Combine(AppContext.BaseDirectory, "navigation-mesh"));
                         var clientSettings = new NavigationClientSettings(paths);
-                        if (automation.Mode == HuntMode.Free)
-                        {
-                            var directory = clientSettings.Resolve();
-                            if (directory.Length == 0)
-                                throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
-                            if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
-                        }
+                        if (automation.Mode == HuntMode.Free) ValidateFreeNavigation(clientSettings);
                         return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger, npcFile: paths.CampNpcs);
+                    }
+
+                    static void ValidateFreeNavigation(NavigationClientSettings clientSettings)
+                    {
+                        var directory = clientSettings.Resolve();
+                        if (directory.Length == 0)
+                            throw new InvalidOperationException(UiText.Get("请在全局设置中选择魔兽世界客户端目录。"));
+                        if (!BundledNavigationArchive.Exists(directory)) WowClientDirectory.RequireMatching(directory);
                     }
                 }
                 await Task.Delay(100, token);

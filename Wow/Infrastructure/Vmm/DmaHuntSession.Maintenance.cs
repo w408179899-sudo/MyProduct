@@ -24,8 +24,10 @@ internal sealed partial class DmaHuntSession
         {
             try
             {
-                var world = await ReadWorldAsync(token).ConfigureAwait(false);
-                if (!await ReconcileTradeOnceAsync(world, token).ConfigureAwait(false))
+                HuntWorld? world = null;
+                await RunStepAsync(async ct => { world = await ReadWorldAsync(ct).ConfigureAwait(false); }, token)
+                    .ConfigureAwait(false);
+                if (!await ReconcileTradeOnceAsync(world!, token).ConfigureAwait(false))
                     logger?.Warn("maintenance.trade.deferred");
                 return;
             }
@@ -145,6 +147,7 @@ internal sealed partial class DmaHuntSession
         await ClosePanelAsync(token).ConfigureAwait(false);
         _auctionWindow = null;
         await DmaMerchantSale.FaceAuctioneerAsync(npc, expected, this, token).ConfigureAwait(false);
+        filter = snapshots.CurrentRules(filter);
         if (filter.Auction is not { Count: > 0 }) return new AuctionListingResult(0, 0, 0) { WindowClosed = true };
         if (!await keepTrading(token).ConfigureAwait(false))
             return new(0, 0, 0, Failure: "角色状态变化，未打开拍卖行。");
