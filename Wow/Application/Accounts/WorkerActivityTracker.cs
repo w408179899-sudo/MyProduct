@@ -1,4 +1,5 @@
 using Wow.Infrastructure.WorkerProcesses;
+using Wow.Core.Diagnostics;
 
 namespace Wow.Application.Accounts;
 
@@ -6,6 +7,8 @@ namespace Wow.Application.Accounts;
 internal sealed class WorkerActivityTracker(TimeProvider clock)
 {
     private WorkerActivity? _current;
+    private volatile WorkerBehavior? _behavior;
+    internal void ReportBehavior(WorkerBehavior? value) => _behavior = value;
     private sealed record Receipt(long Stamp, bool Pending, bool Failed);
     private Receipt? _receipt;
     internal void Settings(long stamp, bool pending, bool failed) =>
@@ -16,9 +19,12 @@ internal sealed class WorkerActivityTracker(TimeProvider clock)
         get
         {
             var current = Volatile.Read(ref _current);
-            return current is not null && Volatile.Read(ref _receipt) is { } status
-                ? current with { SettingsStamp = status.Stamp, SettingsPending = status.Pending, SettingsFailed = status.Failed }
-                : current;
+            if (current is null) return null;
+            var model = _behavior;
+            if (Volatile.Read(ref _receipt) is not { } status)
+                return model is null ? current : current with { Behavior = model };
+            return current with { Behavior = model, SettingsStamp = status.Stamp,
+                SettingsPending = status.Pending, SettingsFailed = status.Failed };
         }
     }
 

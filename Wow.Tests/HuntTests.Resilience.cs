@@ -111,7 +111,7 @@ internal static partial class HuntTests
         var logger = new InMemoryAppLogger();
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, logger, input);
-        var bot = new HuntController(Settings, new DmaHuntSession(provider, input, input), logger, [], []);
+        var bot = new HuntController(Settings, new DmaHuntSession(provider, input, input), logger, [], [], navigation: new FakeHuntNavigation());
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         await bot.TickAsync(stop.Token);
         Check(input.Releases == 1 && input.Keys.Count == 0 && logger.Entries.Any(entry =>

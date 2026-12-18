@@ -1208,6 +1208,92 @@ internal static partial class HuntTests
         Check(noForward.Moves.Count == 0 && noForward.Spells.Count == 0, "技能都不能施放且没有可接近射程时原地等待。");
     }
 
+    internal static async Task LockedTargetTracksWhileWalkingAsync()
+    {
+        foreach (var clearShot in new[] { true, false })
+        {
+            var enemy = FreeMonster("横移目标", 15, 42);
+            var game = FreeGame(enemy);
+            var nav = new FakeHuntNavigation { ClearShot = clearShot };
+            var bot = FreeBot(game, new Clock(), nav);
+            await bot.TickAsync(default);
+            ConfirmTarget(game, enemy);
+            var input = new RouteExecutionTests.SimulatedInput(0, 10);
+            var steps = 0;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            game.FollowMovement = async (request, keepMoving, token) =>
+            {
+                using var motion = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var follower = new RouteFollower(async cancellation =>
+                {
+                    if (input.Walking) steps++;
+                    var target = steps switch
+                    {
+                        < 2 => new HuntRoutePoint(42, 0, 0),
+                        < 7 => new HuntRoutePoint(45, 4, 0),
+                        _ => new HuntRoutePoint(48, 6, 0)
+                    };
+                    game.World = game.World with
+                    {
+                        Position = Position(new(steps, Math.Min(steps / 3m, 6), 0)),
+                        Target = game.World.Target with { Position = target }
+                    };
+                    if (!await keepMoving(game.World, cancellation))
+                    {
+                        motion.Cancel();
+                        motion.Token.ThrowIfCancellationRequested();
+                    }
+                    return new(game.World.Position, new(input.Yaw, input.Pitch, DateTimeOffset.UtcNow), false);
+                }, input);
+                try { await follower.ExecuteAsync(request, motion.Token); }
+                catch (OperationCanceledException) when (motion.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    return HuntMove.Interrupted;
+                }
+                return HuntMove.Arrived;
+            };
+            await bot.TickAsync(deadline.Token);
+            Check(steps == 18 && game.World.TargetDistance == 30 && game.Moves.Count == 1 &&
+                input.Events.Where(e => e is "w-down" or "w-up").SequenceEqual(["w-down", "w-up"]) && !input.Walking,
+                $"直锁={clearShot}，两次移动超过 3 码仍连续走到 30 码，实际步数 {steps}。");
+            Check(input.Moves.Any(move => move.X != 0) && input.Yaw > 0, "按住 W 时朝横移后的目标修正方向。");
+            await bot.TickAsync(deadline.Token);
+            Check(game.Spells.SequenceEqual([Opening.SpellId]), "到 30 码停步后起手。");
+        }
+    }
+
+    internal static async Task LockedTargetStopsOnUnsafeUpdateAsync()
+    {
+        foreach (var reason in new[] { "wall", "dead", "changed", "danger", "ground" })
+        {
+            var enemy = FreeMonster("移动目标", 15, 42);
+            var game = FreeGame(enemy);
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation { ClearShot = reason != "ground" };
+            var bot = FreeBot(game, clock, nav);
+            await bot.TickAsync(default);
+            ConfirmTarget(game, enemy);
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                Check(await keepMoving(game.World, token), "锁定目标后可直行。");
+                if (reason == "ground") nav.Direct = (_, _) => false;
+                var moved = game.World.Target with { Position = new(43, 5, 0) };
+                if (reason == "wall") game.DirectMovementClear = false;
+                if (reason == "dead") moved = moved with { Health = 0 };
+                if (reason == "changed") moved = moved with { Id = Guid.NewGuid() };
+                if (reason == "danger")
+                {
+                    game.Monsters = new(Scope, [enemy, EliteAt(new(16, 2, 0))]);
+                    clock.Advance(1000);
+                }
+                Check(!await keepMoving(game.World with { Target = moved }, token), $"追击中应停步 {reason}");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Spells.Count == 0, $"停止追击后不发技能 {reason}");
+        }
+    }
+
     internal static async Task FreeHuntContinuousApproachAsync(bool moving)
     {
         var clock = new Clock();
@@ -1268,8 +1354,8 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 1 &&
             input.Events.Where(item => item is "w-down" or "w-up" or "cast-while-walking" or "cast-standing")
-                .SequenceEqual(["w-down", "cast-while-walking", "w-up"]) &&
-            target.X - player.X == 32 && !input.Walking, "锁怪后只按住一次 W，跑动时发起手，进入 32 码才松键。");
+                .SequenceEqual(["w-down", "w-up", "cast-standing"]) &&
+            target.X - player.X == 30 && !input.Walking, "锁怪后只按住一次 W，进入 30 码松键后发起手。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }
@@ -1297,6 +1383,11 @@ internal static partial class HuntTests
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
         internal Func<RoutePosition, HuntRoutePoint, bool> ClearLoot = (_, _) => true;
         internal bool ClearShot { get; set; }
+        internal bool AttackVisible = true;
+        internal Func<RoutePosition, bool>? VisibleFrom;
+        internal bool MissingGeometry;
+        public AttackSight CheckAttackSight(RoutePosition origin, HuntRoutePoint target, CancellationToken token) =>
+            MissingGeometry ? AttackSight.Unavailable : (VisibleFrom?.Invoke(origin) ?? AttackVisible) ? AttackSight.Clear : AttackSight.Blocked;
         public bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
             CancellationToken token) => height == HuntLoot.CorpseRayHeight ? ClearLoot(origin, target) : ClearShot;
         internal bool OutsideWalkableGround;

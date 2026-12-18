@@ -110,8 +110,23 @@ internal sealed partial class HuntController
         }
     }
 
+    private double _bestDetourRemaining;
+
+    private void ObserveDetourProgress(double remaining)
+    {
+        if (remaining >= _bestDetourRemaining - .5) return;
+        if (double.IsFinite(_bestDetourRemaining))
+        {
+            _engagementProgressAt = _clock.GetUtcNow();
+            _retriedEngagement = false;
+        }
+        _bestDetourRemaining = remaining;
+    }
+
     private void StartEngagementProgress(HuntWorld frame)
     {
+        _bestDetourRemaining = double.PositiveInfinity;
+        _lastAttackSight = null;
         _engagementProgressAt = _clock.GetUtcNow();
         _previousEngagedHealth = frame.Target.Health;
         _closestEngagedDistance = EngagedDistance(frame);
@@ -119,12 +134,14 @@ internal sealed partial class HuntController
         _nextEngagementScan = default;
     }
 
-    private void ObserveEngagementProgress(HuntWorld frame)
+    private void ObserveEngagementProgress(HuntWorld frame, AttackSight? sight)
     {
         _nextEngagementScan = default;
         var health = frame.Target.Health;
         var distance = EngagedDistance(frame);
-        if (health < _previousEngagedHealth || distance < _closestEngagedDistance - 0.5)
+        if (sight == AttackSight.Clear) _bestDetourRemaining = double.PositiveInfinity;
+        // Pet damage must not keep a blocked or unavailable firing position alive.
+        if ((sight == AttackSight.Clear && health < _previousEngagedHealth) || distance < _closestEngagedDistance - 0.5)
         {
             _closestEngagedDistance = distance;
             _engagementProgressAt = _clock.GetUtcNow();

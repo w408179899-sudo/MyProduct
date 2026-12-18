@@ -1,5 +1,6 @@
 using System.Globalization;
 using Wow.Application.Accounts;
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Infrastructure.WorkerProcesses;
 using Wow.Infrastructure.Config;
@@ -13,7 +14,11 @@ internal static class WorkerRecoveryTests
         var worldRestarts = 0;
         return WorkerProcessHost.RunAsync(launch, (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token),
             NoOpAppLogger.Instance, TimeSpan.FromSeconds(1), expectedProduct: "worker-recovery-test", expectedPipe: pipe,
-            readActivity: () => new("战斗中", DateTimeOffset.UnixEpoch),
+            readActivity: () => new("战斗中", DateTimeOffset.UnixEpoch)
+            {
+                Behavior = new(Environment.ProcessId, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddHours(1),
+                    BehaviorCatalog.All.ToDictionary(d => (int)d.Socket, d => (int)d.Socket % 101), "M", "Bags")
+            },
             readKillCount: ReadCount, readDeathCount: () => MarkerMatches("stats") ? 2 : 0,
             recoveryRequested: () => MarkerMatches("recovery-requested"),
             onWorldRestarts: value => worldRestarts = value,
@@ -57,6 +62,10 @@ internal static class WorkerRecoveryTests
             var first = runtime.Get(account).ProcessId;
             Require(runtime.Get(account).Activity is { Name: "战斗中" } activity && activity.Since == DateTimeOffset.UnixEpoch,
                 "现有状态请求应带回动作及其开始时间。");
+            Require(runtime.Get(account).Activity?.Behavior is { } model && model.Revision == first &&
+                model.Values.Count == BehaviorCatalog.All.Count &&
+                BehaviorCatalog.All.All(d => model.Values[(int)d.Socket] == (int)d.Socket % 101),
+                "账号状态应带回本进程的全部游标。");
             var started = runtime.Get(account).Started;
             await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(marker)!, "stats"),
                 first!.Value.ToString(CultureInfo.InvariantCulture), stop.Token);
@@ -67,6 +76,8 @@ internal static class WorkerRecoveryTests
             Require(store.Read<string>("hunt") == "AuctionTravel", "A replacement must preserve the account workflow.");
             Require(runtime.Get(account).ProcessId is int replacement && replacement != first && starts == 2,
                 "The published recovery request must replace even a responsive worker.");
+            Require(runtime.Get(account).Activity?.Behavior?.Revision == runtime.Get(account).ProcessId,
+                "后台进程替换后不能沿用旧进程的模型。");
 
             await MarkCurrentProcessAsync();
             var recovery = runtime.RefreshAsync(account, stop.Token);

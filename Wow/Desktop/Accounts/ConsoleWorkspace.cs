@@ -31,6 +31,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         serviceEnvironment ??= new WowServiceEnvironment(_ => null);
         InstallRoot = Path.GetFullPath(installRoot);
         Paths = paths;
+        RestPlans = new(paths.Workers, TimeProvider.System);
         Product = product;
         Settings = new(paths.Settings);
         NavigationClient = new(paths);
@@ -74,6 +75,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
     public ProductConfiguration Product { get; }
     public IAccountRuntime Runtime { get; }
     internal WorkerProcessManager Workers { get; }
+    public WeeklyRestPlanStore RestPlans { get; }
     public AccountWorkerSchedules Schedules { get; }
     public JsonManagerSettingsStore Settings { get; }
     public ManagerSettings CurrentSettings => Volatile.Read(ref _currentSettings);

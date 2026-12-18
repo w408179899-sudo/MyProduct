@@ -375,7 +375,7 @@ internal sealed partial class AccountManagerForm : Form
         if (IsConfigurationBusy)
             throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
 
-        // The pace slider saves independently of the other account edits.
+        // The behavior profile switch saves independently of the other account edits.
         account = account with { Rhythm = _accounts.Load().Single(x => x.Id == account.Id).Rhythm };
         using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
             _readRoutePosition is null ? null : token => _readRoutePosition(account, token),

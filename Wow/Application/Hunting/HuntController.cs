@@ -156,6 +156,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private async Task TickCoreAsync(CancellationToken token)
     {
+        actions?.UpdateModel();
         _blockedHeading = null;
         TrackStartup("world");
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -526,6 +527,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         bool clearingAggressor = false, bool deferCombat = false)
     {
         _selectingTarget = Guid.Empty;
+        _approachStartDispatchCount = _skills.DispatchCount;
         _engaged = _nominated = frame.Target.Id;
         _engagedClearingAggressor = clearingAggressor;
         StartEngagementProgress(frame);
@@ -664,7 +666,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         _engagedDefense |= frame.Target.Defending;
-        ObserveEngagementProgress(frame);
+        var inRange = WithinAttackDistance(frame);
+        var sight = inRange ? AttackLine(frame, token) : (AttackSight?)null;
+        ObserveEngagementProgress(frame, sight);
         if (await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return true;
         if (await RecoverStalledEngagementAsync(frame, token).ConfigureAwait(false)) return false;
         if (!frame.Target.Eligible ||
@@ -686,16 +690,17 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight ||
             frame.Target.Position is not { } position) return true;
         var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
-        if (!frame.TargetWithinSkillReach && !outOfArrows)
+        if ((!inRange && !outOfArrows) || sight is AttackSight.Blocked or AttackSight.Unavailable)
         {
             _hunterMeleeCombat = false;
             if (_skills.HasPendingAction)
                 await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
 
-            if (combat.CastingSpell != 0 || combat.ChannelSpell != 0)
+            if (combat.CastingSpell != 0 || combat.ChannelSpell != 0 || sight == AttackSight.Unavailable)
                 SetState(HuntState.Fight);
             else
-                await FollowLockedTargetAsync(frame, position, HuntWorld.SkillReach, token)
+                await FollowLockedTargetAsync(frame, position,
+                        inRange && frame.TargetDistance > HuntWorld.RangedStopDistance ? HuntWorld.SkillReach : HuntWorld.RangedStopDistance, token)
                     .ConfigureAwait(false);
             return true;
         }
@@ -719,7 +724,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             {
                 var faced = await game.FaceAsync(frame, position,
                     (current, _) => Task.FromResult(TryGetCombatTarget(current, combat, out var aim) &&
-                        current.TargetWithinSkillReach && RouteFollower.Distance(aim, position) < 3),
+                        WithinAttackDistance(current) && RouteFollower.Distance(aim, position) < 3),
                     token).ConfigureAwait(false);
                 if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
                 if (faced != HuntMove.Arrived) return true;
@@ -774,12 +779,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private async Task<bool> ConfirmCastDistanceAsync(SkillCombatFrame combat, CancellationToken token)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        return TryGetCombatTarget(frame, combat, out _) && frame.TargetWithinSkillReach &&
+        return TryGetCombatTarget(frame, combat, out _) && WithinAttackDistance(frame) &&
             await ConfirmAttackAvoidanceAsync(frame, token).ConfigureAwait(false);
     }
 
     private async Task<bool> ConfirmAttackAvoidanceAsync(HuntWorld frame, CancellationToken token)
     {
+        if (AttackLine(frame, token) != AttackSight.Clear) return false;
         if (_engagedDefense || frame.Target.Defending) return true;
         if (frame.Target.Position is not { } target) return false;
 

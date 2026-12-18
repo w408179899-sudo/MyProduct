@@ -218,7 +218,7 @@ internal sealed partial class WowSkillSnapshotProvider
             foreach (var spell in facts.Spells)
             {
                 var id = spell.SpellId;
-                if (facts.LimitReach && facts.Distance >= HuntWorld.SkillReach)
+                if (facts.LimitReach && facts.Distance > HuntWorld.SkillReach)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
                     if (spell.Opening) opening[id] = new(null, SkillReadiness.OutsideSkillRange);

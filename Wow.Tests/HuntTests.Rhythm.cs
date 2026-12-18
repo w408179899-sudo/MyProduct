@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using static Wow.Core.Accounts.BehaviorSocket;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -6,6 +7,9 @@ using Wow.Core.Localization;
 using Wow.Desktop.Accounts;
 using Wow.Infrastructure.Accounts;
 using Wow.Infrastructure.Config;
+using Wow.Application.Accounts;
+using Wow.Infrastructure.WorkerProcesses;
+using System.Text.Json;
 
 namespace Wow.Tests;
 
@@ -13,9 +17,9 @@ internal static partial class HuntTests
 {
     private static async Task RestTravelAndDefenseAsync()
     {
-        var settings = new HuntRhythm { Pace = 0 };
         var clock = new Clock();
-        var engine = new HuntActionEngine(new RandomHuntPolicy(new Random(4)), clock, readRhythm: () => settings);
+        var engine = new HuntActionEngine(new RandomHuntPolicy(new Random(4)), clock);
+        engine.Behavior.Apply(new((RestFrequency, 100), (RestDuration, 100)));
         var game = new Fake();
         var nav = new FakeHuntNavigation();
         var monitor = new HuntProgressMonitor(clock);
@@ -61,12 +65,14 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(engine.BreakActive && bot.State == HuntState.Resting, "Resume remaining break after combat");
-        settings = settings with { Pace = 100 };
-        clock.Advance(1200);
-        await bot.TickAsync(default);
+        engine.Behavior.Apply(new((RestFrequency, 100), (RestDuration, 0)));
+        for (int i = 0; i < 305 && engine.BreakActive; i++)
+        {
+            clock.Advance(1000);
+            await bot.TickAsync(default);
+        }
         Check(!engine.BreakActive && game.World.Position.Point == Start, "Return to the original hunting location");
 
-        settings = new() { Pace = 0 };
         clock.Advance(26 * 60000);
         nav.LocalCalls.Clear();
         threat = threat with { Position = Point1 };
@@ -94,7 +100,7 @@ internal static partial class HuntTests
             }
         };
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, navigation: nav, actions: engine);
-        clock.Advance((HuntTempo.At(HuntRhythm.DefaultPace).BreakMax + 1) * 60000);
+        clock.Advance((BehaviorProfile.Default.Tempo.BreakMax + 1) * 60000);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.World.Position.Point == clearing && bot.State == HuntState.Resting,
@@ -103,11 +109,21 @@ internal static partial class HuntTests
 
     internal static async Task RhythmAsync()
     {
-        Check(HuntTempo.At(0).JumpPercent == 65 && HuntTempo.At(50).BagPercent == 12 &&
-            HuntTempo.At(100).PanelMax == 600 && HuntTempo.At(37).BreakMin is > 15 and < 25, "tempo curve");
+        static BehaviorProfile At(int v) => new((RestFrequency, v), (RestDuration, v),
+            (PanelFrequency, v), (AfterLootFrequency, v), (JumpFrequency, v));
+        HuntTempo[] expected = [
+            new(80, 150, 15, 60, 300, 600, 3, 10),
+            new(45, 90, 30, 120, 180, 420, 8, 25),
+            new(25, 60, 60, 180, 90, 300, 12, 38),
+            new(15, 40, 90, 240, 60, 180, 20, 50),
+            new(10, 25, 120, 300, 30, 120, 30, 65)];
+        for (int i = 0; i < expected.Length; i++) Check(At(i * 25).Tempo == expected[i], "Socket anchors");
+        Check(At(37).Tempo.BreakMin is > 25 and < 45 && At(20).Tempo == BehaviorProfile.Default.Tempo, "Interpolation");
+        Check(new BehaviorProfile((JumpFrequency, 0), (AfterLootFrequency, 100), (PanelFrequency, 50),
+            (RestDuration, 25), (RestFrequency, 75)).Tempo == new HuntTempo(15, 40, 30, 120, 90, 300, 30, 10), "Independent sockets");
         var clock = new Clock();
-        var profile = new HuntRhythm { Pace = 100 };
-        var engine = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock, readRhythm: () => profile);
+        var engine = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock);
+        engine.Behavior.Apply(At(0));
         var game = new Fake();
         var nav = new FakeHuntNavigation();
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [], [], clock, navigation: nav, actions: engine);
@@ -115,7 +131,7 @@ internal static partial class HuntTests
         clock.Advance(30 * 60000);
         await bot.TickAsync(default);
         Check(!engine.BreakActive, "Focused interval");
-        profile = new() { Pace = 0 };
+        engine.Behavior.Apply(At(100));
         clock.Advance(1100);
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Resting && engine.BreakActive, "Live setting and safe rest");
@@ -132,26 +148,28 @@ internal static partial class HuntTests
         var randomPolicy = new RandomHuntPolicy(new Random(51));
         foreach (var level in new[] { 0, 25, 50, 75, 100 })
         {
+            var profile = At(level);
             var jumps = 0;
             var bags = 0;
             for (var i = 0; i < 10000; i++)
             {
-                if ((await randomPolicy.DecideAsync(new(HuntOpportunity.Segment, Pace: level), default)).Action ==
+                if ((await randomPolicy.DecideAsync(new(HuntOpportunity.Segment, Profile: profile), default)).Action ==
                     OptionalAction.Jump) jumps++;
-                if ((await randomPolicy.DecideAsync(new(HuntOpportunity.LootFinished, Pace: level), default)).Action ==
+                if ((await randomPolicy.DecideAsync(new(HuntOpportunity.LootFinished, Profile: profile), default)).Action ==
                     OptionalAction.Bags) bags++;
             }
-            var curve = HuntTempo.At(level);
+            var curve = profile.Tempo;
             Check(Math.Abs(jumps / 100d - curve.JumpPercent) < 2 && Math.Abs(bags / 100d - curve.BagPercent) < 2,
                 "Displayed probabilities agree with policy");
         }
         var timer = new HuntBreakTimer();
-        var pace = HuntTempo.At(0);
+        var tempo = At(100).Tempo;
         timer.Schedule(0);
-        Check(timer.BeginIfDue(26 * 60000, pace), "Break due");
-        for (var i = 0; i < 70; i++) timer.Wait(1600000 + i * 1000, pace);
-        Check(!timer.Wait(1800000, pace), "Do not count combat or travel");
-        Check(timer.Wait(1800100, HuntTempo.At(100)), "Shorten active rest when pace changes");
+        Check(timer.BeginIfDue(26 * 60000, tempo), "Break due");
+        for (var i = 0; i < 70; i++) timer.Wait(1600000 + i * 1000, tempo);
+        Check(!timer.Wait(1800000, tempo), "Do not count combat or travel");
+        for (int i = 1; i <= 301; i++) timer.Wait(1800000 + i * 1000, tempo);
+        Check(timer.Wait(2101000, tempo), "Rest finishes after enough safe time");
     }
 }
 
@@ -166,7 +184,10 @@ internal static partial class Program
         var original = accounts.Load().Single();
         var read = new WorkerRhythmSettings(fixture.AccountsPath, new JsonAccountProfileStore(fixture.AccountsPath),
             original, NoOpAppLogger.Instance);
-        Require(read.Read().Pace == 80);
+        Require(!read.Read().DynamicBehavior);
+        var legacy = JsonSerializer.Deserialize<HuntRhythm>("""{"pace":0,"dynamicBehavior":true}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Require(legacy?.DynamicBehavior == true && !JsonSerializer.Serialize(legacy).Contains("Pace"));
         var previous = UiText.Language;
         try
         {
@@ -178,32 +199,92 @@ internal static partial class Program
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     Find<TabControl>(dialog, "huntSettingsTabs").SelectTab("rhythmPage");
+                    var viewModel = Find<Button>(dialog, "viewBehaviorValues");
+                    Require(viewModel.Visible && viewModel.Right <= viewModel.Parent!.ClientSize.Width &&
+                        viewModel.Text.Contains(BehaviorCatalog.All.Count.ToString()));
+                    viewModel.PerformClick();
+                    var viewer = dialog.OwnedForms.Single(w => w.Name == "behaviorValues");
+                    var values = Find<DataGridView>(viewer, "behaviorSliders");
+                    Require(values.ReadOnly && values.Rows.Count == BehaviorCatalog.All.Count &&
+                        values.Rows.Cast<DataGridViewRow>().All(row => row.Cells["value"].Value?.ToString() == "—"));
+                    var toggle = Find<CheckBox>(dialog, "dynamicBehavior");
+                    bool savedModel = toggle.Checked;
+                    toggle.Checked = true;
+                    CheckBehaviorWindow((AccountSettingsForm)dialog, viewer, values);
+                    toggle.Checked = savedModel;
+                    viewer.Close();
                     Require(dialog.Controls.Find("pickRestPoint", true).Length == 0 &&
                         dialog.Controls.Find("restPoints", true).Length == 0);
-                    var slider = Find<TrackBar>(dialog, "huntPace");
-                    Require(slider.Value == (lang == UiText.Chinese ? 80 : 0));
-                    slider.Value = lang == UiText.Chinese ? 0 : 100;
-                    PumpUntil(() => accounts.Load().Single().Rhythm?.Pace == slider.Value);
-                    Require(Find<Label>(dialog, "pacePreview").Text.Contains(lang == UiText.Chinese ? "65%" : "10%"));
-                    Require(read.Read().Pace == slider.Value);
-                    var preview = Find<Label>(dialog, "pacePreview");
-                    Require(preview.Visible && preview.Right <= preview.Parent!.ClientSize.Width);
-                    Require(slider.Visible && slider.Right <= slider.Parent!.ClientSize.Width);
-                    if (lang == UiText.English)
-                    {
-                        Find<Button>(dialog, "resetPace").PerformClick();
-                        PumpUntil(() => slider.Value == 80 && accounts.Load().Single().Rhythm?.Pace == 80);
-                    }
+                    Require(dialog.Controls.Find("huntPace", true).Length == 0 &&
+                        dialog.Controls.Find("pacePreview", true).Length == 0);
+                    Require(toggle.Visible && toggle.Right <= toggle.Parent!.ClientSize.Width &&
+                        toggle.Checked == (lang == UiText.English));
+                    toggle.Checked = !toggle.Checked;
+                    PumpUntil(() => accounts.Load().Single().Rhythm?.DynamicBehavior == toggle.Checked);
+                    Require(read.Read().DynamicBehavior == toggle.Checked);
                     dialog.Close();
                 });
             }
         }
         finally { UiText.Language = previous; }
-        accounts.SaveRhythm(original.Id, new() { Pace = 25 });
-        Require(read.Read().Pace == 25 && typeof(HuntRhythm).GetProperty("Points") == null);
-        Require(accounts.Load().Single().Name == original.Name);
+        accounts.SaveRhythm(original.Id, new() { DynamicBehavior = true });
+        Require(read.Read().DynamicBehavior && accounts.Load().Single().Name == original.Name);
         var other = accounts.Add(Profile(2), "", fixture.Online);
-        accounts.SaveRhythm(other, new() { Pace = 90 });
-        Require(read.Read().Pace == 25 && accounts.Load().Single(x => x.Id == other).Rhythm?.Pace == 90);
+        accounts.SaveRhythm(other, new() { DynamicBehavior = false });
+        Require(read.Read().DynamicBehavior && accounts.Load().Single(x => x.Id == other).Rhythm?.DynamicBehavior == false);
+    }
+
+    private static void CheckBehaviorWindow(AccountSettingsForm form, Form viewer, DataGridView grid)
+    {
+        var help = BehaviorCatalog.All.Select(item =>
+            BehaviorValuesForm.Explanation(item, UiText.Language == UiText.English)).ToArray();
+        Require(help.All(text => !string.IsNullOrWhiteSpace(text)) && help.Distinct().Count() == help.Length);
+        var tracker = new WorkerActivityTracker(TimeProvider.System);
+        tracker.Report("选择目标");
+        tracker.Settings(12, false, false);
+        using var model = new HuntModelRuntime(NoOpAppLogger.Instance, seed: 24, report: tracker.ReportBehavior);
+        var target = new HuntBehavior(new Random(31));
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        void Refresh(bool active = true)
+        {
+            var status = new WorkerProcessStatus(123, DateTimeOffset.UtcNow, 0) { Activity = tracker.Current };
+            var wire = JsonSerializer.Serialize(status, options);
+            var copy = JsonSerializer.Deserialize<WorkerProcessStatus>(wire, options)!;
+            Require(copy.Activity?.SettingsStamp == 12);
+            form.UpdateSettingsReceipt(new AccountWorkerView("test", Active: active, Activity: copy.Activity));
+        }
+        bool Empty() => grid.Rows.Cast<DataGridViewRow>().All(row => row.Cells["value"].Value?.ToString() == "—");
+        for (int i = 0; i < 2; i++)
+        {
+            model.Tick(target, true, i * 10800001L);
+            tracker.Report(i == 0 ? "选择目标" : "战斗中");
+            Refresh();
+            Require(Find<Label>(viewer, "behaviorStatus").Text.Contains($"v{i+1}"));
+            var summary = Find<Label>(form, "behaviorSummary");
+            Require(summary.Visible && summary.Right <= summary.Parent!.ClientSize.Width &&
+                summary.Text.Contains($"v{i+1}") && summary.Text.Contains(tracker.Current!.Behavior!.NextAt.ToLocalTime().ToString("HH:mm:ss")));
+            var english = UiText.Language == UiText.English;
+            foreach (var item in BehaviorCatalog.All)
+            {
+                var socket = item.Socket;
+                var row = grid.Rows.Cast<DataGridViewRow>().Single(r => r.Cells["id"].Value.ToString() == ((int)socket).ToString("00"));
+                Require(row.Cells["slider"].Value.ToString() == item.Name(english) &&
+                    row.Cells["group"].Value.ToString() == item.GroupName(english) &&
+                    row.Cells["value"].Value.ToString() == target.Current.Profile[socket].ToString() &&
+                    (int)row.Cells["level"].Value == target.Current.Profile[socket]);
+            }
+            grid.Refresh();
+        }
+        Refresh(active: false);
+        Require(Empty());
+        model.SetAttached(false);
+        Refresh();
+        Require(Empty());
+        model.SetAttached(true);
+        Refresh();
+        Require(!Empty());
+        model.Tick(target, false, 10800002);
+        Refresh();
+        Require(Empty());
     }
 }

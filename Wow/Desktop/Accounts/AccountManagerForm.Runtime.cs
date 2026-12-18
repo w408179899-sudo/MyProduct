@@ -102,7 +102,8 @@ internal sealed partial class AccountManagerForm
     private Task TickSchedulesAsync() => RunUiAsync(token =>
     {
         var profiles = ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId).ToArray();
-        return Task.Run(() => _workspace.Schedules.TickAsync(profiles, token), token);
+        return Task.Run(() => Task.WhenAll(_workspace.Schedules.TickAsync(profiles, token),
+            _workspace.RestPlans.EnsureAsync(profiles, _workspace.Logger, token)), token);
     });
 
     private AccountProfile[] ProfilesOnScreen() => _grid.Rows.Cast<DataGridViewRow>()

@@ -37,7 +37,7 @@ internal sealed class HuntBehavior
         {
             var panels = profile.SameWeights(_startup.Profile) ? _startup.Panels
                 : profile.SameWeights(_current.Profile) ? _current.Panels : Draw(profile);
-            var enabled = profile[BehaviorSocket.JumpFrequency] is { } percent ? percent > 0 : _startup.JumpsEnabled;
+            var enabled = profile[BehaviorSocket.JumpFrequency].HasValue || _startup.JumpsEnabled;
             _current = new(profile, panels, enabled);
         }
     }

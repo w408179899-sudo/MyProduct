@@ -294,6 +294,9 @@ internal static class Program
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
                 var initialStamp = WorkerLiveSettings.Stamp(paths);
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
+                if (account != null)
+                    await new WeeklyRestPlanStore(paths.Workers, TimeProvider.System)
+                        .EnsureAsync([account], logger, token, workerStarted: true).ConfigureAwait(false);
                 var configuration = account is null ? null :
                     await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token, maintenanceSchemes);
                 var automation = configuration?.Automation;
@@ -320,7 +323,8 @@ internal static class Program
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
                         attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
-                        reportActivity: activity.Report, live: live, updateNavigation: run =>
+                        restUntil: rhythm.RestUntil,
+                        reportActivity: activity.Report, reportBehavior: activity.ReportBehavior, live: live, updateNavigation: run =>
                         {
                             automation = run.Automation;
                             radar = run.RadarMaps is { } updatedMaps ? new CloudNavigationRadarStore(radarBuild, updatedMaps) : localRadar;

@@ -1,11 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Wow.Core.Diagnostics;
 
 namespace Wow.Infrastructure.WorkerProcesses;
 
 public sealed record WorkerActivity(string Name, DateTimeOffset Since)
 {
+    public WorkerBehavior? Behavior { get; init; }
     public long? SettingsStamp { get; init; }
     public bool SettingsPending { get; init; }
     public bool SettingsFailed { get; init; }

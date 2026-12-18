@@ -402,6 +402,12 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     private (uint Map, Vector3 Min, Vector3 Max, RadarSurfaceProbe Probe)? _shotArea;
 
     public bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
+        CancellationToken token) => TraceShot(origin, camera, target, height, token) == AttackSight.Clear;
+
+    public AttackSight CheckAttackSight(RoutePosition origin, HuntRoutePoint target, CancellationToken token) =>
+        TraceShot(origin, null, target, MonsterSnapSettings.DefaultHeight, token);
+
+    private AttackSight TraceShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
         CancellationToken token)
     {
         // Only mouse selection needs a second ray from the camera.
@@ -421,15 +427,16 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 var lower = min - padding;
                 var upper = max + padding;
                 var mesh = new WowMapGeometry(archive, origin.MapId).Read(lower.X, lower.Z, upper.X, upper.Z, token);
+                if (mesh.Triangles.Count == 0) return AttackSight.Unavailable;
                 area = (origin.MapId, lower, upper, new RadarSurfaceProbe(mesh));
                 _shotArea = area;
             }
-            return area.Probe.ClearShot(player, camera is null ? null : eye, aim);
+            return area.Probe.ClearShot(player, camera is null ? null : eye, aim) ? AttackSight.Clear : AttackSight.Blocked;
         }
         catch (Exception error) when (error is InvalidDataException || IsNavigationFailure(error))
         {
             LogFailure(origin.MapId, error);
-            return false;
+            return AttackSight.Unavailable;
         }
     }
 

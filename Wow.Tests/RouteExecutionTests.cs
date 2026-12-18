@@ -210,6 +210,36 @@ internal static class RouteExecutionTests
         Check(wrongFloor.Events.Count == 0, "Same XY on a different floor does not complete or send movement");
     }
 
+    public static async Task MovingTargetRetainsStopGuardsAsync()
+    {
+        foreach (var cancel in new[] { true, false })
+        {
+            var input = new SimulatedInput(90, 10);
+            var start = new HuntRoutePoint(0, 0, 6);
+            var aim = new HuntRoutePoint(0, 40, 6);
+            var request = new RouteExecutionRequest(new() { MapId = 1, Points = [aim] }, .85m,
+                FromStart: true, PreciseNavigation: true) { MovingTarget = () => aim };
+            var clock = new FastClock();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Walking)
+                {
+                    aim = aim with { Y = aim.Y + 1 };
+                    if (cancel && aim.Y >= 42) stop.Cancel();
+                    clock.Skip(TimeSpan.FromMilliseconds(500));
+                }
+                return Task.FromResult(Pose(start, input));
+            }, input, clock: clock);
+            if (cancel)
+                await ThrowsAsync<OperationCanceledException>(() => follower.ExecuteAsync(request, stop.Token));
+            else
+                await ThrowsAsync<RouteWalkBlockedException>(() => follower.ExecuteAsync(request, stop.Token));
+            Check(aim.Y >= 42 && input.Starts == 1 && !input.Walking && !input.Right,
+                "连续更新目标时，主动停止和角色卡住都要释放前进键及鼠标右键。");
+        }
+    }
+
     public static async Task LogsBlockedWaypointAsync()
     {
         var input = new SimulatedInput(90, 10);

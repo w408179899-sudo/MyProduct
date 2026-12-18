@@ -16,6 +16,17 @@ internal static partial class HuntTests
         Check(game.FacedPoints.SequenceEqual([expected.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
             $"原目标与 17 级怪相距 {distance} 米，主动状态 {aggressive}，应先选 {expected.Name}。");
         ConfirmTarget(game, expected);
+        if (game.World.TargetDistance > 30)
+        {
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                game.World = game.World with { Position = Position(new(2, 0, 0)) };
+                Check(!await keepMoving(game.World, token), "接近到 30 码内才停步。");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Spells.Count == 0, "低级主动怪也需先接近再起手。");
+        }
         await bot.TickAsync(default);
         Check(game.World.Target.Id == expected.Id && game.Spells.SequenceEqual([Opening.SpellId]) && bot.State == HuntState.Fight,
             "角色还未被攻击时，也能对场景要求的首选目标实际发出攻击技能。");

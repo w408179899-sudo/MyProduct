@@ -130,7 +130,7 @@ internal static partial class HuntTests
         var bot = new HuntController(settings with
         {
             Skills = settings.Skills with { Melee = [.. settings.Skills.Melee, new(trap, "献祭陷阱")] }
-        }, game, logger, [], [], clock);
+        }, game, logger, [], [], clock, new FakeHuntNavigation());
         var target = Guid.NewGuid();
         SetMeleeTestTarget(game, target, new(2, 0, 0), openingInRange: false);
         var keys = game.Combat.Keys.Add(trap, "D5");

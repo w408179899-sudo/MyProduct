@@ -9,6 +9,7 @@ using Wow.Core.Hardware;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Radar;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
@@ -21,7 +22,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
     Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null,
     Action<string>? reportActivity = null, WorkerLiveSettings? live = null,
-    Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null, HuntBehavior? behavior = null)
+    Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null, HuntBehavior? behavior = null,
+    Action<WorkerBehavior?>? reportBehavior = null, Func<DateTimeOffset?>? restUntil = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -32,10 +34,12 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
             {
                 var recoveryCharacter = loginCharacter.Trim();
                 var currentRadar = radarMaps;
+                using var model = behavior is null ? new HuntModelRuntime(logger, report: reportBehavior) : null;
                 var engine = new Lazy<HuntActionEngine>(() =>
                 {
                     var selected = new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared),
-                        readRhythm: readRhythm, behavior: behavior);
+                        readRhythm: readRhythm, behavior: behavior, model: model);
+                    selected.UpdateModel();
                     logger.Info("hunt.actions.selected", new Dictionary<string, object?>
                     {
                         ["randomJumps"] = selected.JumpsEnabled,
@@ -156,17 +160,21 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 reportActivity?.Invoke("在线休息");
                                 var game = new DmaHuntSession(session, keyboard, keyboard, logger: logger,
                                     cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
+                                using var restNavigation = automation.AutoHuntEnabled ? createHuntNavigation?.Invoke() : null;
                                 var defense = new HuntController(automation, game, logger, excludedNames, priorities,
-                                    reportActivity: reportActivity);
-                                var rest = new OnlineRest();
+                                    navigation: restNavigation, reportActivity: reportActivity);
+                                var rest = new OnlineRest(restUntil: restUntil);
+                                SkillGameSession? arrival = null;
                                 logger.Info("schedule.rest.started");
                                 while (authorized())
                                 {
                                     ct.ThrowIfCancellationRequested();
                                     live?.Poll();
-                                    await rest.JumpIfDueAsync(() => game.RestJumpAsync(ct), logger).ConfigureAwait(false);
-                                    if (rest.Arrived)
+                                    if (arrival is { } arrivedSession)
                                     {
+                                        await rest.ActIfDueAsync(key => game.RestKeyAsync(arrivedSession, key, ct,
+                                            () => authorized() && (scheduledAction == null || scheduledAction() == DailyScheduleAction.Rest)), logger)
+                                            .ConfigureAwait(false);
                                         await Task.Delay(500, ct).ConfigureAwait(false);
                                         continue;
                                     }
@@ -177,6 +185,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     {
                                         reportActivity?.Invoke("在线休息");
                                         await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger).ConfigureAwait(false);
+                                        if (rest.Arrived) arrival = frame.Session;
                                     }
                                     await Task.Delay(300, ct).ConfigureAwait(false);
                                 }
@@ -222,6 +231,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     if (WorkerLiveSettings.RouteChanged(automation, next))
                                         workflows?.Clear("hunt");
                                     actions = next.AutoHuntEnabled ? engine.Value : null;
+                                    model?.SetAttached(actions is not null);
                                     resolved = resolved is not null && next.HasSkillWork &&
                                         automation.AutoHuntEnabled == next.AutoHuntEnabled &&
                                         automation.UsesHunterMelee == next.UsesHunterMelee &&

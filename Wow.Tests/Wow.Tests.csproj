@@ -8,6 +8,10 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="BehaviorEngine">
+      <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
     <ProjectReference Include="..\Wow\Wow.csproj" />
     <ProjectReference Include="..\Wow.Cloud.Server\Wow.Cloud.Server.csproj"
                       ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />

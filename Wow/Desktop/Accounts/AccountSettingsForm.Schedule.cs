@@ -20,6 +20,38 @@ internal sealed partial class AccountSettingsForm
         var windows = new WindowEditor(schedule);
         var rests = new WindowEditor(schedule, rest: true);
         var restRow = Row(rest, rests.AddButton);
+        var english = UiText.Language == UiText.English;
+        var weekly = Button(english ? "View 7-day rest plan" : "查看 7 天休息计划", "weeklyRestPlan");
+        weekly.Enabled = _workspace != null;
+        weekly.Click += async (_, _) =>
+        {
+            if (_workspace == null) return;
+            weekly.Enabled = false;
+            try
+            {
+                var saved = _accounts.Load().Single(a => a.Id == _account.Id);
+                var plan = await _workspace.RestPlans.LoadAsync(saved.Id, saved.Schedule?.UtcOffset ?? DailySchedule.Offset, default);
+                if (IsDisposed || Disposing) return;
+                if (plan == null)
+                {
+                    MessageBox.Show(this, english ? "Plan cleared. A new week will be generated when this account next starts."
+                        : "计划已清除。下次启动该账号脚本时，将生成新的 7 天计划。", saved.Name);
+                    return;
+                }
+                using var viewer = new WeeklyRestPlanForm(saved.Name, plan, english);
+                if (viewer.ShowDialog(this) == DialogResult.Yes)
+                {
+                    await _workspace.RestPlans.ClearAsync(saved.Id, default);
+                    if (!IsDisposed) MessageBox.Show(this, english ? "Cleared. A new plan will be generated at the next start."
+                        : "已清除，下次启动该账号脚本时重新生成。", saved.Name);
+                }
+            }
+            catch (Exception error) when (AccountEditDialogs.IsSetupError(error))
+            {
+                if (!IsDisposed) MessageBox.Show(this, error.Message, weekly.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally { if (!weekly.IsDisposed) weekly.Enabled = true; }
+        };
         restRow.WrapContents = true;
         var slots = TextField("dailyRestartTimes");
         slots.Width = 168;
@@ -47,12 +79,12 @@ internal sealed partial class AccountSettingsForm
         var help = Row(clock, Caption(UiText.Get("定时计划需要主界面保持运行")), zone);
         var card = SectionWithHelp("定时计划 · 当前账号", "accountScheduleHelp",
             [
-                "两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 4～5 分钟按一次空格，13:00 恢复挂机。",
+                "两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 3～5 分钟按一次空格、A 或 D，A 和 D 成对出现，中间可穿插空格，13:00 恢复挂机。",
                 "可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。",
                 "比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。",
                 "定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。",
                 "默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。"
-            ], onlineRow, windows, restRow, rests, restartRow, Row(next), help, zoneRow);
+            ], onlineRow, windows, restRow, rests, Row(weekly, Caption(english ? "Preview only" : "仅预览，不执行")), restartRow, Row(next), help, zoneRow);
         card.Name = "accountDailySchedule";
         onlineRow.WrapContents = restartRow.WrapContents = help.WrapContents = true;
 

@@ -1,4 +1,5 @@
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Application.Input;
 using Wow.Core.Hunting;
 using Wow.Core.Input;
@@ -17,10 +18,12 @@ internal sealed partial class DmaHuntSession
     public Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CityRoute city, CancellationToken token) =>
         UseHearthstoneAsync(expected, token, onlineRest: true, fixedCity: city);
 
-    internal async Task<bool> RestJumpAsync(CancellationToken token)
+    internal Task<bool> RestKeyAsync(SkillGameSession session, string key, CancellationToken token,
+        Func<bool>? stillResting = null)
     {
-        token.ThrowIfCancellationRequested();
-        return (await input.PressKeyAsync("Space", Tap, token).ConfigureAwait(false)).Success;
+        if (key is not ("Space" or "A" or "D")) throw new ArgumentOutOfRangeException(nameof(key));
+        return snapshots.TryRestKeyAsync(session, async ct =>
+            (stillResting?.Invoke() ?? true) && (await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false)).Success, token);
     }
 
     private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest, CityRoute? fixedCity = null)

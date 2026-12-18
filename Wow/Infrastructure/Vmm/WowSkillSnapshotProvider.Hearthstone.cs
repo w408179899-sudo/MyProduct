@@ -81,6 +81,22 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
+    internal async Task<bool> TryRestKeyAsync(SkillGameSession session,
+        Func<CancellationToken, Task<bool>> press, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (CaptureInputPublication(World, token, default, out _)?.Value is not
+                { Life: HuntLife.Alive, OnTaxi: false, PlayerCastingOrChanneling: false } world ||
+                world.Session != session || world.Target is { Defending: true, Health: > 0 } ||
+                !CanRest(session, token)) return false;
+            token.ThrowIfCancellationRequested();
+            return await press(token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     private bool CanRest(SkillGameSession session, CancellationToken token) =>
         CaptureInputPublication(BagAccessFacts, token, default, out _)?.Value is
             { Life: HuntLife.Alive, InCombat: false, Casting: false } access &&

@@ -108,8 +108,9 @@ internal sealed partial class HuntController
             if (!TryGetCombatTarget(next, combat, out var moving) ||
                 PathRecordingBuffer.Distance(position, moving) >= 1) return false;
             var remaining = PathRecordingBuffer.Distance(next.Position.Point, moving);
-            return remaining > stopDistance && (remaining <= HunterCombatDistance.ReturnToRanged ||
-                outOfArrows && await HunterHasNoArrowsAsync(next, cancellation).ConfigureAwait(false));
+            if (remaining <= stopDistance) return AttackLine(next, cancellation) == AttackSight.Blocked;
+            return remaining <= HunterCombatDistance.ReturnToRanged ||
+                outOfArrows && await HunterHasNoArrowsAsync(next, cancellation).ConfigureAwait(false);
         }
     }
 
@@ -138,7 +139,7 @@ internal sealed partial class HuntController
     private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool opening = false)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        if (!TryGetCombatTarget(frame, combat, out var aim) || !frame.TargetWithinSkillReach ||
+        if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
             !AllowsRange(frame, aim)) return false;
 
         var faced = await game.FaceAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
@@ -149,7 +150,7 @@ internal sealed partial class HuntController
         return StillFacingTarget(current) && await ConfirmAttackAvoidanceAsync(current, token).ConfigureAwait(false);
 
         bool StillFacingTarget(HuntWorld next) => TryGetCombatTarget(next, combat, out var target) &&
-            next.TargetWithinSkillReach &&
+            WithinAttackDistance(next) &&
             AllowsRange(next, target) &&
             PathRecordingBuffer.Distance(aim, target) < (melee ? .5 : 3) &&
             (!melee || BearingStillValid(next.Position.Point, aim, target));

@@ -183,7 +183,7 @@ internal sealed partial class HuntController
     private Guid _straightShotTarget;
     private bool StraightShot => _engaged != Guid.Empty && _engaged == _straightShotTarget;
 
-    private int MousePreference => actions?.Behavior.Current.Profile[BehaviorSocket.MousePreference] ?? settings.MonsterSnap.MousePercent;
+    private int MousePreference => actions?.MousePreference(settings.MonsterSnap.MousePercent) ?? settings.MonsterSnap.MousePercent;
 
     private Task<MonsterView?> SelectionViewAsync(HuntWorld frame, CancellationToken token) =>
         settings.MonsterSnap.UseLeftClick && navigation is not null &&
@@ -606,7 +606,6 @@ internal sealed partial class HuntController
                     stopReason = "target_invalid";
                     return false;
                 }
-                if (!straight) return true;
                 stopReason = await CheckFreeSkillApproachAsync(current, cancellation).ConfigureAwait(false);
                 return stopReason is null;
             }, token, !continuous && planned is { ThroughDoor: false } ? settings.TargetAcquireDistance : null,
@@ -918,24 +917,21 @@ internal sealed partial class HuntController
         if (navigation is not { } planner) return;
         var target = frame.Target.Id;
         var latestPosition = position;
+        HuntRouteProgress? activeRoute = null;
         string? reason = null;
         var replans = 0;
-        if (StraightShot)
-        {
-            var result = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
-            LogApproach(result ?? HuntMove.Interrupted, result);
-            return;
-        }
-        var direct = IsFreeHunt
-            ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: true).ConfigureAwait(false)
+        var straightShot = StraightShot;
+        var direct = straightShot || IsFreeHunt
+            ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: !straightShot, trackTarget: true).ConfigureAwait(false)
             : null;
-        if (direct is { } straight && straight != HuntMove.Blocked)
+        if (direct is not (null or HuntMove.Blocked) || reason is not null)
         {
-            LogApproach(straight, straight);
+            LogApproach(direct ?? HuntMove.Interrupted, direct);
             return;
         }
-        if (direct == HuntMove.Blocked)
+        if (straightShot || direct == HuntMove.Blocked)
         {
+            _straightShotTarget = Guid.Empty;
             var current = await ReadLockedApproachWorldAsync(frame, token).ConfigureAwait(false);
             if (current is null)
             {
@@ -957,21 +953,22 @@ internal sealed partial class HuntController
             return;
         }
         if (await TryLeaveDangerCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
-        var route = planner.PlanLocal(frame.Position, [position], projectGround: false, token, monsterObstacles)[0];
+        var route = PlanApproach(frame.Position, position, token);
         SetState(HuntState.Approach);
-        var routeProgress = new HuntRouteProgress();
+        activeRoute = new HuntRouteProgress();
         var keepMoving = GuardMovementAgainstMonsterGroups(frame, KeepApproachingAsync, (next, observed) =>
         {
             monsterObstacles = observed;
-            if (next.Target.Position is { } aim && !observed.CoversDanger(aim) && !routeProgress.Blocks(next, observed)) return true;
+            if (next.Target.Position is { } aim && !observed.CoversDanger(aim) && !activeRoute.Blocks(next, observed)) return true;
             reason = "aggressive_group_blocked_route";
             return false;
         });
         var moved = route is { Waypoints.Count: > 0 } && !monsterObstacles.Blocks(route)
-            ? await FollowFreeRouteAsync(frame, route, keepMoving, token, refreshRoute: RefreshRoute, routeProgress: routeProgress).ConfigureAwait(false)
+            ? await FollowFreeRouteAsync(frame, route, keepMoving, token, refreshRoute: RefreshRoute, routeProgress: activeRoute).ConfigureAwait(false)
             : HuntMove.Blocked;
-        if (direct is null && moved is (HuntMove.Blocked or HuntMove.Arrived))
-            direct = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
+        if (!straightShot && direct is null && _lastAttackSight is not (AttackSight.Blocked or AttackSight.Unavailable) &&
+            moved is (HuntMove.Blocked or HuntMove.Arrived))
+            direct = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, trackTarget: true).ConfigureAwait(false);
         LogApproach(moved, direct);
 
         void LogApproach(HuntMove result, HuntMove? directResult)
@@ -1001,7 +998,31 @@ internal sealed partial class HuntController
                 return false;
             }
             latestPosition = current.Target.Position!.Value;
+            if (_lastAttackSight == AttackSight.Blocked && activeRoute is not null)
+                ObserveDetourProgress(activeRoute.DistanceRemaining(current.Position.Point, fromCurrent: true));
             return true;
+        }
+
+        CoordinateRoute? PlanApproach(RoutePosition origin, HuntRoutePoint aim, CancellationToken cancellation)
+        {
+            var path = planner.PlanLocal(origin, [aim], projectGround: false, cancellation, monsterObstacles)[0];
+            if (_lastAttackSight != AttackSight.Blocked ||
+                path is { Waypoints.Count: > 0 } && !monsterObstacles.Blocks(path)) return path;
+
+            // A ledge or wall may prevent walking to the monster even when a nearby firing position exists.
+            var sides = ExplorationDirections.Select(d => origin.Point with
+                { X = origin.Point.X + d.X * 4, Y = origin.Point.Y + d.Y * 4 }).ToArray();
+            return planner.PlanLocal(origin, sides, projectGround: true, cancellation, monsterObstacles)
+                .OfType<CoordinateRoute>()
+                .Where(option => option.Waypoints.Count > 0 && !monsterObstacles.Blocks(option))
+                .OrderBy(option => option.Length)
+                .FirstOrDefault(option =>
+                {
+                    var end = option.Waypoints[^1];
+                    return (_engagedDefense || InsideHuntArea(frame, end)) &&
+                        PathRecordingBuffer.Distance(end, aim) <= range &&
+                        planner.CheckAttackSight(origin with { Point = end }, aim, cancellation) == AttackSight.Clear;
+                });
         }
 
         CoordinateRoute? RefreshRoute(RoutePosition current, bool atEnd, CancellationToken cancellation)
@@ -1013,7 +1034,7 @@ internal sealed partial class HuntController
             plannedPosition = latestPosition;
             nextReplan = now + MovingScanInterval;
             replans++;
-            var updated = planner.PlanLocal(current, [plannedPosition], projectGround: false, cancellation, monsterObstacles)[0];
+            var updated = PlanApproach(current, plannedPosition, cancellation);
             if (updated is { Waypoints.Count: > 0 } && !monsterObstacles.Blocks(updated)) return updated;
             reason = "replan_blocked";
             return new(current.MapId, current.Point, [], 0);

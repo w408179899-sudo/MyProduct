@@ -18,7 +18,7 @@ internal static class RandomActionTests
         while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var worker = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/DmaSkillWorker.cs"));
         foreach (var file in new[] { "Core/Accounts/BehaviorProfile.cs", "Application/Hunting/HuntBehavior.cs",
-            "Application/Hunting/HuntActionEngine.cs" })
+            "Application/Hunting/HuntActionEngine.cs", "Application/Hunting/HuntModelRuntime.cs" })
         {
             var source = File.ReadAllText(Path.Combine(root.FullName, "Wow", file));
             if (new[] { "Wow.Infrastructure", "WowSkillReader", "SkillObservation<", "IKeyboardInput",
@@ -80,7 +80,7 @@ internal static class RandomActionTests
 
     private static void CheckDefaultBehavior()
     {
-        var tempo = HuntTempo.At(HuntRhythm.DefaultPace);
+        var tempo = BehaviorProfile.Default.Tempo;
         if (tempo != new HuntTempo(52, 102, 27, 108, 204, 456, 7, 22))
             throw new Exception("Default pace mapping changed");
         var policy = new RandomHuntPolicy(new Random(123));
@@ -170,13 +170,13 @@ internal static partial class HuntTests
             if (key == PanelKey.L) source.MapShown = !source.MapShown;
             else source.OtherShown = !source.OtherShown;
         };
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         Check(input.Keys.Count == 0, "Existing panel must block a second one");
         source.OtherShown = false;
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         await game.AfterLootAsync(world, default);
         Check((source.OtherShown || source.MapShown) && input.Keys.SequenceEqual([key.ToString()]), "Panel exclusive");
@@ -216,7 +216,7 @@ internal static partial class HuntTests
             Check(result.Action == OptionalAction.Skip, "Invalid or late policy must not issue input");
         }
         var outside = new HuntActionEngine(new ExamplePolicy(PanelKey.K), clock, new SelectFirst(PanelKey.M));
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         Check((await outside.PanelAsync(world, HuntOpportunity.PanelCheck, default)).Action == OptionalAction.Skip,
             "Model cannot open a panel outside this run's selection");
         clock.Now = DateTimeOffset.UnixEpoch;
@@ -232,7 +232,7 @@ internal static partial class HuntTests
         };
         await game.UpdatePanelsAsync(world, true, default);
         Check(input.Keys.Count == 0, "Map cooldown");
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         Check(source.MapShown, "Scheduled map");
         source.PartialPanel = true;
@@ -256,12 +256,12 @@ internal static partial class HuntTests
         await game.UpdatePanelsAsync(world, false, default);
         await game.AfterLootAsync(world, default);
         Check(!source.BagsShown && !game.ViewingBags && input.Keys.Count == 4, "Bags closed and cooldown");
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         Check(source.MapShown, "Map open before defense");
         await game.UpdatePanelsAsync(world with { Target = world.Target with { Defending = true, Health = 10 } }, true, default);
         Check(!source.MapShown && input.Keys.Count == 6, "Defense closes optional map before its deadline");
-        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        clock.Now = clock.Now.AddSeconds(BehaviorProfile.Default.Tempo.PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
         await game.UpdatePanelsAsync(world with { Session = Scope with { Player = Guid.NewGuid() } }, false, default);
         Check(input.Keys.Count == 7, "Do not toggle the next character's panel");

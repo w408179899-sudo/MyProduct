@@ -105,6 +105,7 @@ internal sealed partial class DmaHuntSession
                 return moved ? false : Block("move_failed");
             }
 
+            if (CameraProjection.InMinimapArea(cursor.Position, cursor.Bounds)) return Block("minimap_cursor");
             cancellation.ThrowIfCancellationRequested();
             var acknowledged = false;
             try
@@ -135,7 +136,7 @@ internal sealed partial class DmaHuntSession
 
         bool Block(string reason)
         {
-            if (reason is "cursor_stalled" or "cursor_outside" or "outside_view" or "shot_obstructed" or "move_failed")
+            if (reason is "cursor_stalled" or "cursor_outside" or "outside_view" or "minimap_cursor" or "shot_obstructed" or "move_failed")
                 onMouseMiss?.Invoke();
             if (reason is "cursor_stalled" or "cursor_outside")
                 _lastAimFailure = (expected.Session, candidate, Stopwatch.GetTimestamp(), failures + 1);

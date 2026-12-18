@@ -499,8 +499,10 @@ internal sealed partial class AccountSettingsForm : Form
         UpdateSettingsReceipt(worker);
     }
 
+    private Action<AccountWorkerView>? _refreshBehavior;
     internal void UpdateSettingsReceipt(AccountWorkerView worker)
     {
+        _refreshBehavior?.Invoke(worker);
         if (_savedMessage is null || _workspace is null) return;
         if (!worker.Active || _status.Text != _savedMessage)
         {

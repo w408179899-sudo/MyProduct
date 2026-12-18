@@ -27,7 +27,7 @@ internal static class UpdateProtocol
     internal static string[] RequiredFilesFor(ProductConfiguration product) =>
         [product.ClientExecutable, product.ClientAssembly, product.ClientAssemblyName + ".deps.json",
          product.ClientAssemblyName + ".runtimeconfig.json", "Hardware.Dma.dll", "Hardware.KmBox.dll",
-         "FTD3XX.dll", "Wow.Runtime.dll"];
+         "FTD3XX.dll", "Wow.Runtime.dll", "BehaviorEngine.dll"];
 
     internal static string PackageName(string version, ProductConfiguration? product = null) =>
         $"{(product ?? new ProductConfiguration()).PackageId}-update-{version}.zip";

@@ -349,21 +349,31 @@ internal static class MerchantSaleTests
             source.Gear = [];
             Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) != HearthstoneUseResult.Sent &&
                 input.Keys.Count == 0, "Intact gear cannot trigger a repair return.");
-            var frame = source.World;
+            var frame = source.World with { OnTaxi = false };
+            Task<bool> Press(string key) => session.RestKeyAsync(frame.Session, key, timeout.Token);
             source.World = frame with { PlayerCastingOrChanneling = true };
-            Check(await session.RestJumpAsync(timeout.Token) &&
+            Check(!await Press("Space") &&
                 await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
-                clicks == 0 && input.Keys.SequenceEqual(["Space"]), "Casting only blocks the hearthstone.");
+                clicks == 0 && input.Keys.Count == 0, "Casting blocks rest input.");
             source.World = frame;
             source.InCombat = true;
-            Check(await session.RestJumpAsync(timeout.Token) &&
+            Check(!await Press("A") &&
                 await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
-                clicks == 0 && input.Keys.SequenceEqual(["Space", "Space"]), "Combat only blocks the hearthstone.");
+                clicks == 0 && input.Keys.Count == 0, "Combat blocks rest input.");
             source.InCombat = false;
             Check(await session.RestHearthstoneAsync(frame, timeout.Token) == HearthstoneUseResult.Sent &&
                 clicks == 1, "Rest can hearth without broken gear.");
-            Check(await session.RestJumpAsync(timeout.Token) && input.Keys.Last() == "Space",
-                "Rest dispatches one Space.");
+            int before = input.Keys.Count;
+            source.World = frame with { OnTaxi = true };
+            Check(!await Press("D"), "No rest input on taxi.");
+            source.World = frame with { Life = HuntLife.Dead };
+            Check(!await Press("A"), "No rest input after death.");
+            source.World = frame;
+            Check(!await session.RestKeyAsync(frame.Session, "D", timeout.Token, () => false), "No input after rest ends.");
+            Check(!await session.RestKeyAsync(frame.Session with { Player = Guid.NewGuid() }, "A", timeout.Token) &&
+                input.Keys.Count == before, "No rest input across sessions.");
+            Check(await Press("A") && await Press("Space") && await Press("D") &&
+                input.Keys.Skip(before).SequenceEqual(["A", "Space", "D"]), "Rest key dispatch.");
             return;
         }
 

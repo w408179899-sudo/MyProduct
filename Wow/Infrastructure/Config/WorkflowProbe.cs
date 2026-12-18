@@ -9,6 +9,12 @@ internal static class WorkflowProbe
 {
     internal static void Verify()
     {
+        using var model = new HuntModelRuntime(Wow.Core.Diagnostics.NoOpAppLogger.Instance, seed: 42);
+        var behavior = new HuntBehavior(new Random(1));
+        model.Tick(behavior, true, 0);
+        model.Tick(behavior, true, 10800001);
+        if (model.Revision != 2 || BehaviorCatalog.All.Any(d => behavior.Current.Profile[d.Socket] is null))
+            throw new InvalidDataException("Behavior engine startup or rotation failed.");
         var folder = Directory.CreateTempSubdirectory("wow-workflow-");
         try
         {

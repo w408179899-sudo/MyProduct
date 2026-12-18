@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;

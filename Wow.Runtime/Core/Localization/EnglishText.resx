@@ -3131,7 +3131,7 @@
   <data name="可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。" xml:space="preserve"><value>Add multiple windows. Adjacent windows like 08:00–12:00 and 12:00–16:00 run continuously. Windows must not overlap, even across midnight.</value></data>
   <data name="空闲期间在线休息" xml:space="preserve"><value>Stay online between runs</value></data>
   <data name="在线休息" xml:space="preserve"><value>Rest online</value></data>
-  <data name="两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 4～5 分钟按一次空格，13:00 恢复挂机。" xml:space="preserve"><value>Choose one mode. Run Schedule hunts during the listed windows and exits at other times. Online rest keeps the character online and hunts outside the rest windows. For a 12:00–13:00 rest, finish combat, use the Hearthstone, press Space every 4–5 minutes and resume hunting at 13:00.</value></data>
+  <data name="两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 3～5 分钟按一次空格、A 或 D，A 和 D 成对出现，中间可穿插空格，13:00 恢复挂机。" xml:space="preserve"><value>Choose one mode. Run Schedule hunts during the listed windows and exits at other times. Online rest keeps the character online and hunts outside the rest windows. For a 12:00–13:00 rest, finish combat, use the Hearthstone, press Space, A or D every 3–5 minutes and resume hunting at 13:00. A and D are paired, with optional Spaces between them.</value></data>
   <data name="全天在线休息" xml:space="preserve"><value>Rest online all day</value></data>
   <data name="恢复挂机" xml:space="preserve"><value>Resume hunting</value></data>
   <data name="＋ 添加休息区间" xml:space="preserve"><value>+ Add rest window</value></data>
@@ -3286,5 +3286,5 @@
   <data name="移动时间越短越快。修正次数为 0 时只移动一次。边缘留白用于避开屏幕四周的按钮，不能识别遮挡。" xml:space="preserve"><value>Shorter moves are faster. Zero corrections allows one move. Margins avoid screen edges but cannot detect obstructions.</value></data>
   <data name="视场角建议用 0 自动读取。需要手动校准时可填 30 至 140 度，例如 70。" xml:space="preserve"><value>Use 0 for automatic FOV or enter 30 to 140 degrees, for example 70.</value></data>
   <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>
-  <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。射程内直接起手，超出射程时直走到能起手的位置，不绕路。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Open immediately in range, or walk straight into range without a detour.</value></data>
+  <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。直走到 30 码内起手，不绕路。同一目标可续打到 35 码，超过后追回 30 码。短射程技能需要再靠近。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Walk straight to within 30 yards to open. Keep attacking the same target up to 35 yards. Beyond that, close to 30 yards again. Shorter-range skills require a closer position.</value></data>
 </root>

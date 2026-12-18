@@ -68,6 +68,16 @@ internal sealed partial class RouteFollower(
                     token.ThrowIfCancellationRequested();
                     ValidatePose(pose, map);
                     var current = pose.Position.Point;
+                    if (request.MovingTarget?.Invoke() is { } latest && latest != target)
+                    {
+                        // Measure the player's progress independently of the target's movement.
+                        bestDistance += Distance(current, latest) - Distance(current, target);
+                        target = latest;
+                        points[index] = target;
+                        request.WaypointChanged?.Invoke(points, index);
+                        crossedDuringAdjustment = false;
+                        previousForwardPoint = null;
+                    }
                     var distance = Distance(current, target);
                     var reached = Reached(current, target, distance, reach, precise) ||
                         precise && (crossedDuringAdjustment ||

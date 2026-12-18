@@ -7,7 +7,7 @@ namespace Wow.Infrastructure.Config;
 
 internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore accounts, AccountProfile initial, IAppLogger logger)
 {
-    private HuntRhythm _current = (initial.Rhythm ?? new()).Normalize();
+    private HuntRhythm _current = initial.Rhythm ?? new();
     private DailyScheduleSettings? _schedule = initial.Schedule?.Normalize();
     private DateTime _stamp;
     private readonly object _sync = new();
@@ -23,6 +23,16 @@ internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore 
         }
     }
     private bool _logged;
+
+    internal DateTimeOffset? RestUntil()
+    {
+        lock (_sync)
+        {
+            Reload();
+            var now = DateTimeOffset.UtcNow;
+            return DailySchedule.IsResting(_schedule, now) ? DailySchedule.NextResume(_schedule!, now) : null;
+        }
+    }
 
     internal HuntRhythm Read()
     {
@@ -40,7 +50,7 @@ internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore 
                 if (account is not null)
                 {
                     _schedule = account.Schedule?.Normalize();
-                    _current = (account.Rhythm ?? new()).Normalize();
+                    _current = account.Rhythm ?? new();
                 }
                 _stamp = stamp;
                 _logged = false;

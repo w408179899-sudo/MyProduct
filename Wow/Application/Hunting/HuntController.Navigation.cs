@@ -171,11 +171,13 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token, bool requireDirectPath = false)
+        Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token, bool requireDirectPath = false,
+        bool trackTarget = false)
     {
         var current = await ReadLockedApproachWorldAsync(frame, token).ConfigureAwait(false);
         if (current?.Target.Position is not { } aim) return null;
         if (!requireDirectPath && !await keepApproaching(current, token).ConfigureAwait(false)) return null;
+        if (_lastAttackSight == AttackSight.Blocked) requireDirectPath = true;
 
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(current, token).ConfigureAwait(false);
         if (monsterObstacles is null || monsterObstacles.Blocks(current.Position.Point, aim)) return null;
@@ -184,13 +186,51 @@ internal sealed partial class HuntController
             FreeNavigation.FindDirect(current.Position, [aim], token) < 0)) return null;
 
         SetState(HuntState.Approach);
-        // Keep the single aim point and use the precise follower's obstruction guard.
-        var request = SinglePoint(current, aim, .85m) with { PreciseNavigation = true };
-        var guard = GuardMovementAgainstMonsterGroups(current, (next, cancellation) =>
-            next.Target.Position is { } position && PathRecordingBuffer.Distance(aim, position) < TargetDriftLimit
-                ? keepApproaching(next, cancellation) : Task.FromResult(false),
-            (next, observed) => !observed.Blocks(next.Position.Point, aim));
+        var request = SinglePoint(current, aim, .85m) with
+        {
+            PreciseNavigation = true,
+            MovingTarget = trackTarget ? () => aim : null
+        };
+        var guard = GuardMovementAgainstMonsterGroups(current, ContinueAsync, (next, observed) =>
+        {
+            monsterObstacles = observed;
+            if (!observed.Blocks(next.Position.Point, aim)) return true;
+            if (trackTarget) LogBlocked(next, "monster_obstacle");
+            return false;
+        });
         return await MoveAsync(current, request, guard, token).ConfigureAwait(false);
+
+        async Task<bool> ContinueAsync(HuntWorld next, CancellationToken cancellation)
+        {
+            if (next.Target.Position is not { } position) return false;
+            var drift = PathRecordingBuffer.Distance(aim, position);
+            if (!trackTarget && drift >= TargetDriftLimit) return false;
+            if (!await keepApproaching(next, cancellation).ConfigureAwait(false)) return false;
+            if (!requireDirectPath && _lastAttackSight == AttackSight.Blocked)
+            {
+                requireDirectPath = true;
+                if (FreeNavigation.FindDirect(next.Position, [position], cancellation) < 0) return false;
+            }
+            if (!trackTarget || drift < .5) return true;
+
+            var blocked = monsterObstacles.Blocks(next.Position.Point, position) ? "monster_obstacle" :
+                !game.IsDirectMovementClear(next.Position, position) ? "map_obstacle" :
+                requireDirectPath && FreeNavigation.FindDirect(next.Position, [position], cancellation) < 0
+                    ? "direct_path_unavailable" : null;
+            if (blocked is not null)
+            {
+                LogBlocked(next, blocked);
+                return false;
+            }
+            aim = position;
+            return true;
+        }
+
+        void LogBlocked(HuntWorld next, string reason) =>
+            logger.Info("hunt.combat.direct_blocked", new Dictionary<string, object?>
+            {
+                ["targetId"] = next.Target.Id, ["distance"] = next.TargetDistance, ["reason"] = reason
+            });
     }
 
     private async Task<HuntMove> TryRecoverNavigationAsync(HuntWorld frame, HuntRoutePoint? goal,
@@ -345,9 +385,9 @@ internal sealed partial class HuntController
             return false;
         }
 
-        internal double DistanceRemaining(HuntRoutePoint start)
+        internal double DistanceRemaining(HuntRoutePoint start, bool fromCurrent = false)
         {
-            var previous = _nextPoint == 0 ? start : _points[_nextPoint - 1];
+            var previous = fromCurrent || _nextPoint == 0 ? start : _points[_nextPoint - 1];
             var remaining = 0d;
             for (var index = _nextPoint; index < _points.Count; index++)
             {

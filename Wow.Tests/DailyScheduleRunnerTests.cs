@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Wow.Infrastructure.Config;
 using Wow.Application.Accounts;
 using Wow.Application.Hunting;
 using Wow.Core.Hunting;
@@ -43,7 +44,7 @@ internal static class DailyScheduleRunnerTests
         var jumps = 0;
         async Task Tick()
         {
-            await rest.JumpIfDueAsync(() => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
+            await rest.ActIfDueAsync(_ => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
             await rest.TryHearthstoneAsync(() => Task.FromResult(++uses == 1 ? HearthstoneUseResult.Sent :
                 HearthstoneUseResult.AtBindPoint), NoOpAppLogger.Instance);
         }
@@ -55,7 +56,7 @@ internal static class DailyScheduleRunnerTests
         await Tick();
         Require(jumps == 0, "A sent hearthstone must not enable jumps before arrival.");
         Require(rest.Arrived, "Confirm the bind point.");
-        clock.Set("2026-12-15T12:09:59+08:00");
+        clock.Set("2026-12-15T12:08:59+08:00");
         await Tick();
         Require(jumps == 0, "No early jump.");
         clock.Set("2026-12-15T12:11:00+08:00");
@@ -68,8 +69,66 @@ internal static class DailyScheduleRunnerTests
 
         rest = new OnlineRest(clock);
         clock.Set("2026-12-15T12:22:00+08:00");
-        await rest.JumpIfDueAsync(() => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
+        await rest.ActIfDueAsync(_ => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
         Require(jumps == 2 && !rest.Arrived, "A new rest needs its own arrival confirmation.");
+    }
+
+    private sealed class RestRandom(params int[] choices) : Random
+    {
+        private int _index;
+        public override int Next(int maxValue)
+        {
+            var choice = choices[_index++];
+            Require(choice >= 0 && choice < maxValue, "Invalid key choice");
+            return choice;
+        }
+        public override int Next(int minValue, int maxValue)
+        {
+            Require(minValue == 180 && maxValue == 301, "Rest action interval");
+            return minValue;
+        }
+    }
+
+    public static async Task OnlineRestPairedKeysAsync()
+    {
+        var clock = new TestClock("2026-12-15T12:00:00+08:00");
+        var end = clock.GetUtcNow().AddMinutes(34);
+        var rest = new OnlineRest(clock, new RestRandom(1, 1, 1, 0, 0, 2, 1, 1, 1), () => end);
+        var keys = new List<string>();
+        await rest.TryHearthstoneAsync(() => Task.FromResult(HearthstoneUseResult.AtBindPoint), NoOpAppLogger.Instance);
+        async Task Tick(int minute, int second = 0, bool success = true)
+        {
+            clock.Set($"2026-12-15T12:{minute:00}:{second:00}+08:00");
+            await rest.ActIfDueAsync(key =>
+            {
+                if (success) keys.Add(key);
+                else Require(key == "D", "Failed closing key");
+                return Task.FromResult(success);
+            }, NoOpAppLogger.Instance);
+        }
+        await Tick(2, 59);
+        Require(keys.Count == 0, "Nothing before three minutes");
+        await Tick(3);
+        await Tick(6);
+        await Tick(9);
+        await Tick(12, success: false);
+        await Tick(12, 2);
+        Require(keys.SequenceEqual(["A", "Space", "Space"]), "Spaces or rejection changed pending pair");
+        await Tick(12, 3);
+        for (int i = 15; i <= 30; i += 3) await Tick(i, 3);
+        Require(keys.SequenceEqual(["A", "Space", "Space", "D", "D", "Space", "Space", "Space", "A", "Space"]),
+            "Reverse pair, space cap and no new pair near the end");
+        await Tick(34);
+        Require(keys.Count == 10, "No dispatch outside rest");
+
+        var ending = new OnlineRest(clock, new RestRandom(2), () => end.AddMinutes(9));
+        await ending.TryHearthstoneAsync(() => Task.FromResult(HearthstoneUseResult.AtBindPoint), NoOpAppLogger.Instance);
+        foreach (var minute in new[] { 37, 40 })
+        {
+            clock.Set($"2026-12-15T12:{minute:00}:00+08:00");
+            await ending.ActIfDueAsync(k => { keys.Add(k); return Task.FromResult(true); }, NoOpAppLogger.Instance);
+        }
+        Require(keys.TakeLast(2).SequenceEqual(["D", "A"]), "Close pair at the last opportunity");
     }
 
     public static Task RestValidationAsync()
@@ -280,6 +339,37 @@ internal static class DailyScheduleRunnerTests
             await resumed.TickAsync(settings).ConfigureAwait(false);
             Require(actions.SequenceEqual([DailyScheduleAction.Start, DailyScheduleAction.Restart, DailyScheduleAction.Restart]),
                 "An in-process failed action can retry, and a new manager does not replay a saved occurrence.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    public static async Task WeeklyRestWhileManuallyStoppedAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-weekly-pause-");
+        try
+        {
+            var clock = new TestClock("2026-12-18T23:55:00+08:00");
+            var runtime = new Runtime();
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "", null)
+            {
+                Schedule = new DailyScheduleSettings { OnlineEnabled = true, OnlineEnd = "23:59" }
+            };
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            var store = new WeeklyRestPlanStore(root.FullName, clock);
+            await schedules.TickAsync([profile], default);
+            await store.EnsureAsync([profile], NoOpAppLogger.Instance, default);
+            string path = Path.Combine(root.FullName, profile.Id.ToString("N"), "weekly-rest.json");
+            Require(File.Exists(path), "Automatic plan creation");
+            var original = (await store.LoadAsync(profile.Id, DailySchedule.Offset, default))!;
+            await schedules.ManualAsync(profile, false, default);
+            clock.Set("2026-12-19T00:01:00+08:00");
+            await store.EnsureAsync([profile], NoOpAppLogger.Instance, default);
+            var rolled = JsonSerializer.Deserialize<WeeklyRestPlan>(File.ReadAllText(path), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            Require(rolled.Days[0].Date == new DateOnly(2026,12,19) &&
+                JsonSerializer.Serialize(original.Days.Skip(1)) == JsonSerializer.Serialize(rolled.Days.Take(6)), "Rollover while stopped");
+            var reopened = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            await reopened.TickAsync([profile], default);
+            Require(runtime.Lifecycle.SequenceEqual(["login", "start", "stop"]), "Planning must not wake a stopped account");
         }
         finally { root.Delete(recursive: true); }
     }

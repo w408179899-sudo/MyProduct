@@ -49,8 +49,8 @@ internal static partial class HuntTests
                 {
                     Check(request.Route.Points.SequenceEqual([attacker.Position!.Value]) &&
                         await keepMoving(game.World, token), "锁怪后沿单个目标方向继续接近。");
-                    game.World = game.World with { Position = Position(new(21, 0, 0)) };
-                    Check(!await keepMoving(game.World, token), "进入射程后停步。");
+                    game.World = game.World with { Position = Position(new(distance - 30, 0, 0)) };
+                    Check(!await keepMoving(game.World, token), "进入 30 码后停步。");
                     return HuntMove.Interrupted;
                 };
                 await bot.TickAsync(default);

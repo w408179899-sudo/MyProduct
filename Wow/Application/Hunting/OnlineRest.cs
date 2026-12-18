@@ -4,12 +4,15 @@ using Wow.Core.Hunting;
 
 namespace Wow.Application.Hunting;
 
-internal sealed class OnlineRest(TimeProvider? time = null)
+internal sealed class OnlineRest(TimeProvider? time = null, Random? random = null, Func<DateTimeOffset?>? restUntil = null)
 {
     private readonly TimeProvider _clock = time ?? TimeProvider.System;
     private DateTimeOffset _retryAt;
-    private DateTimeOffset? _jumpAt;
-    internal bool Arrived => _jumpAt.HasValue;
+    private readonly Random _random = random ?? Random.Shared;
+    private DateTimeOffset? _actionAt;
+    private string? _pending;
+    private int _spaces;
+    internal bool Arrived => _actionAt.HasValue;
 
     internal static async Task RunAsync(Func<DailyScheduleAction> scheduledAction, Func<bool> authorized,
         Func<CancellationToken, Task> work, Func<CancellationToken, Task> rest,
@@ -48,7 +51,7 @@ internal sealed class OnlineRest(TimeProvider? time = null)
     {
         if (Arrived || _clock.GetUtcNow() < _retryAt) return;
         var result = await hearthstone().ConfigureAwait(false);
-        if (result == HearthstoneUseResult.AtBindPoint) _jumpAt = NextJump(_clock.GetUtcNow());
+        if (result == HearthstoneUseResult.AtBindPoint) _actionAt = NextAction();
         _retryAt = _clock.GetUtcNow().AddSeconds(result switch
         {
             HearthstoneUseResult.Deferred => 3,
@@ -58,17 +61,32 @@ internal sealed class OnlineRest(TimeProvider? time = null)
         logger.Info("schedule.rest.hearthstone", new Dictionary<string, object?> { ["result"] = result.ToString() });
     }
 
-    internal async Task JumpIfDueAsync(Func<Task<bool>> jump, IAppLogger logger)
+    internal async Task ActIfDueAsync(Func<string, Task<bool>> press, IAppLogger logger)
     {
         var now = _clock.GetUtcNow();
-        if (_jumpAt is not { } due || now < due) return;
-        if (await jump().ConfigureAwait(false))
+        if (_actionAt is not { } due || now < due) return;
+        var until = restUntil == null ? DateTimeOffset.MaxValue : restUntil();
+        if (until == null || until <= now) return;
+
+        // Reserve one full interval for the opposite key, including a small polling margin.
+        bool last = until - now <= TimeSpan.FromSeconds(305);
+        var key = _pending is { } opposite
+            ? (last || _spaces >= 3 || _random.Next(2) == 0 ? opposite : "Space")
+            : last ? "Space" : _random.Next(3) switch { 1 => "A", 2 => "D", _ => "Space" };
+        if (!await press(key).ConfigureAwait(false))
         {
-            logger.Info("schedule.rest.jump");
-            _jumpAt = NextJump(_clock.GetUtcNow());
+            _actionAt = _clock.GetUtcNow().AddSeconds(3);
+            return;
         }
-        else _jumpAt = now.AddSeconds(3);
+        if (key != "Space")
+        {
+            _pending = _pending != null ? null : key == "A" ? "D" : "A";
+            _spaces = 0;
+        }
+        else if (_pending != null) _spaces++;
+        _actionAt = NextAction();
+        logger.Info("schedule.rest.key", new Dictionary<string, object?> { ["key"] = key, ["pending"] = _pending });
     }
 
-    private static DateTimeOffset NextJump(DateTimeOffset now) => now.AddSeconds(Random.Shared.Next(240, 301));
+    private DateTimeOffset NextAction() => _clock.GetUtcNow().AddSeconds(_random.Next(180, 301));
 }

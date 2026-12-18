@@ -2,7 +2,6 @@ using Wow.Core.Accounts;
 
 namespace Wow.Application.Hunting;
 
-// Keep the random percentile when the user adjusts pace, not the old deadline.
 internal sealed class HuntBreakTimer(long started = 0)
 {
     private double _interval = Random.Shared.NextDouble();
@@ -12,11 +11,11 @@ internal sealed class HuntBreakTimer(long started = 0)
     private long _elapsed;
     private long? _retry;
     private BehaviorProfile _profile = BehaviorProfile.Default;
-    internal HuntTempo RestTempo(BehaviorProfile profile, int pace)
+    internal HuntTempo RestTempo(BehaviorProfile profile)
     {
-        // Preserve the current break across model swaps while allowing live user pace changes.
+        // Preserve the current break across model swaps.
         if (!Active) _profile = profile;
-        return _profile.Tempo(pace);
+        return _profile.Tempo;
     }
     internal bool Active { get; private set; }
 

@@ -137,7 +137,7 @@ internal static partial class HuntTests
             Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Moves.Count == 1 && game.Faces == 1,
                 "移动中开始锁定后保持五码缓冲，转向并按 Tab");
         }
-        foreach (var distance in new[] { 22, 45 })
+        foreach (var distance in new[] { 22, 30, 34, 45 })
         {
             var enemy = FreeMonster("能看见的怪", 15, distance);
             var game = FreeGame(enemy);
@@ -153,13 +153,13 @@ internal static partial class HuntTests
                 game.Spells.Count == 0, "先选怪，确认前不移动不攻击");
             game.World = game.World with { Target = new(enemy.Id, 80, true, false, enemy.Position, 15) };
             game.Combat = FrameWithOpening(enemy.Id);
-            if (distance > 35)
+            if (distance > 30)
             {
                 game.FollowMovement = async (request, keepMoving, token) =>
                 {
                     Check(request.Route.Points.Count == 1 && request.Route.Points[0] == enemy.Position,
                         "直走且仅以怪物为目标");
-                    game.World = game.World with { Position = Position(new(11, 0, 0)) };
+                    game.World = game.World with { Position = Position(new(distance - 30, 0, 0)) };
                     Check(!await keepMoving(game.World, token), "起手可用立即停止直走");
                     return HuntMove.Interrupted;
                 };
@@ -167,7 +167,7 @@ internal static partial class HuntTests
                 Check(game.Moves.Count == 1, "超出射程才直走");
             }
             await bot.TickAsync(default);
-            Check(game.Spells.Count == 1 && game.Moves.Count == (distance > 35 ? 1 : 0), "进入射程立即起手");
+            Check(game.Spells.Count == 1 && game.Moves.Count == (distance > 30 ? 1 : 0), "进入射程立即起手");
         }
     }
 
@@ -240,6 +240,15 @@ internal static partial class HuntTests
         camera = new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.2217305f);
         Check(camera.Project(new(-5,0,0), bounds, settings) is null &&
             camera.Project(new(10,7,0), bounds, settings) is null, "身后和屏幕边缘不点击");
+        var activity = new HuntRoutePoint(10, -6.5m, 2.57m);
+        Check(camera.Project(activity, bounds, settings) is null &&
+            camera.Project(new(10, -4.21m, -.12m), bounds, settings) is null &&
+            camera.Project(activity, new Rectangle(120, 60, 1920, 1080), settings) is null,
+            "右上角活动按钮、小地图左下角和带偏移的大窗口均禁止选怪");
+        var besideMap = new HuntRoutePoint(10, -3.68m, 1.695m);
+        Check(camera.Project(besideMap, bounds, settings) == new Point(976, 100) &&
+            camera.Project(new(10, -6.5m, -1.15m), bounds, settings) is not null,
+            "禁区左侧和下方仍可选怪");
         var unit = new NearbyMonster(Guid.NewGuid(), 1, "目标", new(10, 0, -1.15m));
         var reader = new FakeReader
         {
@@ -261,6 +270,14 @@ internal static partial class HuntTests
         Check(await Select() && moves == 1 && input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0,
             "只在选怪时吸附并单击");
         input.LeftButtons.Clear();
+        reader.Monsters = new(new(Scope, [unit with { Position = activity }]), true);
+        reader.RecoveryUi = new(Scope, new(new(1234, 20), bounds));
+        Check(!await Select() && moves == 1 && input.LeftButtons.Count == 0, "活动按钮上已有光标时也禁止选怪");
+        reader.Monsters = new(new(Scope, [unit with { Position = besideMap }]), true);
+        reader.RecoveryUi = new(Scope, new(new(977, 100), bounds));
+        Check(!await Select() && input.LeftButtons.Count == 0, "误差仅一像素但实际光标在小地图禁区也不能按下左键");
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(640, 360), bounds));
         Check(!await game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
             shotGuard: (_, _, _, _) => false) && input.LeftButtons.Count == 0, "点击前射线被挡则不发送");
 
