@@ -11,9 +11,20 @@ internal static class RandomActionTests
 {
     internal static void Check()
     {
+        CheckDefaultBehavior();
+        BehaviorProfileTests.Check();
+        Task.Run(HuntTests.BehaviorSelectionAsync).GetAwaiter().GetResult();
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var worker = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/DmaSkillWorker.cs"));
+        foreach (var file in new[] { "Core/Accounts/BehaviorProfile.cs", "Application/Hunting/HuntBehavior.cs",
+            "Application/Hunting/HuntActionEngine.cs" })
+        {
+            var source = File.ReadAllText(Path.Combine(root.FullName, "Wow", file));
+            if (new[] { "Wow.Infrastructure", "WowSkillReader", "SkillObservation<", "IKeyboardInput",
+                "IMouseInput", "Hardware.Dma", "Hardware.KmBox" }.Any(source.Contains))
+                throw new Exception($"Behavior parameters must not own acquisition or input: {file}");
+        }
         var panels = File.ReadAllText(Path.Combine(root.FullName, "Wow/Infrastructure/Vmm/DmaHuntSession.Panels.cs"));
         if (!panels.Contains("snapshots.TryPanelActionAsync(") || !panels.Contains("snapshots.CheckMapAsync(") ||
             new[] { "ObservePanels(", "ObserveMapWindow(", "WowRecoveryUi", "WowSkillReader" }.Any(panels.Contains))
@@ -65,6 +76,26 @@ internal static class RandomActionTests
             (ui with { Blocked = true }).OpenKey(false) != null ||
             (ui with { Map = true }).OpenKey(true) != null ||
             (ui with { Bags = true }).OpenKey(false) != null) throw new Exception("Panel conflict");
+    }
+
+    private static void CheckDefaultBehavior()
+    {
+        var tempo = HuntTempo.At(HuntRhythm.DefaultPace);
+        if (tempo != new HuntTempo(52, 102, 27, 108, 204, 456, 7, 22))
+            throw new Exception("Default pace mapping changed");
+        var policy = new RandomHuntPolicy(new Random(123));
+        var pair = new StartupPanels(PanelKey.M, null);
+        for (int i = 0; i < 500; i++)
+        {
+            var jump = policy.DecideAsync(new(HuntOpportunity.Segment), default).Result;
+            if (jump.Action == OptionalAction.Jump &&
+                (jump.Count is < 1 or > 5 || jump.FirstYard is < 10 or > 16 ||
+                 (jump.Spacing, jump.IntervalMs) is not ((7, 1100) or (>= 18 and <= 45, >= 2000 and <= 5000))))
+                throw new Exception("Default jump range changed");
+            var bag = policy.DecideAsync(new(HuntOpportunity.LootFinished, Panels: pair), default).Result;
+            if (bag.Action == OptionalAction.Bags && bag.DurationMs is < 900 or > 2400)
+                throw new Exception("Default bag time changed");
+        }
     }
 }
 
@@ -176,6 +207,7 @@ internal static partial class HuntTests
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
         var game = new DmaHuntSession(provider, input, input, actions: engine);
         var world = await game.ReadWorldAsync(default);
+        await BehaviorProfileTests.CheckTimersAsync(world);
         foreach (var slow in new[] { false, true })
         {
             var invalid = new HuntActionEngine(new InvalidPolicy(slow), clock, new SelectFirst(PanelKey.M));
@@ -226,7 +258,12 @@ internal static partial class HuntTests
         Check(!source.BagsShown && !game.ViewingBags && input.Keys.Count == 4, "Bags closed and cooldown");
         clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
         await game.UpdatePanelsAsync(world, true, default);
+        Check(source.MapShown, "Map open before defense");
+        await game.UpdatePanelsAsync(world with { Target = world.Target with { Defending = true, Health = 10 } }, true, default);
+        Check(!source.MapShown && input.Keys.Count == 6, "Defense closes optional map before its deadline");
+        clock.Now = clock.Now.AddSeconds(HuntTempo.At(engine.Rhythm.Pace).PanelMax);
+        await game.UpdatePanelsAsync(world, true, default);
         await game.UpdatePanelsAsync(world with { Session = Scope with { Player = Guid.NewGuid() } }, false, default);
-        Check(input.Keys.Count == 5, "Do not toggle the next character's panel");
+        Check(input.Keys.Count == 7, "Do not toggle the next character's panel");
     }
 }

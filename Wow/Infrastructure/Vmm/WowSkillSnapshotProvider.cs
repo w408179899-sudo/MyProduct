@@ -684,13 +684,16 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (worldBlock is not null) return RejectInput(worldBlock);
             token.ThrowIfCancellationRequested();
             bool dispatched;
-            if (aim is not null)
+            if (aim is not null || action == HuntInput.SelectEnemyTab)
             {
-                if (candidate?.Position is not { } point) return RejectInput("candidate_missing");
                 var panels = CaptureInputPublication(Panels, token, default, out var panelFields)?.Value;
                 if (panels?.Session != expected.Session || !panelFields.Complete) return RejectInput("panels_unavailable");
                 if (panels.Bags) return RejectInput("bags_open");
                 if (panels.Map || panels.OtherOpen || panels.Blocked) return RejectInput("panel_open");
+            }
+            if (aim is not null)
+            {
+                if (candidate?.Position is not { } point) return RejectInput("candidate_missing");
                 if (Capture(Pose, token, requireComplete: true) is not
                     { Fields: { IsDead: false, Camera.Projection: { } projection } } pose ||
                     pose.Session != expected.Session) return RejectInput("projection_unavailable");
@@ -713,7 +716,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
         bool RejectInput(string reason)
         {
-            if (action == HuntInput.SelectEnemy)
+            if (action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab)
                 LogSelectionInput(expected, selection, "preflight", "blocked", reason: reason, mouse: aim is not null);
             return false;
         }

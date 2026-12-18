@@ -22,7 +22,7 @@ internal sealed partial class DmaHuntSession : IHuntPanels
                 _verifyAfter = _toggleAfter = 0;
             }
             else if (!allowPanel || Environment.TickCount64 >= current.CloseAt ||
-                current.Bags && frame.Target is { Defending: true, Health: > 0 })
+                frame.Target is { Defending: true, Health: > 0 })
                 await ClosePanelAsync(token).ConfigureAwait(false);
             return;
         }

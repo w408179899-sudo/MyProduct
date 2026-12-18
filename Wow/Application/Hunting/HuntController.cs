@@ -554,10 +554,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await MoveToPlannedPointAsync(frame, position, settings.TargetAcquireDistance, MaintainCandidateAsync, token).ConfigureAwait(false);
             return;
         }
-        if (inRange && CanShootDirectly(frame, await SelectionViewAsync(frame, token).ConfigureAwait(false), position, token))
+        if (inRange && CanPlanShot(frame, await SelectionViewAsync(frame, token).ConfigureAwait(false), position, token, out var mouseAvailable))
         {
             SetState(HuntState.Acquire);
-            var ready = await PrepareDirectSelectionAsync(frame, candidate, position, token).ConfigureAwait(false);
+            var ready = await PrepareDirectSelectionAsync(frame, candidate, position, mouseAvailable, token).ConfigureAwait(false);
             if (ready is null) return;
             if (IsSelectedFreeCandidate(ready, candidate) || await SelectEnemyAsync(ready, token, candidate: candidate, directShot: true).ConfigureAwait(false))
             {
@@ -596,7 +596,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (await SelectEnemyAsync(current, token).ConfigureAwait(false))
             _selectedAt = _clock.GetUtcNow();
-        else
+        else if (!settings.MonsterSnap.Hybrid || !_hybridTab)
             Exclude(candidate);
 
         Task<bool> MaintainCandidateAsync(HuntWorld current, CancellationToken cancellation) =>

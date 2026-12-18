@@ -119,10 +119,15 @@ internal sealed partial class HuntController
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
         if (settings.MonsterSnap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)
             selectionReach = AcquisitionLimit(candidate);
-        var sent = await game.TryInputAsync(frame, HuntInput.SelectEnemy, token, travelPetEnemy, candidate,
+        var mixed = settings.MonsterSnap.Hybrid && candidate != Guid.Empty && candidate == _selectingTarget;
+        var action = mixed && _hybridTab ? HuntInput.SelectEnemyTab : HuntInput.SelectEnemy;
+        var sent = await game.TryInputAsync(frame, action, token, travelPetEnemy, candidate,
             selectionReach, requireAttacker, directShot ? CanShootDirectly : null,
             onSelectionOutOfRange: _selectingTarget != Guid.Empty && candidate == _selectingTarget
-                ? () => _selectingTarget = Guid.Empty : null).ConfigureAwait(false);
+                ? () => _selectingTarget = Guid.Empty : null,
+            onMouseMiss: mixed ? () => _hybridTab = true : null).ConfigureAwait(false);
+        // The next attempt is only allowed after the existing target-confirmation wait.
+        if (mixed && sent) _hybridTab = true;
         if (travelPetEnemy != Guid.Empty)
             _petDefenseSelection = new(travelPetEnemy, sent ? _clock.GetUtcNow() : null);
         else if (sent && _nominatedDefense && frame.IsPetAttacking(_nominated))
@@ -156,7 +161,8 @@ internal sealed partial class HuntController
             ["stage"] = stage, ["reason"] = reason, ["result"] = result?.ToString(),
             ["distance"] = position is { } point ? Distance(frame, point) : null,
             ["targetAcquireDistance"] = settings.TargetAcquireDistance,
-            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = settings.MonsterSnap?.UseLeftClick == true ? "MouseLeft" : HuntWorld.SelectEnemyKey
+            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = settings.MonsterSnap.UseLeftClick &&
+                !(settings.MonsterSnap.Hybrid && _selectingTarget == target && _hybridTab) ? "MouseLeft" : HuntWorld.SelectEnemyKey
         });
     }
 

@@ -5,7 +5,7 @@ using Wow.Core.Skills;
 namespace Wow.Core.Hunting;
 
 internal enum HuntLife { Alive, Dead, Ghost }
-internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning }
+internal enum HuntInput { SelectEnemy, ReleaseSpirit, ReclaimCorpse, ConfirmSpiritHealer, SelectSpiritHealerOption, AcceptSpiritHealerWarning, SelectEnemyTab }
 internal enum HuntLootAction { Loot, Skin, StepAway }
 internal sealed record LootPossessionLimit(uint EntryId, long Carried, int Maximum);
 internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
@@ -131,7 +131,7 @@ internal interface IHuntSession : ISkillCombatSession
         await ReadLootAsync(id, token).ConfigureAwait(false);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null);
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);

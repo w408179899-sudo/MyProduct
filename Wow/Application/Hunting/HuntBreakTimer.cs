@@ -11,6 +11,13 @@ internal sealed class HuntBreakTimer(long started = 0)
     private long? _lastSafe;
     private long _elapsed;
     private long? _retry;
+    private BehaviorProfile _profile = BehaviorProfile.Default;
+    internal HuntTempo RestTempo(BehaviorProfile profile, int pace)
+    {
+        // Preserve the current break across model swaps while allowing live user pace changes.
+        if (!Active) _profile = profile;
+        return _profile.Tempo(pace);
+    }
     internal bool Active { get; private set; }
 
     internal void Schedule(long now, bool retry = false)

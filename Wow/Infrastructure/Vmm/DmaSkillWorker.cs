@@ -21,7 +21,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
     Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null,
     Action<string>? reportActivity = null, WorkerLiveSettings? live = null,
-    Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null)
+    Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null, HuntBehavior? behavior = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -34,7 +34,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                 var currentRadar = radarMaps;
                 var engine = new Lazy<HuntActionEngine>(() =>
                 {
-                    var selected = new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared), readRhythm: readRhythm);
+                    var selected = new HuntActionEngine(createActionPolicy?.Invoke() ?? new RandomHuntPolicy(Random.Shared),
+                        readRhythm: readRhythm, behavior: behavior);
                     logger.Info("hunt.actions.selected", new Dictionary<string, object?>
                     {
                         ["randomJumps"] = selected.JumpsEnabled,

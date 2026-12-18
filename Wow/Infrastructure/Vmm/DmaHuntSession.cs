@@ -101,20 +101,26 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         snapshots.TryCarePostureAsync(expected, rest, sit, token);
 
     public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null)
     {
         if (action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse)
             return await ClickResurrectionPopupAsync(expected, action, token).ConfigureAwait(false);
         if (action == HuntInput.SelectEnemy && monsterSnap is { UseLeftClick: true })
             return await SelectWithMouseAsync(expected, candidate == Guid.Empty ? petEnemy : candidate, petEnemy,
-                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, token).ConfigureAwait(false);
+                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss, token).ConfigureAwait(false);
+        if (action == HuntInput.SelectEnemyTab && (monsterSnap?.Hybrid != true || verifyGame is null)) return false;
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
+            HuntInput.SelectEnemyTab => DispatchHybridTabAsync(now, cancellation),
             HuntInput.SelectEnemy => DispatchEnemySelectionAsync(expected, now, petEnemy, candidate, cancellation),
             _ => Task.FromResult(false)
         }, token, action: action, selection: candidate, selectionReach: selectionReach,
             onDispatched: stall is null ? null : RecordSelection, requireAttacker: requireAttacker,
             tabShotGuard: shotGuard, onSelectionOutOfRange: onSelectionOutOfRange).ConfigureAwait(false);
+
+        async Task<bool> DispatchHybridTabAsync(HuntWorld now, CancellationToken cancellation) =>
+            now.OnTaxi != true && await verifyGame!(now.Session.ProcessId, cancellation).ConfigureAwait(false) &&
+            await DispatchEnemySelectionAsync(expected, now, petEnemy, candidate, cancellation).ConfigureAwait(false);
     }
 
     private async Task<bool> DispatchEnemySelectionAsync(HuntWorld expected, HuntWorld now, Guid petEnemy, Guid candidate,

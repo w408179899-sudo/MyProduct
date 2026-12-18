@@ -171,6 +171,57 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task MixedSelectionAsync()
+    {
+        var mixed = new MonsterSnapSettings { Hybrid = true }.Normalize();
+        Check(Enumerable.Range(0, 100).Count(mixed.ChooseMouse) == 65, "混合默认鼠标首选概率为 65%");
+        foreach (var scenario in new[] { "tab", "offscreen", "miss", "success", "wrong", "empty" })
+        {
+            var enemy = FreeMonster("混合目标", 15, 30);
+            var game = FreeGame(enemy);
+            if (scenario != "offscreen")
+                game.SelectionView = new(new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.22f), new(0, 0, 1280, 720));
+            var clock = new Clock();
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45,
+                MonsterSnap = mixed with { MousePercent = scenario == "tab" ? 0 : 100 } };
+            var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, settings);
+            game.SimulateMouseMiss = scenario == "miss";
+            await bot.TickAsync(default);
+            if (scenario == "miss")
+            {
+                Check(game.Inputs.Count == 0, "鼠标未到位不提交点击");
+                await bot.TickAsync(default);
+            }
+            if (scenario is "tab" or "offscreen" or "miss")
+            {
+                Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemyTab]) && game.Faces == 1 &&
+                    game.LastSelectionReach == 50 && game.Moves.Count == 0, $"混合选怪转向后用 Tab {scenario}");
+                continue;
+            }
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Faces == 0, "先用鼠标");
+            if (scenario == "success")
+            {
+                ConfirmTarget(game, enemy);
+                await bot.TickAsync(default);
+                Check(game.Inputs.Count == 1 && bot.State == HuntState.Fight, "已点中不补按 Tab");
+                continue;
+            }
+            if (scenario == "wrong")
+                game.World = game.World with { Target = new(Guid.NewGuid(), 80, true, false, enemy.Position, 15) };
+            clock.Advance(349);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 1, "确认期间不得重复输入");
+            clock.Advance(1);
+            await bot.TickAsync(default);
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemyTab]) &&
+                game.Spells.Count == 0, "确认未选中指定怪后再用 Tab");
+            game.Monsters = new(Scope, [enemy with { Id = Guid.NewGuid() }]);
+            clock.Advance(351);
+            await bot.TickAsync(default);
+            Check(game.Inputs.Count == 3 && game.Inputs[^1] == HuntInput.SelectEnemy, "新目标不能继承上一只的 Tab 补选");
+        }
+    }
+
     internal static async Task MonsterSnapSelectionAsync()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -273,6 +324,20 @@ internal static partial class HuntTests
         moves = 0;
         Check(!await Select() && !await Select() && !await Select() && moves == 2 &&
             input.LeftButtons.Count == 0, "同一目标连续两次无法定位时暂停重试");
+        var hybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true },
+            verifyGame: (_, _) => Task.FromResult(foreground));
+        var missed = false;
+        Check(!await hybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+            onMouseMiss: () => missed = true) && missed && input.Keys.Count == 0, "鼠标停滞通知下一轮补选");
+        Task<bool> MixedTab() => hybrid.TryInputAsync(reader.World, HuntInput.SelectEnemyTab, default, candidate: unit.Id);
+        foreground = false;
+        Check(!await MixedTab(), "窗口失焦不补选");
+        foreground = true;
+        reader.BagsShown = true;
+        Check(!await MixedTab() && input.Keys.Count == 0, "背包打开时不补选");
+        reader.BagsShown = false;
+        Check(await MixedTab() && input.Keys.SequenceEqual(["Tab"]), "混合模式可以单独补按 Tab");
+        input.Keys.Clear();
         reader.PoseRead = () => throw new Exception("Tab 不得读取投影");
         var tab = new DmaHuntSession(provider, input, input);
         outside = false;

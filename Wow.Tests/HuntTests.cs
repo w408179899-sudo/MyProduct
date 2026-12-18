@@ -1211,11 +1211,17 @@ internal static partial class HuntTests
             return Task.FromResult<SkillCombatFrame?>(Combat);
         }
         internal Func<Guid, CancellationToken, Task<bool>>? AuthorizeCandidate;
+        internal bool SimulateMouseMiss;
         internal decimal? LastSelectionReach;
         public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null)
+            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null)
         {
             LastSelectionReach = selectionReach;
+            if (SimulateMouseMiss && action == HuntInput.SelectEnemy)
+            {
+                onMouseMiss?.Invoke();
+                return false;
+            }
             if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return false;
             if (requireAttacker && !Monsters.Units.Any(unit => unit.Id == candidate && World.IsDefenseTarget(unit))) return false;
             if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&

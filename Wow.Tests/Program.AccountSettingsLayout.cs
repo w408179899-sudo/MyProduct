@@ -108,6 +108,26 @@ internal static partial class Program
         VerifyAndSwitch(segmented: true);
         VerifyAndSwitch(segmented: false);
         VerifyAndSwitch(segmented: true);
+        foreach (var restore in new[] { false, true })
+        {
+            using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+            DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+            {
+                var mixed = Find<RadioButton>(dialog, "snapHybrid");
+                var slider = Find<TrackBar>(dialog, "snapMousePercent");
+                Require(mixed.Checked == restore && slider.Visible == restore && slider.Value == (restore ? 72 : 65));
+                mixed.PerformClick();
+                slider.Value = 72;
+                Require(Find<Label>(dialog, "snapRatioLabel").Text.Contains("28%") && slider.Visible);
+                if (restore) { dialog.Close(); return; }
+                Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
+                Find<Button>(dialog, "saveAccountSettings").PerformClick();
+                PumpUntil(() => form.HasSaved);
+                var snap = accounts.Load().Single().Automation.MonsterSnap;
+                Require(snap is { Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m } &&
+                    schemes.Load().Single().Settings.MonsterSnap == snap);
+            });
+        }
 
         void VerifyAndSwitch(bool segmented)
         {
@@ -346,7 +366,15 @@ internal static partial class Program
                     var snapMouse = Find<RadioButton>(dialog, "snapMouse");
                     Require(snapMouse.Text == (language == UiText.English ? "Left click" : "鼠标左键") &&
                         snapMouse.Right <= snapMouse.Parent!.ClientSize.Width);
+                    var mixed = Find<RadioButton>(dialog, "snapHybrid");
+                    mixed.PerformClick();
+                    var ratio = Find<Label>(dialog, "snapRatioLabel");
+                    Require(mixed.Text == (language == UiText.English ? "Mixed" : "混合") &&
+                        mixed.Right <= mixed.Parent!.ClientSize.Width && ratio.Visible &&
+                        ratio.Text.Contains("65%") && ratio.Text.Contains("35%") &&
+                        ratio.Right <= ratio.Parent!.ClientSize.Width && ratio.Parent.Right <= ratio.Parent.Parent!.ClientSize.Width);
                     snapMouse.PerformClick();
+                    Require(!ratio.Visible);
                     foreach (var snapName in new[] { "snapHeight", "snapTolerance", "snapMoveMs", "snapCorrections", "snapEdge", "snapFov" })
                     {
                         var field = Find<NumericUpDown>(dialog, snapName);

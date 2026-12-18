@@ -19,14 +19,18 @@ internal sealed partial class DmaHuntSession
     private (Wow.Core.Skills.SkillGameSession Session, Guid Candidate, long At, int Count)? _lastAimFailure;
 
     private async Task<bool> SelectWithMouseAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
-        decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange, CancellationToken token)
+        decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange, Action? onMouseMiss, CancellationToken token)
     {
         if (candidate == Guid.Empty || verifyGame is null) return false;
         var failures = 0;
         if (_lastAimFailure is { } last && last.Session == expected.Session && last.Candidate == candidate)
         {
             var elapsed = Stopwatch.GetElapsedTime(last.At);
-            if (last.Count >= 2 && elapsed < TimeSpan.FromMilliseconds(750)) return false;
+            if (last.Count >= 2 && elapsed < TimeSpan.FromMilliseconds(750))
+            {
+                onMouseMiss?.Invoke();
+                return false;
+            }
             if (elapsed < TimeSpan.FromSeconds(3)) failures = last.Count;
         }
         await ReleaseCameraAsync().ConfigureAwait(false);
@@ -131,6 +135,8 @@ internal sealed partial class DmaHuntSession
 
         bool Block(string reason)
         {
+            if (reason is "cursor_stalled" or "cursor_outside" or "outside_view" or "shot_obstructed" or "move_failed")
+                onMouseMiss?.Invoke();
             if (reason is "cursor_stalled" or "cursor_outside")
                 _lastAimFailure = (expected.Session, candidate, Stopwatch.GetTimestamp(), failures + 1);
             snapshots.LogSelectionInput(expected, candidate, "mouse", "blocked", reason: reason, mouse: true,

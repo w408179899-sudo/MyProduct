@@ -183,17 +183,29 @@ internal sealed partial class HuntController
     private Guid _straightShotTarget;
     private bool StraightShot => _engaged != Guid.Empty && _engaged == _straightShotTarget;
 
+    private int MousePreference => actions?.Behavior.Current.Profile[BehaviorSocket.MousePreference] ?? settings.MonsterSnap.MousePercent;
+
     private Task<MonsterView?> SelectionViewAsync(HuntWorld frame, CancellationToken token) =>
-        settings.MonsterSnap is { UseLeftClick: true } && navigation is not null
+        settings.MonsterSnap.UseLeftClick && navigation is not null &&
+        (!settings.MonsterSnap.Hybrid || MousePreference > 0 || (_selectingTarget != Guid.Empty && !_hybridTab))
             ? game.ReadMonsterViewAsync(frame.Session, token) : Task.FromResult<MonsterView?>(null);
+
+    private bool CanPlanShot(HuntWorld frame, MonsterView? view, HuntRoutePoint target, CancellationToken token,
+        out bool mouseAvailable)
+    {
+        mouseAvailable = settings.MonsterSnap.UseLeftClick && view is not null &&
+            CanShootDirectly(frame, view, target, token);
+        return mouseAvailable || ((!settings.MonsterSnap.UseLeftClick || settings.MonsterSnap.Hybrid) &&
+            CanShootDirectly(frame, null, target, token));
+    }
 
     private bool CanShootDirectly(HuntWorld frame, MonsterView? view, HuntRoutePoint target, CancellationToken token)
     {
         if (navigation is null || !game.IsDirectMovementClear(frame.Position, target)) return false;
-        if (!settings.MonsterSnap.UseLeftClick)
+        if (view is null)
             return navigation.HasClearShot(frame.Position, null, target, MonsterSnapSettings.DefaultHeight, token);
         var snap = settings.MonsterSnap.Normalize();
-        return view is not null && view.Camera.Project(target, view.Bounds, snap) is not null &&
+        return view.Camera.Project(target, view.Bounds, snap) is not null &&
             navigation.HasClearShot(frame.Position, view.Camera, target, snap.Height, token);
     }
 
@@ -311,7 +323,9 @@ internal sealed partial class HuntController
             var fields = new Dictionary<string, object?>
             {
                 ["targetId"] = _nominated, ["name"] = choice.Monster.Name,
-                ["action"] = choice.DirectShot ? (settings.MonsterSnap.UseLeftClick ? "mouse_direct" : "tab_direct") : choice.Route is null && inStopRange ? "select" : "approach",
+                ["action"] = choice.DirectShot
+                    ? settings.MonsterSnap.Hybrid ? "mixed_direct" : settings.MonsterSnap.UseLeftClick ? "mouse_direct" : "tab_direct"
+                    : choice.Route is null && inStopRange ? "select" : "approach",
                 ["petSupport"] = frame.PetCombatPriority(choice.Monster) > 0,
                 ["defense"] = defense,
                 ["clearsFor"] = choice.ClearsFor == Guid.Empty ? null : choice.ClearsFor,
@@ -331,13 +345,13 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles, bool excludeUnreachable, bool defense, MonsterView? view)
     {
         if (units.Length == 0) return null;
-        if (!settings.MonsterSnap.UseLeftClick || view is not null)
+        if (!settings.MonsterSnap.UseLeftClick || settings.MonsterSnap.Hybrid || view is not null)
         {
             foreach (var unit in units.OrderBy(unit => PathRecordingBuffer.Distance(frame.Position.Point, unit.Position!.Value) + Penalty(unit)))
                 if (InAcquireRange(frame, unit.Position!.Value, unit.Id) &&
                     !monsterObstacles.Blocks(frame.Position.Point, unit.Position.Value) &&
-                    CanShootDirectly(frame, view, unit.Position.Value, token))
-                    return new(unit, null, DirectShot: true);
+                    CanPlanShot(frame, view, unit.Position.Value, token, out var mouseAvailable))
+                    return new(unit, null, DirectShot: true, MouseAvailable: mouseAvailable);
         }
         var nearest = units[0];
         var nearestDirect = CanReachFreeTargetDirectly(frame, nearest.Position!.Value, monsterObstacles, token);
@@ -418,7 +432,7 @@ internal sealed partial class HuntController
         {
             if (SkipExpiredFreeSelection(frame)) return;
             SetState(HuntState.Acquire);
-            var ready = await PrepareDirectSelectionAsync(frame, id, position, token).ConfigureAwait(false);
+            var ready = await PrepareDirectSelectionAsync(frame, id, position, choice.MouseAvailable, token).ConfigureAwait(false);
             if (ready is null) return;
             await TryRequestFreeSelectionAsync(ready, id, started, token, directShot: true).ConfigureAwait(false);
             return;
@@ -527,8 +541,8 @@ internal sealed partial class HuntController
                     if (!await RefreshTargetAsync(current, cancellation).ConfigureAwait(false)) return false;
                     if (_engaged != id && _selectedAt is null &&
                         InAcquireRange(current, latest, id) && !monsterObstacles.Blocks(current.Position.Point, latest) &&
-                        CanShootDirectly(current, await SelectionViewAsync(current, cancellation).ConfigureAwait(false),
-                            latest, cancellation))
+                        CanPlanShot(current, await SelectionViewAsync(current, cancellation).ConfigureAwait(false),
+                            latest, cancellation, out _))
                     {
                         // Stop the approach before turning for Tab or aiming the mouse.
                         BeginSelection(id);
@@ -727,10 +741,11 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntWorld?> PrepareDirectSelectionAsync(HuntWorld frame, Guid id,
-        HuntRoutePoint position, CancellationToken token)
+        HuntRoutePoint position, bool mouseAvailable, CancellationToken token)
     {
         BeginSelection(id);
-        if (settings.MonsterSnap.UseLeftClick || IsSelectedFreeCandidate(frame, id)) return frame;
+        if (settings.MonsterSnap.Hybrid && !mouseAvailable) _hybridTab = true;
+        if ((settings.MonsterSnap.UseLeftClick && !_hybridTab) || IsSelectedFreeCandidate(frame, id)) return frame;
         var faced = await game.FaceAsync(frame, position,
             (current, _) => Task.FromResult(Valid(current)), token).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
@@ -744,7 +759,14 @@ internal sealed partial class HuntController
 
     private Guid _selectingTarget;
 
-    private void BeginSelection(Guid id) => _selectingTarget = id;
+    private bool _hybridTab;
+
+    private void BeginSelection(Guid id)
+    {
+        if (_selectingTarget == id) return;
+        _selectingTarget = id;
+        _hybridTab = settings.MonsterSnap.Hybrid && !settings.MonsterSnap.ChooseMouse(Random.Shared.Next(100), MousePreference);
+    }
 
     private decimal AcquisitionLimit(Guid id) =>
         settings.TargetAcquireDistance + (id != Guid.Empty && id == _selectingTarget ? 5m : 0m);
@@ -1037,5 +1059,5 @@ internal sealed partial class HuntController
     }
 
     private sealed record FreeCandidate(NearbyMonster Monster, CoordinateRoute? Route, Guid ClearsFor = default,
-        bool OffMeshDefense = false, bool DirectShot = false);
+        bool OffMeshDefense = false, bool DirectShot = false, bool MouseAvailable = false);
 }

@@ -3268,6 +3268,10 @@
   <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
   <data name="奥格瑞玛" xml:space="preserve"><value>Orgrimmar</value></data>
   <data name="所有账号共享名单。按物品全名匹配，保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>All accounts share these lists. Exact names only. Keep, Discard and Auction override Sell.</value></data>
+  <data name="混合" xml:space="preserve"><value>Mixed</value></data>
+  <data name="鼠标" xml:space="preserve"><value>Mouse</value></data>
+  <data name="鼠标首选概率" xml:space="preserve"><value>Mouse first probability</value></data>
+  <data name="混合模式每次选新目标时按比例决定先用哪种方式。鼠标点不到或未选中指定怪物时，改用 Tab。滑块只控制首次选择。" xml:space="preserve"><value>Mixed mode chooses the first method once per target. If the mouse cannot click or misses the intended enemy, Tab takes over. The slider only affects the first attempt.</value></data>
   <data name="鼠标左键" xml:space="preserve"><value>Left click</value></data>
   <data name="重置吸附参数" xml:space="preserve"><value>Reset snap settings</value></data>
   <data name="瞄准高度（码）" xml:space="preserve"><value>Aim height (yd)</value></data>
@@ -3277,7 +3281,7 @@
   <data name="屏幕边缘留白（像素）" xml:space="preserve"><value>Screen margin (px)</value></data>
   <data name="水平视场角（0 自动）" xml:space="preserve"><value>Horizontal FOV (0 auto)</value></data>
   <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
-  <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. If off screen or misaligned, neither click nor Tab is sent.</value></data>
+  <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. In mouse-only mode, an off-screen or misaligned target triggers neither a click nor Tab.</value></data>
   <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。容差 3 表示横纵误差都不超过 3 像素才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. A tolerance of 3 allows up to 3 pixels on each axis.</value></data>
   <data name="移动时间越短越快。修正次数为 0 时只移动一次。边缘留白用于避开屏幕四周的按钮，不能识别遮挡。" xml:space="preserve"><value>Shorter moves are faster. Zero corrections allows one move. Margins avoid screen edges but cannot detect obstructions.</value></data>
   <data name="视场角建议用 0 自动读取。需要手动校准时可填 30 至 140 度，例如 70。" xml:space="preserve"><value>Use 0 for automatic FOV or enter 30 to 140 degrees, for example 70.</value></data>

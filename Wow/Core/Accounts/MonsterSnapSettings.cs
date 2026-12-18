@@ -3,6 +3,10 @@ namespace Wow.Core.Accounts;
 internal sealed record MonsterSnapSettings
 {
     public bool UseLeftClick { get; init; }
+    public bool Hybrid { get; init; }
+    public int MousePercent { get; init; } = 65;
+    internal bool ChooseMouse(int roll) => ChooseMouse(roll, null);
+    internal bool ChooseMouse(int roll, int? preference) => Hybrid ? roll < (preference ?? MousePercent) : UseLeftClick;
     internal const decimal DefaultHeight = 1.15m;
     public decimal Height { get; init; } = DefaultHeight;
     public int TolerancePixels { get; init; } = 3;
@@ -13,6 +17,8 @@ internal sealed record MonsterSnapSettings
 
     internal MonsterSnapSettings Normalize() => this with
     {
+        UseLeftClick = Hybrid || UseLeftClick,
+        MousePercent = Math.Clamp(MousePercent, 0, 100),
         Height = Math.Clamp(Height, 0, 8),
         TolerancePixels = Math.Clamp(TolerancePixels, 1, 20),
         MoveMs = Math.Clamp(MoveMs, 4, 200),

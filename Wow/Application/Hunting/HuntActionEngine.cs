@@ -29,7 +29,8 @@ internal readonly record struct StartupPanels(PanelKey First, PanelKey? Second)
 
 // A policy receives gameplay facts and the startup selection, never session handles or input devices.
 internal readonly record struct ActionContext(HuntOpportunity Opportunity, double Length = 0,
-    bool Defending = false, bool OnTaxi = false, StartupPanels Panels = default, int Pace = 50);
+    bool Defending = false, bool OnTaxi = false, StartupPanels Panels = default, int Pace = 50,
+    BehaviorProfile? Profile = null);
 internal readonly record struct ActionPlan(OptionalAction Action, long DurationMs = 0,
     int Count = 0, int FirstYard = 0, int Spacing = 0, int IntervalMs = 0, PanelKey Panel = PanelKey.M);
 
@@ -42,31 +43,42 @@ internal sealed class RandomHuntPolicy(Random random) : IHuntActionPolicy
 {
     public ValueTask<ActionPlan> DecideAsync(ActionContext context, CancellationToken token)
     {
-        var tempo = HuntTempo.At(context.Pace);
+        var profile = context.Profile ?? BehaviorProfile.Default;
+        var tempo = profile.Tempo(context.Pace);
         ActionPlan plan = context.Opportunity switch
         {
-            HuntOpportunity.Segment when random.Next(100) < tempo.JumpPercent => Jumps(),
-            HuntOpportunity.PanelCheck => new(OptionalAction.Panel, 1200 + (long)(-Math.Log(1 - random.NextDouble()) * 5200),
+            HuntOpportunity.Segment when random.Next(100) < tempo.JumpPercent => Jumps(profile),
+            HuntOpportunity.PanelCheck => new(OptionalAction.Panel, PanelDuration(profile),
                 Panel: context.Panels.Choose(random)),
-            HuntOpportunity.LootFinished when context.Panels.IncludesBags && random.Next(100) < tempo.BagPercent => new(OptionalAction.Bags, random.Next(900, 2401)),
+            HuntOpportunity.LootFinished when context.Panels.IncludesBags && random.Next(100) < tempo.BagPercent =>
+                new(OptionalAction.Bags, profile.Sample(BehaviorSocket.BagDuration, random, 900, 2400)),
             _ => default
         };
         return ValueTask.FromResult(plan);
     }
 
-    private ActionPlan Jumps()
+    private long PanelDuration(BehaviorProfile profile)
     {
-        var repeat = random.Next(3) == 0;
-        return new(OptionalAction.Jump, Count: random.Next(1, 6), FirstYard: random.Next(10, 17),
-            Spacing: repeat ? 7 : random.Next(18, 46), IntervalMs: repeat ? 1100 : random.Next(2000, 5001));
+        var scale = profile[BehaviorSocket.PanelDuration] is { } duration ? 1200 + duration * 80 : 5200;
+        return Math.Min(BehaviorProfile.MaxPanelMs, 1200 + (long)(-Math.Log(1 - random.NextDouble()) * scale));
+    }
+
+    private ActionPlan Jumps(BehaviorProfile profile)
+    {
+        var repeat = profile[BehaviorSocket.RepeatJump] is { } percent ? random.Next(100) < percent : random.Next(3) == 0;
+        return new(OptionalAction.Jump, Count: profile.Sample(BehaviorSocket.JumpCount, random, 1, 5),
+            FirstYard: profile.Sample(BehaviorSocket.FirstJumpDistance, random, 10, 16),
+            Spacing: repeat ? 7 : profile.Sample(BehaviorSocket.JumpSpacing, random, 18, 45),
+            IntervalMs: repeat ? 1100 : profile.Sample(BehaviorSocket.JumpInterval, random, 2000, 5000));
     }
 }
 
 internal sealed class HuntActionEngine(IHuntActionPolicy policy, TimeProvider? clock = null, Random? selectionRandom = null,
-    Func<HuntRhythm>? readRhythm = null)
+    Func<HuntRhythm>? readRhythm = null, HuntBehavior? behavior = null)
 {
-    internal StartupPanels Panels { get; } = StartupPanels.Draw(selectionRandom ?? Random.Shared);
-    internal bool JumpsEnabled { get; } = (selectionRandom ?? Random.Shared).Next(2) == 0;
+    internal HuntBehavior Behavior { get; } = behavior ?? new(selectionRandom);
+    internal StartupPanels Panels => Behavior.Current.Panels;
+    internal bool JumpsEnabled => Behavior.Current.JumpsEnabled;
     private long _panelStart = Now(clock);
     private double _panelRoll = Random.Shared.NextDouble();
     private long _nextBag;
@@ -89,39 +101,43 @@ internal sealed class HuntActionEngine(IHuntActionPolicy policy, TimeProvider? c
         }
     }
 
-    internal SegmentJumps? StartSegment(double length, CancellationToken token) =>
-        JumpsEnabled && !BreakActive && double.IsFinite(length) && length >= 32
-            ? new(length, DecideAsync(new(HuntOpportunity.Segment, length), token)) : null;
+    internal SegmentJumps? StartSegment(double length, CancellationToken token)
+    {
+        var state = Behavior.Current;
+        return state.JumpsEnabled && !BreakActive && double.IsFinite(length) && length >= 32
+            ? new(length, DecideAsync(new(HuntOpportunity.Segment, length, Panels: state.Panels,
+                Pace: Rhythm.Pace, Profile: state.Profile), token)) : null;
+    }
 
     internal async Task<ActionPlan> PanelAsync(HuntWorld frame, HuntOpportunity opportunity, CancellationToken token)
     {
-        if (frame.Life != HuntLife.Alive) return default;
+        if (frame.Life != HuntLife.Alive || frame.PlayerCastingOrChanneling ||
+            frame.Target is { Defending: true, Health: > 0 }) return default;
+        var state = Behavior.Current;
         var now = (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds();
         var bags = opportunity == HuntOpportunity.LootFinished;
-        if (bags)
+        if (bags && (!state.Panels.IncludesBags || now < _nextBag)) return default;
+        var pace = Rhythm.Pace;
+        if (!bags)
         {
-            if (!Panels.IncludesBags || frame.Target is { Defending: true, Health: > 0 } || now < _nextBag) return default;
-        }
-        else
-        {
-            var tempo = HuntTempo.At(Rhythm.Pace);
+            var tempo = state.Profile.Tempo(pace);
             if (opportunity != HuntOpportunity.PanelCheck ||
                 now - _panelStart < (tempo.PanelMin + _panelRoll * (tempo.PanelMax - tempo.PanelMin)) * 1000) return default;
             _panelStart = now;
             _panelRoll = Random.Shared.NextDouble();
         }
-        var plan = await DecideAsync(new(opportunity, Defending: frame.Target.Defending, OnTaxi: frame.OnTaxi == true),
+        var plan = await DecideAsync(new(opportunity, Defending: frame.Target.Defending, OnTaxi: frame.OnTaxi == true,
+            Panels: state.Panels, Pace: pace, Profile: state.Profile),
             token).ConfigureAwait(false);
         if (plan.Action != (bags ? OptionalAction.Bags : OptionalAction.Panel) ||
-            !bags && !Panels.Allows(plan.Panel) || plan.DurationMs < 500 || plan.DurationMs > long.MaxValue - Environment.TickCount64 - 60000 ||
+            !bags && !state.Panels.Allows(plan.Panel) || plan.DurationMs < 500 || plan.DurationMs > long.MaxValue - Environment.TickCount64 - 60000 ||
             bags && plan.DurationMs > 4000) return default;
-        if (bags) _nextBag = now + 45000;
-        return plan;
+        if (bags) _nextBag = now + state.Profile.BagCooldownMs;
+        return plan with { DurationMs = Math.Min(plan.DurationMs, bags ? 2400 : BehaviorProfile.MaxPanelMs) };
     }
 
     private async Task<ActionPlan> DecideAsync(ActionContext context, CancellationToken token)
     {
-        context = context with { Panels = Panels, Pace = Rhythm.Pace };
         if (policy is RandomHuntPolicy) return await policy.DecideAsync(context, token).ConfigureAwait(false);
         // External inference is optional. Ignore late results, even if the adapter ignores cancellation.
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);

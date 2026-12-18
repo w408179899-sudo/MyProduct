@@ -7,43 +7,69 @@ internal sealed partial class AccountSettingsForm
 {
     private readonly RadioButton _snapTab = new() { Name = "snapTab", Text = "Tab", AutoSize = true };
     private readonly RadioButton _snapMouse = new() { Name = "snapMouse", Text = UiText.Get("鼠标左键"), AutoSize = true };
+    private readonly RadioButton _snapHybrid = new() { Name = "snapHybrid", Text = UiText.Get("混合"), AutoSize = true };
+    private readonly TrackBar _snapRatio = new()
+    {
+        Name = "snapMousePercent", Minimum = 0, Maximum = 100, Value = 65, Width = 155,
+        TickFrequency = 10, LargeChange = 5, AccessibleName = UiText.Get("鼠标首选概率")
+    };
     private MonsterSnapSettings _snapSettings = new();
     private SnapFields? _snapFields;
 
     private Control CreateMonsterSnapCard()
     {
         var card = SectionWithHelp("选怪吸附", "monsterSnapHelp", [
-            "Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。目标出屏或未对准时不点击，也不按 Tab。",
+            "Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。",
+            "混合模式每次选新目标时按比例决定先用哪种方式。鼠标点不到或未选中指定怪物时，改用 Tab。滑块只控制首次选择。",
             "两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。射程内直接起手，超出射程时直走到能起手的位置，不绕路。",
             "瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。容差 3 表示横纵误差都不超过 3 像素才点击。",
             "移动时间越短越快。修正次数为 0 时只移动一次。边缘留白用于避开屏幕四周的按钮，不能识别遮挡。",
             "视场角建议用 0 自动读取。需要手动校准时可填 30 至 140 度，例如 70。"
-        ], Row(Caption(UiText.Get("选怪方式")), _snapTab, _snapMouse));
-        _snapMouse.CheckedChanged += (_, _) =>
+        ], Row(Caption(UiText.Get("选怪方式")), _snapTab, _snapMouse, _snapHybrid));
+        var ratio = Caption("");
+        ratio.Name = "snapRatioLabel";
+        var ratioRow = Row(_snapRatio, ratio);
+        card.Controls.Add(ratioRow);
+        void UpdateRatio() => ratio.Text = $"{UiText.Get("鼠标")} {_snapRatio.Value}% / Tab {100 - _snapRatio.Value}%";
+        UpdateRatio();
+        _snapRatio.ValueChanged += (_, _) => { UpdateRatio(); MarkDirty(); };
+        _snapMouse.CheckedChanged += UpdateMode;
+        _snapHybrid.CheckedChanged += UpdateMode;
+        ratioRow.Visible = false;
+        return card;
+
+        void UpdateMode(object? sender, EventArgs args)
         {
+            var mouse = _snapMouse.Checked || _snapHybrid.Checked;
             card.SuspendLayout();
             try
             {
-                if (_snapMouse.Checked && _snapFields is null)
+                ratioRow.Visible = _snapHybrid.Checked;
+                if (mouse && _snapFields is null)
                     _snapFields = new SnapFields(this, card, _snapSettings);
-                _snapFields?.Show(_snapMouse.Checked);
+                _snapFields?.Show(mouse);
             }
             finally { card.ResumeLayout(true); }
             MarkDirty();
-        };
-        return card;
+        }
     }
 
     private void ApplyMonsterSnap(MonsterSnapSettings settings)
     {
         _snapSettings = settings.Normalize();
         _snapTab.Checked = !_snapSettings.UseLeftClick;
-        _snapMouse.Checked = _snapSettings.UseLeftClick;
+        _snapMouse.Checked = _snapSettings.UseLeftClick && !_snapSettings.Hybrid;
+        _snapHybrid.Checked = _snapSettings.Hybrid;
+        _snapRatio.Value = _snapSettings.MousePercent;
         _snapFields?.Apply(_snapSettings);
     }
 
     private MonsterSnapSettings ReadMonsterSnap() =>
-        (_snapFields?.Read() ?? _snapSettings) with { UseLeftClick = _snapMouse.Checked };
+        (_snapFields?.Read() ?? _snapSettings) with
+        {
+            UseLeftClick = _snapMouse.Checked || _snapHybrid.Checked,
+            Hybrid = _snapHybrid.Checked, MousePercent = _snapRatio.Value
+        };
 
     private sealed class SnapFields
     {

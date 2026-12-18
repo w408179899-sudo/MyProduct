@@ -27,7 +27,7 @@ internal sealed partial class HuntController
             _clock.GetUtcNow() < _breakAfter) return false;
 
         var rhythm = actions.Rhythm;
-        var tempo = HuntTempo.At(rhythm.Pace);
+        var tempo = actions.Breaks.RestTempo(actions.Behavior.Current.Profile, rhythm.Pace);
         if (!actions.Breaks.BeginIfDue(actions.NowMs, tempo)) return false;
         var position = frame.Position.Point;
         var danger = HuntMonsterObstacles.ForBreak(survey);

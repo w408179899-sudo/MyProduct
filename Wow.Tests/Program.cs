@@ -201,6 +201,7 @@ internal static partial class Program
             ("账号写入失败恢复共享方案", AccountConfigurationTests.SchemeRollback),
             ("账号设置弹窗快速打开", AccountSettingsOpensQuickly),
             ("账号设置 整备期间可操作其他账号", AccountSettingsAllowsOtherAccountsDuringMaintenance),
+            ("混合选怪 比例、落点与确认后补选", () => HuntTests.MixedSelectionAsync().GetAwaiter().GetResult()),
             ("Tab 选怪 三维直锁、五码缓冲与直走起手", () => HuntTests.TabStraightOpeningAsync().GetAwaiter().GetResult()),
             ("选怪吸附 屏内直锁先起手与超距直走", () => HuntTests.MonsterSnapStraightOpeningAsync().GetAwaiter().GetResult()),
             ("选怪吸附 投影、输入互斥和快照边界", () => HuntTests.MonsterSnapSelectionAsync().GetAwaiter().GetResult()),

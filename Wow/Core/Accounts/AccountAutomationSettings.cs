@@ -92,6 +92,7 @@ internal sealed record AccountAutomationSettings
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
+        MonsterSnap = (MonsterSnap ?? new()).Normalize(),
         MonsterAvoidance = MonsterAvoidance?.NormalizeOverride(),
         AutoEquip = (AutoEquip ?? new()).Normalize(),
         StationaryRadius = Math.Clamp(StationaryRadius, 1, 500),
