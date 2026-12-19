@@ -6,6 +6,62 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task DelayedCorpseAsync()
+    {
+        foreach (var missing in new[] { true, false })
+        {
+            var (game, clock, bot, log, loot) = await StartLootInteractionAsync(false, delayed: true);
+            game.Loot = loot with { Corpse = missing ? null : loot.Corpse! with { Lootable = false, Skinnable = false } };
+            clock.Advance(1_999);
+            await bot.TickAsync(default);
+            Check(game.LootActions.Count == 0 && log.Entries.All(e => e.EventName != "hunt.loot.skipped"),
+                "尸体或掉落标志延迟时保留原目标。");
+            clock.Advance(1);
+            await bot.TickAsync(default);
+            Check(log.Entries.Any(e => e.EventName == "hunt.loot.skipped" && Equals(e.Fields["target"], loot.Id) &&
+                Equals(e.Fields["reason"], missing ? "corpse_missing" : "no_loot_or_skin")), "两秒后区分未见尸体与无掉落标志。");
+        }
+    }
+
+    internal static async Task LootSnapshotRecoveryAsync()
+    {
+        var delayed = await StartLootInteractionAsync(false, delayed: true);
+        delayed.Clock.Advance(800);
+        await delayed.Bot.TickAsync(default);
+        delayed.Clock.Advance(700);
+        delayed.Game.Loot = delayed.Loot;
+        await delayed.Bot.TickAsync(default);
+        Check(delayed.Game.LootTargets.SequenceEqual([delayed.Loot.Id]), "第 1.5 秒可拾取时立即交互。");
+
+        foreach (var submitted in new[] { false, true })
+        {
+            var (game, clock, bot, log, loot) = await StartLootInteractionAsync(false, delayed: !submitted);
+            clock.Advance(900);
+            if (!submitted) await bot.TickAsync(default);
+            game.LootRead = (id, _) =>
+            {
+                clock.Advance(2_000);
+                throw new HuntSnapshotTimeoutException("hunt.loot", id);
+            };
+            await bot.TickAsync(default);
+            clock.Advance(26_000);
+            game.LootRead = null;
+            game.MonsterRead = _ => throw new HuntSnapshotTimeoutException("hunt.monsters", Guid.Empty);
+            await bot.TickAsync(default);
+            game.MonsterRead = null;
+            clock.Advance(4_000);
+            game.Loot = loot;
+            await bot.TickAsync(default);
+            game.Loot = loot with { Corpse = loot.Corpse! with { Lootable = false } };
+            await bot.TickAsync(default);
+            Check(game.LootTargets.SequenceEqual([loot.Id]) &&
+                log.Entries.Any(e => e.EventName == "hunt.loot.confirmed") &&
+                log.Entries.Any(e => e.EventName == "hunt.loot.snapshot_paused" && Equals(e.Fields["channel"], "hunt.monsters")) &&
+                log.Entries.All(e => e.EventName is not ("hunt.loot.open_timeout" or "hunt.loot.unconfirmed")),
+                "连续快照中断后处理原尸体，已提交的交互只能确认，不能重发。");
+        }
+    }
+
     internal static async Task LootPossessionLimitAsync()
     {
         var (game, _, bot, log, loot) = await StartLootInteractionAsync(openWindow: true);
@@ -81,7 +137,7 @@ internal static partial class HuntTests
     }
 
     private static async Task<(Fake Game, Clock Clock, HuntController Bot,
-        InMemoryAppLogger Log, HuntLoot Loot)> StartLootInteractionAsync(bool openWindow)
+        InMemoryAppLogger Log, HuntLoot Loot)> StartLootInteractionAsync(bool openWindow, bool delayed = false)
     {
         var unit = FreeMonster("窗口里留有物品的尸体", 15, 2);
         var clock = new Clock();
@@ -96,8 +152,9 @@ internal static partial class HuntTests
         var loot = LootFrame(unit.Id, Start, corpse) with { SoftInteract = unit.Id };
         game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position) };
         game.Monsters = new(Scope, []);
-        game.Loot = loot;
+        game.Loot = delayed ? loot with { Corpse = null } : loot;
         await bot.TickAsync(default);
+        if (delayed) return (game, clock, bot, log, loot);
         Check(game.LootActions.SequenceEqual([HuntLootAction.Loot]), "先通过正常流程发送拾取交互键。");
 
         if (!openWindow) return (game, clock, bot, log, loot);

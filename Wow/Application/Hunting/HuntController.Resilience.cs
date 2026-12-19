@@ -47,6 +47,18 @@ internal sealed partial class HuntController
             error is (TimeoutException or IOException or HuntInputReleaseException or OperationCanceledException))
         {
             var read = error as HuntSnapshotTimeoutException;
+            // Include the failed read itself in the pause, not just the recovery backoff.
+            // Travel loot keeps its separate best-effort deadline.
+            if (read is not null && _huntLoot.Active is { } loot && TravelLoot is null)
+            {
+                loot.Pause(loot.Since is { } since && since > now ? since : now);
+                if (_failedOperation != read.Channel || now >= _nextRecoveryLog)
+                    logger.Info("hunt.loot.snapshot_paused", new Dictionary<string, object?>
+                    {
+                        ["target"] = loot.Target, ["phase"] = loot.Phase.ToString(),
+                        ["submitted"] = loot.WasSubmitted, ["channel"] = read.Channel
+                    });
+            }
             if (read is not null) progressMonitor?.ObserveReadTimeout(read.Channel);
             reportActivity?.Invoke(read is null ? "尝试恢复" : "等待数据");
             if (read is { MissingInitialWorldObjects: true } && workflows is not null &&

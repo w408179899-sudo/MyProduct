@@ -6,6 +6,71 @@ namespace Wow.Tests;
 
 internal static class MonsterSnapshotTests
 {
+    internal static void PlayerLocationCache()
+    {
+        var locator = new WowMonsterProbe.Capture.PlayerLocator();
+        var session = new MonsterSession(new(1, 0x10000), 0x20000, 0x30000, Guid.NewGuid(), 1);
+        var rows = new byte[32768];
+        var header = new byte[16];
+        WriteUInt64LittleEndian(header, 1024);
+        WriteUInt64LittleEndian(header.AsSpan(8), 0x40000);
+        var fullReads = 0;
+        var shortTable = false;
+        var shortSlot = false;
+        uint template = 10;
+        void Move(int index)
+        {
+            Array.Clear(rows);
+            session.Actor.TryWriteBytes(rows.AsSpan(index * 32));
+            WriteUInt64LittleEndian(rows.AsSpan(index * 32 + 24), 0x50000);
+        }
+        var memory = new WowMonsterProbe.MonsterMemory((address, length, _) =>
+        {
+            if (address == 0x30060) return header.ToArray();
+            if (address == 0x40000 && length == rows.Length)
+            {
+                fullReads++;
+                return shortTable ? rows[..32480] : rows.ToArray();
+            }
+            if (address >= 0x40000 && address < 0x48000 && length == 32)
+                return shortSlot ? [] : rows.AsSpan((int)(address - 0x40000), 32).ToArray();
+            if (address == 0x50008) return BitConverter.GetBytes(0x60000UL);
+            if (address == 0x60034) return BitConverter.GetBytes(0x80);
+            if (address == 0x50080) return BitConverter.GetBytes(0x70000UL);
+            var data = new byte[length];
+            if (address == 0x70008)
+            {
+                WriteUInt64LittleEndian(data, 0x50000);
+                session.Actor.TryWriteBytes(data.AsSpan(8));
+            }
+            else if (address == 0x70000 + WowMonsterFactionTable.FactionTemplateOffset)
+                WriteUInt32LittleEndian(data, template);
+            else Check(address is 0x726D8 or 0x75EB0);
+            return data;
+        });
+        Move(5);
+        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 10 && fullReads == 1);
+        template = 20;
+        shortTable = true;
+        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 20 && fullReads == 1);
+        shortSlot = true;
+        try { locator.ReadPlayerFaction(memory, session); Check(false); }
+        catch (WowDmaShortReadException) { }
+        shortSlot = shortTable = false;
+        var before = fullReads;
+        Check(locator.ReadPlayerFaction(memory, session).Object == 0x70000 && fullReads == before + 1);
+        Move(21);
+        locator.ReadPlayerFaction(memory, session);
+        Check(fullReads == before + 2);
+        session = session with { Map = 2 };
+        locator.ReadPlayerFaction(memory, session);
+        Check(fullReads == before + 3);
+        session = session with { Actor = Guid.NewGuid() };
+        Move(21);
+        locator.ReadPlayerFaction(memory, session);
+        Check(fullReads == before + 4);
+    }
+
     internal static void TargetContinuityTreatsInactiveEntityAsUnverified()
     {
         var readMonster = typeof(WowMonsterProbe.Capture).GetMethod("ReadMonster",

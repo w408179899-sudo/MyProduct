@@ -55,6 +55,7 @@ internal static class WowMonsterProbe
         private WowMonsterRankLayout? _rank;
         private WowPetCombatLayout? _petCombat;
         private MonsterSession? _factionScope;
+        private readonly PlayerLocator _player = new();
         private WowMonsterFactionTemplates? _factionTemplates;
         private string? _lastIssue;
 
@@ -93,7 +94,7 @@ internal static class WowMonsterProbe
                 var layout = _layout!;
                 var initial = ReadSession(memory, identity, layout, ref owner);
                 session = initial;
-                var actor = ReadPlayerFaction(memory, initial);
+                var actor = _player.ReadPlayerFaction(memory, initial);
                 byte[] ReadFaction(ulong address, int length) => memory.Read(address, length, fresh: true);
                 if (_factionScope != initial)
                 {
@@ -356,8 +357,8 @@ internal static class WowMonsterProbe
             return (unitFlags & (blocked | playerControlled)) != 0 || (flags3 & 0x100) != 0 || (dynamicFlags & 3) == 1;
         }
 
-        private readonly record struct PlayerTable(WowMonsterPlayerFaction Faction, ulong Object, ulong Slot,
-            byte[] Header, byte[] Rows, ulong Address);
+        internal readonly record struct PlayerTable(WowMonsterPlayerFaction Faction, ulong Object, ulong Slot,
+            byte[] Header, byte[]? Rows, ulong Address);
 
         private static HuntRoutePoint[]? ReadEnemyPlayers(MonsterMemory memory, MonsterSession session, PlayerTable players,
             WowMonsterFactionTable factions, CancellationToken token)
@@ -365,10 +366,12 @@ internal static class WowMonsterProbe
             var points = new Dictionary<Guid, HuntRoutePoint>();
             var stride = (int)Offset(World, "ObjectTableSlotStride");
             var seen = new HashSet<Guid>();
-            for (var i = 0; i < players.Rows.Length; i += stride)
+            // Only radar needs other players. A short read here must not invalidate the local actor.
+            var rows = players.Rows ?? memory.Read(players.Address, checked((int)ReadUInt64LittleEndian(players.Header) * stride));
+            for (var i = 0; i < rows.Length; i += stride)
             {
                 token.ThrowIfCancellationRequested();
-                var row = players.Rows.AsSpan(i, stride);
+                var row = rows.AsSpan(i, stride);
                 var id = new Guid(row[..16]);
                 if (id == session.Actor || id == Guid.Empty ||
                     ReadUInt64LittleEndian(row[8..]) >> (int)Offset(World, "GuidTypeShift") != Offset(World, "PlayerGuidType")) continue;
@@ -407,25 +410,49 @@ internal static class WowMonsterProbe
                 .AsSpan().SequenceEqual(players.Header) ? points.Values.ToArray() : null;
         }
 
-        private static PlayerTable ReadPlayerFaction(
-            MonsterMemory memory, MonsterSession session)
+        internal sealed class PlayerLocator
         {
-            var table = session.Manager + Offset(World, "PlayerTableOffset");
-            var header = memory.Read(table, 16);
-            var capacity = ReadUInt64LittleEndian(header);
-            Require(capacity is > 0 and <= 524288, "角色对象表容量超出范围。");
-            var rowsAddress = Pointer(ReadUInt64LittleEndian(header.AsSpan(8)));
-            var stride = (int)Offset(World, "ObjectTableSlotStride");
-            var rows = memory.Read(rowsAddress, (int)capacity * stride);
-            var match = -1;
-            for (var offset = 0; offset < rows.Length; offset += stride)
+            private (MonsterSession Session, ulong Address, ulong Capacity, int Offset)? _hint;
+
+            internal PlayerTable ReadPlayerFaction(MonsterMemory memory, MonsterSession session)
             {
-                if (new Guid(rows.AsSpan(offset, 16)) != session.Actor) continue;
-                Require(match == -1, "角色对象表出现重复 GUID。");
-                match = offset;
+                var previous = _hint;
+                _hint = null;
+                var table = session.Manager + Offset(World, "PlayerTableOffset");
+                var header = memory.Read(table, 16, fresh: true);
+                var capacity = ReadUInt64LittleEndian(header);
+                Require(capacity is > 0 and <= 524288, "角色对象表容量超出范围。");
+                var rowsAddress = Pointer(ReadUInt64LittleEndian(header.AsSpan(8)));
+                var stride = (int)Offset(World, "ObjectTableSlotStride");
+                // Only the row offset survives a capture. Resolve the entity and faction again every time.
+                if (previous is { } hint && hint.Session == session && hint.Address == rowsAddress && hint.Capacity == capacity)
+                {
+                    var row = memory.Read(rowsAddress + (uint)hint.Offset, stride, fresh: true);
+                    if (new Guid(row.AsSpan(0, 16)) == session.Actor)
+                    {
+                        var current = ResolvePlayer(memory, session, table, header, rowsAddress, hint.Offset, row, null);
+                        _hint = hint;
+                        return current;
+                    }
+                }
+                var rows = memory.Read(rowsAddress, checked((int)capacity * stride), fresh: true);
+                var match = -1;
+                for (var offset = 0; offset < rows.Length; offset += stride)
+                {
+                    if (new Guid(rows.AsSpan(offset, 16)) != session.Actor) continue;
+                    Require(match == -1, "角色对象表出现重复 GUID。");
+                    match = offset;
+                }
+                Require(match >= 0, "角色对象表尚未包含当前角色。");
+                var actor = ResolvePlayer(memory, session, table, header, rowsAddress, match, rows.AsSpan(match, stride), rows);
+                _hint = (session, rowsAddress, capacity, match);
+                return actor;
             }
-            Require(match >= 0, "角色对象表尚未包含当前角色。");
-            var row = rows.AsSpan(match, stride);
+        }
+
+        private static PlayerTable ResolvePlayer(MonsterMemory memory, MonsterSession session, ulong table,
+            byte[] header, ulong rowsAddress, int match, ReadOnlySpan<byte> row, byte[]? rows)
+        {
             var entity = Pointer(ReadUInt64LittleEndian(row[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
             var archetype = ReadPointer(memory, entity + Offset(World, "TypeTablePointerOffset"));
             var descriptor = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "ObjectPointerSlotLayoutOffset"), 4));
@@ -437,7 +464,7 @@ internal static class WowMonsterProbe
             Require((ReadUInt64LittleEndian(identity) & ~Offset(World, "ObjectEntityPointerTagMask")) == entity &&
                 new Guid(identity.AsSpan(8, 16)) == session.Actor &&
                 memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header) &&
-                memory.Read(rowsAddress + (uint)match, stride, fresh: true).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
+                memory.Read(rowsAddress + (uint)match, row.Length, fresh: true).AsSpan().SequenceEqual(row), "角色对象身份已变化。");
             return new(faction, obj, slot, header, rows, rowsAddress);
         }
 

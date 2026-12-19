@@ -8,6 +8,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController
 {
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan CorpseDiscoveryWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan LootOpenTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
@@ -42,7 +43,8 @@ internal sealed partial class HuntController
         {
             if (queue.Active is { } attempt)
             {
-                LogLoot(attempt.Phase == LootPhase.WaitSkin ? "hunt.skin.unconfirmed" : "hunt.loot.unconfirmed", attempt.Target);
+                LogLootEnd(attempt, error is HuntSnapshotTimeoutException ? "snapshot_timeout" : "maintenance_timeout",
+                    attempt.Phase == LootPhase.WaitSkin ? "hunt.skin.unconfirmed" : "hunt.loot.unconfirmed");
                 if (attempt.WasSubmitted) ScheduleLootInventoryChecks();
                 FinishLootAttempt(queue);
             }
@@ -67,7 +69,7 @@ internal sealed partial class HuntController
         var loot = await ReadPendingLootAsync(attempt, token).ConfigureAwait(false);
         if (loot is null)
         {
-            LogLoot("hunt.loot.open_timeout", attempt.Target);
+            LogLootEnd(attempt, "open_timeout", "hunt.loot.open_timeout");
             // Auto-loot may have changed the bags before its result was observed.
             ScheduleLootInventoryChecks();
             FinishLootAttempt(queue);
@@ -271,7 +273,7 @@ internal sealed partial class HuntController
         {
             if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < timeout)
                 return true;
-            LogLoot("hunt.loot.target_changed", attempt.Target);
+            LogLootEnd(attempt, "target_changed", "hunt.loot.target_changed");
             return false;
         }
 
@@ -279,15 +281,30 @@ internal sealed partial class HuntController
             (loot.Corpse is null || elapsed >= CorpseUpdateWait) && !loot.WindowOpen && !loot.Busy)
             attempt.Completed = true;
         if (loot.Corpse is null)
-            return attempt.Phase == LootPhase.Find && elapsed < CorpseUpdateWait;
+        {
+            if (attempt.Phase != LootPhase.Find) return false;
+            if (elapsed < CorpseDiscoveryWait) return true;
+            LogLootEnd(attempt, "corpse_missing");
+            return false;
+        }
+
+        if (attempt.Phase == LootPhase.Find && !loot.Corpse.Lootable && !loot.Corpse.Skinnable)
+        {
+            if (elapsed < CorpseDiscoveryWait) return true;
+            LogLootEnd(attempt, "no_loot_or_skin");
+            return false;
+        }
 
         if (action == HuntLootAction.Skin &&
             (elapsed < CorpseUpdateWait || loot.Corpse.Lootable || !loot.Corpse.Skinnable))
             return elapsed < CorpseUpdateWait;
 
         if (elapsed >= timeout)
-            return WaitForLoot(attempt.Target, elapsed, timeout, action == HuntLootAction.Loot
-                ? "hunt.loot.unconfirmed" : "hunt.skin.unconfirmed");
+        {
+            LogLootEnd(attempt, attempt.Approaching || !loot.CorpseWithinReach ? "approach_timeout" : "interaction_timeout",
+                action == HuntLootAction.Loot ? "hunt.loot.unconfirmed" : "hunt.skin.unconfirmed");
+            return false;
+        }
         if (loot.WindowOpen || loot.Busy) return true;
 
         var position = loot.Corpse.Position;
@@ -296,6 +313,7 @@ internal sealed partial class HuntController
         var interruptedForDefense = false;
         var clear = ClearLootLine(loot.Position, position, token);
         var approaching = !loot.CorpseWithinReach || !clear;
+        attempt.Approaching = approaching;
         var walkingStraight = false;
         var reachedInteractionRange = false;
         if (approaching)
@@ -312,11 +330,16 @@ internal sealed partial class HuntController
                         ["target"] = target, ["result"] = moved.ToString(), ["clearLine"] = clear,
                         ["movement"] = walkingStraight ? "straight" : "planned"
                     });
-                if (bestEffort) return false;
+                if (bestEffort)
+                {
+                    LogLootEnd(attempt, "approach_failed");
+                    return false;
+                }
                 attempt.NextApproach = _clock.GetUtcNow() + InputWait;
             }
             return true;
         }
+        attempt.NextApproach = default;
         if (!loot.CanDirectInteraction(action))
         {
             if (attempt.Faced) return !bestEffort;
@@ -420,10 +443,20 @@ internal sealed partial class HuntController
         _bagExpansionPending = bagExpansion is not null;
     }
 
+    private void LogLootEnd(LootAttempt attempt, string reason, string eventName = "hunt.loot.skipped") =>
+        logger.Info(eventName, new Dictionary<string, object?>
+        {
+            ["target"] = attempt.Target, ["phase"] = attempt.Phase.ToString(), ["reason"] = reason,
+            ["submitted"] = attempt.WasSubmitted, ["elapsedMs"] = (_clock.GetUtcNow() - attempt.Since)?.TotalMilliseconds
+        });
+
     private bool WaitForLoot(Guid target, TimeSpan elapsed, TimeSpan limit, string timeoutEvent)
     {
         if (elapsed < limit) return true;
-        LogLoot(timeoutEvent, target);
+        logger.Info(timeoutEvent, new Dictionary<string, object?>
+        {
+            ["target"] = target, ["reason"] = "confirmation_timeout", ["elapsedMs"] = elapsed.TotalMilliseconds
+        });
         return false;
     }
 
@@ -471,6 +504,7 @@ internal sealed partial class HuntController
         internal bool SkinCastSeen;
         internal bool Faced;
         internal bool PlanApproach;
+        internal bool Approaching;
         private DateTimeOffset? _pausedAt;
 
         internal void Pause(DateTimeOffset now) => _pausedAt ??= now;
@@ -495,6 +529,7 @@ internal sealed partial class HuntController
             WasSubmitted = false;
             Faced = false;
             PlanApproach = false;
+            Approaching = false;
         }
     }
 
