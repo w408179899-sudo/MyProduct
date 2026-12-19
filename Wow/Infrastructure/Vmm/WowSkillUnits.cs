@@ -261,25 +261,29 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
         Require(count > 0, "场景对象表尚未初始化。");
         var rows = Pointer(header.AsSpan(8));
-        var entries = memory.Read(rows, count * 32);
+        var entries = tableOffset == ItemObjectTableOffset
+            ? ReadItemObjectSlots(rows, count, token)
+            : new MonsterObjectSlots(memory.Read(rows, count * 32), 32, 4096);
         Span<byte> identifier = stackalloc byte[16];
         guid.TryWriteBytes(identifier);
         var slot = -1;
-        for (var index = 0; index < entries.Length; index += 32)
+        for (var index = 0; index < count * 32; index += 32)
         {
             if ((index & 0xFFF) == 0) token.ThrowIfCancellationRequested();
-            if (!entries.AsSpan(index, 16).SequenceEqual(identifier)) continue;
+            var row = entries.At(index);
+            if (row.IsEmpty || !row[..16].SequenceEqual(identifier)) continue;
             Require(slot == -1, "场景对象表出现重复的目标。");
             slot = index;
         }
         if (slot < 0)
         {
             Require(memory.Read(table, 16).AsSpan().SequenceEqual(header), "场景对象表在读取期间变化。");
+            if (tableOffset == ItemObjectTableOffset) CheckMissingItemRow(entries, rows);
             return null;
         }
-        var unit = ResolveEntity(manager, guid, entries.AsSpan(slot, 32));
+        var unit = ResolveEntity(manager, guid, entries.At(slot));
         Require(Valid(unit) && memory.Read(table, 16).AsSpan().SequenceEqual(header) &&
-            memory.Read(rows + (uint)slot, 32).AsSpan().SequenceEqual(entries.AsSpan(slot, 32)),
+            memory.Read(rows + (uint)slot, 32).AsSpan().SequenceEqual(entries.At(slot)),
             "锁定单位对象身份已变化。");
         cached = unit;
         return unit;

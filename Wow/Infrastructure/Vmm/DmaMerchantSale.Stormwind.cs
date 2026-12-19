@@ -8,7 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaMerchantSale
 {
     internal static async Task<HuntWorld> EnterCityAsync(MaintenanceSettings settings, DmaHuntSession game,
-        IHuntNavigation navigation, HuntWorld start, IAppLogger log, CancellationToken token)
+        IHuntNavigation navigation, HuntWorld start, IAppLogger log, CancellationToken token, decimal navigationReach)
     {
         var city = settings.City ?? throw new InvalidOperationException("请选择整备城市。");
         if (start.Position.MapId != city.MapId || !Ready(start, start)) throw new InvalidOperationException("请在整备城市所在大陆的安全位置开始整备。");
@@ -39,7 +39,7 @@ internal sealed partial class DmaMerchantSale
                     PathRecordingBuffer.Distance(frame.Position.Point, start.Position.Point) >= 40;
                 if (city.DirectFromHearthstone(confirmed, frame.Position))
                     return await WalkCityAsync(city, game, navigation, frame, city.Merchant.Position!.Value,
-                        RouteArrival.Ground(MerchantInteraction.Reach), log, token, fromInn: true).ConfigureAwait(false);
+                        RouteArrival.Ground(MerchantInteraction.Reach), log, token, fromInn: true, navigationReach: navigationReach).ConfigureAwait(false);
             }
         }
         if (!city.InCity(frame.Position.Point))
@@ -48,20 +48,20 @@ internal sealed partial class DmaMerchantSale
         if (!city.InCity(frame.Position.Point)) throw new InvalidOperationException("未确认抵达整备城市。");
         if (!RouteArrival.FlightMaster.Contains(frame.Position.Point, flight))
             frame = await WalkCityAsync(city, game, navigation, frame, flight, RouteArrival.FlightMaster, log, token,
-                fixedLeg: RouteArrival.Auctioneer.Contains(frame.Position.Point, city.Auction.Position!.Value))
+                navigationReach: navigationReach, fixedLeg: RouteArrival.Auctioneer.Contains(frame.Position.Point, city.Auction.Position!.Value))
                 .ConfigureAwait(false);
         return await WalkCityAsync(city, game, navigation, frame, city.Merchant.Position!.Value,
-            RouteArrival.Ground(MerchantInteraction.Reach), log, token).ConfigureAwait(false);
+            RouteArrival.Ground(MerchantInteraction.Reach), log, token, navigationReach: navigationReach).ConfigureAwait(false);
     }
 
     internal static async Task<HuntWorld> CityAuctionAsync(CityRoute city, IHuntSession game, IHuntNavigation navigation,
-        HuntWorld departure, IAppLogger log, CancellationToken token)
+        HuntWorld departure, IAppLogger log, CancellationToken token, decimal? navigationReach)
     {
         var auction = city.Auction;
         try
         {
             var box = await WalkCityAsync(city, game, navigation, departure, city.Mail, RouteArrival.Ground(3),
-                log, token).ConfigureAwait(false);
+                log, token, navigationReach: navigationReach).ConfigureAwait(false);
             if (game is IAuctionMailboxSession mail)
                 await mail.VisitMailboxAsync(box, auction, navigation, async ct =>
                     Ready(departure, await game.ReadWorldAsync(ct).ConfigureAwait(false)), token, city.MailEntry)
@@ -73,7 +73,7 @@ internal sealed partial class DmaMerchantSale
         }
         var now = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!Ready(departure, now)) throw new InvalidOperationException("邮箱操作后角色状态已变化。");
-        var arrived = await WalkCityAsync(city, game, navigation, now, auction.Position!.Value, RouteArrival.Auctioneer, log, token)
+        var arrived = await WalkCityAsync(city, game, navigation, now, auction.Position!.Value, RouteArrival.Auctioneer, log, token, navigationReach: navigationReach)
             .ConfigureAwait(false);
         await FaceAuctioneerAsync(auction, arrived, game, token).ConfigureAwait(false);
         return arrived;
@@ -84,7 +84,7 @@ internal sealed partial class DmaMerchantSale
 
     internal static async Task<HuntWorld> WalkCityAsync(CityRoute city, IHuntSession game, IHuntNavigation navigation, HuntWorld start,
         HuntRoutePoint goal, RouteArrival arrival, IAppLogger log, CancellationToken token, bool fixedLeg = true,
-        bool fromInn = false)
+        bool fromInn = false, decimal? navigationReach = null)
     {
         var frame = start;
         for (var attempt = 0; attempt < 2; attempt++)
@@ -100,7 +100,7 @@ internal sealed partial class DmaMerchantSale
                 { ["fixed"] = fixedLeg, ["points"] = route.Waypoints.Count, ["goal"] = goal, ["attempt"] = attempt });
             try
             {
-                var moved = await game.MoveAsync(current, route.ToWalkRequest(),
+                var moved = await game.MoveAsync(current, route.ToWalkRequest(navigationReach),
                     (h, _) => Task.FromResult(Ready(start, h)), token).ConfigureAwait(false);
                 if (moved is HuntMove.Interrupted or HuntMove.Died) break;
             }

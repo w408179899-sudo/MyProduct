@@ -4,6 +4,7 @@ using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
@@ -50,6 +51,12 @@ internal sealed partial class DmaHuntSession
 
     public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) =>
         snapshots.ReadMaintenanceSuppliesAsync(token, forHunt: true);
+
+    public Task<HuntMaintenanceCheck> ReadMaintenanceCheckAsync(CancellationToken token) =>
+        snapshots.ReadMaintenanceCheckAsync(token);
+
+    public Task<QuiverArrowStock?> ReadRefillQuiverAsync(SkillGameSession expected, CancellationToken token) =>
+        snapshots.ReadRefillQuiverAsync(expected, token);
 
     public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => snapshots.ReadCarriedArrowsAsync(token);
 

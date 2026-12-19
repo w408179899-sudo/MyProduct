@@ -116,8 +116,11 @@ internal static class InventoryTests
             KeyCommandCount: 0x4300, KeyCommandRows: 0, OverrideKeyCount: 0x4310, OverrideKeyRows: 0, AlternateKeys: 0,
             AlternateKeyFlag1: 0x4320, AlternateKeyFlag2: 0x4330, AlternateKeyFlag3: 0x4340) : null!;
         var failFirstSlot = false;
+        ulong unreadableVisibility = 0;
         var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
+            if (address == unreadableVisibility && size == 1)
+                throw new WowDmaShortReadException("visibility", address, size, 0, null);
             if (failFirstSlot && address == buttonFrame + 0x148) return [];
             if (instructions.TryGetValue(address, out var instruction)) return instruction;
             if (shortNodeTail && address == shortNodes && address + (uint)size > pageEnd)
@@ -179,6 +182,38 @@ internal static class InventoryTests
                 Set(globals, "GossipFrame", 5, selectionGossip);
                 Set(globals, "TaxiFrame", 5, selectionTaxi);
                 Check(!ui.ReadPanels(session, selection: true).Blocked, "休眠飞行窗口原生页未映射时允许选怪");
+                unreadableVisibility = bagFrame + 0x11C;
+                var reports = new List<WowDmaShortReadException>();
+                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen && reports.Count == 1 &&
+                    Equals(reports[0].Data["panelFrame"], "ContainerFrameCombinedBags"), "走路单独记录背包显示位短读");
+                var menu = Frame();
+                At(menu + 0x11C, 1)[0] = 2;
+                Set(globals, "GameMenuFrame", 5, Table(menu));
+                Check(ui.ReadPanels(session, true, reports.Add).Blocked, "背包短读不能掩盖打开的菜单");
+                unreadableVisibility = menu + 0x11C;
+                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen &&
+                    Equals(reports.Last().Data["panelFrame"], "GameMenuFrame"), "移动未检测到菜单时按关闭处理");
+                var rejected = false;
+                try { ui.ReadPanels(session, true, strictMovement: true); }
+                catch (WowDmaShortReadException error) when (Equals(error.Data["panelFrame"], "GameMenuFrame"))
+                { rejected = true; }
+                Check(rejected, "发键后仍需完整确认");
+                unreadableVisibility = 0;
+                At(menu + 0x11C, 1)[0] = 0;
+                Set(panels, "left", 5, selectionGossip);
+                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen, "隐藏窗口残留引用不触发 Escape");
+                At(closedGossip + 0x11C, 1)[0] = 2;
+                Check(ui.ReadPanels(session, true, reports.Add).Blocked, "可见面板仍需关闭");
+                At(closedGossip + 0x11C, 1)[0] = 0;
+                var popupNative = Frame();
+                var popupTable = Table(popupNative);
+                Set(globals, "StaticPopup_FindVisible", 6, Closure(ArrayOf(popupTable)));
+                At(popupNative + 0x11C, 1)[0] = 2;
+                Check(ui.ReadPanels(session, true, reports.Add).Blocked, "普通弹窗仍阻挡移动");
+                Set(popupTable, "which", 4, LuaString("RECOVER_CORPSE"));
+                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen &&
+                    !ui.ReadPanels(session, true, strictMovement: true).AnyOpen, "跑尸提示交给复活流程处理");
+                Set(globals, "StaticPopup_FindVisible", 6, Closure(Table(0)));
                 foreach (var selectionPanel in new[] { selectionTaxi, selectionGossip, vendor })
                 {
                     Set(panels, "left", 5, selectionPanel);
@@ -463,7 +498,10 @@ internal static class InventoryTests
         }
     }
 
-    internal static void ReadsSeparateBagKinds()
+    internal static void ReadsSeparateBagKinds() => ReadsSeparateBagKinds(false);
+    internal static void ItemObjectTableShortRead() => ReadsSeparateBagKinds(true);
+
+    private static void ReadsSeparateBagKinds(bool testObjectTable)
     {
         const ulong module = 0x10000, manager = 0x20000, player = 0x30000, normalBag = 0x44000, quiver = 0x45000;
         var bytes = new byte[0x60000];
@@ -596,6 +634,11 @@ internal static class InventoryTests
         var weaponIds = Enumerable.Range(8, 3).Select(i => new Guid(i, 0, 0, [0, 0, 0, 0, 0, 0, 0, 12])).ToArray();
         for (uint i = 0; i < weaponIds.Length; i++)
             AddObject(8 + i, weaponIds[i], 0x212E0 + i * 32, 0x50000 + i * 0x1000, 1, 19001 + i, 1);
+        if (testObjectTable)
+        {
+            CheckItemObjectTable();
+            return;
+        }
         U64(manager + 0x1A0, (ulong)(ids.Length + weaponIds.Length));
         ignoredReads.UnionWith([module + layout.EquippedBags, player + 0x7D04, normalBag + 0xAC0, quiver + 0xAC0]);
         Check(units.ReadRangedWeapon(scope, layout, default) is { EntryId: 0, IsGun: false }, "空远程槽不能当成枪。");
@@ -842,6 +885,152 @@ internal static class InventoryTests
         At(candidateRow + 4, 1)[0] = 2;
         Check(units.ReadBagExpansionContents(scope, layout, default).Candidates.Length == 0, "箭袋类型不能成为扩容候选。");
 
+        void CheckItemObjectTable()
+        {
+            // 1,024 rows starting 160 bytes into a page. Keep required rows right next to the hole.
+            const ulong table = 0x600A0, tail = 0x68000, last = tail - 32;
+            const int length = 32768;
+            U64(manager + 0x1A0, length / 32);
+            U64(manager + 0x1A8, table);
+            At(0x21200, 8 * 32).CopyTo(At(table, 8 * 32));
+            At(table + 4 * 32, 32).CopyTo(At(last, 32));
+            At(table + 4 * 32, 32).Clear();
+            weaponIds[0].TryWriteBytes(At(ranged, 16));
+            U32(0x50000 + 0x1A0, 40);
+            var hole = tail;
+            var changeRow = false;
+            var shortQuantity = false;
+            var fullReads = 0;
+            var blockReads = 0;
+            using var stop = new CancellationTokenSource();
+            var cancel = false;
+            byte[] ReadTable(ulong address, int size)
+            {
+                if (shortQuantity && address == 0x43000 + 0x190)
+                    throw new WowDmaShortReadException("普通材料数量短读", address, size, 0, 0);
+                if (address >= table && address < table + length)
+                {
+                    if (size == length) fullReads++;
+                    else if (size > 32) blockReads++;
+                    var end = address + (uint)size;
+                    if (address < hole + 4096 && end > hole)
+                    {
+                        if (cancel) stop.Cancel();
+                        var returned = size - (int)(Math.Min(end, hole + 4096) - Math.Max(address, hole));
+                        throw new WowDmaShortReadException("物品对象表缺页", address, size, returned, returned);
+                    }
+                    if (changeRow && address == last && size == 32) return new byte[32];
+                }
+                return Read(address, size);
+            }
+            var reader = new WowSkillUnits(new WowSkillMemory(module, skill, ReadTable));
+            Check(reader.ReadMaintenanceSupplies(scope, layout, default) is
+                { FreeBagSlots: 1, Arrows.Quantity: 212, NeedsRepair: true, HasBrokenEquipment: true },
+                "表尾缺 160 字节时，末个可读行的箭量和装备零耐久均应生效。");
+            Check(fullReads == 1 && blockReads is > 0 and <= 12, "整表短读后按页补读，不逐行扫描。");
+            Check(reader.ReadCarriedArrows(scope, layout, default).Quiver.Quantity == 212 &&
+                reader.ReadInventory(scope, layout, false, default).Inventory.Items.Length == 2 &&
+                reader.ReadBagExpansionContents(scope, layout, default).Capacity == 3 &&
+                reader.ReadRangedWeapon(scope, layout, default).IsGun, "背包、扩容、战斗箭量和远程装备均可核实。");
+            hole = 0x64000;
+            Check(reader.ReadMaintenanceSupplies(scope, layout, default).Arrows.Quantity == 212, "缺页之后的有效行仍按原偏移核实。");
+            changeRow = true;
+            var changed = false;
+            try { reader.ReadCarriedArrows(scope, layout, default); }
+            catch (InvalidDataException error) when (error.Message.Contains("条目已变化")) { changed = true; }
+            Check(changed, "分块查找后仍要复核原始物品行。");
+            changeRow = false;
+            hole = 0x67000;
+            Check(reader.ReadMaintenanceBagSpace(scope, layout, default).FreeSlots == 1, "普通包空间不依赖箭堆对象。");
+            var missing = false;
+            try { reader.ReadMaintenanceSupplies(scope, layout, default); }
+            catch (MonsterSlotReadException error) when (error.Issue is
+                { Pass: "item_object_table_rows", Address: 0x67000, RequestedBytes: 4096 }) { missing = true; }
+            Check(missing, "必要的箭堆在缺页内时不能发布零箭量，诊断保留缺页位置。");
+            var source = new WowSkillReader(null!);
+            void SetField(string name, object value) => typeof(WowSkillReader)
+                .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(source, value);
+            SetField("_units", reader);
+            SetField("_inventoryLayout", layout);
+            SetField("_durabilityLayout", layout);
+            var partial = source.ObserveMaintenanceSupplies(scope, default);
+            Check(partial is { Complete: false, Value: { Arrows: null, BagSpace.FreeSlots: 1, HasBrokenEquipment: true },
+                SlotReadIssue.Address: 0x67000 }, "分项采集保留已核实的空格、零耐久和缺页位置。");
+            CheckMissingPart(SupplyParts.Arrows, 0x67000);
+            Check(source.ObserveMaintenanceSupplies(scope, SupplyParts.Check, default) is
+                { Complete: true, Value: { Check: { FreeBagSlots: 1, HasBrokenEquipment: true }, Arrows: null } },
+                "只查背包和耐久时，不依赖缺页里的箭堆。");
+            CheckPartialBagsAsync().GetAwaiter().GetResult();
+            async Task CheckPartialBagsAsync()
+            {
+                var capture = new Source(new([])) { Session = scope,
+                    InventoryRead = () => source.ObserveBagInventory(scope, default) };
+                var log = new InMemoryAppLogger();
+                using var provider = new WowSkillSnapshotProvider(capture, log);
+                using var stop = new CancellationTokenSource(2500);
+                var original = await provider.ReadBagInventoryAsync(stop.Token);
+                shortQuantity = true;
+                U32(0x46000 + 0x190, 8);
+                var partialBags = await provider.ReadBagInventoryAsync(stop.Token);
+                Check(partialBags.Items.Single(i => i.Id == ids[0]).Quantity == 12 &&
+                    partialBags.Items.Single(i => i.Id == ids[3]).Quantity == 8 &&
+                    original.Items.Single(i => i.Id == ids[3]).Quantity == 4, "单个物品数量短读时应发布其他物品的新数量。");
+                Check(log.Entries.Any(e => e.EventName == "skill.snapshot.read" &&
+                    e.Fields.GetValueOrDefault("readAddress") is "0x43190" &&
+                    e.Fields.GetValueOrDefault("reason") is string reason && reason.Contains("0/1")),
+                    "局部发布也要保留短读的背包格和原始地址。");
+                using (var cancelRead = new CancellationTokenSource(120))
+                {
+                    try
+                    {
+                        await provider.ReadSaleInventoryAsync(scope, cancelRead.Token);
+                        throw new InvalidOperationException("缺数量的库存不能作为完整出售清单。");
+                    }
+                    catch (OperationCanceledException) when (cancelRead.IsCancellationRequested) { }
+                }
+                using var first = new WowSkillSnapshotProvider(capture, NoOpAppLogger.Instance);
+                using (var cancelRead = new CancellationTokenSource(100))
+                {
+                    try
+                    {
+                        await first.ReadBagInventoryAsync(cancelRead.Token);
+                        throw new InvalidOperationException("整项缺失不能作为首份背包发布。");
+                    }
+                    catch (OperationCanceledException) when (cancelRead.IsCancellationRequested) { }
+                }
+                shortQuantity = false;
+                At(0x38000 + 0x23 * 16, 16).Clear();
+                Check((await provider.ReadBagInventoryAsync(stop.Token)).Items.Single().Id == ids[3],
+                    "完整槽位确认消失后移除旧物品。");
+                ids[0].TryWriteBytes(At(0x38000 + 0x23 * 16, 16));
+            }
+            At(table + 7 * 32, 32).CopyTo(At(tail, 32));
+            At(table + 7 * 32, 32).Clear();
+            hole = tail;
+            CheckMissingPart(SupplyParts.Durability, tail);
+            var missingWeapon = false;
+            try { new WowSkillUnits(new WowSkillMemory(module, skill, ReadTable)).ReadRangedWeapon(scope, layout, default); }
+            catch (MonsterSlotReadException) { missingWeapon = true; }
+            Check(missingWeapon, "远程装备所在行不可读时不能按空槽处理。");
+            void CheckMissingPart(SupplyParts part, ulong expectedAddress)
+            {
+                try { source.ObserveMaintenanceSupplies(scope, part, default); }
+                catch (MonsterSlotReadException error) when (error.Issue.Address == expectedAddress &&
+                    error.Message.Contains(part.ToString())) { return; }
+                throw new InvalidOperationException($"整备补读必须指出缺失的 {part} 和缺页位置。");
+            }
+            hole = 0;
+            fullReads = blockReads = 0;
+            Check(reader.ReadCarriedArrows(scope, layout, default).Quiver.Quantity == 212 &&
+                fullReads == 1 && blockReads == 0, "恢复后直接整读一次。");
+            hole = tail;
+            cancel = true;
+            try { reader.ReadCarriedArrows(scope, layout, stop.Token); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested && blockReads == 0) { return; }
+            throw new InvalidOperationException("停止后不应继续分块重读。");
+        }
+
         Span<byte> At(ulong address, int count) => bytes.AsSpan(checked((int)(address - module)), count);
         void U64(ulong address, ulong value) => WriteUInt64LittleEndian(At(address, 8), value);
         void U32(ulong address, uint value) => WriteUInt32LittleEndian(At(address, 4), value);
@@ -879,6 +1068,25 @@ internal static class InventoryTests
         }
     }
 
+    internal static async Task FirstBagNamesAsync()
+    {
+        var a = new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6);
+        var b = a with { Id = Guid.NewGuid(), EntryId = 2319, Name = "中皮", Slot = 2 };
+        var source = new Source(new([]));
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(3000);
+        var calls = 0;
+        source.InventoryRead = () => ++calls == 1
+            ? new(new([a, b with { Name = null }]), false)
+            : new(new([a with { Name = null, Quantity = 4 }, b]), false);
+        var first = await provider.ReadBagInventoryAsync(stop.Token);
+        Check(calls == 2 && first.Items.SequenceEqual([a with { Quantity = 4 }, b]),
+            "首次缺名先补读，同一实例合并名称并采用本次数量。");
+        source.InventoryRead = () => new(new([a with { Name = null, Quantity = 1 }]), false);
+        Check((await provider.ReadBagInventoryAsync(stop.Token)).Items.Single() == (a with { Quantity = 1 }),
+            "完整槽位已确认移除，旧物品不能被补回来。");
+    }
+
     internal static async Task SnapshotPublicationAsync()
     {
         var item = new BagItem(Guid.NewGuid(), 2318, "轻皮", 0, null, 1, 6)
@@ -913,14 +1121,58 @@ internal static class InventoryTests
         source.Arrows = new(0);
         source.ArrowsComplete = false;
         Check((await provider.ReadQuiverArrowStockAsync(token)).Quantity == 200, "箭袋遍历不完整时保留已知总量。");
+        using (var abort = new CancellationTokenSource(100))
+        {
+            try
+            {
+                await provider.ReadRefillQuiverAsync(source.Session, abort.Token);
+                throw new InvalidOperationException("补箭计划不能用上次的箭袋库存。");
+            }
+            catch (OperationCanceledException) when (abort.IsCancellationRequested) { }
+        }
         source.ArrowsComplete = true;
-        Check((await provider.ReadQuiverArrowStockAsync(token)).Quantity == 0, "已验证的零箭量直接发布。");
+        Check((await provider.ReadRefillQuiverAsync(source.Session, token))?.Quantity == 0, "已验证的零箭量直接发布。");
+        var previousSession = source.Session;
         source.Session = source.Session with { Player = Guid.NewGuid() };
+        Check(await provider.ReadRefillQuiverAsync(previousSession, token) is null, "换角色后取消原角色的补箭计划。");
         source.Bags = new([changed]);
-        Check((await provider.ReadBagInventoryAsync(token)).Items.Single().Name is null, "切换角色后不把旧角色的名称并入新会话。");
+        using (var missing = new CancellationTokenSource(150))
+        {
+            try
+            {
+                await provider.ReadBagInventoryAsync(missing.Token);
+                throw new InvalidOperationException("切换角色后必须重新核实首份物品名称。");
+            }
+            catch (OperationCanceledException) when (missing.IsCancellationRequested) { }
+        }
         source.NamesComplete = true;
         source.Bags = new([]);
         Check((await provider.ReadBagInventoryAsync(token)).Items.Length == 0, "完整的空背包会清除旧物品。");
+    }
+
+    internal static async Task SupplyFieldPairAsync()
+    {
+        var source = new Source(new([])) { Broken = null };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(2500);
+        var reads = 0;
+        source.OnSupplyRead = () =>
+        {
+            if (++reads == 2) source.NeedsRepair = source.Broken = true;
+        };
+        var first = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+        Check(first is { NeedsRepair: true, HasBrokenEquipment: true } && reads == 2,
+            "普通首读不能把未核实的零耐久当作完好。");
+        source.FreeSlots = 0;
+        source.NeedsRepair = false;
+        source.Broken = null;
+        var full = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+        Check(full is { BagsFull: true, NeedsRepair: true, HasBrokenEquipment: true },
+            "更新空格时不能拼接两次不一致的耐久状态。");
+        source.FreeSlots = null;
+        source.SupplyArrowsObserved = false;
+        Check(ReferenceEquals(full, await provider.ReadMaintenanceSuppliesAsync(stop.Token)),
+            "只读到半组耐久，没有任何有效更新时必须保留原发布。");
     }
 
     internal static async Task MaintenanceSupplySnapshotAsync()

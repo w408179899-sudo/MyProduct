@@ -109,13 +109,25 @@ internal static partial class HuntTests
         internal bool MapShown, BagsShown, PartialPanel, OtherShown, BlockingWindow;
         internal string ActiveFrame = "ProfessionsFrame";
         internal int MapReads;
+        internal bool FailFrameRead;
+        internal bool OnlyBagUnreadable;
+        public SkillObservation<HuntPanels> ObserveMovementPanels(SkillGameSession session, CancellationToken token,
+            Action<WowDmaShortReadException> report)
+        {
+            if (!OnlyBagUnreadable) return ObservePanels(session, token);
+            report(new WowDmaShortReadException("bag", 123, 1, 0, null)
+                { Data = { ["panelFrame"] = "ContainerFrame8", ["panelStep"] = "visibility" } });
+            return new(new(session, MapShown, false, BlockingWindow, null), true);
+        }
         public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
         {
             MapReads++;
             return new(new(session, MapShown), !PartialPanel);
         }
         public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token) =>
-            new(new(session, MapShown, BagsShown, BlockingWindow, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
+            FailFrameRead ? throw new WowDmaShortReadException("short", 123, 1, 0, null, "WowRecoveryUi.FrameShown")
+                { Data = { ["panelFrame"] = "ContainerFrame8", ["panelStep"] = "visibility" } } :
+                new(new(session, MapShown, BagsShown, BlockingWindow, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
     }
 
     private sealed class PanelClock : TimeProvider
@@ -269,11 +281,36 @@ internal static partial class HuntTests
 
     internal static async Task PanelClosureConfirmationAsync()
     {
+        var bag = new FakeReader { FailFrameRead = true, OnlyBagUnreadable = true };
+        var bagLog = new InMemoryAppLogger();
+        using (var movement = new WowSkillSnapshotProvider(bag, bagLog, new RecordingInput()))
+        {
+            Check(await movement.ClearActionPanelsAsync(Scope, _ => throw new Exception("unexpected Escape"), default, "move"),
+                "单个背包显示位短读不能阻塞移动");
+            Check(bagLog.Entries.Any(e => e.EventName == "skill.snapshot.read" &&
+                Equals(e.Fields["readStage"], "optional_bag_visibility")), "保留非必要背包窗口短读诊断");
+            Check(!await movement.ClearActionPanelsAsync(Scope, _ => throw new Exception("unexpected Escape"), default, "mouse_select"),
+                "移动窗口快照不可放行鼠标选怪");
+        }
+        var log = new InMemoryAppLogger();
+        using (var failing = new WowSkillSnapshotProvider(new FakeReader { FailFrameRead = true }, log, new RecordingInput()))
+        {
+            Check(!await failing.ClearActionPanelsAsync(Scope, _ => throw new Exception("unexpected Escape"), default, "move"),
+                "窗口状态未知时不能放行");
+            Check(log.Entries.Any(e => e.EventName == "skill.snapshot.read" &&
+                Equals(e.Fields.GetValueOrDefault("panelFrame"), "ContainerFrame8") &&
+                Equals(e.Fields.GetValueOrDefault("panelStep"), "visibility") && Equals(e.Fields["freshBytes"], 0)) &&
+                log.Entries.Any(e => e.EventName == "hunt.panel.check_failed" &&
+                Equals(e.Fields["action"], "move") && Equals(e.Fields["reason"], "snapshot_timeout") &&
+                Equals(e.Fields["closeAttempts"], 0)),
+                "短读日志应标明窗口、步骤、返回字节和等待超时");
+        }
         foreach (var changeSession in new[] { false, true })
         {
             var reader = new FakeReader { BagsShown = true };
             var input = new RecordingInput();
-            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+            var confirmationLog = new InMemoryAppLogger();
+            using var provider = new WowSkillSnapshotProvider(reader, confirmationLog, input);
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var game = new DmaHuntSession(provider, input, input);
             var world = await game.ReadWorldAsync(stop.Token);
@@ -291,6 +328,20 @@ internal static partial class HuntTests
             }, stop.Token);
             Check(result == HuntMove.Interrupted && !entered && input.Keys.SequenceEqual(["Escape"]) &&
                 input.CameraButtons.Count == 0, "关窗后没有同会话的完整确认时不重复按键或启动转向。");
+            Check(confirmationLog.Entries.Any(e => e.EventName == "hunt.panel.check_failed" &&
+                Equals(e.Fields["action"], "face") && Equals(e.Fields["closeAttempts"], 1) &&
+                Equals(e.Fields["lastBags"], true) &&
+                Equals(e.Fields["reason"], changeSession ? "session_changed" : "confirmation_timeout")),
+                "关窗后应区分会话切换和确认超时");
+            if (!changeSession)
+            {
+                reader.PartialPanel = false;
+                reader.OnlyBagUnreadable = reader.FailFrameRead = true;
+                Check(!await game.RetryMovementPanelsAsync(world, default) && input.Keys.Count == 1,
+                    "上一轮按过 Escape 后，不能因为背包显示位短读而放行或重发");
+                reader.OnlyBagUnreadable = reader.FailFrameRead = false;
+                Check(await game.RetryMovementPanelsAsync(world, default), "窗口恢复可读后应放行规划");
+            }
         }
     }
 

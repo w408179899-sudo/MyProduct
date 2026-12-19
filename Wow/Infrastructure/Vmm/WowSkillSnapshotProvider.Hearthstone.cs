@@ -43,22 +43,18 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Inventory, session, token);
 
-    internal async Task<HearthstoneUseResult?> CheckHearthstoneAsync(SkillGameSession session, bool rest, CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
+    internal Task<HearthstoneUseResult?> CheckHearthstoneAsync(SkillGameSession session, bool rest, CancellationToken token) =>
+        ReadHuntSampleAsync(HearthstoneCd, ct =>
         {
             if (rest && reader is IWowHearthstoneBindingSource &&
-                Capture(HearthstoneHome, token, requireComplete: true) is { } binding &&
+                Capture(HearthstoneHome, ct, requireComplete: true) is { } binding &&
                 binding.Session == session && binding.MapId == session.Map &&
-                Capture(Position, token, requireComplete: true) is { } current && _session == session &&
+                Capture(Position, ct, requireComplete: true) is { } current && _session == session &&
                 current.MapId == binding.MapId && Math.Abs(current.Point.Z - binding.Point.Z) <= HearthstoneArrivalHeight &&
                 PathRecordingBuffer.Distance(current.Point, binding.Point) <= HearthstoneArrivalRadius)
                 return HearthstoneUseResult.AtBindPoint;
-            return CheckCooldown(session, token);
-        }
-        finally { _gate.Release(); }
-    }
+            return CheckCooldown(session, ct);
+        }, token);
 
     private HearthstoneUseResult? CheckCooldown(SkillGameSession session, CancellationToken token)
     {

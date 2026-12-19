@@ -252,11 +252,11 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             async Task RunPhaseAsync(Action requestRecovery, AccountAutomationSettings runAutomation, bool reconcile,
                                 CancellationToken cancellationToken)
                             {
-                                var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasActiveTrade);
+                                var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasActiveTrade, logger: logger);
                                 using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                                 session.TradeConfirmed += stall.Progress.Confirmed;
                                 var monitor = automation.AutoHuntEnabled
-                                    ? stall.Progress.WatchAsync(session.HasActiveTrade, stall.RequestRecovery, logger, watch.Token)
+                                    ? stall.Progress.WatchAsync(session.HasActiveTrade, stall.RequestProgressRecovery, logger, watch.Token)
                                     : Task.CompletedTask;
                                 try { await RunSkillsAsync(stall, runAutomation, reconcile, cancellationToken).ConfigureAwait(false); }
                                 finally

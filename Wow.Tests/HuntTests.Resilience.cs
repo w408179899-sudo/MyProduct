@@ -2,6 +2,7 @@ using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Infrastructure.Diagnostics;
 using Wow.Infrastructure.Vmm;
 
 namespace Wow.Tests;
@@ -75,9 +76,91 @@ internal static partial class HuntTests
                   Equals(entry.Fields["sessionAvailable"], false) && entry.Fields["lastReadAt"] is DateTimeOffset),
             "丢失角色会话时，在调用者超时前结束该轮，释放输入并记录等待通道。");
 
+        var timeout = logger.Entries.Single(e => e.EventName == "skill.snapshot.wait_timeout").Fields;
+        Check(timeout.GetValueOrDefault("readId") is long id &&
+              logger.Entries.Any(e => e.EventName == "hunt.operation.deferred" && Equals(e.Fields.GetValueOrDefault("readId"), id)) &&
+              logger.Entries.Any(e => e.EventName == "skill.snapshot.read" && Equals(e.Fields.GetValueOrDefault("readId"), id)),
+            "读取异常、等待超时和本轮延后必须可按同一编号追踪。");
         reader.SessionMissing = false;
         await bot.TickAsync(default);
         Check(logger.Entries.Any(entry => entry.EventName == "hunt.snapshot.resumed"), "原 Worker 读到正式快照后恢复运行。");
+        var resumed = logger.Entries.Single(e => e.EventName == "hunt.snapshot.resumed").Fields;
+        Check(Equals(resumed.GetValueOrDefault("failureCount"), 1) && resumed["elapsedMs"] is double and > 0 &&
+              Equals(resumed["failedStage"], "world") && resumed["processId"] is not null,
+            "恢复日志必须包含故障阶段、次数、进程和完整停顿时长。");
+    }
+
+    internal static async Task PendingReadFileDiagnosticAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("WowWaitLog-");
+        try
+        {
+            using var log = new FileAppLogger(root.FullName);
+            using var deadline = new CancellationTokenSource(9000);
+            using var release = new ManualResetEventSlim();
+            var reader = new FakeReader { WorldRead = () =>
+            {
+                release.Wait(deadline.Token);
+                return new(FrameWorld(), true);
+            }};
+            using var provider = new WowSkillSnapshotProvider(reader, log);
+            var pending = provider.ReadWorldAsync(deadline.Token);
+            var path = Path.Combine(root.FullName, "latest.log");
+            try
+            {
+                for (var i = 0; i < 65 && (!File.Exists(path) || new FileInfo(path).Length == 0); i++)
+                    await Task.Delay(100, deadline.Token);
+                Check(!pending.IsCompleted && File.Exists(path) && new FileInfo(path).Length > 0,
+                    "设备仍阻塞时等待记录必须已写到磁盘。");
+            }
+            finally { release.Set(); await pending; }
+            var rows = File.ReadAllLines(path).Select(FileLogCodec.Parse).ToArray();
+            var waiting = rows.Single(e => e.EventName == "skill.snapshot.waiting").Fields;
+            var completed = rows.Single(e => e.EventName == "skill.snapshot.read_completed").Fields;
+            Check(waiting["waitStage"]?.ToString() == "capture" && waiting["readId"]?.ToString() == waiting["deviceReadId"]?.ToString()
+                && waiting["readId"]?.ToString() == completed["readId"]?.ToString(),
+                "落盘等待记录和返回记录须关联实际设备读取。");
+        }
+        finally { root.Delete(true); }
+    }
+
+    internal static async Task InterruptedStepDiagnosticAsync()
+    {
+        var log = new InMemoryAppLogger();
+        using var stop = new CancellationTokenSource();
+        var failure = new InvalidOperationException("轮次异常");
+        var game = new Fake { WorldRead = _ => Task.FromException<HuntWorld>(failure) };
+        var bot = new HuntController(Settings, game, log, [], []);
+        try { await bot.TickAsync(default); }
+        catch (InvalidOperationException e) when (ReferenceEquals(e, failure)) { }
+        game.WorldRead = ct => { stop.Cancel(); return Task.FromCanceled<HuntWorld>(ct); };
+        await Cancelled(() => bot.TickAsync(stop.Token));
+        Check(log.Entries.Any(e => e.EventName == "hunt.step.interrupted" && e.Fields["stepId"] is 1L &&
+            e.Fields["stage"] is "world" && e.Fields["errorType"] is "InvalidOperationException") &&
+            log.Entries.Any(e => e.EventName == "hunt.step.cancelled" && e.Fields["stepId"] is 2L &&
+            e.Fields["stage"] is "world") && !log.Entries.Any(e => e.EventName == "hunt.step.completed"),
+            "异常退出和取消必须分别保留轮次与阶段，不能记作成功。");
+    }
+
+    internal static async Task BlockedStepDiagnosticAsync()
+    {
+        var log = new InMemoryAppLogger();
+        var release = new TaskCompletionSource<HuntWorld>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var game = new Fake { WorldRead = ct => release.Task.WaitAsync(ct) };
+        var bot = new HuntController(Settings, game, log, [], []);
+        using var deadline = new CancellationTokenSource(8000);
+        var tick = bot.TickAsync(deadline.Token);
+        try
+        {
+            for (var i = 0; i < 60 && !log.Entries.Any(e => e.EventName == "hunt.step.waiting"); i++)
+                await Task.Delay(100, deadline.Token);
+            Check(!tick.IsCompleted && log.Entries.Any(e => e.EventName == "hunt.step.waiting" &&
+                e.Fields["stepId"] is 1L && e.Fields["stage"] is "world"), "轮次仍阻塞时必须能查到当前阶段。");
+        }
+        finally { release.TrySetResult(game.World); await tick; }
+        Check(log.Entries.Count(e => e.EventName == "hunt.step.waiting") == 1 &&
+            log.Entries.Any(e => e.EventName == "hunt.step.completed" && e.Fields["stepId"] is 1L),
+            "慢轮次返回时以相同轮次编号收尾。");
     }
 
     internal static async Task FailedInputReleaseDefersHuntAsync()
@@ -91,12 +174,15 @@ internal static partial class HuntTests
             ? Task.FromException(new InvalidOperationException("模拟设备未确认松键"))
             : Task.CompletedTask;
         var clock = new Clock();
-        var bot = NewBot(game, clock, Settings);
+        var log = new InMemoryAppLogger();
+        var bot = new HuntController(Settings, game, log, [], [], clock, new FakeHuntNavigation());
         await bot.TickAsync(default);
         Check(game.Inputs.Count == 0 && game.Releases == 1, "松键未确认时不发下一条输入。");
         clock.Advance(1000);
         await bot.TickAsync(default);
         Check(game.Releases == 2 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "确认松键后恢复原挂机模式。");
+        Check(log.Entries.Single(e => e.EventName == "hunt.input.release_recovered").Fields["failureCount"] is 1,
+            "松键重新确认时记录失败次数。");
     }
 
     internal static async Task CombatSnapshotTimeoutKeepsWorkerAsync()

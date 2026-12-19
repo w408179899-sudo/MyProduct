@@ -229,3 +229,81 @@ Worker 在 TryApply 成功后才从 HuntBehavior.Current 发布一整份参数�
 DmaHuntSession 在 FaceAsync、MoveAsync 共用的移动入口及鼠标选怪首次移动光标前检查游戏窗口。脚本记录的随机面板优先沿用原快捷键关闭，随后通过 hunt.panels 的可见性读取检查地图、背包、活动面板、静态弹窗、拾取框及游戏菜单，不额外查询开包键。仍有窗口时松开镜头右键并按 Escape。每次发键后由 Provider 核对同会话后续发布，确认无窗口才允许操作。多层窗口每次只发一个 Escape，间隔至少 300 毫秒，最多 6 次，轮询预算 2.2 秒。存在待确认交易时不通过这条路径发关闭键。未确认关闭时中断本次动作。鼠标选怪保留移动光标和点击前的面板复核。
 
 隔离模拟覆盖三种操作各自的无窗口、地图、背包、角色面板、阻挡弹窗和多层窗口。修改前 18 个场景中有 13 个未达要求，修改后全部通过。另验证关闭后短读、换角色、背包关不上时不操作。未实机验证多层窗口响应，未改独立路径工具或桌面窗口行为。
+
+### 2026-12-19 出发前窗口检查日志
+
+角色「路」15:13:42 已规划去飞行管理员的 34 个路点。随后 hunt.panels 在 WowRecoveryUi.FrameShown 请求 1 字节、实际返回 0 字节，15:13:45 记录 hunt.panel.action_deferred，pendingTrade=false。旧日志无法定位具体窗口，也不能据此判定窗口已打开。此次仅核对 Worker 日志和源码，未核实运行客户端构建，未变更偏移。
+
+按同一 Worker、进程和时间段对照以下事件。
+
+- skill.snapshot.read 的 panelFrame 标识具体窗口，panelStep 区分 lookup、native、visibility。仅在按名称读取窗口发生异常时记录，保留原始操作、地址和字节数。
+- hunt.panel.check_failed 的 action 区分 move、face、mouse_select。snapshot_timeout 表示尚未发关闭键就等不到完整核验，confirmation_timeout 表示发过关闭键后等不到完整核验。session_changed、confirmation_not_newer、pending_trade、close_limit、still_open 分别表示会话变化、确认版本未推进、交易待确认、关闭次数达到上限、到期仍有窗口。lastMap、lastBags、lastBlocked、lastFrames 仅描述上次确认有窗口时的状态。
+- polls、incompletePolls、elapsedMs 和 closeAttempts 用于核对等待过程。实际发键结果查 hunt.panel.close_requested 的 sent。随机面板预先关闭超时查 hunt.panel.action_deferred 的 tracked_panel_timeout。
+
+隔离模拟验证窗口短读日志字段、首次超时、关窗后确认超时和换角色。未部署或实机复测。
+
+### 2026-12-19 移动前的背包检查与自由挂机出发重试
+
+走路和转向使用独立的 hunt.movement_panels 发布。没有待确认交易或关窗动作时，仅允许合并背包或分包的单字节可见性短读不阻塞移动，记录 optional_bag_visibility 并继续检查其余窗口。仍会关闭确认打开的背包。地图、活动面板、弹窗、拾取框和游戏菜单保持检查，鼠标选怪继续使用严格核验。发出 Escape 后跨轮次保留确认边界，必须收到同通道、同会话的新完整发布并确认窗口已清空，换会话时清除边界。
+
+移动或转向被窗口检查中断后，同会话下次前往自由挂机起点或返回中心时先复查窗口，未通过就不计算这段地面和飞行路线。通过后按当前位置重新规划，不缓存中断路线。该重试标记仅在当前挂机实例内有效。
+
+隔离模拟覆盖合并背包显示位短读、菜单打开和短读、选怪隔离、跨轮次关窗确认、换角色和起点规划次数。旧日志无法证明「路」失败的具体窗口，未实机复测。窄地起点短步用例在去掉本次改动的隔离副本中同样未通过。
+
+### 2026-12-19 移动前只关闭检测到的可见窗口
+
+15:33 停止前的跑尸日志出现连续 hunt.panel.close_requested，未记录具体窗口。移动和转向的首次检查在没有待确认交易时，由 Provider 核对窗口实际显示位。管理器或弹窗列表里还有引用但窗口隐藏、单个显示位短读时，该窗口按未检测到处理，继续检查其他窗口。DEATH 和 RECOVER_CORPSE 提示留给复活流程。整个快照失败、会话不符不放行。发出 Escape 后仍要求同会话同通道更新的完整快照，鼠标选怪保持严格检查。
+
+隔离模拟覆盖隐藏引用、可见窗口、菜单显示位短读、复活弹窗、关窗确认和换角色，类型化快照边界测试通过。未实机复测。
+
+### 2026-12-19 挂机普通搜怪与安全复查分开
+
+`HuntController` 的普通搜怪只在同一会话首份有效清单发布后允许沿用。整次读取失败时 Provider 重新核对会话，成功后交回原对象、原代次和原版本。完整空列表会更新版本并清除旧怪物。沿用旧列表不能计作读取恢复，监控仍按实际发布版本判断。
+
+移动避怪、行进复查、飞行前安全检查、休息时防守和交易安全检查走指定会话的读取。由旧列表得到计划的这一轮禁止直接启动移动或转向，下一轮重新判断。选怪输入仍需当次发布和候选字段核验。切换角色、进程或地图后不借用上一会话的怪物列表。
+
+隔离测试使用挂机作用域与真实会话适配器。完整采集后连续两次整次失败仍取原版本，第三次完整空表立即发布。另测旧列表不能授权选怪、转向或通过安全复查。
+
+
+## 2026-12-19 挂机停顿与读取耗时排查（离线验证）
+
+按账号和 Worker 进程分开看日志。先找故障时间附近的 `hunt.operation.deferred`，用 `stepId` 对照本次控制器内的 `hunt.state` 和 `hunt.step.completed`，用 `readId` 关联同一进程内的快照日志。控制器重建或 Worker 重启后编号可能重复。
+
+- `skill.snapshot.read` 记录具体异常。`skill.snapshot.round` 给出动作所需字段、已就绪数量和缺失项。重复异常可能被限流，独立 UI 恢复复核可能没有读取编号。
+- `skill.snapshot.wait_timeout` 中 `budgetMs` 为设定时限，`elapsedMs` 含取消后等待采集退出的时间。`waitStage` 为最后阶段，`stageMs` 为该阶段用时。`channelWaitMs`、`deviceWaitMs`、`captureMs`、`retryMs` 为累计用时，调度时间另计。`attempts` 统计进入采集阶段次数，`lastIssueStage` 是最近记录的异常阶段。
+- 若 `deviceReadId` 与本次 `readId` 不同，按前者查 `deviceChannel` 对应的占用者。该字段只描述写超时日志时仍在占用的受跟踪读取，空值无法证明设备一直空闲。取消时采集耗时达到 100 毫秒会在释放后记录 `skill.snapshot.read_released`，只表示退出采集。带挂机预算的发布等待正常返回且耗时至少 500 毫秒时记录 `skill.snapshot.slow_read`，可对照返回版本与会话代次。
+- `hunt.input.release_unconfirmed` 后可查 `hunt.input.release_recovered`。`hunt.snapshot.resumed` 汇总连续故障次数、总耗时和最近失败阶段。正常结束的轮次约每 30 秒记录一次 `hunt.step.completed`，单轮达到 3 秒则立即记录。轮次结束可能仍在等待地图或目标，交易成功仍以原交易确认事件为准。
+
+隔离测试覆盖阻塞采集、同通道排队、跨通道竞争、持续短读、整备缺失字段、松键失败与恢复。未新增游戏读取或输入。
+
+
+### 2026-12-19 二次复查（隔离测试与 R1 文件回读）
+
+- 遇到无响应先找 `hunt.step.waiting`。轮次持续 3 秒时记录一次，之后每 30 秒记录一次最近的阶段和取消状态。按 `stepId` 找 `hunt.step.completed`、`hunt.operation.deferred`、`hunt.step.cancelled` 或 `hunt.step.interrupted`。取消可能来自轮次到期或外部停止，结合 `hunt.step.timeout` 和账号停止事件判断。正常完成记录在工作流保存和会话处理返回后写入。
+- 对使用调用方时限的发布等待和单次采集，`skill.snapshot.waiting` 在 3 秒后开始报告，持续等待每 30 秒再报。至少 500 毫秒后正常返回记录 `skill.snapshot.read_completed`。采集返回不代表交易成功。带挂机预算的读取仍有独立的 `skill.snapshot.wait_timeout`，调用方先取消写 `skill.snapshot.wait_cancelled`。
+- 对照 `readId` 查看等待、异常和返回。摘要里的 `issueCount` 统计读取问题报告次数，同一采集可能有多项问题。`lastReason`、`lastErrorType`、`lastReadAddress` 记录最近一次问题的可用细节。通用读取告警在交易分区、会话代次或读取地址变化时分开记录。超时或取消前先输出与该读取编号匹配的待写重复摘要。仍有明细被限流时可直接看等待摘要。
+- 出售、修理、上架和补箭按原提交版本及会话代次关联。每次确认轮询有自己的 `readId`，`confirmationStage` 取值为 `poll`（轮询结果）、`safety_check`（检查能否继续交易）或 `retry_delay`（等下一轮）。后两种阶段的编号指最近一轮结果读取。暂停确认不等于失败，不据此重发。
+- 验证使用模拟阻塞与临时目录里的真实文件日志。在解除阻塞前检查文件已写入，随后解码确认等待与返回使用同一读取编号。另测取消早于预算、重复告警合并和交易迟到。未在游戏实机验证。
+
+
+### 2026-12-19 第三次复查（进度监控、进程接替、日志写入）
+
+默认按账号 ID 的无连字符格式查数据根目录下的 `workers/<id>/logs/latest.log`，并查管理器的 `logs/latest.log`。指定日志目录时，管理器写到该目录，账号日志在其 `workers/<id>` 下。跨轮转时一起看 `wowwow-*.log`。
+
+1. 启动后没有账号日志，先查管理器的 `worker.start_interrupted`。阶段包括发现现有后台、查询现有状态、启动前校验、写启动文件、启动进程、等待进程登记和首次查询状态。设备校验失败时进程可能还没创建。用 `workerId`、进程号和 `startedAt` 对齐管理器的 `worker.ready` 和账号的 `worker.started`、`worker.loop.exit`。启动和退出日志不记录启动令牌。
+2. 挂机轮次仍在返回但没有进展，查 `hunt.progress.stalled`。用 `progressAgeMs` 与 `lastProgress` 判断距离上次计时复位有多久，正常等待也会复位。结合角色坐标、当前航点、历史最佳剩余距离、目标血量和 `reloadSent` 排查。这里的 `processId` 是游戏进程，`workerProcessId` 是后台进程。
+3. 对照 `worldVersion`、`monsterVersion`、`worldAgeMs`、`monsterAgeMs` 和 `thresholdMs`。时间只在持续请求但版本不前进时累计。`stalledRead` 是常规恢复检查优先看的通道，`triggerChannel` 标出实际达到本次时限的通道，两者可能不同。例如角色版本停了 10 秒、周围对象版本停了 60 秒，达到后台替换时限的是周围对象。
+4. `hunt.progress.restart_forwarded` 表示监控已调用恢复入口。复核撤销见 `hunt.progress.restart_skipped`。最终交易保护或重复请求拦截见 `hunt.recovery.skipped`，已调用恢复回调见 `hunt.recovery.requested`。按 `source` 区分进度监控、快照等待、累计六分钟的已确认动作失败。实际接替要查管理器的 `manager.worker_recovery_requested` 和 `manager.worker_recovered`，按 `recoveryId` 串起重试、冷却、取消和新旧进程。
+5. IPC 状态请求失败会记录 `manager.worker_status_failed` 和连续次数，重新收到状态见 `manager.worker_status_resumed`。运行中账号失去后台状态见 `manager.worker_missing`，仅凭该事件无法判断是崩溃还是其他退出原因。管理器的 `worker.stopped` 区分正常退出和请求终止，退出码不可读时保留空值。`worker.task_resumed` 表示周期任务重试后正常返回，不能作为游戏操作成功凭据。
+6. 文件日志临时写不进去时，同一日志实例恢复写入后用 `log.write_recovered` 记录失败阶段、异常类型、首次和最后时间及未写成功的文件记录条数。不会重放丢失正文。`lostRecords` 按压缩后的待写记录计数。关闭日志、进程被强制结束或磁盘始终不可写时，不能依赖必然出现恢复摘要。
+
+隔离测试模拟过目录不可写、非有限数值、重复告警、通道停滞和待确认交易。进程测试用独立临时目录和测试后台验证状态失联、进程接替、手动停止和退出。未操作实机角色。
+
+### 2026-12-19 第四次复查（拾取、剥皮和断写日志）
+
+1. 先在账号日志中按尸体 `target` 找 `hunt.loot.input`，用 `action` 区分拾取、剥皮和物品持有量到顶后短按 W。看 `stage` 判断当时在等设备、复核还是发键。`result=blocked` 时没有发键，`reason` 记录拦截原因。例如 `preflight_incomplete` 表示未取得完整的临发快照，`line_blocked` 表示视线检查未通过，`limit_changed` 表示持有上限相关信息发生变化。`snapshotSource=expected` 时字段来自先前快照，不能据此推断临发现场。
+2. `acknowledged` 表示设备返回成功，`unacknowledged` 表示设备未确认，`interrupted` 表示发生异常或取消。发键中断后也可能在游戏里生效。按 `target`、`sessionGeneration`、`submittedVersion` 找 `hunt.loot.feedback`，核对新的 `snapshotVersion`。首次反馈及状态变化会记一条，`no_matching_publication` 表示未拿到匹配的后续发布。不要仅凭 `hunt.loot.request` 或 `hunt.skin.request` 判断成功或重发。
+3. 确认结果看 `hunt.loot.confirmed`、`hunt.skin.confirmed` 的 `evidence`。可见窗口关闭、可拾取标志清除，或看到剥皮施法后尸体消失、标志清除。用 `submitted` 区分先前已打开的窗口和本轮请求。这些证据不能证明具体物品的入包数量。查超时可看 `phase`、`waitMs`、`budgetMs`、`windowSeen` 和 `skinCastSeen`。`hunt.loot.open_timeout` 的 `waitOutcome` 区分读之前已超时、读取中到期及返回后才发现超时。整备返程时跳过剥皮另查 `hunt.skin.skipped`，例如尸体消失或交互目标变化。
+4. 文件日志对同一进程、尸体、动作的相同拦截按 5 秒合并。该动作出现设备结果或中断时先写重复摘要，下一次拦截重新记录。回执日志在释放设备后写入。断写留下的半行会保留，后续记录另起一行或轮转。用 `--decode-log` 导出时遇到坏行仍能读取后续有效记录，退出码 1 并报告跳过数量及前 10 个源行号。保留原文件，坏行的内容无法由解码器恢复。
+
+隔离测试覆盖了模拟回执丢失、W 发键中断、后续快照变化、写入阻塞及日志断写。另用实际解码命令验证了混合格式、多处损坏和拒绝覆盖。未操作游戏实机。

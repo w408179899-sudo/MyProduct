@@ -1391,11 +1391,13 @@ internal static partial class HuntTests
         };
         CoordinateRoute? Ground(RoutePosition from, HuntRoutePoint to) =>
             afterRest && from.Point == away && to == home ? null :
+            from.Point == target.Landing && to == home
+                ? new(from.MapId, from.Point, [from.Point with { X = from.Point.X + 4 }, to], PathRecordingBuffer.Distance(from.Point, to) + 4) :
                 new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to));
         var taxi = new TaxiFake(game, true);
         var options = Settings with
         {
-            Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, home) }
+            NavigationReach = 3.75m, Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, home) }
         };
         var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi, workflows: workflows);
 
@@ -1410,6 +1412,8 @@ internal static partial class HuntTests
         game.World = game.World with { OnTaxi = false, Position = Position(target.Landing) };
         await TickUntilAsync(controller, clock, () => game.World.Position.Point == home);
         Check(game.Moves[^1].Route.Points[^1] == home, "应按实际落点重算到原目的地的地面路线。");
+        Check(game.Moves[^1] is { CornerReachDistance: 3.75m, ReachDistance: 2.25m, Route.Points.Count: 2 },
+            "飞行落地后普通拐点跟随游标，挂机中心仍须走到 2.25 码。");
     }
 
     internal static async Task RoutineHuntTravelStaysOnGroundAsync(HuntMode mode)
@@ -1532,7 +1536,7 @@ internal static partial class HuntTests
             "同 XY 不同楼层，普通网格不通时须走细网格楼梯。");
         await TickUntilAsync(controller, clock, () => game.World.Position.Point == lower && service.Work.Count == 1);
         Check(taxi.Tickets.Count == 0 && game.Moves.Count == 2 && game.Moves[1].Route.Points.SequenceEqual([stairs, lower]) &&
-            game.Moves.All(move => move.CornerReachDistance == .45m), "短距离整备往返应双向走楼梯，保持转角精度且不购票。");
+            game.Moves.All(move => move.CornerReachOverride?.Invoke(0) == .90m), "短距离整备往返应双向走楼梯，保持转角精度且不购票。");
         var planned = logger.Entries.Where(entry => entry.EventName == "hunt.navigation.point_planned").ToArray();
         Check(planned.Length == 2 && planned.All(entry => entry.Fields.GetValueOrDefault("detailedGround") is true),
             "整备去程和返程日志都应标明已生成细网格路线。");

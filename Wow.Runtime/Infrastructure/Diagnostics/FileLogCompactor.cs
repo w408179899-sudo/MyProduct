@@ -19,13 +19,47 @@ internal sealed class FileLogCompactor
     private readonly Dictionary<string, Sample> samples = new(StringComparer.OrdinalIgnoreCase);
     public void Clear() => samples.Clear();
 
+    public IReadOnlyList<FileLogEntry> Drain(DateTimeOffset now)
+    {
+        var output = new List<FileLogEntry>();
+        foreach (var sample in samples.Values) Flush(sample, now, output);
+        samples.Clear();
+        return output;
+    }
+
+    // An attempted write is not evidence that the first sample reached disk.
+    public void ForgetUnwritten(FileLogEntry entry)
+    {
+        if (SamplingRule(entry) is { } rule) samples.Remove(rule.Key);
+    }
+
     public IReadOnlyList<FileLogEntry> Accept(FileLogEntry entry)
     {
         var output = new List<FileLogEntry>();
         var flush = entry.Level == "error" || entry.EventName is "account.stop_requested" or "account.stopped"
             or "account.failed" or "worker.loop.exit";
+        // Keep repeated preflight blocks before the result of this particular input.
+        if (entry.EventName == "hunt.loot.input" && Text(entry.Fields, "result") != "blocked" &&
+            samples.Remove(LootInputKey(entry.Fields), out var blocked))
+            Flush(blocked, entry.Timestamp, output);
+
+        // A later failure is a new incident, even when it has the same message and attempt.
+        if (entry.EventName == "worker.task_resumed")
+        {
+            var workerId = Text(entry.Fields, "workerId");
+            foreach (var retry in samples.Values.Where(s => s.Last.EventName == "worker.task_retry" &&
+                Text(s.Last.Fields, "workerId") == workerId).ToArray())
+            {
+                Flush(retry, entry.Timestamp, output);
+                samples.Remove(retry.Rule.Key);
+            }
+        }
+        var endingRead = entry.EventName is "skill.snapshot.wait_timeout" or "skill.snapshot.wait_cancelled"
+            ? entry.Fields.GetValueOrDefault("readId") : null;
         foreach (var sample in samples.Values)
-            if (sample.Suppressed > 0 && (flush || entry.Timestamp - sample.WrittenAt >= sample.Rule.Interval))
+            if (sample.Suppressed > 0 && (flush || entry.Timestamp - sample.WrittenAt >= sample.Rule.Interval ||
+                endingRead is not null && sample.Last.EventName == "skill.snapshot.read" &&
+                Equals(endingRead, sample.Last.Fields.GetValueOrDefault("readId"))))
                 Flush(sample, entry.Timestamp, output);
 
         // The final opening-skill event already reports the outcome and total press count.
@@ -81,6 +115,10 @@ internal sealed class FileLogCompactor
         return entry with { Fields = fields };
     }
 
+    private static string LootInputKey(IReadOnlyDictionary<string, object?> fields) =>
+        string.Join("\u001f", "hunt.loot.input", Text(fields, "account"), Text(fields, "processId"),
+            Text(fields, "target"), Text(fields, "action"));
+
     private static Rule? SamplingRule(FileLogEntry entry)
     {
         var name = entry.EventName;
@@ -88,6 +126,10 @@ internal sealed class FileLogCompactor
         string Signature(params string[] names) => string.Join("\u001f", names.Select(field => Text(fields, field)));
         Rule Every(int seconds, string signature = "", string suffix = "") => new(TimeSpan.FromSeconds(seconds),
             name + "|" + Text(fields, "account") + suffix, signature);
+
+        if (name == "hunt.loot.input" && Text(fields, "result") == "blocked")
+            return new(TimeSpan.FromSeconds(5), LootInputKey(fields),
+                Signature("reason", "selectedId", "softInteract", "itemId", "sessionGeneration"));
 
         if (name == "hunt.select.input")
             return Every(15, Signature("stage", "result", "reason", "key", "inputDevice", "error"), "|" + Signature("processId"));
@@ -97,7 +139,7 @@ internal sealed class FileLogCompactor
             // Keep the first warning for each source and write any changed cause immediately.
             return name switch
             {
-                "worker.task_retry" => Every(30, Signature("error"), "|" + Signature("workerId", "attempt")),
+                "worker.task_retry" => Every(30, Signature("error", "errorType", "willRetry"), "|" + Signature("workerId", "attempt")),
                 "skill.snapshot.read" when Text(fields, "channel") == "maintenance.taxi_map" => Every(5,
                     Signature("reason", "readOperation", "taxiReadStep", "observedTaxiFrame", "sessionGeneration"),
                     "|" + Signature("processId", "channel", "readStage")),
@@ -108,7 +150,8 @@ internal sealed class FileLogCompactor
                     "|" + Signature("processId", "channel", "readStage")),
                 "skill.snapshot.read" => Every(30, Text(fields, "channel") == "skill.status"
                         ? Signature("reason", "readOperation", "actionPage", "slot", "statusBindingLookup", "readAddress", "detail")
-                        : Signature("reason", "readOperation"),
+                        : Signature("reason", "readOperation", "errorType", "partitionId", "sessionGeneration",
+                            "readAddress", "requestedBytes", "slotReadAddress"),
                     "|" + Signature("processId", "channel", "readStage", "spellId")),
                 "vmm.world_objects.read_quality" or "vmm.summoned_pet_roster.read_quality" or "vmm.snapshot.fallback" or
                     "snapshot.read.retry" => Every(30, Signature("firstIssue", "error", "observedError", "completeness", "presence", "mode"),

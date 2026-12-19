@@ -438,6 +438,7 @@ internal static partial class Program
             ("整备库存稳定快照合并空格和箭量，跨角色等待首份数据", () => InventoryTests.MaintenanceSupplySnapshotAsync().GetAwaiter().GetResult()),
             ("整备库存超时等待后优先维修", () => HuntTests.WaitForMaintenanceBeforeHuntAsync().GetAwaiter().GetResult()),
             ("背包箭袋独立遍历与整备低耐久 15% 边界", InventoryTests.ReadsSeparateBagKinds),
+            ("整备库存 物品对象表跨页短读与必需行复核", InventoryTests.ItemObjectTableShortRead),
             ("压缩页 野外装备与活动服务窗口", InventoryTests.FieldPanels),
             ("选怪吸附 休眠飞行窗口短读与活动服务面板", InventoryTests.SelectionPanels),
             ("压缩页 快捷面板忽略休眠服务窗口", InventoryTests.ShortcutPanels),
@@ -463,6 +464,9 @@ internal static partial class Program
             ("快照边界 远程装备和箭量只从 Provider 获取", HuntTests.CombatAmmoUsesPublishedSnapshots),
             ("快照边界 桌面短读等待新界面且不能用旧界面点击", () => HuntTests.DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync().GetAwaiter().GetResult()),
             ("快照边界 换进程时拒绝晚到的退出读数", () => HuntTests.DesktopSnapshotsRejectLateExitObservationAsync().GetAwaiter().GetResult()),
+            ("拾取诊断 回执落盘不占用采集设备", () => HuntTests.LootDiagnosticsReleaseDeviceAsync().GetAwaiter().GetResult()),
+            ("拾取诊断 发键拦截、无回执和后续状态变化", () => HuntTests.LootInputEvidenceAsync().GetAwaiter().GetResult()),
+            ("拾取诊断 持有到顶后按 W 中断仍关联关窗结果", () => HuntTests.LootStepInterruptedAsync().GetAwaiter().GetResult()),
             ("快照版本 拾取确认等待同一具尸体的后续发布", () => HuntTests.LootConfirmationWaitsForNewPublicationAsync().GetAwaiter().GetResult()),
             ("PointMouseMode 商人出售实际使用选定的移动方式", () => MerchantSaleTests.SellWithSelectedMouseModeAsync().GetAwaiter().GetResult()),
             ("商人出售白色装备勾选、名单优先级及分类复核", () => MerchantSaleTests.WhiteEquipmentSaleAsync().GetAwaiter().GetResult()),
@@ -613,6 +617,33 @@ internal static partial class Program
             ("寻路页签读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
             ("路径执行行进微调、到点中止微调、大角度停步和跳跃脱困", () => RouteExecutionTests.AdjustsAndRecoversAsync().GetAwaiter().GetResult()),
+            ("账号设置界面 单独保存方案并更新同名方案", () =>
+            {
+                using var fixture = new Fixture();
+                var accounts = fixture.NewAccounts();
+                accounts.Add(Profile(1), "TestHunter", fixture.Online);
+                var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+                using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+                DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
+                {
+                    var save = Find<Button>(dialog, "saveAccountScheme");
+                    var name = Find<TextBox>(dialog, "accountSchemeName");
+                    name.Text = "   ";
+                    Require(save.Visible && !save.Enabled);
+                    foreach (var value in new[] { 17, 100 })
+                    {
+                        name.Text = value == 17 ? " Test " : "test";
+                        Find<TrackBar>(dialog, "navigationReach").Value = value;
+                        save.PerformClick();
+                        PumpUntil(() => save.Enabled);
+                        var saved = schemes.Load().Single();
+                        Require(saved.Name == name.Text.Trim() && saved.Settings.NavigationReach == value / 20m);
+                        Require(Find<ComboBox>(dialog, "savedAccountSchemes").SelectedItem is AccountScheme selected
+                            && selected.Revision == saved.Revision);
+                        Require(!form.HasSaved && accounts.Load().Single().SchemeName == "");
+                    }
+                });
+            }),
             ("寻路精度 保存方案和重新打开", () =>
             {
                 using var fixture = new Fixture();
@@ -634,6 +665,7 @@ internal static partial class Program
                     });
                 }
             }),
+            ("寻路精度 重算后普通拐点继续使用游标", () => RouteExecutionTests.SliderAppliesAfterReplanningAsync().GetAwaiter().GetResult()),
             ("寻路精度 终点、转角、门和服务交互", () =>
             {
                 Require(JsonSerializer.Deserialize<AccountAutomationSettings>("{}")!.NavigationReach == 3m);
@@ -642,11 +674,16 @@ internal static partial class Program
                 var route = new CoordinateRoute(0, default, [new(4, 0, 0), end], 10);
                 var request = new CoordinateNavigationRequest("", end, true);
                 var walk = request.WalkRoute(route, 5);
-                Require(walk.ReachDistance == 5 && walk.CornerReachDistance == .85m);
-                Require((route with { ThroughDoor = true }).GroundWalk(5).ReachDistance == .85m);
-                Require((route with { DetailedGround = true }).GroundWalk(5).CornerReachDistance == .45m);
-                Require((route with { CenteredCorners = [end] }).GroundWalk(5).ReachDistance == .85m);
-                Require((route with { FinalReach = .35m }).GroundWalk(5).ReachDistance == .35m);
+                Require(walk.ReachDistance == 5 && walk.CornerReachDistance == 5);
+                Require((route with { ThroughDoor = true }).GroundWalk(5, 5).ReachDistance == .85m);
+                Require((route with { DetailedGround = true }).GroundWalk(2.25m, 3.65m).CornerReachDistance == 3.65m);
+                var door = new HuntRoutePoint(6, 0, 0);
+                var mixed = (route with { ThroughDoor = true, Waypoints = [route.Waypoints[0], door, end],
+                    PreciseCorners = [door] }).GroundWalk(3, 3);
+                Require(mixed.CornerReachDistance == 3 && mixed.CornerReachOverride?.Invoke(0) is null &&
+                    mixed.CornerReachOverride?.Invoke(1) == .6m);
+                Require((route with { CenteredCorners = [end] }).GroundWalk(5, 5).ReachDistance == .85m);
+                Require((route with { FinalReach = .35m }).GroundWalk(5, 5).ReachDistance == .35m);
                 Require((request with { Auctioneer = true }).WalkRoute(route, 5).ReachDistance == .85m);
                 Require((request with { ServiceArrival = RouteArrival.FlightMaster }).WalkRoute(route, 5).ReachDistance == .85m);
             }),
@@ -746,6 +783,9 @@ internal static partial class Program
             ("点对点 A* 走路跨过挂机单轮超时仍继续", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(false).GetAwaiter().GetResult()),
             ("点对点 A* 走路跨过挂机单轮超时仍可主动停止", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 固定点 A* 到六分钟停止", () => HuntTests.PointTravelStopsAtSixMinutesAsync().GetAwaiter().GetResult()),
+            ("挂机恢复 采集阻塞期间日志落盘与返回", () => HuntTests.PendingReadFileDiagnosticAsync().GetAwaiter().GetResult()),
+            ("挂机恢复 轮次中断与取消", () => HuntTests.InterruptedStepDiagnosticAsync().GetAwaiter().GetResult()),
+            ("挂机恢复 阻塞轮次完成前可定位", () => HuntTests.BlockedStepDiagnosticAsync().GetAwaiter().GetResult()),
             ("挂机恢复 会话快照超时、松键和原 Worker 续跑", () => HuntTests.HuntReadTimesOutAndRecoversAsync().GetAwaiter().GetResult()),
             ("自动登录 账号设置直接编辑角色名", AccountAutoLoginSettingCanBeSaved),
             ("自动登录 后台启动检查旧账号的设备绑定", () => RuntimeTests.WorkerStartChecksLegacyAccountBindingAsync().GetAwaiter().GetResult()),
@@ -765,6 +805,7 @@ internal static partial class Program
             ("持续停滞 重载只核验当前战斗施法乘机信息", HuntTests.ReloadSafetyFields),
             ("持续停滞 反复规划同一路点不能伪造进展", HuntTests.RouteProgress),
             ("持续停滞 小范围往返和正常行进", HuntTests.Oscillation),
+            ("全局发呆 日志区分旧版与交易撤销重启", () => HuntTests.ReadStallDiagnosticsAsync().GetAwaiter().GetResult()),
             ("全局发呆 无进展分级处理与确认后复位", HuntTests.ProgressDeadlines),
             ("公共读取恢复 局部恢复后角色持续短读才重载", () => HuntTests.CharacterRecoveryAsync().GetAwaiter().GetResult()),
             ("公共读取恢复 首次怪物列表超时松键且不重载", () => HuntTests.BlockedSurveyWithoutReloadAsync().GetAwaiter().GetResult()),
@@ -792,6 +833,15 @@ internal static partial class Program
             ("掉线恢复 原任务无法停止时交给账号管理器", () => GameRecoveryTests.RequestsWorkerRestartWhenOldWorkCannotStopAsync().GetAwaiter().GetResult()),
             ("持续停滞 首次角色超时有界恢复且手停优先", () => HuntTests.LoginReadTimeoutAsync().GetAwaiter().GetResult()),
             ("持续停滞 首份世界持续失败先松键再交接", () => HuntTests.StartupWorldRecoveryAsync().GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 核销超时中断原格未变计时", () => MerchantSaleTests.BlockedRecheckBreaksUnchangedWindowAsync().GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 核销前关闭商人返程再核对", () => HuntTests.DeferredMerchantReturnAsync().GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 后续核对阻塞与迟到结果", () => MerchantSaleTests.RecheckBudgetAsync(true).GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 后续核对无存档也不丢交易", () => MerchantSaleTests.RecheckBudgetAsync(false).GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 搜怪沿用与安全复查", () => HuntTests.AutomationSurveyAsync().GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 首份背包名称合并", () => InventoryTests.FirstBagNamesAsync().GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 出售持续短读让出循环", () => MerchantSaleTests.AutomaticTradeYieldAsync(MerchantServices.Sale).GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 修理持续短读让出循环", () => MerchantSaleTests.AutomaticTradeYieldAsync(MerchantServices.Repair).GetAwaiter().GetResult()),
+            ("读取对齐 挂机容错 补箭持续短读让出循环", () => MerchantSaleTests.AutomaticTradeYieldAsync(MerchantServices.Arrows).GetAwaiter().GetResult()),
             ("读取对齐 后台启动交易核对遇到角色首读超时", () => HuntTests.StartupTradeReadTimeoutAsync().GetAwaiter().GetResult()),
             ("读取对齐 换角色遇到交易记录读取失败时隔离旧快照", () => HuntTests.SessionJournalReadFailureAsync().GetAwaiter().GetResult()),
             ("读取对齐 首次周围对象超时经主循环交给后台", () => HuntTests.ColdWorldHandoffAsync().GetAwaiter().GetResult()),
@@ -803,6 +853,23 @@ internal static partial class Program
             ("读取对齐 旧镜头不触发鼠标重置或确认稳定", () => RouteExecutionTests.CachedCameraCannotConfirmTurnAsync().GetAwaiter().GetResult()),
             ("读取对齐 角色首读超时与失败保留版本", () => HuntTests.WorldReadBudgetAsync().GetAwaiter().GetResult()),
             ("读取对齐 首次周围对象不接受不完整遍历", () => HuntTests.RequireFirstWorldTraversalAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 弹药采样间隔内切换会话", () => HuntTests.AmmoSessionWithinSampleAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 整备触发不依赖箭袋", () => HuntTests.MaintenanceCheckScopeAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 整备只复核本次需要的库存", () => HuntTests.VerifyMaintenanceScopeAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 整备整次短读记录缺失项", () => HuntTests.MaintenanceReadIssueAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 未退场采集与设备等待分开计时", () => HuntTests.PendingChannelBudgetAsync().GetAwaiter().GetResult()),
+            ("读取对齐 通道保护 整备耐久字段成组发布", () => InventoryTests.SupplyFieldPairAsync().GetAwaiter().GetResult()),
+            ("读取对齐 确认阻塞 飞行交互后按调用者期限退出", () => HuntTests.BlockedTaxiFeedbackAsync().GetAwaiter().GetResult()),
+            ("读取对齐 确认阻塞 出售超时后保留交易继续核对", () => MerchantSaleTests.BlockedSaleFeedbackAsync().GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 营地扫描清理分区", () => CampNpcScanTests.CancelBlockedScanAsync().GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 维护状态", () => HuntTests.BlockedObservationAsync("status").GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 复活威胁检查", () => HuntTests.BlockedObservationAsync("revival").GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 选怪镜头", () => HuntTests.BlockedObservationAsync("pose").GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 飞行重试前核实", () => HuntTests.BlockedObservationAsync("taxi").GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 角色余额", () => HuntTests.BlockedObservationAsync("wallet").GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 商人翻页", () => MerchantSaleTests.BlockedMerchantPageAsync().GetAwaiter().GetResult()),
+            ("读取对齐 取消阻塞 炉石冷却", () => MerchantSaleTests.BlockedHearthstoneCheckAsync().GetAwaiter().GetResult()),
+            ("读取对齐 单次状态采集遵守本轮预算并丢弃迟到结果", () => HuntTests.SingleObservationBudgetAsync().GetAwaiter().GetResult()),
             ("掉线恢复 后台 IPC 失联只重启当前账号且尊重手动停止", () => WorkerRecoveryTests.ReplacesUnresponsiveWorkerAsync().GetAwaiter().GetResult()),
             ("掉线恢复 已报告卡死由管理器接管且可取消后续启动", () => WorkerRecoveryTests.WorkerRequestReplacesProcessAndStopCancelsNextReplacementAsync().GetAwaiter().GetResult()),
             ("掉线恢复 游戏身份或角色页变化后回到登录判断", () => GameRecoveryTests.ChangedGameReturnsToLoginWithoutClosingAsync().GetAwaiter().GetResult()),
@@ -1001,7 +1068,7 @@ internal static partial class Program
             ("锁怪追击 丢失视线后绕行并在35码内恢复续打", () => HuntTests.AttackSightRecoveryAsync().GetAwaiter().GetResult()),
             ("锁怪追击 转身遮挡、地图缺失与隔墙无路", () => HuntTests.AttackSightPreflightAsync().GetAwaiter().GetResult()),
             ("锁怪追击 首次追到 30 码停步", () => HuntTests.LockedTargetApproachesBeforeCastingAsync().GetAwaiter().GetResult()),
-            ("锁怪追击 首次转向期间超过 30 码时禁止发技能", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
+            ("锁怪追击 首次进入 30 码后转向按 35 码复核", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
             ("锁怪追击 30 码起手，35 码续打，越界重新追击", () => HuntTests.LockedTargetStaysStoppedInsideFiringRangeAsync().GetAwaiter().GetResult()),
             ("锁怪追击 正式移动入口在松开 W 前不发技能，停步松开右键", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(false).GetAwaiter().GetResult()),
             ("锁怪追击 始终按住右键，切换角色释放", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true).GetAwaiter().GetResult()),
@@ -1158,6 +1225,7 @@ internal static partial class Program
             ("后台快照并发读取、退出取消和会话回收", () => WorkerSnapshotTests.SnapshotRequestsCancelAndDrainAsync().GetAwaiter().GetResult()),
             ("空闲后台读取保留实际 DMA 租约与路径输入互斥", () => WorkerSnapshotTests.IdleWorkerReadRetainsPhysicalLeaseGuardAsync().GetAwaiter().GetResult()),
             ("雷达空闲时复用坐标子进程并在关闭后释放 DMA", () => WorkerSnapshotTests.IdleRadarKeepsOneProbeAndReleasesLeaseAsync().GetAwaiter().GetResult()),
+            ("后台异常退出与启动实例关联", () => RuntimeTests.WorkerFaultDiagnosticsAsync().GetAwaiter().GetResult()),
             ("后台重试和退出清理", () => RuntimeTests.PeriodicWorkAsync().GetAwaiter().GetResult()),
             ("后台进程启动、重复启动、接管和退出", () => RuntimeTests.WorkerProcessesAsync().GetAwaiter().GetResult()),
             ("所有后台即时应用全局日志设置", () => RuntimeTests.WorkerLoggingChangesAsync().GetAwaiter().GetResult()),

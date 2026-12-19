@@ -4,8 +4,18 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed partial class DmaHuntSession : IHuntPanels
+internal sealed partial class DmaHuntSession : IHuntPanels, IHuntMovementPanels
 {
+    private SkillGameSession? _movementPanelRetry;
+
+    public Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (_movementPanelRetry == frame.Session)
+            return ClearActionPanelsAsync(frame.Session, token, "move");
+        _movementPanelRetry = null;
+        return Task.FromResult(true);
+    }
+
     private sealed record Panel(SkillGameSession Session, bool Bags, string Key, long CloseAt);
     private Panel? _panel;
     private long _toggleAfter;
@@ -52,23 +62,35 @@ internal sealed partial class DmaHuntSession : IHuntPanels
         }, token).ConfigureAwait(false);
     }
 
-    private async Task<bool> ClearActionPanelsAsync(SkillGameSession session, CancellationToken token)
+    private async Task<bool> ClearActionPanelsAsync(SkillGameSession session, CancellationToken token, string action)
+    {
+        var cleared = await CheckActionPanelsAsync(session, token, action).ConfigureAwait(false);
+        if (action is "move" or "face") _movementPanelRetry = cleared ? null : session;
+        return cleared;
+    }
+
+    private async Task<bool> CheckActionPanelsAsync(SkillGameSession session, CancellationToken token, string action)
     {
         if (_panel is { } panel && panel.Session == session && !snapshots.HasPendingTrade())
         {
             try { await ClosePanelAsync(token).ConfigureAwait(false); }
-            catch (TimeoutException) { return false; }
+            catch (TimeoutException error)
+            {
+                logger?.Warn("hunt.panel.action_deferred", new Dictionary<string, object?>
+                    { ["action"] = action, ["reason"] = "tracked_panel_timeout", ["detail"] = error.Message });
+                return false;
+            }
         }
         var cleared = await snapshots.ClearActionPanelsAsync(session, async ct =>
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
             var sent = await input.PressKeyAsync("Escape", Tap, ct).ConfigureAwait(false);
             logger?.Info("hunt.panel.close_requested", new Dictionary<string, object?>
-                { ["key"] = "Escape", ["sent"] = sent.Success });
-        }, token).ConfigureAwait(false);
+                { ["action"] = action, ["key"] = "Escape", ["sent"] = sent.Success });
+        }, token, action).ConfigureAwait(false);
         if (cleared) _panel = null;
         else logger?.Info("hunt.panel.action_deferred", new Dictionary<string, object?>
-            { ["pendingTrade"] = snapshots.HasPendingTrade() });
+            { ["action"] = action, ["pendingTrade"] = snapshots.HasPendingTrade() });
         return cleared;
     }
 

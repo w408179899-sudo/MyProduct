@@ -564,6 +564,18 @@ internal sealed partial class AccountSettingsForm : Form
         await RefreshSchemesAsync(name);
     }
 
+    private async Task SaveLocalSchemeAsync()
+    {
+        RequireIdleRoutes();
+        var name = AccountScheme.NormalizeName(_schemeName.Text);
+        if (name.Length == 0) return;
+        var scheme = new AccountScheme(name, ReadAutomationSettings().Normalize()) { Revision = Guid.NewGuid() };
+        await Task.Run(() => _schemes.Update(existing =>
+            [.. existing.Where(item => !AccountScheme.NameComparer.Equals(item.Name, name)), scheme]));
+        await RefreshSchemesAsync(name);
+        _status.Text = UiText.Format("已保存本地方案「{0}」，账号设置未写入。", name);
+    }
+
     private async Task LoadSchemeAsync()
     {
         RequireIdleRoutes();

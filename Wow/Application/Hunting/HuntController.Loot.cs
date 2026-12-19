@@ -69,7 +69,11 @@ internal sealed partial class HuntController
         var loot = await ReadPendingLootAsync(attempt, token).ConfigureAwait(false);
         if (loot is null)
         {
-            LogLootEnd(attempt, "open_timeout", "hunt.loot.open_timeout");
+            if (attempt.OpenDeadline is { } outcome)
+                LogLootEnd(attempt, "open_timeout", "hunt.loot.open_timeout", budget: LootOpenTimeout, waitOutcome: outcome);
+            else
+                LogLootEnd(attempt, "no_matching_publication",
+                    attempt.Phase == LootPhase.WaitSkin ? "hunt.skin.unconfirmed" : "hunt.loot.unconfirmed");
             // Auto-loot may have changed the bags before its result was observed.
             ScheduleLootInventoryChecks();
             FinishLootAttempt(queue);
@@ -117,7 +121,11 @@ internal sealed partial class HuntController
             return await game.ReadLootConfirmationAsync(attempt.Target, token).ConfigureAwait(false);
 
         var remaining = LootOpenTimeout - (_clock.GetUtcNow() - requestedAt);
-        if (remaining <= TimeSpan.Zero) return null;
+        if (remaining <= TimeSpan.Zero)
+        {
+            attempt.OpenDeadline = "deadline_before_read";
+            return null;
+        }
 
         using var deadline = new CancellationTokenSource(remaining, _clock);
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token);
@@ -125,10 +133,13 @@ internal sealed partial class HuntController
         {
             var loot = await game.ReadLootConfirmationAsync(attempt.Target, wait.Token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            return deadline.IsCancellationRequested || _clock.GetUtcNow() - requestedAt >= LootOpenTimeout ? null : loot;
+            if (!deadline.IsCancellationRequested && _clock.GetUtcNow() - requestedAt < LootOpenTimeout) return loot;
+            attempt.OpenDeadline = "deadline_after_read";
+            return null;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
         {
+            attempt.OpenDeadline = "deadline_during_read";
             return null;
         }
     }
@@ -183,7 +194,12 @@ internal sealed partial class HuntController
 
     private async Task<bool> LootAsync(HuntWorld frame, HuntLoot loot, LootAttempt attempt, bool bestEffort, CancellationToken token)
     {
-        if (loot.Session != frame.Session || loot.Id != attempt.Target || loot.Life != HuntLife.Alive) return false;
+        if (loot.Session != frame.Session || loot.Id != attempt.Target || loot.Life != HuntLife.Alive)
+        {
+            LogLootEnd(attempt, loot.Session != frame.Session ? "session_changed" :
+                loot.Id != attempt.Target ? "corpse_changed" : "player_not_alive", snapshot: loot);
+            return false;
+        }
         SetState(HuntState.Loot);
         var now = _clock.GetUtcNow();
         var elapsed = now - (attempt.Since ??= now);
@@ -191,7 +207,7 @@ internal sealed partial class HuntController
         var ownWindow = loot.WindowOpen && loot.OwnWindow;
         if (attempt.StepRequested)
         {
-            LogLoot(ownWindow ? "hunt.loot.step_window_still_open" : "hunt.loot.step_window_gone", attempt.Target);
+            LogLoot(ownWindow ? "hunt.loot.step_window_still_open" : "hunt.loot.step_window_gone", attempt, loot);
             return false;
         }
         if (attempt.Phase == LootPhase.Find && ownWindow) attempt.SetPhase(LootPhase.WaitLoot, now);
@@ -200,7 +216,7 @@ internal sealed partial class HuntController
         if (attempt.Phase == LootPhase.WaitSkin && loot.Skinning)
         {
             attempt.SkinCastSeen = true;
-            if (bestEffort) return WaitForLoot(attempt.Target, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
+            if (bestEffort) return WaitForLoot(attempt, loot, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             attempt.Since = now;
             return true;
         }
@@ -220,34 +236,33 @@ internal sealed partial class HuntController
                 return true;
             }
             if (now - (attempt.WindowOpenedAt ??= now) < LootWindowTimeout) return true;
-            logger.Info("hunt.loot.window_skipped", new Dictionary<string, object?>
-            {
-                ["target"] = attempt.Target, ["phase"] = attempt.Phase.ToString(), ["reason"] = "window_timeout"
-            });
+            LogLootEnd(attempt, "window_timeout", "hunt.loot.window_skipped", loot, LootWindowTimeout,
+                waitMs: (now - attempt.WindowOpenedAt.Value).TotalMilliseconds);
             return false;
         }
 
         if (attempt.Phase == LootPhase.WaitSkin)
         {
             if (loot.WindowOpen || loot.Busy)
-                return WaitForLoot(attempt.Target, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
+                return WaitForLoot(attempt, loot, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             if (attempt.WindowSeen)
             {
                 progressMonitor?.Confirmed();
-                LogLoot("hunt.skin.confirmed", attempt.Target);
+                LogLoot("hunt.skin.confirmed", attempt, loot, "window_closed");
                 attempt.Completed = true;
                 return false;
             }
             if (loot.Corpse is { Skinnable: true } or { Lootable: true })
             {
                 attempt.SkinResultAt = null;
-                return WaitForLoot(attempt.Target, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
+                return WaitForLoot(attempt, loot, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             }
             // Auto-loot can consume every result between polls. Allow the result window time to open first.
             if (!attempt.SkinCastSeen || now - (attempt.SkinResultAt ??= now) < CorpseUpdateWait)
-                return WaitForLoot(attempt.Target, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
+                return WaitForLoot(attempt, loot, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             progressMonitor?.Confirmed();
-            LogLoot("hunt.skin.confirmed", attempt.Target);
+            LogLoot("hunt.skin.confirmed", attempt, loot,
+                loot.Corpse is null ? "cast_seen_corpse_gone" : "cast_seen_flags_cleared");
             attempt.Completed = true;
             return false;
         }
@@ -255,12 +270,12 @@ internal sealed partial class HuntController
         if (attempt.Phase == LootPhase.WaitLoot)
         {
             if (loot.WindowOpen || loot.Corpse is { Lootable: true })
-                return WaitForLoot(attempt.Target, elapsed, lootTimeout, "hunt.loot.unconfirmed");
+                return WaitForLoot(attempt, loot, elapsed, lootTimeout, "hunt.loot.unconfirmed");
             if (loot.Corpse is null && !attempt.WindowSeen)
-                return WaitForLoot(attempt.Target, elapsed, lootTimeout, "hunt.loot.unconfirmed");
+                return WaitForLoot(attempt, loot, elapsed, lootTimeout, "hunt.loot.unconfirmed");
 
             progressMonitor?.Confirmed();
-            LogLoot("hunt.loot.confirmed", attempt.Target);
+            LogLoot("hunt.loot.confirmed", attempt, loot, attempt.WindowSeen ? "window_closed" : "loot_flag_cleared");
             ScheduleLootInventoryChecks();
             attempt.SetPhase(LootPhase.CheckSkin, now);
             elapsed = TimeSpan.Zero;
@@ -273,7 +288,7 @@ internal sealed partial class HuntController
         {
             if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < timeout)
                 return true;
-            LogLootEnd(attempt, "target_changed", "hunt.loot.target_changed");
+            LogLootEnd(attempt, "target_changed", "hunt.loot.target_changed", loot);
             return false;
         }
 
@@ -282,16 +297,20 @@ internal sealed partial class HuntController
             attempt.Completed = true;
         if (loot.Corpse is null)
         {
-            if (attempt.Phase != LootPhase.Find) return false;
+            if (attempt.Phase != LootPhase.Find)
+            {
+                LogLootEnd(attempt, "corpse_missing", "hunt.skin.skipped", loot);
+                return false;
+            }
             if (elapsed < CorpseDiscoveryWait) return true;
-            LogLootEnd(attempt, "corpse_missing");
+            LogLootEnd(attempt, "corpse_missing", snapshot: loot, budget: CorpseDiscoveryWait);
             return false;
         }
 
         if (attempt.Phase == LootPhase.Find && !loot.Corpse.Lootable && !loot.Corpse.Skinnable)
         {
             if (elapsed < CorpseDiscoveryWait) return true;
-            LogLootEnd(attempt, "no_loot_or_skin");
+            LogLootEnd(attempt, "no_loot_or_skin", snapshot: loot, budget: CorpseDiscoveryWait);
             return false;
         }
 
@@ -302,7 +321,7 @@ internal sealed partial class HuntController
         if (elapsed >= timeout)
         {
             LogLootEnd(attempt, attempt.Approaching || !loot.CorpseWithinReach ? "approach_timeout" : "interaction_timeout",
-                action == HuntLootAction.Loot ? "hunt.loot.unconfirmed" : "hunt.skin.unconfirmed");
+                action == HuntLootAction.Loot ? "hunt.loot.unconfirmed" : "hunt.skin.unconfirmed", loot, timeout);
             return false;
         }
         if (loot.WindowOpen || loot.Busy) return true;
@@ -332,7 +351,7 @@ internal sealed partial class HuntController
                     });
                 if (bestEffort)
                 {
-                    LogLootEnd(attempt, "approach_failed");
+                    LogLootEnd(attempt, "approach_failed", snapshot: loot);
                     return false;
                 }
                 attempt.NextApproach = _clock.GetUtcNow() + InputWait;
@@ -342,7 +361,13 @@ internal sealed partial class HuntController
         attempt.NextApproach = default;
         if (!loot.CanDirectInteraction(action))
         {
-            if (attempt.Faced) return !bestEffort;
+            if (attempt.Faced)
+            {
+                if (bestEffort)
+                    LogLootEnd(attempt, "interaction_target_changed",
+                        action == HuntLootAction.Skin ? "hunt.skin.skipped" : "hunt.loot.skipped", loot);
+                return !bestEffort;
+            }
             var faced = await game.FaceAsync(frame, position, KeepCorpseAsync, token).ConfigureAwait(false);
             attempt.Faced = !interruptedForDefense;
             if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
@@ -359,13 +384,13 @@ internal sealed partial class HuntController
             ClearLootLine(current.Position, live.Position, token)).ConfigureAwait(false))
         {
             if (action == HuntLootAction.Loot) attempt.Since = _clock.GetUtcNow();
-            LogLoot(action == HuntLootAction.Loot ? "hunt.loot.request" : "hunt.skin.request", attempt.Target);
+            LogLoot(action == HuntLootAction.Loot ? "hunt.loot.request" : "hunt.skin.request", attempt, loot);
         }
         else
         {
             if (bestEffort)
             {
-                LogLoot(action == HuntLootAction.Loot ? "hunt.loot.not_sent" : "hunt.skin.not_sent", attempt.Target);
+                LogLoot(action == HuntLootAction.Loot ? "hunt.loot.not_sent" : "hunt.skin.not_sent", attempt, loot, submitted: false);
                 return false;
             }
             attempt.Phase = priorPhase;
@@ -403,7 +428,7 @@ internal sealed partial class HuntController
             var follow = GuardMovementAgainstMonsterGroups(current, KeepCorpseAsync,
                 (next, live) => !progress.Blocks(next, live), observedAt);
             LogPlannedPoint(route);
-            var walk = route.ToWalkRequest();
+            var walk = route.ToWalkRequest(settings.NavigationReach);
             return await MoveAsync(current, progress.Track(walk with { ReachDistance = Math.Min(.3m, walk.ReachDistance) }),
                 follow, token).ConfigureAwait(false);
 
@@ -443,24 +468,43 @@ internal sealed partial class HuntController
         _bagExpansionPending = bagExpansion is not null;
     }
 
-    private void LogLootEnd(LootAttempt attempt, string reason, string eventName = "hunt.loot.skipped") =>
-        logger.Info(eventName, new Dictionary<string, object?>
-        {
-            ["target"] = attempt.Target, ["phase"] = attempt.Phase.ToString(), ["reason"] = reason,
-            ["submitted"] = attempt.WasSubmitted, ["elapsedMs"] = (_clock.GetUtcNow() - attempt.Since)?.TotalMilliseconds
-        });
+    private void LogLootEnd(LootAttempt attempt, string reason, string eventName = "hunt.loot.skipped",
+        HuntLoot? snapshot = null, TimeSpan? budget = null, string? waitOutcome = null, double? waitMs = null)
+    {
+        var fields = LootFields(attempt, snapshot);
+        fields["reason"] = reason;
+        fields["budgetMs"] = budget?.TotalMilliseconds;
+        fields["waitOutcome"] = waitOutcome;
+        fields["waitMs"] = waitMs ?? fields["elapsedMs"];
+        logger.Info(eventName, fields);
+    }
 
-    private bool WaitForLoot(Guid target, TimeSpan elapsed, TimeSpan limit, string timeoutEvent)
+    private bool WaitForLoot(LootAttempt attempt, HuntLoot loot, TimeSpan elapsed, TimeSpan limit, string timeoutEvent)
     {
         if (elapsed < limit) return true;
-        logger.Info(timeoutEvent, new Dictionary<string, object?>
-        {
-            ["target"] = target, ["reason"] = "confirmation_timeout", ["elapsedMs"] = elapsed.TotalMilliseconds
-        });
+        LogLootEnd(attempt, "confirmation_timeout", timeoutEvent, loot, limit, waitMs: elapsed.TotalMilliseconds);
         return false;
     }
 
-    private void LogLoot(string eventName, Guid target) => logger.Info(eventName, new Dictionary<string, object?> { ["target"] = target });
+    private void LogLoot(string eventName, LootAttempt attempt, HuntLoot snapshot, string? evidence = null,
+        bool? submitted = null)
+    {
+        var fields = LootFields(attempt, snapshot);
+        if (evidence is not null) fields["evidence"] = evidence;
+        if (submitted.HasValue) fields["submitted"] = submitted.Value;
+        logger.Info(eventName, fields);
+    }
+
+    private Dictionary<string, object?> LootFields(LootAttempt attempt, HuntLoot? snapshot) => new()
+    {
+        ["stepId"] = _stepId, ["processId"] = _scope?.ProcessId, ["mapId"] = _scope?.Map,
+        ["target"] = attempt.Target, ["phase"] = attempt.Phase.ToString(),
+        ["submitted"] = attempt.WasSubmitted, ["elapsedMs"] = (_clock.GetUtcNow() - attempt.Since)?.TotalMilliseconds,
+        ["windowSeen"] = attempt.WindowSeen, ["skinCastSeen"] = attempt.SkinCastSeen,
+        ["windowOpen"] = snapshot?.WindowOpen, ["ownWindow"] = snapshot?.OwnWindow,
+        ["busy"] = snapshot?.Busy, ["selectedId"] = snapshot?.Selected, ["softInteract"] = snapshot?.SoftInteract,
+        ["lootable"] = snapshot?.Corpse?.Lootable, ["skinnable"] = snapshot?.Corpse?.Skinnable
+    };
 
     private sealed class LootQueue
     {
@@ -498,6 +542,7 @@ internal sealed partial class HuntController
         internal DateTimeOffset? SkinResultAt;
         internal DateTimeOffset? WindowOpenedAt;
         internal bool WindowSeen;
+        internal string? OpenDeadline;
         internal bool StepRequested;
         internal bool Completed;
         internal bool WasSubmitted;

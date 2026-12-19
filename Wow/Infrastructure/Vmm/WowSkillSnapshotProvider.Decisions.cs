@@ -58,16 +58,12 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<SkillNamesSnapshot> SkillNames = new("skill.names", null);
     private static readonly Channel<HuntRevivalSurvey> RevivalSurvey = new("hunt.revival_survey", null);
 
-    internal async Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
+    internal Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token) =>
+        ReadHuntSampleAsync(Nearby, ct =>
         {
-            var current = CaptureRevivalSurvey(token);
+            var current = CaptureRevivalSurvey(ct);
             return _session == session ? current : null;
-        }
-        finally { _gate.Release(); }
-    }
+        }, token);
 
     private HuntRevivalSurvey? CaptureRevivalSurvey(CancellationToken token)
     {

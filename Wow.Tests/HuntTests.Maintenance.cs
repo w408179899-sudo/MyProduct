@@ -4,6 +4,7 @@ using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 using Wow.Infrastructure.Config;
 
@@ -116,6 +117,7 @@ internal static partial class HuntTests
         };
         var config = Settings with
         {
+            NavigationReach = 3.65m,
             Maintenance = new()
             {
                 FixedCity = "Orgrimmar", CleanupNpc = Merchant(3488, 40), BagFilter = new() { Auction = ["皮革"] }
@@ -129,6 +131,12 @@ internal static partial class HuntTests
             await TickUntilAsync(Restart(), clock, () => service.Events.Contains("close:3410"));
             await TickUntilAsync(Restart(), clock, () => service.Events.Contains("auction:8673"));
             await TickUntilAsync(Restart(), clock, () => logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+            var outbound = game.Moves.First(move => move.Route.Points[^1] == city.Legs[0].Approach[^1]);
+            var street = outbound.Route.Points.ToList().IndexOf(city.InnToMerchant![5]);
+            Check(street >= 0 && outbound.CornerReachDistance == 3.65m &&
+                outbound.CornerReachOverride?.Invoke(street) is null &&
+                outbound.CornerReachOverride?.Invoke(outbound.Route.Points.Count - 2) == .45m &&
+                outbound.ReachDistance == .35m, "奥格道路使用账号精度，商店入口和交互终点保留原精度。");
             Check(RouteArrival.FlightMaster.Contains(game.World.Position.Point, city.Flight) &&
                 service.Events.Count(e => e == "service:3410") == 1 && service.Events.Count(e => e == "auction:8673") == 1,
                 "恢复后应沿第四段上塔，不重复交易。");
@@ -252,7 +260,7 @@ internal static partial class HuntTests
         {
             MaintenanceLeg = (from, to, _) => to == auctionPoint || from.Point == auctionPoint
                 ? new CoordinateRoute(from.MapId, from.Point, [stairs, to], 150)
-                    { DetailedGround = true, JumpWaypoints = from.Point == auctionPoint ? [0] : [] }
+                    { DetailedGround = true, PreciseCorners = [stairs], JumpWaypoints = from.Point == auctionPoint ? [0] : [] }
                 : GroundRoute(from, to)
         };
         var config = Settings with
@@ -360,7 +368,7 @@ internal static partial class HuntTests
             var fromAuction = game.Moves[^1];
             Check(toAuction.Route.Points.SequenceEqual([stairs, auctionPoint]) && toAuction.JumpWaypoints.Count == 0 &&
                 fromAuction.Route.Points.SequenceEqual([stairs, Start]) && fromAuction.JumpWaypoints.SequenceEqual([0]) &&
-                toAuction.CornerReachDistance == .45m && fromAuction.CornerReachDistance == .45m,
+                toAuction.CornerReachOverride?.Invoke(0) == .45m && fromAuction.CornerReachOverride?.Invoke(0) == .45m,
                 "自动整备进拍卖行和返程都保留 A* 楼梯转角、分段航点及单向过渡跳跃。");
         }
     }
@@ -2047,6 +2055,10 @@ internal static partial class HuntTests
             approaches == (outcome == "blocked" ? 1 : 0) && service.Work.Count == 1,
             "返程只对原尸体交互，失败后不重发、不折返，也不重复清包。");
         if (outcome == "timeout") Check(lootReads == 1, "拾取快照等待到时限后放下该尸体，避免下一轮继续等。");
+        if (outcome is "wrong_soft" or "gone")
+            Check(log.Entries.Any(e => e.EventName == "hunt.skin.skipped" && Equals(e.Fields["target"], attacker.Id) &&
+                Equals(e.Fields["reason"], outcome == "gone" ? "corpse_missing" : "interaction_target_changed")),
+                "返程放下剥皮前应记录尸体消失或软目标不符。");
         Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") == confirmedLoot,
             "只用原尸体的拾取结果确认成功。");
     }
@@ -2252,9 +2264,22 @@ internal static partial class HuntTests
         internal bool SupplyTimeout;
         public Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token) =>
             Task.FromResult(Supplies.NeedsRepair);
-        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token) => SupplyTimeout
-            ? throw new HuntSnapshotTimeoutException("inventory.maintenance_supplies", Guid.Empty)
-            : Task.FromResult(Supplies);
+        internal bool QuiverTimeout;
+        internal int FullSupplyReads;
+        public Task<HuntMaintenanceCheck> ReadMaintenanceCheckAsync(CancellationToken token) => SupplyTimeout
+            ? throw new HuntSnapshotTimeoutException("inventory.maintenance_check", Guid.Empty)
+            : Task.FromResult(new HuntMaintenanceCheck(Supplies.Session, Supplies.BagSlots, Supplies.FreeBagSlots,
+                Supplies.NeedsRepair, Supplies.HasBrokenEquipment));
+        public Task<QuiverArrowStock?> ReadRefillQuiverAsync(SkillGameSession expected, CancellationToken token) =>
+            QuiverTimeout ? throw new HuntSnapshotTimeoutException("inventory.quiver_arrows", Guid.Empty)
+                : Task.FromResult(Supplies.Session == expected ? Supplies.Arrows : null);
+        public Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token)
+        {
+            FullSupplyReads++;
+            return SupplyTimeout || QuiverTimeout
+                ? throw new HuntSnapshotTimeoutException("inventory.maintenance_supplies", Guid.Empty)
+                : Task.FromResult(Supplies);
+        }
         internal HearthstoneUseResult HearthResult;
         internal int HearthCalls;
         public Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token)

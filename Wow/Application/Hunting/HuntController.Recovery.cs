@@ -174,7 +174,7 @@ internal sealed partial class HuntController
             ["landingX"] = landing.X, ["landingY"] = landing.Y, ["landingZ"] = landing.Z,
             ["corpseDistance"] = landingDistance
         });
-        var moved = await MoveAsync(current, route.ToWalkRequest(), KeepRecoveringAsync, token).ConfigureAwait(false);
+        var moved = await MoveAsync(current, route.ToWalkRequest(settings.NavigationReach), KeepRecoveringAsync, token).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
             if (hazards is null)

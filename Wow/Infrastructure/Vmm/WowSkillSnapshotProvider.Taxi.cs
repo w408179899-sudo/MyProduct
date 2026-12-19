@@ -50,22 +50,21 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         while (true)
         {
-            await _gate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                var window = CapturePublication(TaxiMap, token);
-                if (_sessionObserved && _session != expected) return default;
-                if (window?.Value is { Blocked: true } blocked) return (null, blocked);
-                if (window is not null)
-                {
-                    var actor = CapturePublication(TaxiClickTarget, token);
-                    if (_sessionObserved && _session != expected) return default;
-                    if (actor is not null && actor.Stamp.Generation == window.Stamp.Generation)
-                        return (actor.Value, window.Value);
-                }
-            }
-            finally { _gate.Release(); }
+            var state = await ReadOnceAsync(TaxiMap, Guid.Empty, Poll, token).ConfigureAwait(false);
+            if (state.HasValue) return state.Value;
             await Task.Delay(TaxiMap.RetryDelayMs, token).ConfigureAwait(false);
+        }
+
+        (TaxiInteraction? Actor, TaxiWindow? Window)? Poll()
+        {
+            var window = CapturePublication(TaxiMap, token);
+            if (_sessionObserved && _session != expected) return (null, null);
+            if (window is null) return null;
+            if (window.Value.Blocked) return (null, window.Value);
+            var actor = CapturePublication(TaxiClickTarget, token);
+            if (_sessionObserved && _session != expected) return (null, null);
+            return actor is not null && actor.Stamp.Generation == window.Stamp.Generation
+                ? (actor.Value, window.Value) : null;
         }
     }
 

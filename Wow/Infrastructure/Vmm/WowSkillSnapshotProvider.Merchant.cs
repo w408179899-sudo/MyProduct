@@ -124,7 +124,7 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<MerchantInteraction> MerchantFriendlyTarget = new("maintenance.friendly_target",
         (source, session, _, token) => ((IWowMerchantInteractionSource)source).ObserveMerchantInteraction(session, token, true));
 
-    internal TimeSpan SalePreparationTimeout => TimeSpan.FromSeconds(_huntStep.Value ? 10 : 8);
+    internal TimeSpan SalePreparationTimeout => TimeSpan.FromSeconds(InHuntStep ? 10 : 8);
 
     // Only repeat the requested publication. Never restart a trade or replay an input.
     private async Task<T> ReadTradePreparationAsync<T>(string channel, Func<Task<T>> read,
@@ -135,7 +135,7 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             token.ThrowIfCancellationRequested();
             try { return await read().ConfigureAwait(false); }
-            catch (TimeoutException) when (_huntStep.Value && attempt < retries &&
+            catch (TimeoutException) when (InHuntStep && attempt < retries &&
                 !token.IsCancellationRequested && !HasPendingTrade())
             {
                 logger.Info("maintenance.trade.read_retry", new Dictionary<string, object?>
@@ -293,6 +293,7 @@ internal sealed partial class WowSkillSnapshotProvider
             {
                 _ when _session != expected.Session => "session_changed",
                 _ when _pendingSale is not null => "previous_sale_pending",
+                _ when HasPendingTrade() => "previous_trade_pending",
                 _ when items is null => "inventory_unavailable",
                 null => "item_missing",
                 _ when (current with { IsEquipment = item.IsEquipment }) != item => "item_changed",
@@ -357,6 +358,7 @@ internal sealed partial class WowSkillSnapshotProvider
             {
                 _ when _session != expected.Session => "session_changed",
                 _ when _pendingRepair is not null => "previous_repair_pending",
+                _ when HasPendingTrade() => "previous_trade_pending",
                 null => "durability_unverified",
                 _ when !baseline.Value.Damaged.Any() => "nothing_damaged",
                 _ when !CanClick(MerchantRepair, expected, target, controls => controls.RepairAll, token) => "repair_button_or_cursor_unverified",
@@ -393,6 +395,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (baseline is null) return Reject("quiver_unverified");
             if (_session != expected.Session) return Reject("session_changed");
             if (_pendingArrowPurchase is not null) return Reject("previous_purchase_pending");
+            if (HasPendingTrade()) return Reject("previous_trade_pending");
             if (baseline.FreeSlots == 0) return Reject("quiver_no_free_slots");
             if (!CanClick(MerchantShop, expected, button.Bounds,
                     controls => controls.ArrowButtons.Contains(button) ? button.Bounds : Rectangle.Empty, token))
@@ -463,12 +466,15 @@ internal sealed partial class WowSkillSnapshotProvider
     internal async Task<ArrowPurchaseConfirmation?> ConfirmPendingArrowPurchaseAsync(CancellationToken token,
         Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
-        PendingArrowPurchase? purchase;
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { purchase = _pendingArrowPurchase; }
-        finally { _gate.Release(); }
-        if (purchase is null) return null;
+        if (Volatile.Read(ref _pendingArrowPurchase) is not { } purchase) return null;
+        return await ConfirmMerchantAsync(purchase, "maintenance.arrows", wait,
+            ct => ConfirmArrowsAsync(purchase, ct, checkTrading, wait), token).ConfigureAwait(false)
+            ?? new ArrowPurchaseConfirmation(null);
+    }
 
+    private async Task<ArrowPurchaseConfirmation?> ConfirmArrowsAsync(PendingArrowPurchase purchase, CancellationToken token,
+        Func<CancellationToken, Task>? checkTrading, bool wait)
+    {
         var required = purchase.Baseline.QuantityOf(purchase.Offer.EntryId) + QuiverArrowStock.StackSize;
         var nextReport = Environment.TickCount64 + ArrowConfirmationProgressMs;
         var nextSafetyCheck = Environment.TickCount64 + ArrowConfirmationSafetyCheckMs;
@@ -477,16 +483,24 @@ internal sealed partial class WowSkillSnapshotProvider
         var captures = 0;
         var missedCaptures = 0;
         var captureMs = 0L;
+        ReadTrace? read = null;
+        var stage = "poll";
         try
         {
             while (true)
             {
-                await _gate.WaitAsync(token).ConfigureAwait(false);
-                try
+                stage = "poll";
+                read = new ReadTrace(QuiverArrows.Name, Guid.Empty, purchase.Stamp);
+                var result = await ReadOnceAsync(QuiverArrows, Guid.Empty, Poll, token, confirmation: read)
+                    .ConfigureAwait(false);
+                if (result is not null || !wait) return result;
+
+                ArrowPurchaseConfirmation? Poll()
                 {
                     if (_pendingArrowPurchase != purchase) return Finish("purchase_no_longer_pending");
                     var started = Environment.TickCount64;
                     var current = CapturePublication(QuiverArrows, token, requireComplete: true);
+                    token.ThrowIfCancellationRequested();
                     var now = Environment.TickCount64;
                     captureMs += now - started;
                     captures++;
@@ -505,10 +519,9 @@ internal sealed partial class WowSkillSnapshotProvider
                         noIncreaseSince ??= now;
                         if (TradeStore is null && now - noIncreaseSince >= ArrowConfirmationNoIncreaseMs) return Finish("no_confirmed_increase");
                     }
+                    return null;
                 }
-                finally { _gate.Release(); }
 
-                if (!wait) return null;
                 var elapsedAt = Environment.TickCount64;
                 if (elapsedAt >= nextReport)
                 {
@@ -517,9 +530,11 @@ internal sealed partial class WowSkillSnapshotProvider
                 }
                 if (checkTrading is not null && elapsedAt >= nextSafetyCheck)
                 {
+                    stage = "safety_check";
                     await checkTrading(token).ConfigureAwait(false);
                     nextSafetyCheck = Environment.TickCount64 + ArrowConfirmationSafetyCheckMs;
                 }
+                stage = "retry_delay";
                 await Task.Delay(ArrowConfirmationIntervalMs, token).ConfigureAwait(false);
             }
         }
@@ -542,6 +557,8 @@ internal sealed partial class WowSkillSnapshotProvider
         Dictionary<string, object?> ConfirmationFields(string outcome)
         {
             var fields = ArrowPurchaseFields(purchase);
+            fields["readId"] = read?.Id;
+            fields["confirmationStage"] = stage;
             fields["outcome"] = outcome;
             fields["snapshotVersion"] = last?.Stamp.Version;
             fields["observedItemQuantity"] = last?.Value.QuantityOf(purchase.Offer.EntryId);
@@ -584,21 +601,21 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         while (true)
         {
-            await _gate.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                var ui = CaptureComplete(MerchantCursor, token);
-                if (_publicationGeneration != submitted.Generation) return null;
-                if (ui is not null)
-                {
-                    if (!SameMerchant(expected, ui) || ui.BlockingPopup) return null;
-                    var update = CaptureAfter(channel, submitted, token, requireComplete);
-                    if (_publicationGeneration != submitted.Generation) return null;
-                    if (update is not null && confirmed(update)) return update;
-                }
-            }
-            finally { _gate.Release(); }
+            var (valid, update) = await ReadOnceAsync(channel, submitted.Partition, Poll, token,
+                confirmation: new ReadTrace(channel.Name, submitted.Partition, submitted)).ConfigureAwait(false);
+            if (!valid) return null;
+            if (update is not null && confirmed(update)) return update;
             await Task.Delay(80, token).ConfigureAwait(false);
+        }
+
+        (bool Valid, T? Update) Poll()
+        {
+            var ui = CaptureComplete(MerchantCursor, token);
+            if (_publicationGeneration != submitted.Generation) return (false, null);
+            if (ui is null) return (true, null);
+            if (!SameMerchant(expected, ui) || ui.BlockingPopup) return (false, null);
+            var update = CaptureAfter(channel, submitted, token, requireComplete);
+            return (_publicationGeneration == submitted.Generation, update);
         }
     }
 }

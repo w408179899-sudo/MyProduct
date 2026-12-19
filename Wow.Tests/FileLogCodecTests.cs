@@ -62,6 +62,31 @@ internal static class FileLogCodecTests
         return Task.CompletedTask;
     }
 
+    public static Task DecodePastDamagedRecordsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("WowLogDamage-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "damaged.log");
+            var output = Path.Combine(root.FullName, "decoded.jsonl");
+            string Row(string name) => FileLogCodec.Encode(new(DateTimeOffset.Now, "info", name,
+                new Dictionary<string, object?>(), null));
+            File.WriteAllLines(path, [Row("first"), "[\"R1\"", Row("middle"), "{}", "[\"R2\"]", Row("last")]);
+            var bytes = File.ReadAllBytes(path);
+            try { FileLogCodec.DecodeFile(path, output); throw new Exception("damaged input was not reported"); }
+            catch (InvalidDataException error)
+            {
+                Require(error.Message.Contains("line 2") && error.Message.Contains("4") && error.Message.Contains("5"),
+                    "identify source line numbers even with multiple failures");
+            }
+            Require(bytes.SequenceEqual(File.ReadAllBytes(path)) &&
+                File.ReadAllLines(output).Select(FileLogCodec.Parse).Select(x => x.EventName)
+                    .SequenceEqual(new[] { "first", "middle", "last" }), "retain all valid evidence after corrupt lines");
+        }
+        finally { root.Delete(true); }
+        return Task.CompletedTask;
+    }
+
     public static Task DecodeFilesAsync()
     {
         var root = Path.Combine(Path.GetTempPath(), "WowLogCodec-" + Guid.NewGuid().ToString("N"));

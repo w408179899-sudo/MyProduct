@@ -13,6 +13,7 @@ internal sealed partial class HuntController
 
     private void TrackStartup(string stage, uint? routeMap = null)
     {
+        _stepStage = stage;
         if (_startupReady) return;
         _startupStarted ??= _clock.GetTimestamp();
         _startupStage = stage;

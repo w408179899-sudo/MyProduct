@@ -26,7 +26,12 @@ public static class WorkerProcessHost
             throw new InvalidDataException("后台启动配置无效。");
         using var instance = new Mutex(false, @"Local\WOWwow.Worker." + WorkerProcessFiles.Identity(launch.StateFile),
             out var created);
-        if (!created) return 13;
+        if (!created)
+        {
+            logger.Warn("worker.instance_busy", new Dictionary<string, object?>
+                { ["workerId"] = launch.Id, ["processId"] = Environment.ProcessId, ["exitCode"] = 13 });
+            return 13;
+        }
         onLaunch?.Invoke(launch.Recovery, launch.Scheduled);
         onWorldRestarts?.Invoke(launch.Recovery ? launch.WorldRestarts : 0);
         using var process = Process.GetCurrentProcess();
@@ -34,6 +39,11 @@ public static class WorkerProcessHost
             launch.PipeName, launch.Token);
         await AtomicJsonFile.WriteAsync(launch.StateFile, descriptor, WorkerProcessFiles.Json, token).ConfigureAwait(false);
         var fields = WorkerProcessFiles.Fields(launch.Id);
+        fields["processId"] = descriptor.ProcessId;
+        fields["startedAt"] = descriptor.StartedAt;
+        fields["recovery"] = launch.Recovery;
+        fields["scheduled"] = launch.Scheduled;
+        fields["worldRestarts"] = launch.Recovery ? launch.WorldRestarts : 0;
         logger.Info("worker.started", fields);
         var elapsed = Stopwatch.StartNew();
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -49,7 +59,7 @@ public static class WorkerProcessHost
             });
         var rpc = server.RunAsync(lifetime.Token);
         var work = PeriodicWork.RunAsync(ExecuteOnceAsync, logger, interval, maxRetries: 2,
-            TimeSpan.FromMilliseconds(250), lifetime.Token);
+            TimeSpan.FromMilliseconds(250), lifetime.Token, workerId: launch.Id);
         Task? first = null;
         try
         {
@@ -69,9 +79,11 @@ public static class WorkerProcessHost
                 var reason = rpc.IsFaulted || work.IsFaulted ? "loop_faulted" :
                     Volatile.Read(ref shutdownRequested) != 0 ? "shutdown_requested" :
                     token.IsCancellationRequested ? "host_cancelled" : "loop_completed";
-                logger.Info("worker.loop.exit", new Dictionary<string, object?>
+                var fault = (work.Exception ?? rpc.Exception)?.GetBaseException();
+                logger.Info("worker.loop.exit", new Dictionary<string, object?>(fields)
                 {
-                    ["workerId"] = launch.Id, ["processId"] = descriptor.ProcessId, ["reason"] = reason,
+                    ["reason"] = reason, ["errorType"] = fault?.GetType().Name,
+                    ["workStatus"] = work.Status.ToString(), ["rpcStatus"] = rpc.Status.ToString(),
                     ["loop"] = work.IsFaulted || (!rpc.IsFaulted && first == work) ? "work" : "rpc",
                     ["elapsedMs"] = elapsed.ElapsedMilliseconds, ["completed"] = Interlocked.Read(ref completed)
                 });

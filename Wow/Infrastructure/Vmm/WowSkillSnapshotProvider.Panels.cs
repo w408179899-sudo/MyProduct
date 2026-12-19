@@ -32,9 +32,23 @@ internal sealed partial class WowRecoveryUi
 
     private bool PanelShown(ulong globals, string key)
     {
-        var frame = Get(globals, key);
-        Require(frame.Kind is Nil or TableType, "Unexpected panel type");
-        return frame.Kind == TableType && FrameShown(Native(Table(frame)));
+        var step = "lookup";
+        try
+        {
+            var frame = Get(globals, key);
+            Require(frame.Kind is Nil or TableType, "Unexpected panel type");
+            if (frame.Kind != TableType) return false;
+            step = "native";
+            var native = Native(Table(frame));
+            step = "visibility";
+            return FrameShown(native);
+        }
+        catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
+        {
+            error.Data["panelFrame"] = key;
+            error.Data["panelStep"] = step;
+            throw;
+        }
     }
 
     // Several shortcuts share a parent window or select different tabs in the same frame.
@@ -49,19 +63,54 @@ internal sealed partial class WowRecoveryUi
         ["PlayerTalentFrame"] = [], ["TalentFrame"] = [], ["EncounterJournal"] = []
     };
 
-    internal HuntPanels ReadPanels(SkillGameSession session, bool selection = false)
+    internal HuntPanels ReadPanels(SkillGameSession session, bool selection = false,
+        Action<WowDmaShortReadException>? optionalVisibilityFailure = null, bool strictMovement = false)
     {
         var (state, globals) = ReadFrameScript();
-        bool Visible(string key) => PanelShown(globals, key);
+        var movement = optionalVisibilityFailure != null || strictMovement;
+        bool Detected(Func<bool> read)
+        {
+            try { return read(); }
+            catch (WowDmaShortReadException error) when (optionalVisibilityFailure != null &&
+                error.RequestedBytes == 1 && error.Data["panelStep"] is "visibility")
+            {
+                optionalVisibilityFailure(error);
+                return false;
+            }
+        }
+        bool Visible(string key) => Detected(() => PanelShown(globals, key));
+        bool ListedVisible(ulong table, string key)
+        {
+            var native = Native(table);
+            return Detected(() =>
+            {
+                try { return FrameShown(native); }
+                catch (WowDmaShortReadException error)
+                {
+                    error.Data["panelFrame"] = key;
+                    error.Data["panelStep"] = "visibility";
+                    throw;
+                }
+            });
+        }
+        bool BlocksMovement(ulong dialog)
+        {
+            if (!ListedVisible(dialog, "StaticPopup")) return false;
+            var which = Get(dialog, "which");
+            // Recovery owns these prompts. Escape can open the menu instead of dismissing them.
+            return which.Kind != String || Text(which) is not ("DEATH" or "RECOVER_CORPSE");
+        }
         var map = Visible("WorldMapFrame");
         var active = ReadManagedPanels(globals).Where(panel => panel.Kind == TableType).ToHashSet();
+        var managedOpen = movement ? active.Any(panel => ListedVisible(panel.Address, "UIPanel")) : active.Count != 0;
         // Selection only needs to know whether a panel is active. Dormant service frames can be unmapped.
         var frames = !selection && !map && active.Count != 0
             ? ShortcutFrames.Keys.Where(key => active.Contains(Get(globals, key))).ToArray() : [];
         var other = frames.Length != 0;
-        var bags = !map && !other && (!selection || active.Count == 0) && (Visible("ContainerFrameCombinedBags") ||
+        var bags = !map && !other && (!selection || !managedOpen) && (Visible("ContainerFrameCombinedBags") ||
             Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
-        var blocked = !map && !bags && !other && (active.Count != 0 || ShownDialogs(globals).Length != 0 ||
+        var blocked = !map && !bags && !other && (managedOpen ||
+            (movement ? ShownDialogs(globals).Any(BlocksMovement) : ShownDialogs(globals).Length != 0) ||
             Visible("LootFrame") || Visible("GameMenuFrame"));
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
             active.SetEquals(ReadManagedPanels(globals).Where(panel => panel.Kind == TableType)), "Panel state changed");
@@ -75,6 +124,10 @@ internal interface IWowPanelSource
     SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token);
     SkillObservation<HuntPanels> ObserveSelectionPanels(SkillGameSession session, CancellationToken token) =>
         ObservePanels(session, token);
+    SkillObservation<HuntPanels> ObserveStrictMovementPanels(SkillGameSession session, CancellationToken token) =>
+        ObserveSelectionPanels(session, token);
+    SkillObservation<HuntPanels> ObserveMovementPanels(SkillGameSession session, CancellationToken token,
+        Action<WowDmaShortReadException> report) => ObserveSelectionPanels(session, token);
 }
 
 internal sealed partial class WowSkillReader : IWowPanelSource
@@ -89,6 +142,19 @@ internal sealed partial class WowSkillReader : IWowPanelSource
     {
         var memory = EquipmentMemory(session);
         return new((_equipmentUi ??= new(memory)).ReadPanels(session, selection: true), true);
+    }
+
+    public SkillObservation<HuntPanels> ObserveStrictMovementPanels(SkillGameSession session, CancellationToken token)
+    {
+        var memory = EquipmentMemory(session);
+        return new((_equipmentUi ??= new(memory)).ReadPanels(session, selection: true, strictMovement: true), true);
+    }
+
+    public SkillObservation<HuntPanels> ObserveMovementPanels(SkillGameSession session, CancellationToken token,
+        Action<WowDmaShortReadException> report)
+    {
+        var memory = EquipmentMemory(session);
+        return new((_equipmentUi ??= new(memory)).ReadPanels(session, selection: true, optionalVisibilityFailure: report), true);
     }
 
     public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token)
@@ -125,42 +191,80 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private static readonly Channel<HuntPanels> Panels = new("hunt.panels",
         (source, session, _, token) => ((IWowPanelSource)source).ObservePanels(session, token));
+    private static readonly Channel<HuntPanels> MovementPanels = new("hunt.movement_panels",
+        (source, session, _, token) => ((IWowPanelSource)source).ObserveStrictMovementPanels(session, token));
+
+    private WowSnapshotStamp? _panelCloseBoundary;
 
     internal async Task<bool> ClearActionPanelsAsync(SkillGameSession session,
-        Func<CancellationToken, Task> close, CancellationToken token)
+        Func<CancellationToken, Task> close, CancellationToken token, string action)
     {
-        WowSnapshotStamp? boundary = null;
+        var movement = action is "move" or "face";
         var nextClose = 0L;
         var attempts = 0;
         var start = Environment.TickCount64;
+        var polls = 0;
+        var incomplete = 0;
+        HuntPanels? lastOpen = null;
+        var timeout = "snapshot_timeout";
+        bool Failed(string reason)
+        {
+            logger.Warn("hunt.panel.check_failed", new Dictionary<string, object?>
+            {
+                ["action"] = action, ["reason"] = reason, ["processId"] = session.ProcessId,
+                ["elapsedMs"] = Environment.TickCount64 - start, ["polls"] = polls,
+                ["incompletePolls"] = incomplete, ["closeAttempts"] = attempts,
+                ["lastMap"] = lastOpen?.Map, ["lastBags"] = lastOpen?.Bags,
+                ["lastBlocked"] = lastOpen?.Blocked, ["lastFrames"] = string.Join(",", lastOpen?.ActiveFrames ?? [])
+            });
+            return false;
+        }
         while (Environment.TickCount64 - start < 2200)
         {
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 // Use the same visibility-only read as mouse selection, without resolving bag bindings.
-                var current = CaptureInputPublication(Panels, token, default, out var fields);
+                polls++;
+                // After Escape require strict visibility on the same channel and a newer publication.
+                var boundary = _panelCloseBoundary;
+                var channel = boundary is { } prior
+                    ? (prior.Channel == MovementPanels.Name ? MovementPanels : Panels)
+                    : (movement ? MovementPanels : Panels);
+                var current = CaptureInputPublication(channel, token,
+                    new(AllowOptionalPanelVisibility: movement && boundary is null && !HasPendingTrade()), out var fields);
                 if (current != null && fields.Complete)
                 {
-                    if (current.Value.Session != session || boundary is { } last && !current.Stamp.IsAfter(last))
-                        return false;
-                    if (!current.Value.AnyOpen) return true;
-                    if (HasPendingTrade()) return false;
+                    if (current.Value.Session != session) return Failed("session_changed");
+                    if (boundary is { } last && !current.Stamp.IsAfter(last)) return Failed("confirmation_not_newer");
+                    if (!current.Value.AnyOpen)
+                    {
+                        _panelCloseBoundary = null;
+                        return true;
+                    }
+                    lastOpen = current.Value;
+                    timeout = "still_open";
+                    if (HasPendingTrade()) return Failed("pending_trade");
                     if (Environment.TickCount64 >= nextClose)
                     {
-                        if (attempts >= 6) return false;
-                        boundary = current.Stamp;
+                        if (attempts >= 6) return Failed("close_limit");
                         token.ThrowIfCancellationRequested();
+                        _panelCloseBoundary = current.Stamp;
                         await close(token).ConfigureAwait(false);
                         attempts++;
                         nextClose = Environment.TickCount64 + 300;
                     }
                 }
+                else
+                {
+                    incomplete++;
+                    timeout = boundary is null ? "snapshot_timeout" : "confirmation_timeout";
+                }
             }
             finally { _gate.Release(); }
             await Task.Delay(60, token).ConfigureAwait(false);
         }
-        return false;
+        return Failed(timeout);
     }
 
     internal async Task<bool> TryPanelActionAsync(SkillGameSession session, bool opening,

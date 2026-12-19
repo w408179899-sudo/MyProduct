@@ -113,7 +113,7 @@ internal sealed partial class HuntController
         }
         var route = new CoordinateRoute(start.MapId, start.Point, [step.Point],
             PathRecordingBuffer.Distance(start.Point, step.Point));
-        var request = route.ToWalkRequest() with { ReachDistance = .4m, PreciseProgressTimeout = TimeSpan.FromSeconds(2) };
+        var request = route.ToWalkRequest(settings.NavigationReach) with { ReachDistance = .4m, PreciseProgressTimeout = TimeSpan.FromSeconds(2) };
         var started = _clock.GetTimestamp();
         fields["distance"] = route.Length;
         logger.Info("hunt.escape.move", new Dictionary<string, object?>(fields));

@@ -192,6 +192,31 @@ internal static class RouteExecutionTests
         Check(!failed.Walking && !failed.Right && failed.Events.Contains("w-up"), "Release attempted input on missing ACK");
     }
 
+    public static async Task SliderAppliesAfterReplanningAsync()
+    {
+        var near = new HuntRoutePoint(0, 2, 0);
+        var replacement = new CoordinateRoute(1, default, [near, default], 4) { DetailedGround = true };
+        foreach (var tolerance in new[] { 1m, 3m })
+        {
+            var input = new SimulatedInput(90, 10);
+            var refreshed = false;
+            var request = new CoordinateRoute(1, default, [Points[1]], 30).ToWalkRequest(tolerance) with
+            {
+                RefreshRoute = (_, _, _) =>
+                {
+                    if (refreshed) return null;
+                    refreshed = true;
+                    return replacement;
+                }
+            };
+            var reports = new Reports();
+            await new RouteFollower(_ => Task.FromResult(Pose(input.Starts == 1 ? near : default, input)),
+                input, reports, clock: new FastClock()).ExecuteAsync(request, CancellationToken.None);
+            Check(reports.Points.Count == 2 && input.Starts == (tolerance == 3m ? 0 : 2),
+                $"重算后距离两码的拐点须按 {tolerance} 码判断。");
+        }
+    }
+
     public static async Task FollowsPlannedCornersAsync()
     {
         var near = new HuntRoutePoint(0, 2, 0);

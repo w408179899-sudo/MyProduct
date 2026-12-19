@@ -159,6 +159,7 @@ internal static partial class HuntTests
     internal static async Task LockedTargetRechecksDistanceAfterTurningAsync()
     {
         foreach (var hunterMelee in new[] { false, true })
+        foreach (var (x, z, allowed) in new[] { (30.2m, 0m, true), (35m, 0m, true), (35m, 1m, false) })
         {
             var enemy = FreeMonster("转向时移动的怪", 15, 30m);
             var game = FreeGame(enemy);
@@ -169,12 +170,18 @@ internal static partial class HuntTests
             ConfirmTarget(game, enemy);
             game.OnFace = () => game.World = game.World with
             {
-                Target = game.World.Target with { Position = new HuntRoutePoint(30m, 0, 1) }
+                Target = game.World.Target with { Position = new HuntRoutePoint(x, 0, z) }
             };
 
             await bot.TickAsync(default);
-            Check(game.Spells.Count == 0 && game.Moves.Count == 0,
-                "转向时目标的三维距离超过 30 码，须取消本次发键。");
+            if (x == 35m)
+            {
+                Check(game.Spells.Count == 0 && game.Moves.Count == 0, "转向时位移 5 码，先取消旧朝向。");
+                game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+                await bot.TickAsync(default);
+            }
+            Check(game.Spells.Count == (allowed ? 1 : 0) && game.Moves.Count == (allowed ? 0 : 1),
+                $"首次转向后按三维 35 码复核，猎人={hunterMelee}，X={x}，Z={z}，允许发键={allowed}。");
         }
     }
 
@@ -196,8 +203,10 @@ internal static partial class HuntTests
         };
         await bot.TickAsync(default);
         Check(game.Moves.Count == 1 && game.Spells.Count == 0, "首次锁定在缓冲区仍要追到 30 码。");
+        game.World = game.World with { Target = game.World.Target with { Position = new(34.3m, 0, 0) } };
         await bot.TickAsync(default);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]), "30 码起手。");
+        Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
+            "停步后目标退到 30.3 码，直接起手，不再次前进。");
 
         game.World = game.World with { Target = game.World.Target with { Position = new(39, 0, 0) } };
         game.Combat = Frame(enemy.Id, 150, Opening.SpellId) with { Keys = Frame(enemy.Id).Keys.Remove(Opening.SpellId) };

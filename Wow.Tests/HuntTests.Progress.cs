@@ -104,13 +104,52 @@ internal static partial class HuntTests
         var monitor = new HuntProgressMonitor(clock);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         var restarted = 0;
-        var watch = monitor.WatchAsync(() => false, () => restarted++, NoOpAppLogger.Instance, stop.Token);
+        var log = new InMemoryAppLogger();
+        monitor.ObserveWorld(FrameWorld());
+        monitor.Waypoint(Point2);
+        var watch = monitor.WatchAsync(() => false, () => restarted++, log, stop.Token);
         clock.Advance(60000);
         await watch.WaitAsync(stop.Token);
         Check(restarted == 1, "主循环不再返回时，独立监控必须能请求后台接管。");
         stop.Cancel();
         await monitor.WatchAsync(() => false, () => restarted++, NoOpAppLogger.Instance, stop.Token);
         Check(restarted == 1, "手动停止优先。");
+        var fields = log.Entries.Single(e => e.EventName == "hunt.progress.stalled").Fields;
+        Check(fields.GetValueOrDefault("reason") is "no_progress" && fields["progressAgeMs"] is 60000L &&
+            Equals(fields["processId"], Scope.ProcessId) && Equals(fields["mapId"], Scope.Map) &&
+            Equals(fields["positionX"], Start.X) && Equals(fields["waypointX"], Point2.X) &&
+            fields["lastProgress"] is "session" && log.Entries.Any(e => e.EventName == "hunt.progress.restart_forwarded"),
+            "无进展必须记录最后进展、角色位置、航点和实际重启请求。");
+    }
+
+    internal static async Task ReadStallDiagnosticsAsync()
+    {
+        var clock = new Clock();
+        var monitor = new HuntProgressMonitor(clock);
+        var log = new InMemoryAppLogger();
+        var generation = Guid.NewGuid();
+        for (var i = 0; i <= 60; i++)
+        {
+            monitor.ObservePublication(false, generation, Math.Min(51, i + 1));
+            monitor.ObservePublication(true, generation, 17);
+            monitor.WaitingForTargets();
+            if (i < 60) clock.Advance(1000);
+        }
+        using var stop = new CancellationTokenSource(3500);
+        var polls = 0;
+        var restarted = false;
+        await monitor.WatchAsync(() =>
+        {
+            if (++polls == 3) stop.Cancel();
+            return polls >= 2;
+        }, () => restarted = true, log, stop.Token);
+        var fields = log.Entries.Single(e => e.EventName == "hunt.progress.stalled").Fields;
+        Check(!restarted && fields.GetValueOrDefault("reason") is "publication_stalled" &&
+            Equals(fields["sessionGeneration"], generation) && fields["worldVersion"] is 51L && fields.GetValueOrDefault("triggerChannel") is "hunt.monsters" &&
+            fields["monsterVersion"] is 17L && fields["monsterAgeMs"] is 60000L &&
+            fields["worldAgeMs"] is 10000L && fields["progressAgeMs"] is 0L &&
+            log.Entries.Any(e => e.EventName == "hunt.progress.restart_skipped" && e.Fields["reason"] is "pending_trade"),
+            "持续沿用同版时必须能区分通道停滞和业务停滞，交易保护撤销重启要有记录。");
     }
 
     internal static async Task CharacterRecoveryAsync()

@@ -67,13 +67,13 @@ internal sealed partial class HuntController
             ["targetZ"] = route.Waypoints.LastOrDefault(route.Start).Z
         });
 
-    private static RouteExecutionRequest? CreatePointWalk(CoordinateRoute route, HuntRoutePoint point, decimal reach,
+    private RouteExecutionRequest? CreatePointWalk(CoordinateRoute route, HuntRoutePoint point, decimal reach,
         bool preciseEnd = true, decimal navigationReach = .85m)
     {
         var end = route.Waypoints[^1];
         var allowedEndDistance = reach - (decimal)RouteFollower.Distance(end, point);
         if (allowedEndDistance <= 0 || Math.Abs(end.Z - point.Z) > 2.5m) return null;
-        var walk = route.GroundWalk(navigationReach);
+        var walk = route.GroundWalk(navigationReach, settings.NavigationReach);
         return walk with
         {
             ReachDistance = preciseEnd ? Math.Min(allowedEndDistance, walk.ReachDistance) : allowedEndDistance,
@@ -115,7 +115,7 @@ internal sealed partial class HuntController
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
                 PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .6) return true;
             var progress = new HuntRouteProgress();
-            var request = progress.Track(route.ToWalkRequest());
+            var request = progress.Track(route.ToWalkRequest(settings.NavigationReach));
             var nextScan = DateTimeOffset.MinValue;
             string? stopReason = null;
             bool StopExit(string reason)
@@ -130,7 +130,7 @@ internal sealed partial class HuntController
                 if (_clock.GetUtcNow() < nextScan) return true;
                 nextScan = _clock.GetUtcNow() + MovingScanInterval;
                 var survey = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
-                if (survey.Session != frame.Session) return StopExit("session_or_life");
+                if (survey?.Session != frame.Session) return StopExit("session_or_life");
                 if (HasPriorityCombatTarget(next, survey.Units)) return StopExit("defense");
                 var observed = MonsterObstacles(next, survey.Units);
                 if (!DangerExit.SafeEnd(end, observed)) return StopExit("exit_buffer");
@@ -320,8 +320,8 @@ internal sealed partial class HuntController
         bool ignoreDanger = false)
     {
         if (!AvoidMonstersDuringMovement(frame, ignoreDanger)) return HuntMonsterObstacles.Empty;
-        var survey = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        return survey.Session == frame.Session ? MonsterObstacles(frame, survey.Units, includeDanger: !ignoreDanger) : null;
+        var survey = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
+        return survey?.Session == frame.Session ? MonsterObstacles(frame, survey.Units, includeDanger: !ignoreDanger) : null;
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> GuardMovementAgainstMonsterGroups(HuntWorld frame,

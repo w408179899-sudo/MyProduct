@@ -34,7 +34,7 @@ internal sealed partial class DmaHuntSession
             if (elapsed < TimeSpan.FromSeconds(3)) failures = last.Count;
         }
         await ReleaseCameraAsync().ConfigureAwait(false);
-        if (!await ClearActionPanelsAsync(expected.Session, token).ConfigureAwait(false)) return false;
+        if (!await ClearActionPanelsAsync(expected.Session, token, "mouse_select").ConfigureAwait(false)) return false;
         var moves = 0;
         var timer = Stopwatch.StartNew();
         var trace = new StringBuilder();

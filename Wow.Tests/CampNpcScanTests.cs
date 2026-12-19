@@ -8,6 +8,17 @@ namespace Wow.Tests;
 
 internal static class CampNpcScanTests
 {
+    internal static async Task CancelBlockedScanAsync()
+    {
+        var source = new CampSource();
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        await HuntTests.VerifyBlockedFeedbackAsync((block, token) =>
+        {
+            source.Scan = _ => { block(); return new(new(source.Session, []), true); };
+            return provider.ReadCampNpcsAsync(token);
+        });
+    }
+
     internal static async Task ClickUsesItsOwnPublicationAsync()
     {
         var source = new CampSource();

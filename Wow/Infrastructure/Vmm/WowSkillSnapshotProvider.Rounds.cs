@@ -65,7 +65,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     private sealed class ActionRequest<T>(ActionRead<T> plan, TimeProvider clock, string channel, Guid partition,
-        IAppLogger log) : IDisposable where T : class
+        IAppLogger log, long? readId = null) : IDisposable where T : class
     {
         private readonly long _start = clock.GetTimestamp();
         internal ActionRead<T> Plan => plan;
@@ -77,7 +77,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (Round.Attempt <= 1 && Published.HasValue) return;
             log.Info("skill.snapshot.round", new Dictionary<string, object?>
             {
-                ["channel"] = channel, ["partitionId"] = partition, ["attempts"] = Round.Attempt,
+                ["readId"] = readId, ["channel"] = channel, ["partitionId"] = partition, ["attempts"] = Round.Attempt,
                 ["required"] = Round.Required, ["ready"] = Published.HasValue ? Round.Required : Round.Ready,
                 ["missing"] = Published.HasValue ? "" : Round.Missing,
                 ["expired"] = Round.Expired, ["elapsedMs"] = clock.GetElapsedTime(_start).TotalMilliseconds,
@@ -180,17 +180,29 @@ internal sealed partial class WowSkillSnapshotProvider
         internal Field<MaintenanceBagSpace> Bags;
         internal Field<QuiverArrowStock> Arrows;
         internal Field<(bool Low, bool Broken)> Durability;
-        internal SupplyParts Missing =>
-            (Bags.Present ? 0 : SupplyParts.Bags) | (Arrows.Present ? 0 : SupplyParts.Arrows) |
-            (Durability.Present ? 0 : SupplyParts.Durability);
+        internal SupplyParts ReportMissing(SnapshotRound round, SupplyParts required)
+        {
+            var missing = required & ((Bags.Present ? 0 : SupplyParts.Bags) | (Arrows.Present ? 0 : SupplyParts.Arrows) |
+                (Durability.Present ? 0 : SupplyParts.Durability));
+            var total = System.Numerics.BitOperations.PopCount((uint)required);
+            round.Report(total, total - System.Numerics.BitOperations.PopCount((uint)missing), missing switch
+            {
+                0 => "",
+                SupplyParts.Check => "Bags, Durability",
+                SupplyParts.All => "Bags, Arrows, Durability",
+                _ => missing.ToString()
+            });
+            return missing;
+        }
     }
 
-    private ActionRead<MaintenanceSupplyFields> SupplyAction() => new(AssembleSupplies,
+    private ActionRead<MaintenanceSupplyFields> SupplyAction(SupplyParts required = SupplyParts.All) => new(
+        (round, sample) => AssembleSupplies(round, sample, required),
         Observe: (round, scope, token) => ((IWowMaintenanceSuppliesSource)reader)
-            .ObserveMaintenanceSupplies(scope, round.State<Supplies>().Missing, token));
+            .ObserveMaintenanceSupplies(scope, round.State<Supplies>().ReportMissing(round, required), token));
 
     private static SkillObservation<MaintenanceSupplyFields>? AssembleSupplies(SnapshotRound round,
-        SkillObservation<MaintenanceSupplyFields> sample)
+        SkillObservation<MaintenanceSupplyFields> sample, SupplyParts required)
     {
         var state = round.State<Supplies>();
         var value = sample.Value;
@@ -198,10 +210,8 @@ internal sealed partial class WowSkillSnapshotProvider
         if (value.Arrows is { } arrows) state.Arrows = new(round.Attempt, arrows);
         if (value.NeedsRepair is { } low && value.HasBrokenEquipment is { } broken)
             state.Durability = new(round.Attempt, (low, broken));
-        var missing = state.Missing;
-        round.Report(3, 3 - System.Numerics.BitOperations.PopCount((uint)missing), missing == 0 ? "" : missing.ToString());
-        if (missing != 0) return null;
-        return new(new(value.Session, state.Bags.Value, state.Arrows.Value, state.Durability.Value.Low,
+        if (state.ReportMissing(round, required) != 0) return null;
+        return new(new(value.Session, state.Bags.Value, required.HasFlag(SupplyParts.Arrows) ? state.Arrows.Value : null, state.Durability.Value.Low,
             state.Durability.Value.Broken), true);
     }
 }

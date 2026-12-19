@@ -17,6 +17,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
     private HuntWorld? _last;
+    private string _lastProgress = "started";
     private HuntRoutePoint _anchor;
     private HuntRoutePoint? _waypoint;
     private double _closest;
@@ -59,6 +60,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private sealed class PublicationAge
     {
         private long _version;
+        internal long? Version => _version > 0 ? _version : null;
         private long _sample;
         private long _fresh;
         private bool _held;
@@ -100,7 +102,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             {
                 _generation = generation;
                 ClearReads();
-                Reset();
+                Reset("session_generation");
             }
             var read = monsters ? _monsters : _world;
             var resuming = read.AwaitingReload;
@@ -154,7 +156,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             if (world.OnTaxi == true || world.PlayerCastingOrChanneling)
             {
                 ClearReads();
-                Reset(keepReload: true);
+                Reset(world.OnTaxi == true ? "taxi" : "casting", keepReload: true);
                 return;
             }
             var changed = previous is null || previous.Session != world.Session || previous.Life != world.Life;
@@ -162,21 +164,23 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             if (changed || Advanced(world.Position.Point))
             {
                 _anchor = world.Position.Point;
-                Reset();
+                Reset(previous is null || previous.Session != world.Session ? "session" :
+                    previous.Life != world.Life ? "life" : "movement");
             }
             else if (previous is not null && ((world.Target.Id != Guid.Empty && previous.Target.Id == world.Target.Id &&
                       world.Target.Health < previous.Target.Health) || (!previous.HasActivePet && world.HasActivePet)))
-                Reset();
+                Reset(!previous.HasActivePet && world.HasActivePet ? "pet_active" : "target_damage");
         }
     }
 
-    internal void Confirmed() { lock (_gate) Reset(); }
-    internal void Waiting() { lock (_gate) { ClearReads(); Reset(keepReload: true); } }
-    internal void WaitingForTargets() { lock (_gate) Reset(keepReload: true); }
+    internal void Confirmed() { lock (_gate) Reset("confirmed"); }
+    internal void Waiting() { lock (_gate) { ClearReads(); Reset("waiting", keepReload: true); } }
+    internal void WaitingForTargets() { lock (_gate) Reset("waiting_for_targets", keepReload: true); }
     internal bool ReloadSent { get { lock (_gate) return _reload; } }
 
-    private void Reset(bool keepReload = false)
+    private void Reset(string reason, bool keepReload = false)
     {
+        _lastProgress = reason;
         _since = clock.GetTimestamp();
         _queued = HuntRecoveryAction.None;
         _local = false;
@@ -187,7 +191,7 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     {
         lock (_gate)
         {
-            Reset();
+            Reset("reload_submitted");
             _reload = true;
             _world.Restart(clock, _since);
             _monsters.Restart(clock, _since);
@@ -196,36 +200,77 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         }
     }
 
-    internal HuntRecoveryAction Poll(bool pendingTrade)
+    internal HuntRecoveryAction Poll(bool pendingTrade) => Poll(pendingTrade, out _);
+
+    private HuntRecoveryAction Poll(bool pendingTrade, out Dictionary<string, object?>? report)
     {
         lock (_gate)
         {
+            report = null;
             if (pendingTrade)
             {
                 ClearReads();
-                Reset(keepReload: true);
+                Reset("pending_trade", keepReload: true);
                 return HuntRecoveryAction.None;
             }
             var elapsed = clock.GetElapsedTime(_since);
-            var age = ReadAge();
+            var worldAge = _world.Age(clock);
+            var monsterAge = _monsters.Age(clock);
+            var age = worldAge >= monsterAge ? worldAge : monsterAge;
             if (elapsed >= RestartDelay || age >= RestartDelay)
             {
                 _queued = HuntRecoveryAction.None;
                 _readQueued = false;
+                report = StallFields(HuntRecoveryAction.RestartWorker, elapsed, worldAge, monsterAge, RestartDelay);
                 return HuntRecoveryAction.RestartWorker;
             }
             // Keep the original 30s opportunity if combat or UI state blocked the early attempt.
-            if (!_reload && _readAttempts < 2 && age >= (_readAttempts == 0 ? ReadDelay : LocalDelay))
+            var readThreshold = _readAttempts == 0 ? ReadDelay : LocalDelay;
+            if (!_reload && _readAttempts < 2 && age >= readThreshold)
             {
                 _readAttempts = age >= LocalDelay ? 2 : 1;
                 _readQueued = true;
                 _local = true;
+                report = StallFields(HuntRecoveryAction.Local, elapsed, worldAge, monsterAge, readThreshold);
                 return HuntRecoveryAction.Local;
             }
             if (_reload || _readAttempts > 0 || _local || elapsed < LocalDelay) return HuntRecoveryAction.None;
             _local = true;
+            report = StallFields(HuntRecoveryAction.Local, elapsed, worldAge, monsterAge, LocalDelay);
             return _queued = HuntRecoveryAction.Local;
         }
+    }
+
+    // Snapshot the decision under _gate. File I/O and the restart callback run outside it.
+    private Dictionary<string, object?> StallFields(HuntRecoveryAction action, TimeSpan elapsed,
+        TimeSpan worldAge, TimeSpan monsterAge, TimeSpan threshold)
+    {
+        var trigger = (worldAge >= threshold, monsterAge >= threshold) switch
+        {
+            (true, true) => "both",
+            (true, false) => "hunt.world",
+            (false, true) => "hunt.monsters",
+            _ => null
+        };
+        var waypoint = _following ? _waypoint : null;
+        return new()
+        {
+            ["action"] = action.ToString(), ["stalledRead"] = StalledRead.ToString(),
+            ["reason"] = trigger is not null ? "publication_stalled" : "no_progress",
+            ["triggerChannel"] = trigger, ["workerProcessId"] = Environment.ProcessId,
+            ["thresholdMs"] = (long)threshold.TotalMilliseconds,
+            ["lastProgress"] = _lastProgress, ["progressAgeMs"] = (long)elapsed.TotalMilliseconds,
+            ["sessionGeneration"] = _generation == Guid.Empty ? null : _generation,
+            ["worldVersion"] = _world.Version, ["worldAgeMs"] = (long)worldAge.TotalMilliseconds,
+            ["monsterVersion"] = _monsters.Version, ["monsterAgeMs"] = (long)monsterAge.TotalMilliseconds,
+            ["readAttempts"] = _readAttempts, ["reloadSent"] = _reload,
+            ["processId"] = _last?.Session.ProcessId, ["mapId"] = _last?.Session.Map,
+            ["life"] = _last?.Life.ToString(), ["targetId"] = _last?.Target.Id, ["targetHealth"] = _last?.Target.Health,
+            ["positionX"] = _last?.Position.Point.X, ["positionY"] = _last?.Position.Point.Y,
+            ["positionZ"] = _last?.Position.Point.Z, ["waypointX"] = waypoint?.X,
+            ["waypointY"] = waypoint?.Y, ["waypointZ"] = waypoint?.Z,
+            ["bestRemaining"] = waypoint.HasValue && _last is not null ? _closest : null
+        };
     }
 
     internal HuntRecoveryAction TakeAction()
@@ -245,16 +290,22 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
         {
             while (!token.IsCancellationRequested)
             {
-                var action = Poll(pendingTrade());
-                if (action != HuntRecoveryAction.None)
+                var action = Poll(pendingTrade(), out var report);
+                if (report is not null) logger.Warn("hunt.progress.stalled", report);
+                if (action == HuntRecoveryAction.RestartWorker)
                 {
-                    logger.Warn("hunt.progress.stalled", new Dictionary<string, object?> { ["action"] = action.ToString(), ["stalledRead"] = StalledRead.ToString() });
-                    if (action == HuntRecoveryAction.RestartWorker &&
-                        Poll(pendingTrade()) == HuntRecoveryAction.RestartWorker && !token.IsCancellationRequested)
+                    var trading = pendingTrade();
+                    if (Poll(trading) == HuntRecoveryAction.RestartWorker && !token.IsCancellationRequested)
                     {
                         restart();
+                        logger.Warn("hunt.progress.restart_forwarded", report);
                         return;
                     }
+                    logger.Info("hunt.progress.restart_skipped", new Dictionary<string, object?>
+                    {
+                        ["reason"] = token.IsCancellationRequested ? "cancelled" : trading ? "pending_trade" : "condition_cleared",
+                        ["processId"] = report?["processId"], ["sessionGeneration"] = report?["sessionGeneration"]
+                    });
                 }
                 await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
             }

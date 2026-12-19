@@ -105,7 +105,7 @@ internal sealed partial class HuntController
                 ResetHearthstone();
                 return false;
             }
-            var stock = await ReadMaintenanceSuppliesAsync(token).ConfigureAwait(false);
+            var stock = await ReadMaintenanceAsync(maintenance.ReadMaintenanceCheckAsync, token).ConfigureAwait(false);
             _nextSupplyCheck = now + SupplyCheckInterval;
             if (stock is null || stock.Session != frame.Session)
             {
@@ -127,12 +127,27 @@ internal sealed partial class HuntController
             var lowDurability = stock.NeedsRepair;
             if (!bagsFull && !lowDurability) return false;
 
-            var refillArrows = !repairOnly && arrow is not null && stock.CanRefillArrows;
-            if (refillArrows && CarriedArrowStock.HasStarterLimit(frame.PlayerLevel))
+            QuiverArrowStock? quiver = null;
+            var refillArrows = false;
+            if (!repairOnly && arrow is not null)
             {
-                var carried = await maintenance.ReadCarriedArrowsAsync(token).ConfigureAwait(false);
-                if (carried.Session != frame.Session) return _waitingForCriticalSupplies;
-                refillArrows = carried.CanBuyStarterBundle && carried.Quiver.FreeSlots > 0;
+                try
+                {
+                    quiver = await maintenance.ReadRefillQuiverAsync(frame.Session, token).ConfigureAwait(false);
+                    if (quiver is null) return true;
+                    refillArrows = quiver.FreeSlots > 0;
+                    if (refillArrows && CarriedArrowStock.HasStarterLimit(frame.PlayerLevel))
+                    {
+                        var carried = await maintenance.ReadCarriedArrowsAsync(token).ConfigureAwait(false);
+                        if (carried.Session != frame.Session) return true;
+                        refillArrows = carried.CanBuyStarterBundle && carried.Quiver.FreeSlots > 0;
+                    }
+                }
+                catch (HuntSnapshotTimeoutException error) when (!token.IsCancellationRequested)
+                {
+                    refillArrows = false;
+                    logger.Warn("hunt.maintenance.refill_deferred", new Dictionary<string, object?> { ["channel"] = error.Channel });
+                }
             }
 
             if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
@@ -156,7 +171,7 @@ internal sealed partial class HuntController
             logger.Info("hunt.maintenance.started", new Dictionary<string, object?>
             {
                 ["bagsFull"] = bagsFull, ["lowDurability"] = lowDurability, ["freeBagSlots"] = stock.FreeBagSlots,
-                ["arrows"] = stock.Arrows.Quantity, ["stops"] = _maintenanceTrip.Stops.Length
+                ["arrows"] = quiver?.Quantity, ["stops"] = _maintenanceTrip.Stops.Length
             });
         }
 
@@ -288,7 +303,10 @@ internal sealed partial class HuntController
                     AdvanceMerchantStop(trip);
                 break;
             case MaintenancePhase.Verify:
-                var after = await ReadMaintenanceSuppliesAsync(token).ConfigureAwait(false);
+                var verifyArrows = trip.RefillArrows && !trip.ArrowStockLimitReached;
+                var supplies = verifyArrows ? await ReadMaintenanceAsync(maintenance.ReadSuppliesAsync, token).ConfigureAwait(false) : null;
+                HuntMaintenanceCheck? after = verifyArrows ? supplies :
+                    await ReadMaintenanceAsync(maintenance.ReadMaintenanceCheckAsync, token).ConfigureAwait(false);
                 if (after is null || after.Session != frame.Session)
                 {
                     trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
@@ -296,8 +314,6 @@ internal sealed partial class HuntController
                         DeferUnresolvedSupplies(trip, trip.LowDurability);
                     return trip.LowDurability || _waitingForCriticalSupplies;
                 }
-                var arrowsUnresolved = trip.RefillArrows && !trip.ArrowStockLimitReached &&
-                    (after.Arrows.SlotCount == 0 || after.CanRefillArrows);
                 var visitAuction = trip.Auctioneer is not null && !trip.StoppedEarly;
                 // Items reserved for the auctioneer can still occupy every bag slot after a confirmed sale.
                 trip.LowDurability = after.NeedsRepair;
@@ -306,7 +322,7 @@ internal sealed partial class HuntController
                 {
                     if (State != HuntState.MaintenanceBlocked)
                         logger.Warn("hunt.maintenance.supplies_unresolved", new Dictionary<string, object?>
-                            { ["freeBagSlots"] = after.FreeBagSlots, ["arrows"] = after.Arrows.Quantity, ["needsRepair"] = after.NeedsRepair });
+                            { ["freeBagSlots"] = after.FreeBagSlots, ["arrows"] = supplies?.Arrows.Quantity, ["needsRepair"] = after.NeedsRepair });
                     SetState(HuntState.MaintenanceBlocked);
                     trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
                     if (++trip.VerifyAttempts >= SupplyVerifyLimit)
@@ -315,11 +331,11 @@ internal sealed partial class HuntController
                 else
                 {
                     if (!after.NeedsRepair) ResetHearthstone();
-                    if (arrowsUnresolved)
+                    if (supplies is not null && (supplies.Arrows.SlotCount == 0 || supplies.CanRefillArrows))
                     {
                         trip.DeferSupplies = true;
                         logger.Warn("hunt.maintenance.arrows_incomplete", new Dictionary<string, object?>
-                            { ["arrows"] = after.Arrows.Quantity, ["freeArrowSlots"] = after.Arrows.FreeSlots });
+                            { ["arrows"] = supplies.Arrows.Quantity, ["freeArrowSlots"] = supplies.Arrows.FreeSlots });
                     }
                     trip.Phase = visitAuction ? MaintenancePhase.AuctionTravel : MaintenancePhase.Return;
                 }
@@ -542,9 +558,9 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task<HuntMaintenanceSupplies?> ReadMaintenanceSuppliesAsync(CancellationToken token)
+    private async Task<T?> ReadMaintenanceAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken token) where T : class
     {
-        try { return await maintenance!.ReadSuppliesAsync(token).ConfigureAwait(false); }
+        try { return await read(token).ConfigureAwait(false); }
         catch (HuntSnapshotTimeoutException error)
         {
             var now = _clock.GetUtcNow();

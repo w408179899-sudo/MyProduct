@@ -63,8 +63,8 @@ internal static class DmaPointTaxi
             if (frame.Session != start.Session || frame.Life != HuntLife.Alive || frame.OnTaxi != false ||
                 frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return false;
             if (DateTimeOffset.UtcNow < nextScan) return true;
-            var nearby = await game.ReadMonstersAsync(cancellation).ConfigureAwait(false);
-            if (nearby.Session != frame.Session || nearby.Units.Any(unit => frame.CombatPriority(unit) > 0)) return false;
+            var nearby = await game.ReadMonstersInSessionAsync(frame.Session, cancellation).ConfigureAwait(false);
+            if (nearby?.Session != frame.Session || nearby.Units.Any(unit => frame.CombatPriority(unit) > 0)) return false;
             nextScan = DateTimeOffset.UtcNow.AddMilliseconds(650);
             return true;
         }

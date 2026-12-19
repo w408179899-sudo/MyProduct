@@ -11,18 +11,9 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
     public async Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) =>
         await ReadAsync(Status, token).ConfigureAwait(false);
 
-    internal async Task<StatusSkillFrame?> ReadStatusForMaintenanceAsync(CancellationToken token)
-    {
-        await _gate.WaitAsync(token).ConfigureAwait(false);
-        try
-        {
-            // Status maintenance is optional to both attack loops. A later tick can sample it again.
-            var current = CapturePublication(Status, token);
-            token.ThrowIfCancellationRequested();
-            return current?.Value;
-        }
-        finally { _gate.Release(); }
-    }
+    // Status maintenance is optional to both attack loops. A later tick can sample it again.
+    internal Task<StatusSkillFrame?> ReadStatusForMaintenanceAsync(CancellationToken token) =>
+        ReadHuntSampleAsync(Status, ct => CapturePublication(Status, ct)?.Value, token);
 
     public async Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action,
         CancellationToken token)

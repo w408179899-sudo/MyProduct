@@ -53,7 +53,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     if (start.Session != window.Session)
                         throw new InvalidOperationException("整备期间角色或地图已变化。");
                     var arrived = settings.City is not null
-                        ? await EnterCityAsync(settings, game, navigation, start, logger, exclusive).ConfigureAwait(false)
+                        ? await EnterCityAsync(settings, game, navigation, start, logger, exclusive, account.Automation.NavigationReach).ConfigureAwait(false)
                         : await ApproachMerchantAsync(npc, game, navigation, start, exclusive,
                             settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
                     window = await game.OpenManualMerchantAsync(arrived, npc, exclusive).ConfigureAwait(false);
@@ -63,7 +63,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
                     logger, exclusive, (frame, auctioneer, filter, cancellation) =>
                         new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement, game)
-                            .ListAsync(frame, auctioneer, filter, cancellation)).ConfigureAwait(false);
+                            .ListAsync(frame, auctioneer, filter, cancellation), account.Automation.NavigationReach).ConfigureAwait(false);
 
                 Task<MerchantSaleResult> SellAtMerchantAsync(CancellationToken cancellation) =>
                     SellAsync(settings, snapshots, input, logger, cancellation, expectedWindow: window,
@@ -81,7 +81,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         SkillGameSession session, Func<CancellationToken, Task<MerchantSaleResult>> sell, IHuntSession game,
         IHuntNavigation navigation, Func<HuntWorld, CancellationToken, Task<bool>> closeMerchant,
         IAppLogger logger, CancellationToken token,
-        Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, CancellationToken, Task<AuctionListingResult>>? list = null)
+        Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, CancellationToken, Task<AuctionListingResult>>? list = null,
+        decimal? navigationReach = null)
     {
         MerchantSaleResult result;
         using (var tradeDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
@@ -110,7 +111,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             if (departure.Session != session || departure.Life != HuntLife.Alive || departure.OnTaxi != false)
                 throw new InvalidOperationException("角色状态或会话已变化。");
             arrived = settings.City is not null
-                ? await CityAuctionAsync(settings.City, game, navigation, departure, logger, token).ConfigureAwait(false)
+                ? await CityAuctionAsync(settings.City, game, navigation, departure, logger, token, navigationReach).ConfigureAwait(false)
                 : await ApproachAuctioneerAsync(auctioneer, game, navigation, departure, settings.TaxiDistanceThreshold, logger, token)
                     .ConfigureAwait(false);
             logger.Info("maintenance.auction.arrived",

@@ -83,6 +83,8 @@ internal sealed partial class HuntController
             return;
         }
 
+        if (game is IHuntMovementPanels panels &&
+            !await panels.RetryMovementPanelsAsync(frame, token).ConfigureAwait(false)) return;
         var dynamicObstacles = monsterObstacles;
         monsterObstacles = WithBlocks(monsterObstacles);
         var routeChanged = false;
@@ -786,13 +788,14 @@ internal sealed partial class HuntController
 
     private static double Distance(HuntWorld frame, HuntRoutePoint point) => RouteFollower.Distance(frame.Position.Point, point);
 
-    private async Task<HuntMonsters> ReadNearbySnapshotAsync(HuntWorld frame, CancellationToken token)
+    private async Task<HuntMonsters?> ReadNearbySnapshotAsync(HuntWorld frame, CancellationToken token, bool planning = false)
     {
         var now = _clock.GetUtcNow();
         foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
             _skipped.Remove(id);
-        var snapshot = await game.ReadMonstersAsync(token).ConfigureAwait(false);
-        if (snapshot.Session == frame.Session)
+        var snapshot = planning ? await game.ReadMonstersAsync(token).ConfigureAwait(false)
+            : await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
+        if (snapshot?.Session == frame.Session)
         {
             if (_clearedLowAggressor != Guid.Empty && !snapshot.Units.Any(unit => unit.Id == _clearedLowAggressor))
                 _clearedLowAggressor = Guid.Empty;
@@ -894,7 +897,7 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var snapshot = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
-            if (snapshot.Session != next.Session) return false;
+            if (snapshot?.Session != next.Session) return false;
             var obstacles = MonsterObstacles(next, snapshot.Units);
             var verified = snapshot.Units;
             return !HasPriorityCombatTarget(next, verified, obstacles) &&
@@ -1051,7 +1054,7 @@ internal sealed partial class HuntController
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
-        var request = route.GroundWalk(navigationReach) with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
+        var request = route.GroundWalk(navigationReach, settings.NavigationReach) with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();

@@ -56,31 +56,55 @@ public sealed class WorkerProcessManager
     private async Task<WorkerProcessStatus?> StartCoreAsync(Guid id, Func<bool> shouldStart, CancellationToken token,
         bool recovery = false, int worldRestarts = 0, bool scheduled = false)
     {
-        if (await FindAsync(id, token).ConfigureAwait(false) is { } existing)
-            return await ReadStatusAsync(existing, token).ConfigureAwait(false);
-
-        if (_validateStart is not null) await _validateStart(id, token).ConfigureAwait(false);
-        var path = LaunchFile(id);
-        var launch = new WorkerLaunch(id, StateFile(id), "wow-worker-" + Guid.NewGuid().ToString("N"),
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow, recovery, worldRestarts, scheduled);
-        await AtomicJsonFile.WriteAsync(path, launch, WorkerProcessFiles.Json, token).ConfigureAwait(false);
         Process? process = null;
+        string? writtenLaunch = null;
+        var stage = "discovery";
+        var started = Stopwatch.GetTimestamp();
         try
         {
+            if (await FindAsync(id, token).ConfigureAwait(false) is { } existing)
+            {
+                stage = "existing_status";
+                return await ReadStatusAsync(existing, token).ConfigureAwait(false);
+            }
+
+            stage = "validation";
+            if (_validateStart is not null) await _validateStart(id, token).ConfigureAwait(false);
+            stage = "launch_file";
+            var path = LaunchFile(id);
+            var launch = new WorkerLaunch(id, StateFile(id), "wow-worker-" + Guid.NewGuid().ToString("N"),
+                Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _product, DateTimeOffset.UtcNow, recovery, worldRestarts, scheduled);
+            await AtomicJsonFile.WriteAsync(path, launch, WorkerProcessFiles.Json, token).ConfigureAwait(false);
+            writtenLaunch = path;
+            stage = "launch";
             token.ThrowIfCancellationRequested();
             if (!shouldStart()) return null;
             var start = ChildProcess.StartInfo(_executable, "--worker", path, launch.PipeName);
             // A detached worker must not keep the invoking manager's standard pipes open.
             start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
             process = Process.Start(start) ?? throw new InvalidOperationException("无法启动后台进程。");
+            stage = "descriptor";
             var descriptor = await WaitForDescriptorAsync(launch, process, token).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("后台进程在就绪前退出。");
+            stage = "status";
             var status = await ReadStatusAsync(descriptor, token).ConfigureAwait(false);
-            _logger.Info("worker.ready", WorkerProcessFiles.Fields(id));
+            _logger.Info("worker.ready", new Dictionary<string, object?>
+            {
+                ["workerId"] = id, ["processId"] = status.ProcessId, ["startedAt"] = status.StartedAt,
+                ["recovery"] = recovery, ["worldRestarts"] = worldRestarts, ["scheduled"] = scheduled,
+                ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+            });
             return status;
         }
-        catch
+        catch (Exception error)
         {
+            _logger.Warn("worker.start_interrupted", new Dictionary<string, object?>
+            {
+                ["workerId"] = id, ["processId"] = process?.Id, ["stage"] = stage, ["errorType"] = error.GetType().Name,
+                ["reason"] = stage == "validation" && error is InvalidOperationException ? error.Message : null,
+                ["exitCode"] = TryExitCode(process), ["recovery"] = recovery, ["cancelled"] = token.IsCancellationRequested,
+                ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+            });
             if (process is not null)
                 await ChildProcess.TerminateAsync(process, _stopTimeout).ConfigureAwait(false);
             throw;
@@ -88,7 +112,7 @@ public sealed class WorkerProcessManager
         finally
         {
             process?.Dispose();
-            WorkerProcessHost.TryDelete(path);
+            if (writtenLaunch is not null) WorkerProcessHost.TryDelete(writtenLaunch);
         }
     }
 
@@ -166,20 +190,45 @@ public sealed class WorkerProcessManager
         if (process is null) return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(_stopTimeout);
+        var started = Stopwatch.GetTimestamp();
+        var mode = "graceful";
+        var stage = "shutdown_rpc";
         try
         {
             var client = new WorkerRpcClient(descriptor.PipeName, descriptor.Token);
             await client.CallAsync<bool>("shutdown", [], deadline.Token).ConfigureAwait(false);
+            stage = "wait_exit";
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is IOException or TimeoutException or WorkerRpcException or OperationCanceledException)
         {
-            _logger.Warn("worker.shutdown_timeout", new Dictionary<string, object?> { ["workerId"] = id, ["error"] = error.Message });
+            mode = "termination_requested";
+            _logger.Warn("worker.shutdown_timeout", new Dictionary<string, object?>
+            {
+                ["workerId"] = id, ["processId"] = descriptor.ProcessId, ["startedAt"] = descriptor.StartedAt,
+                ["stage"] = stage, ["error"] = error.Message, ["errorType"] = error.GetType().Name,
+                ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                ["budgetMs"] = _stopTimeout.TotalMilliseconds
+            });
             await ChildProcess.TerminateAsync(process, _stopTimeout).ConfigureAwait(false);
         }
         WorkerProcessHost.TryDelete(StateFile(id));
-        _logger.Info("worker.stopped", WorkerProcessFiles.Fields(id));
+        _logger.Info("worker.stopped", new Dictionary<string, object?>
+        {
+            ["workerId"] = id, ["processId"] = descriptor.ProcessId, ["startedAt"] = descriptor.StartedAt,
+            ["shutdownMode"] = mode, ["exitCode"] = TryExitCode(process),
+            ["elapsedMs"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+        });
+    }
+
+    private static int? TryExitCode(Process? process)
+    {
+        try { return process is { HasExited: true } ? process.ExitCode : null; }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     internal bool HasStartingOrRunningWorker(Guid id) =>

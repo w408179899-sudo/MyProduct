@@ -26,7 +26,6 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private readonly Dictionary<(uint SpellId, SkillReadiness Reason, uint? PendingSpellId), long> _lastRangedDecisions = [];
     private bool _openingComplete;
     private int _nextOpening;
-    internal long DispatchCount { get; private set; }
     internal bool HasPendingAction => _attempts.Active is not null;
 
     internal void Reset() => Reset("rotation_reset");
@@ -127,7 +126,6 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                     active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
                     var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token, opening: keepsOpening,
                         melee: attempt.Melee).ConfigureAwait(false);
-                    if (dispatched is not null) DispatchCount++;
                     if (rangedPriority && dispatched is null)
                         active.Evidence = active.Evidence with { Presses = attempt.Presses };
                 }
@@ -262,7 +260,6 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                 var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation, opening: huntOpening && opening,
                     melee: melee).ConfigureAwait(false);
                 if (dispatched is null) return false;
-                DispatchCount++;
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();
                 _attempts.Start(new(new(skill.SpellId, opening, melee, dispatched, timestamp),

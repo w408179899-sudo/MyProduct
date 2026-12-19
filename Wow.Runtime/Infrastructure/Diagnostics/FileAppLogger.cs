@@ -24,6 +24,21 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
     private readonly Mutex _directoryMutex;
     private DateTimeOffset? _lastCleanupAt;
     private bool _enabled;
+    private WriteGap? _gap;
+    private long _knownLength = -1;
+
+    // Never retain failed payloads. Only report the missing file records once writing resumes.
+    private sealed class WriteGap(DateTimeOffset firstAt, string firstEvent)
+    {
+        public DateTimeOffset FirstAt => firstAt;
+        public string FirstEvent => firstEvent;
+        public DateTimeOffset LastAt;
+        public string? LastEvent;
+        public string? Stage;
+        public string? ErrorType;
+        public int? HResult;
+        public long Count;
+    }
 
     public FileAppLogger(string logDirectory, long maxLogFileBytes = DefaultMaxLogFileBytes, bool enabled = true,
         long maxDirectoryBytes = DefaultMaxDirectoryBytes, TimeProvider? timeProvider = null,
@@ -45,7 +60,22 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
     {
         lock (_syncRoot)
         {
+            try
+            {
+                if (_enabled)
+                {
+                    var settings = _globalSettings?.Invoke();
+                    if (settings is not { EnableFileLogging: false })
+                    {
+                        var now = _timeProvider.GetLocalNow();
+                        Write(now, _compactor.Drain(now), settings);
+                    }
+                }
+            }
+            catch { /* Best effort on shutdown, including when the settings source is gone. */ }
             _enabled = false;
+            _gap = null;
+            _compactor.Clear();
             _directoryMutex.Dispose();
         }
     }
@@ -56,6 +86,7 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
         {
             if (_enabled == enabled) return;
             _enabled = enabled;
+            _gap = null;
             _compactor.Clear();
         }
     }
@@ -83,28 +114,12 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
                 if (settings is { EnableFileLogging: false })
                 {
                     _compactor.Clear();
+                    _gap = null;
                     return;
                 }
                 var now = _timeProvider.GetLocalNow();
                 var entries = _compactor.Accept(new(now, level, eventName, NormalizeFields(fields), error));
-                if (entries.Count == 0) return;
-                var acquired = false;
-                try
-                {
-                    try { acquired = _directoryMutex.WaitOne(TimeSpan.FromSeconds(1)); }
-                    catch (AbandonedMutexException) { acquired = true; }
-                    if (!acquired) return; // A blocked logger must not hang account control.
-                    Directory.CreateDirectory(_logDirectory);
-                    var rotated = false;
-                    foreach (var entry in entries)
-                    {
-                        var line = FileLogCodec.Encode(entry) + Environment.NewLine;
-                        rotated |= RotateIfNeeded(now, Utf8NoBom.GetByteCount(line));
-                        File.AppendAllText(_latestPath, line, Utf8NoBom);
-                    }
-                    Cleanup(now, rotated, settings);
-                }
-                finally { if (acquired) _directoryMutex.ReleaseMutex(); }
+                if (entries.Count > 0) Write(now, entries, settings);
             }
         }
         catch
@@ -113,16 +128,102 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
         }
     }
 
-    private bool RotateIfNeeded(DateTimeOffset now, int lineBytes)
+    private void Write(DateTimeOffset now, IReadOnlyList<FileLogEntry> entries, FileLogSettings? settings)
     {
+        if (entries.Count == 0 && _gap is null) return;
+        var acquired = false;
+        var rotated = false;
+        var written = 0;
+        var stage = "directory_mutex";
+        try
+        {
+            try { acquired = _directoryMutex.WaitOne(TimeSpan.FromSeconds(1)); }
+            catch (AbandonedMutexException) { acquired = true; _knownLength = -1; }
+            if (!acquired)
+            {
+                RecordLoss(null);
+                return;
+            }
+            stage = "directory";
+            Directory.CreateDirectory(_logDirectory);
+            if (_gap is { } gap)
+            {
+                AppendLine(new(now, "warn", "log.write_recovered", new Dictionary<string, object?>
+                {
+                    ["writerProcessId"] = Environment.ProcessId, ["lostRecords"] = gap.Count,
+                    ["firstEvent"] = gap.FirstEvent, ["lastEvent"] = gap.LastEvent,
+                    ["firstFailureAt"] = gap.FirstAt, ["lastFailureAt"] = gap.LastAt,
+                    ["failureStage"] = gap.Stage, ["errorType"] = gap.ErrorType, ["hResult"] = gap.HResult
+                }, null));
+                _gap = null;
+            }
+            for (; written < entries.Count; written++) AppendLine(entries[written]);
+            Cleanup(now, rotated, settings);
+        }
+        catch (Exception failure)
+        {
+            // A cleanup failure after appending all lines is not a lost record.
+            if (written < entries.Count) RecordLoss(failure);
+        }
+        finally { if (acquired) _directoryMutex.ReleaseMutex(); }
+
+        void AppendLine(FileLogEntry entry)
+        {
+            stage = "encode";
+            var line = FileLogCodec.Encode(entry) + Environment.NewLine;
+            stage = "rotate";
+            rotated |= PrepareAppend(now, ref line, out var newLength);
+            stage = "append";
+            _knownLength = -1;
+            File.AppendAllText(_latestPath, line, Utf8NoBom);
+            _knownLength = newLength;
+        }
+
+        void RecordLoss(Exception? failure)
+        {
+            if (written >= entries.Count) return;
+            var gap = _gap ??= new(now, entries[written].EventName);
+            gap.Count += entries.Count - written;
+            gap.LastAt = now;
+            gap.LastEvent = entries[^1].EventName;
+            gap.Stage = stage;
+            gap.ErrorType = failure?.GetType().Name ?? "TimeoutException";
+            gap.HResult = failure?.HResult;
+            for (var i = written; i < entries.Count; i++) _compactor.ForgetUnwritten(entries[i]);
+        }
+    }
+
+    private bool PrepareAppend(DateTimeOffset now, ref string line, out long newLength)
+    {
+        newLength = Utf8NoBom.GetByteCount(line);
         var latest = new FileInfo(_latestPath);
         if (!latest.Exists || latest.Length == 0) return false;
-        if (latest.Length + lineBytes <= _maxLogFileBytes && latest.LastWriteTime.Date == now.Date) return false;
+        if (latest.Length + newLength <= _maxLogFileBytes && latest.LastWriteTime.Date == now.Date)
+        {
+            // Check on first use, after failed writes, and when another writer changed the segment.
+            // Never truncate an incomplete record or glue the new record to it.
+            var separate = false;
+            if (_knownLength != latest.Length)
+            {
+                using var tail = new FileStream(_latestPath, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+                tail.Seek(-1, SeekOrigin.End);
+                separate = tail.ReadByte() != '\n';
+            }
+            var bytes = latest.Length + newLength + (separate ? 1 : 0);
+            if (bytes <= _maxLogFileBytes)
+            {
+                if (separate) line = "\n" + line;
+                newLength = bytes;
+                return false;
+            }
+        }
         var prefix = "wowwow-" + now.ToString("yyyyMMdd-HHmmss-fff");
         var archive = Path.Combine(_logDirectory, prefix + ".log");
         for (var index = 1; File.Exists(archive); index++)
             archive = Path.Combine(_logDirectory, prefix + "-" + index.ToString("000") + ".log");
         File.Move(_latestPath, archive);
+        _knownLength = -1;
         return true;
     }
 
@@ -160,6 +261,8 @@ public sealed class FileAppLogger : IAppLogger, IFileLoggingControl, IDisposable
         null => null,
         string text => text,
         bool boolean => boolean,
+        double d when !double.IsFinite(d) => d.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        float f when !float.IsFinite(f) => f.ToString(System.Globalization.CultureInfo.InvariantCulture),
         byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal => value,
         DateTime dateTime => dateTime.ToString("O"),
         DateTimeOffset dateTimeOffset => dateTimeOffset.ToString("O"),

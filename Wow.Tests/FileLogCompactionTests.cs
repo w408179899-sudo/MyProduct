@@ -4,6 +4,173 @@ using Wow.Infrastructure.Diagnostics;
 
 internal static class FileLogCompactionTests
 {
+    public static Task WorkerRetryEpisodesAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            using var log = new FileAppLogger(root);
+            var retry = new Dictionary<string, object?> { ["workerId"] = "A", ["attempt"] = 1, ["error"] = "short read" };
+            log.Warn("worker.task_retry", retry);
+            log.Warn("worker.task_retry", retry);
+            log.Info("worker.task_resumed", new Dictionary<string, object?> { ["workerId"] = "A" });
+            log.Warn("worker.task_retry", retry);
+            var rows = Read(root);
+            Require(rows.Length == 4 && rows[1].GetProperty("Fields").GetProperty("suppressedCount").GetInt32() == 1 &&
+                rows[2].GetProperty("EventName").GetString() == "worker.task_resumed" &&
+                !rows[3].GetProperty("Fields").TryGetProperty("suppressedCount", out _),
+                "a new outage after recovery must preserve its first warning");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task LootInputEpisodesAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            using var log = new FileAppLogger(root);
+            var blocked = new Dictionary<string, object?>
+            {
+                ["target"] = Guid.NewGuid(), ["processId"] = 17, ["action"] = "Loot",
+                ["result"] = "blocked", ["reason"] = "busy"
+            };
+            var sent = new Dictionary<string, object?>(blocked) { ["result"] = "acknowledged", ["reason"] = null };
+            log.Warn("hunt.loot.input", blocked);
+            log.Warn("hunt.loot.input", blocked);
+            log.Info("hunt.loot.input", new Dictionary<string, object?>(sent) { ["target"] = Guid.NewGuid() });
+            log.Info("hunt.loot.input", sent);
+            log.Warn("hunt.loot.input", blocked);
+            var fields = Read(root).Select(row => row.GetProperty("Fields")).ToArray();
+            Require(fields.Length == 5 && fields[1].GetProperty("result").GetString() == "acknowledged" &&
+                fields[2].GetProperty("suppressedCount").GetInt32() == 1 &&
+                fields[3].GetProperty("result").GetString() == "acknowledged" &&
+                fields[4].GetProperty("result").GetString() == "blocked" &&
+                !fields[4].TryGetProperty("suppressedCount", out _),
+                "flush only the matching blocked attempts before the device result and keep the next incident");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task InterruptedTailAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            var path = Path.Combine(root, "latest.log");
+            using var logger = new FileAppLogger(root);
+            logger.Info("before");
+            File.AppendAllText(path, "[\"R1\",123");
+            var bytes = File.ReadAllBytes(path);
+            logger.Info("after");
+            logger.Info("next");
+            var lines = File.ReadAllLines(path);
+            Require(lines.Length == 4 && lines[1] == "[\"R1\",123" &&
+                FileLogCodec.Parse(lines[2]).EventName == "after" && FileLogCodec.Parse(lines[3]).EventName == "next" &&
+                File.ReadAllBytes(path).AsSpan().StartsWith(bytes), "never attach fresh events to a truncated tail");
+
+            var other = Directory.CreateDirectory(Path.Combine(root, "restart")).FullName;
+            var existing = Path.Combine(other, "latest.log");
+            File.WriteAllText(existing, lines[0]);
+            using var resumed = new FileAppLogger(other);
+            resumed.Info("resumed");
+            Require(File.ReadAllLines(existing).Select(FileLogCodec.Parse).Select(x => x.EventName)
+                .SequenceEqual(new[] { "before", "resumed" }), "preserve a complete final row missing its newline");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task WriteGapRecoveryAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            var folder = Path.Combine(root, "temporarily-blocked");
+            File.WriteAllText(folder, "fixture");
+            using var log = new FileAppLogger(folder);
+            log.Info("test.first", new Dictionary<string, object?> { ["detail"] = "discarded-payload" });
+            log.Warn("skill.snapshot.read", new Dictionary<string, object?> { ["channel"] = "world" });
+            File.Delete(folder);
+            log.Warn("skill.snapshot.read", new Dictionary<string, object?> { ["channel"] = "world" });
+            log.Info("test.after");
+            var rows = Read(folder);
+            Require(rows.Select(x => x.GetProperty("EventName").GetString()).SequenceEqual(
+                new[] { "log.write_recovered", "skill.snapshot.read", "test.after" }),
+                "write failure must not silence the next identical warning or hide the gap");
+            var fields = rows[0].GetProperty("Fields");
+            Require(fields.GetProperty("lostRecords").GetInt32() == 2 &&
+                fields.GetProperty("firstEvent").GetString() == "test.first" &&
+                fields.GetProperty("lastEvent").GetString() == "skill.snapshot.read" &&
+                fields.GetProperty("failureStage").GetString() == "directory" &&
+                fields.GetProperty("errorType").GetString() == "IOException" &&
+                !File.ReadAllText(Path.Combine(folder, "latest.log")).Contains("discarded-payload"),
+                "gap diagnostics contain stage and event names without replaying payloads");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task NonFiniteAndFinalSummaryAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            using (var log = new FileAppLogger(root))
+            {
+                log.Warn("test.navigation", new Dictionary<string, object?>
+                    { ["distance"] = double.PositiveInfinity, ["heading"] = float.NaN, ["height"] = double.NegativeInfinity });
+                for (var i = 0; i < 4; i++) log.Warn("skill.snapshot.read");
+            }
+            var rows = Read(root);
+            Require(rows.Length == 3 && rows[0].GetProperty("Fields").GetProperty("heading").GetString() == "NaN" &&
+                rows[0].GetProperty("Fields").GetProperty("distance").GetString() == "Infinity" &&
+                rows[0].GetProperty("Fields").GetProperty("height").GetString() == "-Infinity" &&
+                rows[^1].GetProperty("Fields").GetProperty("suppressedCount").GetInt32() == 3,
+                "non-finite fields preserve the record and disposal drains pending summaries");
+            var settings = new FileLogSettings();
+            using (var log = new FileAppLogger(root, globalSettings: () => settings))
+            {
+                log.Warn("worker.task_retry");
+                log.Warn("worker.task_retry");
+                settings = settings with { EnableFileLogging = false };
+            }
+            Require(Read(root).Length == 4, "disabled logging must not flush previously suppressed records");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    public static Task SnapshotFailureCorrelationAsync()
+    {
+        var root = NewRoot();
+        try
+        {
+            using var log = new FileAppLogger(root);
+            void Issue(long id, string partition, string address) => log.Warn("skill.snapshot.read", new Dictionary<string, object?>
+            {
+                ["readId"] = id, ["processId"] = 33, ["channel"] = "inventory.transaction_item",
+                ["readStage"] = "observe", ["reason"] = "short", ["partitionId"] = partition,
+                ["readAddress"] = address, ["sessionGeneration"] = "session"
+            });
+            Issue(1, "a", "0x1");
+            Issue(2, "b", "0x1");
+            Issue(3, "b", "0x2");
+            Issue(4, "b", "0x2");
+            Issue(5, "b", "0x2");
+            log.Warn("skill.snapshot.wait_timeout", new Dictionary<string, object?> { ["readId"] = 5L });
+            var rows = Read(root);
+            Require(rows.Select(row => row.GetProperty("Fields").GetProperty("readId").GetInt64())
+                .SequenceEqual(new long[] { 1, 2, 3, 5, 5 }) &&
+                rows[^2].GetProperty("Fields").GetProperty("suppressedCount").GetInt32() == 2,
+                "preserve changed partition and address, flush matching summary before timeout");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
     public static async Task ConcurrentRotationAsync()
     {
         var root = NewRoot();

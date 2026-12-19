@@ -155,6 +155,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                     DetailedGround = true,
                     ProjectedGoal = remaining.ProjectedGoal,
                     CenteredCorners = [.. approach.CenteredCorners, .. remaining.CenteredCorners],
+                    PreciseCorners = [.. approach.PreciseCorners, .. passage.Path, .. remaining.PreciseCorners],
                     RecordedPassages = 1 + remaining.RecordedPassages,
                     JumpWaypoints = jump < 0
                         ? remaining.JumpWaypoints.Select(index => index + following).ToArray()

@@ -400,6 +400,13 @@ internal static partial class HuntTests
         Check(game.FacedPoints.SequenceEqual([taken.Position!.Value]), "开启抢怪后可以选择已被占用的合格目标");
     }
 
+    private sealed partial class Fake : IHuntMovementPanels
+    {
+        internal bool MovementPanelsBlocked;
+        public Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token) =>
+            Task.FromResult(!MovementPanelsBlocked);
+    }
+
     internal static async Task FreeHuntStartGateAsync()
     {
         var unit = FreeMonster("起点附近", 15, 83);
@@ -425,6 +432,12 @@ internal static partial class HuntTests
         game.MoveOutcome = HuntMove.Interrupted;
         await controller.TickAsync(default);
         Check(game.Moves.Count == 1 && game.Inputs.Count == 0, "寻路中断不会开启打怪");
+        var plans = nav.StartCalls;
+        game.MovementPanelsBlocked = true;
+        clock.Advance(3100);
+        await controller.TickAsync(default);
+        Check(nav.StartCalls == plans && game.Moves.Count == 1, "窗口仍阻塞时不重新规划自由挂机起点路线");
+        game.MovementPanelsBlocked = false;
         clock.Advance(3100);
         nav.Start = (position, _) => GroundRoute(position, new(70, 0, 0));
         await controller.TickAsync(default);

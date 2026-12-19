@@ -16,7 +16,7 @@ internal sealed partial class HuntController
     {
         if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return true;
         var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-        if (survey.Session != frame.Session) return true;
+        if (survey?.Session != frame.Session) return true;
         var attackers = survey.Units.Where(frame.IsDefenseTarget).ToArray();
         if (attackers.Length == 0 && !frame.Target.Defending) return false;
         return await TickDefenseAsync(frame, attackers, token, MonsterObstacles(frame, survey.Units)).ConfigureAwait(false);
@@ -224,7 +224,7 @@ internal sealed partial class HuntController
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-            if (survey.Session != frame.Session) return Stop("survey_session_changed");
+            if (survey?.Session != frame.Session) return Stop("survey_session_changed");
             var monsterObstacles = MonsterObstacles(frame, survey.Units);
             var verified = survey.Units;
             if (HasPriorityCombatTarget(frame, verified, monsterObstacles)) return Stop("priority_target");
@@ -239,6 +239,6 @@ internal sealed partial class HuntController
     {
         if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return true;
         var snapshot = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
-        return snapshot.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.Units);
+        return snapshot?.Session != frame.Session || HasPriorityCombatTarget(frame, snapshot.Units);
     }
 }

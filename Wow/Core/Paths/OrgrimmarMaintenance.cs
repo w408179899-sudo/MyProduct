@@ -156,6 +156,13 @@ internal static class OrgrimmarMaintenance
         new(1676.252m, -4313.452m, 61.69135m)
     ];
 
+    // Both directions share the cart bypass, shop entrance and mailbox steps.
+    internal static readonly IReadOnlySet<HuntRoutePoint> PreciseCorners = new HashSet<HuntRoutePoint>
+    ([
+        .. Down, .. Up[4..], Road[27], Road[28], Road[^3], Road[^2], Road[^1],
+        ToMail[^2], ToAuction[2], Up[1], Up[2]
+    ]);
+
     internal static readonly CityRoute Route = new("Orgrimmar", new(1676.252m, -4313.452m, 61.56763m), Merchant, MailEntry, Mail, Auction,
         [[.. Down, .. Road], [.. Road.Reverse(), .. ToMail], ToAuction, Up],
         InnToMerchant: Road, TowerJump: Up[7]);

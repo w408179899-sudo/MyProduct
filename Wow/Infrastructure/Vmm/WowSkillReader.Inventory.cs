@@ -8,13 +8,16 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record MaintenanceBagSpace(int Slots, int FreeSlots);
 
 [Flags]
-internal enum SupplyParts { Bags = 1, Arrows = 2, Durability = 4, All = Bags | Arrows | Durability }
+internal enum SupplyParts { Bags = 1, Arrows = 2, Durability = 4, Check = Bags | Durability, All = Check | Arrows }
 
 internal sealed record MaintenanceSupplyFields(SkillGameSession Session, MaintenanceBagSpace? BagSpace, QuiverArrowStock? Arrows,
     bool? NeedsRepair, bool? HasBrokenEquipment = null)
 {
-    internal HuntMaintenanceSupplies? Snapshot { get; } = BagSpace is null || Arrows is null || NeedsRepair is null ? null :
-        new(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment == true);
+    internal bool DurabilityObserved => NeedsRepair.HasValue && HasBrokenEquipment.HasValue;
+    internal HuntMaintenanceCheck? Check { get; } = BagSpace is null || NeedsRepair is null || HasBrokenEquipment is null ? null :
+        Arrows is null ? new HuntMaintenanceCheck(Session, BagSpace.Slots, BagSpace.FreeSlots, NeedsRepair.Value, HasBrokenEquipment.Value) :
+        new HuntMaintenanceSupplies(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment.Value);
+    internal HuntMaintenanceSupplies? Snapshot => Check as HuntMaintenanceSupplies;
 }
 
 internal sealed partial class WowSkillReader : IWowTransactionObservationSource
@@ -45,11 +48,15 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
 
     public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token)
     {
+        List<UnreadBagItem> unread = [];
         var (value, _, unobservedDetails, unobservedPrices) = _units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
-            arrowsOnly: false, token);
-        return new(value, unobservedDetails.Count == 0 && unobservedPrices.Count == 0 && value.Items.All(item => item.Name is not null &&
+            arrowsOnly: false, token, unread);
+        return new(value, unread.Count == 0 && unobservedDetails.Count == 0 && unobservedPrices.Count == 0 && value.Items.All(item => item.Name is not null &&
             (item.Quality is not (ItemQuality.Common or ItemQuality.Uncommon) || item.IsEquipment.HasValue)))
-            { UnobservedBagDetails = unobservedDetails, UnobservedBagPrices = unobservedPrices };
+        {
+            UnobservedBagDetails = unobservedDetails, UnobservedBagPrices = unobservedPrices,
+            UnreadBagItems = [.. unread]
+        };
     }
 
     public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
@@ -71,9 +78,12 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
         CancellationToken token)
     {
         var layout = _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative);
-        if (parts != SupplyParts.All) return ReadParts(null);
+        MonsterSlotReadIssue? missingRow = null;
+        if (parts is not (SupplyParts.All or SupplyParts.Check)) return ReadParts(null);
         try
         {
+            if (parts == SupplyParts.Check)
+                return new(_units.ReadMaintenanceCheck(session, DurabilityLayout(), token), true);
             var supplies = _units.ReadMaintenanceSupplies(session, DurabilityLayout(), token);
             return new(new(session, new(supplies.BagSlots, supplies.FreeBagSlots), supplies.Arrows,
                 supplies.NeedsRepair, supplies.HasBrokenEquipment), true);
@@ -88,18 +98,27 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
             var bags = parts.HasFlag(SupplyParts.Bags) ? TryRead(() => _units.ReadMaintenanceBagSpace(session, layout, token)) : null;
             var arrows = parts.HasFlag(SupplyParts.Arrows) ? TryRead(() => _units.ReadInventory(session, layout, arrowsOnly: true, token).Arrows) : null;
             var repair = parts.HasFlag(SupplyParts.Durability) ? TryRead(() => _units.ReadEquippedDurability(session, DurabilityLayout(), token)) : null;
-            if (bags is null && arrows is null && repair is null) throw new IOException(issue ?? $"未读到整备字段 {parts}。");
+            if (bags is null && arrows is null && repair is null)
+            {
+                if (missingRow is not null)
+                    throw new MonsterSlotReadException($"物品对象表读取不完整，未能核实整备字段 {parts}。", missingRow);
+                throw new IOException(issue ?? $"未读到整备字段 {parts}。");
+            }
             var complete = bags is not null && arrows is not null && repair is not null;
             return new(new(session, bags, arrows, repair?.BelowRepairThreshold, repair?.HasBrokenItem), complete)
-                { Issue = complete ? null : issue };
+                { Issue = complete ? null : issue, SlotReadIssue = missingRow };
         }
 
         WowInventoryLayout DurabilityLayout() => _durabilityLayout ??= layout.WithDurability(_memory.Relative);
 
-        static T? TryRead<T>(Func<T> read)
+        T? TryRead<T>(Func<T> read)
         {
             try { return read(); }
-            catch (Exception error) when (IsSupplyReadFailure(error)) { return default; }
+            catch (Exception error) when (IsSupplyReadFailure(error))
+            {
+                missingRow ??= (error as MonsterSlotReadException)?.Issue;
+                return default;
+            }
         }
 
         static bool IsSupplyReadFailure(Exception error) => error is IOException or InvalidDataException or VmmException;

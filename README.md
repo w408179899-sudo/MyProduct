@@ -138,6 +138,8 @@ dotnet run --project Wow.Tools -c Release -- kmbox-diagnose <硬件配置> examp
 
 主程序支持 `--hardware`、`--discover-devices`、`--device-id`、`--list-processes <名称>`、`--decode-log <输入> <输出>` 和 `--pick-key [当前键位]`。`--worker-start <GUID>`、`--worker-status <GUID>` 和 `--worker-stop <GUID>` 可从命令行验证示例后台。开启授权时，命令行可查询和停止后台。
 
+用 `WOWwow.Hardware.exe --decode-log latest.log decoded.jsonl` 解码日志。输出路径必须尚不存在，原文件保持不变。旧版 JSON 和 R1 可以混合读取。遇到无法解析的行，程序继续导出后面的有效记录，在标准错误中报告跳过的总数和前 10 个原文件行号，并返回退出码 1。此时输出只包含可读部分。全部解码成功时退出码为 0。
+
 `kmbox-probe` 只测试连通性。`kmbox-diagnose` 执行 JSON 计划中的真实输入指令并报告指针采样，适用于明确指定的设备和操作窗口。
 
 ## 构建和测试

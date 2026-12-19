@@ -737,7 +737,8 @@ internal static partial class HuntTests
         var loot = LootFrame(id, Point1, new(Point1, true, false));
         var reader = new FakeReader { Loot = new(loot, true) };
         var input = new RecordingInput();
-        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log);
         var game = new DmaHuntSession(provider, input, input);
         Check(ReferenceEquals(loot, await game.ReadLootAsync(id, default)), "首次发布同尸体数据");
         reader.Fail = true;
@@ -792,6 +793,12 @@ internal static partial class HuntTests
         reader.Fail = false;
         Check(await game.TryLootAsync(limited, HuntLootAction.StepAway, default) && input.Keys.SequenceEqual(["F", "W"]),
             "同一尸体仅剩持有到顶的物品时短按一次 W。");
+        var events = log.Entries.Where(e => e.EventName == "hunt.loot.input").ToArray();
+        var reasons = events.Where(e => e.Fields["result"] is "blocked").Select(e => e.Fields["reason"]).ToHashSet();
+        Check(new[] { "partition_changed", "preflight_incomplete", "busy", "window_open", "out_of_reach",
+                "interaction_target_changed", "limit_changed" }.All(reasons.Contains) &&
+            events.Where(e => e.Fields["result"] is "acknowledged").Select(e => e.Fields["key"]).SequenceEqual(["F", "W"]),
+            "必须能查明临发拦截原因并分别确认 F 和 W 的设备回执。");
     }
 
     internal static void LootSignatures()
@@ -834,8 +841,8 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
+                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);

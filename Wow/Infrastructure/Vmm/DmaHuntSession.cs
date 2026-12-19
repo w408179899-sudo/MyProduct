@@ -149,26 +149,33 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
 
     public Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null) =>
-        snapshots.TryLootInputAsync(expected, async (now, submitted, cancellation) =>
+        snapshots.TryLootInputAsync(expected, action, async (now, submitted, trace, cancellation) =>
         {
-            if (action == HuntLootAction.StepAway)
+            var step = action == HuntLootAction.StepAway;
+            if (step)
             {
-                if (!expected.CanStepAway || !now.CanStepAway || now.Limit != expected.Limit) return false;
-                // Do not repeat a movement request if the input acknowledgement is lost.
-                _lootSubmitted = submitted;
-                await input.PressKeyAsync("W", Tap, cancellation).ConfigureAwait(false);
-                return true;
+                if (!expected.CanStepAway || !now.CanStepAway) return trace.Block("step_not_allowed");
+                if (now.Limit != expected.Limit) return trace.Block("limit_changed");
             }
-            if (now is not { Corpse: { } corpse, Busy: false, WindowOpen: false } ||
-                !now.CanDirectInteraction(action) ||
-                !now.CorpseWithinReach || canInteract?.Invoke(now) == false ||
-                (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable))
-                return false;
+            else
+            {
+                if (now.Corpse is not { } corpse) return trace.Block("corpse_missing");
+                if (now.Busy) return trace.Block("busy");
+                if (now.WindowOpen) return trace.Block("window_open");
+                if (!now.CanDirectInteraction(action)) return trace.Block("interaction_target_changed");
+                if (!now.CorpseWithinReach) return trace.Block("out_of_reach");
+                if (canInteract?.Invoke(now) == false) return trace.Block("line_blocked");
+                if (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable)
+                    return trace.Block("corpse_flags_changed");
+            }
 
-            // The interaction can reach the game even if the device acknowledgement is lost.
+            // Either key may reach the game even when its acknowledgement is lost.
             _lootSubmitted = submitted;
-            var result = await input.PressKeyAsync(HuntWorld.InteractionKey, Tap, cancellation).ConfigureAwait(false);
-            if (stall is not null)
+            trace.Device = input.GetType().Name;
+            trace.SentAt = Stopwatch.GetTimestamp();
+            var result = await input.PressKeyAsync(step ? "W" : HuntWorld.InteractionKey, Tap, cancellation).ConfigureAwait(false);
+            trace.Reply = result;
+            if (!step && stall is not null)
                 _lootFeedback = result.Success ? new(now.Session, now.Id, action, Stopwatch.GetTimestamp()) : null;
             return true;
         }, token);
@@ -201,7 +208,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
-        => await RunMovementAsync(expected, keepMoving, async (follower, cancellation) =>
+        => await RunMovementAsync("move", expected, keepMoving, async (follower, cancellation) =>
         {
             if (!request.PreciseNavigation && expected.Life == HuntLife.Alive && obstacles is { Enabled: true } settings && radarMaps is not null)
             {
@@ -264,14 +271,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
         Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false) =>
-        RunMovementAsync(expected, keepFacing,
+        RunMovementAsync("face", expected, keepFacing,
             async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise).ConfigureAwait(false)
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
-    private async Task<HuntMove> RunMovementAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
+    private async Task<HuntMove> RunMovementAsync(string action, HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
     {
-        if (!await ClearActionPanelsAsync(expected.Session, token).ConfigureAwait(false))
+        if (!snapshots.CanStartMovement ||
+            !await ClearActionPanelsAsync(expected.Session, token, action).ConfigureAwait(false))
             return HuntMove.Interrupted;
         RouteFollower? follower = null;
         CameraFeedbackBoundary? lastPose = null;

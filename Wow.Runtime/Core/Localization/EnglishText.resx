@@ -357,6 +357,8 @@
   <data name="删除所选" xml:space="preserve">
     <value>Delete Selected</value>
   </data>
+  <data name="保存方案" xml:space="preserve"><value>Save Preset</value></data>
+  <data name="已保存本地方案「{0}」，账号设置未写入。" xml:space="preserve"><value>Saved local preset “{0}”. Account settings remain unchanged.</value></data>
   <data name="删除方案" xml:space="preserve">
     <value>Delete Preset</value>
   </data>

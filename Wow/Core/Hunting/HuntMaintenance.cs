@@ -12,10 +12,16 @@ internal interface IAuctionMailboxSession
         Func<CancellationToken, Task<bool>> keepGoing, CancellationToken token, uint? fixedEntry = null);
 }
 
-internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
-    bool NeedsRepair = false, bool HasBrokenEquipment = false)
+internal record HuntMaintenanceCheck(SkillGameSession Session, int BagSlots, int FreeBagSlots,
+    bool NeedsRepair, bool HasBrokenEquipment)
 {
     internal bool BagsFull => BagSlots > 0 && FreeBagSlots == 0;
+}
+
+internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
+    bool NeedsRepair = false, bool HasBrokenEquipment = false)
+    : HuntMaintenanceCheck(Session, BagSlots, FreeBagSlots, NeedsRepair, HasBrokenEquipment)
+{
     internal bool CanRefillArrows => Arrows.FreeSlots > 0;
 }
 
@@ -44,6 +50,8 @@ internal interface IHuntMaintenanceSession
     Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) => Task.FromResult(true);
     Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
+    Task<HuntMaintenanceCheck> ReadMaintenanceCheckAsync(CancellationToken token);
+    Task<QuiverArrowStock?> ReadRefillQuiverAsync(SkillGameSession expected, CancellationToken token);
     Task<HearthstoneUseResult> TryUseHearthstoneAsync(HuntWorld expected, CancellationToken token);
     Task<HearthstoneUseResult> TryCityHearthstoneAsync(HuntWorld expected, CityRoute city, CancellationToken token) =>
         TryUseHearthstoneAsync(expected, token);

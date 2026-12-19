@@ -5,7 +5,7 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
-    private long _approachStartDispatchCount;
+    private bool _reachedRangedStopDistance;
     private AttackSight? _lastAttackSight;
 
     private AttackSight AttackLine(HuntWorld frame, CancellationToken token)
@@ -29,14 +29,11 @@ internal sealed partial class HuntController
 
     private bool WithinAttackDistance(HuntWorld frame)
     {
-        if (frame.TargetDistance is not { } distance) return false;
-        if (distance > HuntWorld.SkillReach)
-        {
-            _approachStartDispatchCount = _skills.DispatchCount;
-            return false;
-        }
-        // Only a dispatched attack since the last approach unlocks the extra range.
-        return distance <= HuntWorld.RangedStopDistance || _skills.DispatchCount != _approachStartDispatchCount;
+        if (frame.Target.Id != _engaged || frame.TargetDistance is not { } distance) return false;
+        // Keep the buffer through stopping and facing, even before the first cast.
+        if (distance <= HuntWorld.RangedStopDistance) _reachedRangedStopDistance = true;
+        else if (distance > HuntWorld.SkillReach) _reachedRangedStopDistance = false;
+        return _reachedRangedStopDistance;
     }
 
     private async Task<string?> CheckFreeSkillApproachAsync(HuntWorld frame, CancellationToken token)

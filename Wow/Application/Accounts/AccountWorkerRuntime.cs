@@ -31,11 +31,19 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             }
 
             WorkerProcessStatus? status;
+            var pollStarted = Environment.TickCount64;
             try { status = await workers.StatusAsync(accountId, token).ConfigureAwait(false); }
             catch (Exception error) when (!token.IsCancellationRequested && MayRecover(state, generation) &&
                 error is IOException or TimeoutException or WorkerRpcException)
             {
-                if (++state.UnresponsivePolls >= 3)
+                state.UnresponsivePolls++;
+                logger.Warn("manager.worker_status_failed", new Dictionary<string, object?>
+                {
+                    ["workerId"] = accountId, ["processId"] = Get(accountId).ProcessId,
+                    ["consecutiveFailures"] = state.UnresponsivePolls, ["errorType"] = error.GetType().Name,
+                    ["elapsedMs"] = Environment.TickCount64 - pollStarted
+                });
+                if (state.UnresponsivePolls >= 3)
                 {
                     RequestRecovery(accountId, state, "ipc_unresponsive");
                     await RecoverWorkerAsync(accountId, state, generation, token).ConfigureAwait(false);
@@ -44,14 +52,24 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             }
 
             if (state.Generation != generation) return;
+            var failedPolls = state.UnresponsivePolls;
             state.UnresponsivePolls = 0;
             if (status is null)
             {
                 state.Disarm(generation);
                 state.Previous = null;
-                _statuses.TryRemove(accountId, out _);
+                if (_statuses.TryRemove(accountId, out var previous) && previous.Active)
+                    logger.Warn("manager.worker_missing", new Dictionary<string, object?>
+                    {
+                        ["workerId"] = accountId, ["processId"] = previous.ProcessId, ["activity"] = previous.Activity?.Name,
+                        ["activitySince"] = previous.Activity?.Since, ["consecutiveFailures"] = failedPolls,
+                        ["reason"] = "no_worker_status"
+                    });
                 return;
             }
+            if (failedPolls > 0)
+                logger.Info("manager.worker_status_resumed", new Dictionary<string, object?>
+                    { ["workerId"] = accountId, ["processId"] = status.ProcessId, ["failedPolls"] = failedPolls });
             if ((status.RecoveryRequested || status.RequestedWorldRestart is >= 1 and <= GameRecovery.MaximumWorldRestarts) &&
                 MayRecover(state, generation))
             {
@@ -75,24 +93,36 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         var totals = finalStatus is null ? Get(id) : ToView(finalStatus, state.Previous);
         state.Previous = totals.Stats;
         _statuses[id] = totals with { Status = "后台自动恢复中", ProcessId = null, Character = null, Activity = null };
-        logger.Warn("manager.worker_recovery_requested", new Dictionary<string, object?> { ["workerId"] = id, ["reason"] = reason });
+        state.Recovery = new RecoveryTrace(totals.ProcessId, reason, state.WorldRestart);
+        var fields = state.Recovery.Fields(id);
+        fields["processId"] = totals.ProcessId;
+        fields["activity"] = totals.Activity?.Name;
+        fields["activitySince"] = totals.Activity?.Since;
+        fields["consecutiveFailures"] = state.UnresponsivePolls;
+        logger.Warn("manager.worker_recovery_requested", fields);
     }
 
     private async Task RecoverWorkerAsync(Guid id, RecoveryState state, long generation, CancellationToken token)
     {
         if (DateTimeOffset.UtcNow < state.RetryAt) return;
+        var trace = state.Recovery!;
         if (state.WorldRestart == 0 && state.Budget.RetryAt(DateTimeOffset.UtcNow) is { } next)
         {
             state.RetryAt = next;
             _statuses[id] = Get(id) with { Status = "后台重启冷却中" };
-            logger.Warn("manager.worker_recovery_limited", new Dictionary<string, object?>
-                { ["workerId"] = id, ["retryAt"] = next });
+            var fields = trace.Fields(id);
+            fields["retryAt"] = next;
+            logger.Warn("manager.worker_recovery_limited", fields);
             return;
         }
         try
         {
             var status = await workers.RestartAsync(id, () => MayRecover(state, generation), token, state.WorldRestart).ConfigureAwait(false);
-            if (status is null || !MayRecover(state, generation)) return;
+            if (status is null || !MayRecover(state, generation))
+            {
+                logger.Info("manager.worker_recovery_cancelled", trace.Fields(id));
+                return;
+            }
             if (state.WorldRestart == 0) state.Budget.Record(DateTimeOffset.UtcNow);
             state.WorldRestart = 0;
             state.RestartPending = false;
@@ -100,17 +130,25 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             state.RestartFailures = 0;
             state.RetryAt = default;
             _statuses[id] = ToView(status, state.Previous);
-            logger.Info("manager.worker_recovered", new Dictionary<string, object?> { ["workerId"] = id, ["processId"] = status.ProcessId });
+            var fields = trace.Fields(id);
+            fields["processId"] = status.ProcessId;
+            fields["startedAt"] = status.StartedAt;
+            logger.Info("manager.worker_recovered", fields);
         }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested && !MayRecover(state, generation)) { }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && !MayRecover(state, generation))
+        {
+            logger.Info("manager.worker_recovery_cancelled", trace.Fields(id));
+        }
         catch (Exception error) when (!token.IsCancellationRequested && MayRecover(state, generation) &&
             error is IOException or TimeoutException or WorkerRpcException or InvalidOperationException or
                 System.ComponentModel.Win32Exception or OperationCanceledException)
         {
             var seconds = ++state.RestartFailures switch { 1 => 3, 2 => 10, _ => 30 };
             state.RetryAt = DateTimeOffset.UtcNow.AddSeconds(seconds);
-            logger.Error("manager.worker_recovery_retry", error, new Dictionary<string, object?>
-                { ["workerId"] = id, ["retryAfterMs"] = seconds * 1000 });
+            var fields = trace.Fields(id);
+            fields["retryAfterMs"] = seconds * 1000;
+            fields["failedAttempts"] = state.RestartFailures;
+            logger.Error("manager.worker_recovery_retry", error, fields);
         }
     }
 
@@ -172,7 +210,8 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             if (!state.Arm(generation)) return;
             state.Previous = resume;
             _statuses[accountId] = ToView(status, state.Previous);
-            logger.Info("manager.worker_started", new Dictionary<string, object?> { ["workerId"] = accountId });
+            logger.Info("manager.worker_started", new Dictionary<string, object?>
+                { ["workerId"] = accountId, ["processId"] = status.ProcessId, ["startedAt"] = status.StartedAt });
         }
         finally { state.Gate.Release(); }
     }
@@ -199,6 +238,18 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         _statuses.Clear();
     }
 
+    private sealed class RecoveryTrace(int? previousProcessId, string reason, int worldRestart)
+    {
+        private readonly Guid _id = Guid.NewGuid();
+        private readonly long _start = Environment.TickCount64;
+
+        internal Dictionary<string, object?> Fields(Guid workerId) => new()
+        {
+            ["workerId"] = workerId, ["recoveryId"] = _id, ["previousProcessId"] = previousProcessId,
+            ["reason"] = reason, ["worldRestart"] = worldRestart, ["elapsedMs"] = Environment.TickCount64 - _start
+        };
+    }
+
     private sealed class RecoveryState
     {
         private readonly object _intent = new();
@@ -210,6 +261,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
         internal AccountRunStats? Previous { get; set; }
         internal int WorldRestart { get; set; }
         internal bool RestartPending { get; set; }
+        internal RecoveryTrace? Recovery { get; set; }
         internal int UnresponsivePolls { get; set; }
         internal int RestartFailures { get; set; }
         internal DateTimeOffset RetryAt { get; set; }
@@ -253,6 +305,7 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             Budget = new();
             WorldRestart = 0;
             RestartPending = false;
+            Recovery = null;
             UnresponsivePolls = 0;
             RestartFailures = 0;
             RetryAt = default;

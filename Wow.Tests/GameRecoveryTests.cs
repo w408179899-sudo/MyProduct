@@ -380,6 +380,20 @@ internal static class GameRecoveryTests
         observe(TimeSpan.FromSeconds(1), false);
         observe(TimeSpan.FromMinutes(1), false);
         Require(requests == 1, "Exactly one recovery should be requested after six minutes of confirmed failures.");
+
+        var log = new InMemoryAppLogger();
+        var pending = true;
+        var guarded = new HuntStallTracker(() => requests++, pendingTrade: () => pending, logger: log);
+        guarded.Observe(TimeSpan.FromMinutes(6), false);
+        guarded.Observe(TimeSpan.Zero, false);
+        pending = false;
+        guarded.Observe(TimeSpan.Zero, false);
+        guarded.RequestRecovery();
+        Require(requests == 2 &&
+            log.Entries.Count(e => e.EventName == "hunt.recovery.skipped" && e.Fields["reason"] is "pending_trade") == 1 &&
+            log.Entries.Any(e => e.EventName == "hunt.recovery.skipped" && e.Fields["reason"] is "already_requested") &&
+            log.Entries.Single(e => e.EventName == "hunt.recovery.requested").Fields["unresponsiveMs"] is 360000L,
+            "the final trade guard and duplicate suppression must be distinct from a delivered request");
     }
 
     internal static void RecoveryUsesPublishedState()

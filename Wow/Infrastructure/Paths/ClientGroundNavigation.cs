@@ -286,6 +286,8 @@ internal static partial class ClientGroundNavigation
         Dictionary<string, object?> details) => new(position.MapId, position.Point, points.Select(ToWorld).ToArray(), Measure(start, points),
         details.TryGetValue("doorCrossings", out var crossings) && crossings is int count && count > 0)
         {
+            PreciseCorners = details.GetValueOrDefault("doorPoints") is HashSet<RcVec3f> doors
+                ? doors.Select(ToWorld).ToHashSet() : [],
             CenteredCorners = details.GetValueOrDefault("centeredCorners") is RcVec3f[] centered
                 ? centered.Select(ToWorld).ToHashSet() : []
         };
@@ -424,6 +426,7 @@ internal static partial class ClientGroundNavigation
             return SearchOutcome.Reached;
         var points = new List<RcVec3f>();
         var doorCrossings = 0;
+        HashSet<RcVec3f>? doorPoints = null;
         for (var i = 0; i < corners; i++)
         {
             var point = straight[i];
@@ -437,10 +440,14 @@ internal static partial class ClientGroundNavigation
             {
                 AddPoint(entrance);
                 AddPoint(exit);
+                (doorPoints ??= []).Add(entrance);
+                doorPoints.Add(exit);
                 doorCrossings++;
             }
         }
         details["doorCrossings"] = doorCrossings;
+        if (doorPoints is not null) details["doorPoints"] = doorPoints;
+        else details.Remove("doorPoints");
         waypoints = points.ToArray();
         if (!partial && improveCorners && doorCrossings == 0)
         {

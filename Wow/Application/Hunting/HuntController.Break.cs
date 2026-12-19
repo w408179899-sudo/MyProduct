@@ -87,7 +87,7 @@ internal sealed partial class HuntController
 
         var progress = new HuntRouteProgress();
         var nextScan = DateTimeOffset.MinValue;
-        var moved = await MoveAsync(frame, progress.Track(route.ToWalkRequest()), SafeAsync, token).ConfigureAwait(false);
+        var moved = await MoveAsync(frame, progress.Track(route.ToWalkRequest(settings.NavigationReach)), SafeAsync, token).ConfigureAwait(false);
         if (moved == HuntMove.Blocked || moved == HuntMove.Interrupted && !token.IsCancellationRequested)
             return Failed();
         if (moved == HuntMove.Arrived) _restFailures = 0;

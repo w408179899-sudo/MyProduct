@@ -53,7 +53,11 @@ internal sealed partial class AccountSettingsForm
         }
 
         var localList = Row(Caption(UiText.Get("已保存方案")), _savedSchemes, _loadScheme);
-        var localActions = Row(_deleteScheme, _uploadCloud);
+        var saveScheme = Button(UiText.Get("保存方案"), "saveAccountScheme");
+        saveScheme.Enabled = !string.IsNullOrWhiteSpace(_schemeName.Text);
+        _schemeName.TextChanged += (_, _) => saveScheme.Enabled = !string.IsNullOrWhiteSpace(_schemeName.Text);
+        saveScheme.Click += async (_, _) => await EditSettingsAsync(SaveLocalSchemeAsync);
+        var localActions = Row(_deleteScheme, _uploadCloud, saveScheme);
         var localName = Row(Caption(UiText.Get("保存为")), _schemeName);
         if (_cloud is null)
         {

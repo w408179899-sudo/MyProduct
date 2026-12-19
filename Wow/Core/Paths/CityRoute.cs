@@ -50,20 +50,27 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
         var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;
         List<HuntRoutePoint> points = [];
+        HashSet<HuntRoutePoint> precise = [];
         if (distance > 3 || Math.Abs(start.Point.Z - path[nearest].Z) > 1.5m)
         {
             var join = navigation.PlanTravelLeg(start, path[nearest], .85, token, obstacles);
             if (join is null || join.MapId != MapId || PathRecordingBuffer.Distance(join.Waypoints.LastOrDefault(start.Point), path[nearest]) > .85)
                 return null;
             points.AddRange(join.Waypoints);
+            precise.UnionWith(join.PreciseCorners);
+            precise.UnionWith(join.CenteredCorners);
+            precise.Add(path[nearest]);
             first = nearest + 1;
         }
         points.AddRange(path.Skip(first));
         if (points.Count == 0) return null;
         var length = points.Prepend(start.Point).Zip(points, PathRecordingBuffer.Distance).Sum();
         var jump = TowerJump is { } step && destination == Flight ? points.IndexOf(step) : -1;
+        if (Key == "Orgrimmar") precise.UnionWith(OrgrimmarMaintenance.PreciseCorners);
+        else precise.UnionWith(points);
         var route = new CoordinateRoute(MapId, start.Point, points, length)
         {
+            PreciseCorners = precise,
             JumpWaypoints = jump < 0 ? [] : [jump],
             DetailedGround = true, FinalReach = merchant ? .35m : .85m, ProjectedGoal = points[^1]
         };

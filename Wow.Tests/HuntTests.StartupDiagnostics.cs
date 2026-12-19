@@ -81,5 +81,16 @@ internal static partial class HuntTests
         await hunt.TickAsync(default);
         Check(logger.Entries.Count(entry => entry.EventName == "hunt.startup.pending") == 2,
             "持续的等待在间隔后留下进度记录。");
+        Check(!logger.Entries.Any(e => e.EventName == "hunt.step.completed"), "普通轮次不能逐轮刷日志。");
+        clock.Advance(20000);
+        await hunt.TickAsync(default);
+        await hunt.TickAsync(default);
+        var heartbeat = logger.Entries.Single(e => e.EventName == "hunt.step.completed");
+        Check(heartbeat.Fields["stepId"] is 4L && heartbeat.Fields["stage"] is "route_map_mismatch" &&
+            Equals(heartbeat.Fields["mapId"], Scope.Map), "持续等待时每三十秒记录一次轮次和阶段。");
+        game.WorldRead = _ => { clock.Advance(3100); return Task.FromResult(game.World); };
+        await hunt.TickAsync(default);
+        Check(logger.Entries.Last(e => e.EventName == "hunt.step.completed").Fields["elapsedMs"] is 3100d,
+            "慢轮次不等下一次定时记录。");
     }
 }

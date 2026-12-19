@@ -28,18 +28,44 @@ internal sealed partial class WowSkillSnapshotProvider
     private PendingRepair? _pendingRepair;
     private PendingAuction? _pendingAuction;
 
+    // Give one submitted merchant action the initial confirmation window used by Roadhog.
+    // A later hunt tick reconciles the original intent. It must never issue another click.
+    private static readonly TimeSpan MerchantConfirmationTimeout = TimeSpan.FromSeconds(8);
+
+    private async Task<T?> ConfirmMerchantAsync<T>(object pending, string operation, bool wait,
+        Func<CancellationToken, Task<T?>> confirm, CancellationToken token) where T : class
+    {
+        if (!wait || !InHuntStep) return await confirm(token).ConfigureAwait(false);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(MerchantConfirmationTimeout);
+        try { return await confirm(deadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            logger.Warn(operation + ".confirmation_deferred", new Dictionary<string, object?>
+                { ["timeoutMs"] = MerchantConfirmationTimeout.TotalMilliseconds });
+            return null;
+        }
+        finally
+        {
+            // Safety checks can also interrupt confirmation. Do not wait for a stuck capture
+            // or mark a replacement transaction as deferred after a session change.
+            if (ReferenceEquals(CurrentTrade, pending)) Volatile.Write(ref _deferredTrade, pending);
+        }
+    }
+
     internal async Task<SaleConfirmation?> ConfirmPendingSaleAsync(CancellationToken token,
         Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
         if (Volatile.Read(ref _pendingSale) is not { } pending) return null;
         var skipped = new SaleConfirmation(pending.Item, SaleOutcome.Skipped);
-        return await ConfirmTradeAsync(pending.Trace, () => _pendingSale == pending, Observe,
-            () => _pendingSale = null, token, checkTrading, wait, finishOnNoChange: false).ConfigureAwait(false)
+        return await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
+            ct => ConfirmTradeAsync(pending.Trace, () => _pendingSale == pending, () => Observe(ct),
+                () => _pendingSale = null, ct, checkTrading, wait, finishOnNoChange: false), token).ConfigureAwait(false)
             ?? new(pending.Item, SaleOutcome.Unconfirmed);
 
-        TradeSample<SaleConfirmation> Observe()
+        TradeSample<SaleConfirmation> Observe(CancellationToken cancellation)
         {
-            var current = ReadTradeResult(TransactionItem, pending.Trace.Stamp, token);
+            var current = ReadTradeResult(TransactionItem, pending.Trace.Stamp, cancellation);
             if (current is null) return new(Missing: "item_inventory");
             if (current.Value.Item is not { } item)
                 return new(new(pending.Item, SaleOutcome.Confirmed), Version: current.Stamp.Version, Quantity: 0);
@@ -55,12 +81,13 @@ internal sealed partial class WowSkillSnapshotProvider
         Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
         if (Volatile.Read(ref _pendingRepair) is not { } pending) return null;
-        return await ConfirmTradeAsync(pending.Trace, () => _pendingRepair == pending, Observe,
-            () => _pendingRepair = null, token, checkTrading, wait).ConfigureAwait(false) is not null;
+        return await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
+            ct => ConfirmTradeAsync(pending.Trace, () => _pendingRepair == pending, () => Observe(ct),
+                () => _pendingRepair = null, ct, checkTrading, wait), token).ConfigureAwait(false) is not null;
 
-        TradeSample<RepairInventory> Observe()
+        TradeSample<RepairInventory> Observe(CancellationToken cancellation)
         {
-            var current = ReadTradeResult(RepairResult, pending.Trace.Stamp, token);
+            var current = ReadTradeResult(RepairResult, pending.Trace.Stamp, cancellation);
             if (current is null) return new(Missing: "item_durability");
             ItemDurability? unresolved = null;
             uint? observedDurability = null;
@@ -104,16 +131,25 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         var nextSafetyCheck = Environment.TickCount64 + 1_000;
         TradeSample<T> sample = default;
+        ReadTrace? read = null;
+        var stage = "poll";
         try
         {
             while (true)
             {
-                await _gate.WaitAsync(token).ConfigureAwait(false);
-                try
+                stage = "poll";
+                read = new ReadTrace(trace.Stamp.Channel, trace.Stamp.Partition, trace.Stamp);
+                var poll = await ReadOnceAsync(trace.Channel, trace.Stamp.Partition, Poll, token, confirmation: read)
+                    .ConfigureAwait(false);
+                if (poll.Done || !wait) return poll.Result;
+
+                (bool Done, T? Result) Poll()
                 {
-                    if (!isPending()) return null;
+                    if (!isPending()) return (true, null);
                     var started = Environment.TickCount64;
-                    sample = observe();
+                    var current = observe();
+                    token.ThrowIfCancellationRequested();
+                    sample = current;
                     var now = Environment.TickCount64;
                     trace.CaptureMs += now - started;
                     trace.Attempts++;
@@ -126,6 +162,7 @@ internal sealed partial class WowSkillSnapshotProvider
                         TradeStore?.Clear(TradeKey(trace.Player));
                         return Finish("manual_restart_inventory_deducted");
                     }
+                    if (Interlocked.Exchange(ref trace.Interrupted, 0) != 0) trace.UnchangedSince = null;
                     if (sample.Missing is not null || (!finishOnNoChange && sample.UnchangedResult is null)) trace.UnchangedSince = null;
                     else
                     {
@@ -145,39 +182,46 @@ internal sealed partial class WowSkillSnapshotProvider
                         logger.Warn(trace.Operation + ".confirmation_waiting", Details("pending"));
                         trace.NextReportAt = now + TradeProgressIntervalMs;
                     }
-                    if (!wait) return null;
+                    return (false, null);
 
-                    T? Finish(string outcome, T? result = null, bool confirmed = true)
+                    (bool, T?) Finish(string outcome, T? result = null, bool confirmed = true)
                     {
                         if (result is not null) TradeStore?.Clear(TradeKey(trace.Player));
                         if (isPending()) clear();
                         if (result is not null && confirmed) TradeConfirmed?.Invoke();
                         _published.Remove((trace.Channel, trace.Stamp.Partition));
                         logger.Info(trace.Operation + ".confirmation_finished", Details(outcome));
-                        return result;
+                        return (true, result);
                     }
 
                 }
-                finally { _gate.Release(); }
-
                 if (checkTrading is not null && Environment.TickCount64 >= nextSafetyCheck)
                 {
+                    stage = "safety_check";
                     await checkTrading(token).ConfigureAwait(false);
                     nextSafetyCheck = Environment.TickCount64 + 1_000;
                 }
+                stage = "retry_delay";
                 await Task.Delay(TradeConfirmationIntervalMs, token).ConfigureAwait(false);
             }
         }
-        catch (Exception error) when (error is OperationCanceledException or MerchantTradingPausedException)
+        catch (Exception error) when (error is OperationCanceledException or MerchantTradingPausedException or HuntSnapshotTimeoutException)
         {
-            logger.Warn(trace.Operation + ".confirmation_wait_paused",
-                Details(error is MerchantTradingPausedException ? "trading_paused" : "wait_cancelled"));
+            Interlocked.Exchange(ref trace.Interrupted, 1);
+            logger.Warn(trace.Operation + ".confirmation_wait_paused", Details(error switch
+            {
+                MerchantTradingPausedException => "trading_paused",
+                HuntSnapshotTimeoutException => "safety_read_timeout",
+                _ => "wait_cancelled"
+            }));
             throw;
         }
 
         Dictionary<string, object?> Details(string outcome)
         {
             var fields = trace.Fields(outcome);
+            fields["readId"] = read?.Id;
+            fields["confirmationStage"] = stage;
             fields["snapshotVersion"] = sample.Version;
             fields["observedItemQuantity"] = sample.Quantity;
             fields["unresolvedItemId"] = sample.ItemId;
@@ -190,16 +234,18 @@ internal sealed partial class WowSkillSnapshotProvider
         }
     }
 
-    private sealed class TradeTrace(string operation, SkillGameSession session, object channel, WowSnapshotStamp stamp,
+    private sealed class TradeTrace(string operation, SkillGameSession session, INamedChannel channel, WowSnapshotStamp stamp,
         BagItem? item = null, uint? quantity = null, uint? merchant = null, int? damaged = null, long? totalCopper = null)
     {
         private readonly long _started = Environment.TickCount64;
         internal Guid Player => session.Player;
         internal string Operation { get; } = operation;
-        internal object Channel { get; } = channel;
+        internal INamedChannel Channel { get; } = channel;
         internal WowSnapshotStamp Stamp { get; } = stamp;
         internal long NextReportAt { get; set; } = Environment.TickCount64 + TradeProgressIntervalMs;
         internal long? UnchangedSince { get; set; }
+        // A caller can time out outside the capture gate. Reset the next poll under the gate.
+        internal int Interrupted;
         internal (uint? Quantity, Guid? Item, uint? Durability, int? Unresolved) LastObserved { get; set; }
         internal int Attempts { get; set; }
         internal int Missed { get; set; }

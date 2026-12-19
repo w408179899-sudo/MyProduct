@@ -55,13 +55,30 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal async Task<bool> ReconcileTradeAsync(SkillGameSession expected, CancellationToken token, bool wait = true)
     {
-        if (TradeStore is null) return true;
+        if (TradeStore is null && !HasPendingTrade()) return true;
+        if (wait) return await ReconcileCoreAsync(expected, token, wait).ConfigureAwait(false);
+        // Bound both the initial device wait and the single observation, including on worker startup.
+        var sale = Volatile.Read(ref _pendingSale);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(HuntReadTimeout);
+        try { return await ReconcileCoreAsync(expected, deadline.Token, wait).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            if (sale is not null) Interlocked.Exchange(ref sale.Trace.Interrupted, 1);
+            logger.Warn("maintenance.trade.recheck_timeout", new Dictionary<string, object?>
+                { ["processId"] = expected.ProcessId, ["timeoutMs"] = HuntReadTimeout.TotalMilliseconds });
+            return false;
+        }
+    }
+
+    private async Task<bool> ReconcileCoreAsync(SkillGameSession expected, CancellationToken token, bool wait)
+    {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             if (!HasPendingTrade())
             {
-                var intent = TradeStore.Read<TradeIntent>(TradeKey(expected.Player));
+                var intent = TradeStore?.Read<TradeIntent>(TradeKey(expected.Player));
                 if (intent is null) return true;
                 if (_session != expected || intent.Player != expected.Player) return false;
                 RestorePendingTrade(expected, intent);
@@ -74,7 +91,7 @@ internal sealed partial class WowSkillSnapshotProvider
         if (_pendingAuction is not null)
         {
             await ConfirmPendingAuctionAsync(expected, token, wait: false).ConfigureAwait(false);
-            return !HasPendingTrade() && TradeStore.Read<TradeIntent>(TradeKey(expected.Player)) is null;
+            return !HasPendingTrade() && TradeStore?.Read<TradeIntent>(TradeKey(expected.Player)) is null;
         }
         if (_pendingSale is not null)
             return await ConfirmPendingSaleAsync(token, wait: wait).ConfigureAwait(false) is

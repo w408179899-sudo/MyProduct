@@ -55,7 +55,7 @@ internal static partial class HuntTests
             game.Loot = loot with { Corpse = loot.Corpse! with { Lootable = false } };
             await bot.TickAsync(default);
             Check(game.LootTargets.SequenceEqual([loot.Id]) &&
-                log.Entries.Any(e => e.EventName == "hunt.loot.confirmed") &&
+                log.Entries.Any(e => e.EventName == "hunt.loot.confirmed" && e.Fields.GetValueOrDefault("evidence") is "loot_flag_cleared") &&
                 log.Entries.Any(e => e.EventName == "hunt.loot.snapshot_paused" && Equals(e.Fields["channel"], "hunt.monsters")) &&
                 log.Entries.All(e => e.EventName is not ("hunt.loot.open_timeout" or "hunt.loot.unconfirmed")),
                 "连续快照中断后处理原尸体，已提交的交互只能确认，不能重发。");
@@ -113,6 +113,10 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.confirmed") &&
             game.LootActions.SequenceEqual([HuntLootAction.Loot]), "窗口自动关闭后，按同一具尸体的快照确认拾取。");
+        var fields = log.Entries.Single(e => e.EventName == "hunt.loot.confirmed").Fields;
+        Check(fields.GetValueOrDefault("evidence") is "window_closed" && fields["windowSeen"] is true &&
+            fields["submitted"] is true && fields["phase"] is "WaitLoot" && fields["stepId"] is long,
+            "确认时应区分窗口关闭和未见窗口时掉落标记消失。");
     }
 
     internal static async Task LootOpenDeadlineCancelsSnapshotWaitAsync()
@@ -127,6 +131,9 @@ internal static partial class HuntTests
         await bot.TickAsync(stop.Token);
         Check(log.Entries.Any(entry => entry.EventName == "hunt.loot.open_timeout" && Equals(entry.Fields["target"], loot.Id)),
             "开窗等待到期时取消本轮尸体快照等待，并记录原尸体。");
+        var timeout = log.Entries.Single(e => e.EventName == "hunt.loot.open_timeout").Fields;
+        Check(timeout.GetValueOrDefault("waitOutcome") is "deadline_during_read" && timeout["budgetMs"] is 2000d &&
+            timeout["submitted"] is true && timeout["windowSeen"] is false, "等待被取消必须区别于游戏仍显示未拾取。");
 
         game.LootRead = null;
         game.World = game.World with { Target = NoTarget };

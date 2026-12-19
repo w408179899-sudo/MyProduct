@@ -12,6 +12,7 @@ internal enum HuntMove { Arrived, Interrupted, Died, Blocked }
 internal sealed class HuntSnapshotTimeoutException(string channel, Guid subject, bool awaitingFirstPublication = false)
     : TimeoutException($"等待挂机快照 {channel} 超时。")
 {
+    internal long? ReadId { get; init; }
     internal bool AwaitingFirstPublication { get; } = awaitingFirstPublication;
     internal string Channel { get; } = channel;
     internal bool MissingInitialWorldObjects => AwaitingFirstPublication && Channel is "hunt.world" or "hunt.monsters";

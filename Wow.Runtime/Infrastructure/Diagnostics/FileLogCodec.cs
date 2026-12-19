@@ -54,7 +54,13 @@ internal static class FileLogCodec
         using var document = JsonDocument.Parse(line);
         var row = document.RootElement;
         if (row.ValueKind == JsonValueKind.Object)
-            return JsonSerializer.Deserialize<FileLogEntry>(line) ?? throw new InvalidDataException("Invalid legacy log entry.");
+        {
+            var legacy = JsonSerializer.Deserialize<FileLogEntry>(line);
+            if (legacy is not { Level.Length: > 0, EventName.Length: > 0, Fields: not null } ||
+                !row.TryGetProperty("Timestamp", out _))
+                throw new InvalidDataException("Invalid legacy log entry.");
+            return legacy;
+        }
         if (row.ValueKind != JsonValueKind.Array || row.GetArrayLength() is < 6 or > 7 || row[0].GetString() != Table.Version)
             throw new InvalidDataException("Unsupported log format.");
         var timestamp = new DateTimeOffset(row[1].GetInt64(), TimeSpan.FromMinutes(row[2].GetInt32()));
@@ -85,11 +91,27 @@ internal static class FileLogCodec
         using var reader = new StreamReader(input, Encoding.UTF8);
         using var writer = new StreamWriter(output, new UTF8Encoding(false));
         var lineNumber = 0;
+        var damaged = 0;
+        var examples = new List<int>();
+        Exception? first = null;
         while (reader.ReadLine() is { } line)
         {
             lineNumber++;
-            try { writer.WriteLine(Decode(line)); }
-            catch (Exception ex) { throw new InvalidDataException($"Invalid log entry at line {lineNumber}.", ex); }
+            string decoded;
+            try { decoded = Decode(line); }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException
+                or ArgumentException or FormatException or OverflowException)
+            {
+                first ??= ex;
+                damaged++;
+                if (examples.Count < 10) examples.Add(lineNumber);
+                continue;
+            }
+            // Output failures are I/O errors, never label them as damaged source records.
+            writer.WriteLine(decoded);
         }
+        if (damaged > 0)
+            throw new InvalidDataException($"Invalid log entry at line {string.Join(", ", examples)}. " +
+                $"Skipped {damaged} of {lineNumber} records. Valid records were decoded.", first);
     }
 }

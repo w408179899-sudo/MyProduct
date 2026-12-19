@@ -201,6 +201,36 @@ internal static class RuntimeTests
         }, logger, TimeSpan.FromSeconds(1), 2, TimeSpan.FromMilliseconds(5), lifetime.Token));
         Require(count == 3 && logger.Entries.Count(x => x.EventName == "worker.task_retry") == 2,
             "Retry budget and cancellation are observed.");
+        Require(logger.Entries.Any(e => e.EventName == "worker.task_resumed" && e.Fields["failureCount"] is 2L) &&
+            logger.Entries.First().Fields["errorType"] is "IOException", "recovered work must close the retry episode");
+    }
+
+    public static async Task WorkerFaultDiagnosticsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-worker-fault-");
+        try
+        {
+            var id = Guid.NewGuid();
+            var dir = root.CreateSubdirectory(id.ToString("N"));
+            var path = Path.Combine(dir.FullName, "launch.json");
+            var launch = new WorkerLaunch(id, Path.Combine(dir.FullName, "worker.json"),
+                "wow-test-" + Guid.NewGuid().ToString("N"), new string('a', 64), "test", DateTimeOffset.UtcNow,
+                Recovery: true, WorldRestarts: 2);
+            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(launch, WorkerProcessFiles.Json));
+            var log = new InMemoryAppLogger();
+            using var deadline = new CancellationTokenSource(5000);
+            await ExpectAsync<InvalidOperationException>(() => WorkerProcessHost.RunAsync(path,
+                (_, _) => throw new InvalidOperationException("fixture"), log, TimeSpan.FromSeconds(1), deadline.Token));
+            var start = log.Entries.Single(e => e.EventName == "worker.started").Fields;
+            var exit = log.Entries.Single(e => e.EventName == "worker.loop.exit").Fields;
+            Require(Equals(start.GetValueOrDefault("processId"), Environment.ProcessId) &&
+                start["recovery"] is true && start["worldRestarts"] is 2 &&
+                Equals(start["startedAt"], exit["startedAt"]) && exit["reason"] is "loop_faulted" &&
+                exit["loop"] is "work" && exit["errorType"] is "InvalidOperationException" &&
+                !JsonSerializer.Serialize(log.Entries).Contains(launch.Token),
+                "start and failed exit share the process instance, fault type and recovery context without launch secrets");
+        }
+        finally { root.Delete(true); }
     }
 
     public static async Task WorkerProcessesAsync()
@@ -335,8 +365,9 @@ internal static class RuntimeTests
         try
         {
             var workerRoot = Path.Combine(root.FullName, "workers");
+            var log = new InMemoryAppLogger();
             var manager = new WorkerProcessManager(workerRoot, Path.Combine(root.FullName, "missing-fixture.exe"), "fixture",
-                NoOpAppLogger.Instance, (_, _) =>
+                log, (_, _) =>
                 {
                     WindowsHardwareDevices.ValidateWorkerDma(binding, missing, () => []);
                     return Task.CompletedTask;
@@ -345,6 +376,9 @@ internal static class RuntimeTests
             catch (InvalidOperationException error) when (error.Message == offline)
             {
                 Require(!Directory.Exists(workerRoot), "Device validation rejects startup before creating a worker.");
+                Require(log.Entries.Any(e => e.EventName == "worker.start_interrupted" &&
+                    e.Fields["stage"] is "validation" && Equals(e.Fields["reason"], offline) && e.Fields["processId"] is null),
+                    "validation failure must explain why no worker process or worker log appeared");
                 return;
             }
             throw new InvalidOperationException("启动流程应直接报告绑定设备离线。");

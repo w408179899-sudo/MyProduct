@@ -309,6 +309,101 @@ internal static partial class HuntTests
             "显式重连后，即使重新识别到相同的角色和世界身份也必须换快照代次。");
     }
 
+    internal static async Task LootDiagnosticsReleaseDeviceAsync()
+    {
+        var id = Guid.NewGuid();
+        var loot = LootFrame(id, Point1, new(Point1, true, false));
+        var reader = new FakeReader { Loot = new(loot, true) };
+        using var stop = new CancellationTokenSource(5000);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var root = Directory.CreateTempSubdirectory("wow-loot-file-");
+        try
+        {
+            using var log = new Wow.Infrastructure.Diagnostics.FileAppLogger(root.FullName, globalSettings: () =>
+            {
+                entered.TrySetResult();
+                release.Wait(stop.Token);
+                return new();
+            });
+            var input = new RecordingInput();
+            using var provider = new WowSkillSnapshotProvider(reader, log);
+            var game = new DmaHuntSession(provider, input, input);
+            await game.ReadLootAsync(id, stop.Token);
+            var sending = Task.Run(() => game.TryLootAsync(loot, HuntLootAction.Loot, stop.Token));
+            await entered.Task.WaitAsync(stop.Token);
+            var world = provider.ReadWorldAsync(stop.Token);
+            var completed = await Task.WhenAny(world, Task.Delay(700, stop.Token)) == world;
+            release.Set();
+            await world;
+            Check(await sending && completed && input.Keys.SequenceEqual(["F"]), "写回执日志时必须已释放设备。");
+            var row = File.ReadLines(Path.Combine(root.FullName, "latest.log"))
+                .Select(Wow.Infrastructure.Diagnostics.FileLogCodec.Parse).Single(e => e.EventName == "hunt.loot.input");
+            Check(row.Fields["result"]?.ToString() == "acknowledged", "设备回执可从 R1 文件解码。");
+        }
+        finally { release.Set(); root.Delete(true); }
+    }
+
+    internal static async Task LootInputEvidenceAsync()
+    {
+        var id = Guid.NewGuid();
+        var loot = LootFrame(id, Point1, new(Point1, true, false));
+        var log = new InMemoryAppLogger();
+        var reader = new FakeReader { Loot = new(loot, true) };
+        var input = new RecordingInput { FailKeyPress = true };
+        using var provider = new WowSkillSnapshotProvider(reader, log);
+        var game = new DmaHuntSession(provider, input, input);
+        using var stop = new CancellationTokenSource(5000);
+        await game.ReadLootAsync(id, stop.Token);
+        Check(!await game.TryLootAsync(loot, HuntLootAction.Loot, stop.Token, _ => false) && input.Keys.Count == 0,
+            "射线拦截不能发键。");
+        Check(await game.TryLootAsync(loot, HuntLootAction.Loot, stop.Token), "丢失回执仍应等待本次交互结果。");
+        await game.ReadLootConfirmationAsync(id, stop.Token);
+        await game.ReadLootConfirmationAsync(id, stop.Token);
+        reader.Loot = new(loot with { Corpse = loot.Corpse! with { Lootable = false } }, true);
+        await game.ReadLootConfirmationAsync(id, stop.Token);
+        var events = log.Entries.Where(e => e.EventName == "hunt.loot.input").ToArray();
+        Check(events.Any(e => e.Fields["result"] is "blocked" && e.Fields["reason"] is "line_blocked") &&
+            events.Any(e => e.Fields["result"] is "unacknowledged" && e.Fields["error"] is string &&
+                e.Fields["key"] is "F" && Equals(e.Fields["target"], id)), "复核拦截与设备无回执必须明确区分。");
+        var sent = events.Single(e => e.Fields["result"] is "unacknowledged").Fields;
+        var observations = log.Entries.Where(e => e.EventName == "hunt.loot.feedback").ToArray();
+        Check(input.Keys.SequenceEqual(["F"]) && observations.Length == 2 &&
+            observations.All(e => Equals(e.Fields["submittedVersion"], sent["submittedVersion"]) &&
+                Equals(e.Fields["sessionGeneration"], sent["sessionGeneration"]) &&
+                (long)e.Fields["snapshotVersion"]! > (long)sent["submittedVersion"]!) &&
+            observations[0].Fields["lootable"] is true && observations[1].Fields["lootable"] is false,
+            "仅在首次和结果变化时写同一笔交互的后续版本，不能重复发键。");
+    }
+
+    internal static async Task LootStepInterruptedAsync()
+    {
+        var id = Guid.NewGuid();
+        var loot = LootFrame(id, Point1, new(Point1, true, false)) with
+            { WindowOpen = true, OwnWindow = true, Limit = new(247834, 1, 1) };
+        var log = new InMemoryAppLogger();
+        var reader = new FakeReader { Loot = new(loot, true) };
+        var input = new RecordingInput { OnKeyPress = _ => throw new IOException("lost during W") };
+        using var provider = new WowSkillSnapshotProvider(reader, log);
+        var game = new DmaHuntSession(provider, input, input);
+        using var stop = new CancellationTokenSource(5000);
+        await game.ReadLootAsync(id, stop.Token);
+        try
+        {
+            await game.TryLootAsync(loot, HuntLootAction.StepAway, stop.Token);
+            throw new Exception("发键异常应继续交给上层处理。");
+        }
+        catch (IOException) { }
+        reader.Loot = new(loot with { WindowOpen = false, OwnWindow = false, Limit = null }, true);
+        await game.ReadLootConfirmationAsync(id, stop.Token);
+        var attempt = log.Entries.Single(e => e.EventName == "hunt.loot.input").Fields;
+        var after = log.Entries.Single(e => e.EventName == "hunt.loot.feedback").Fields;
+        Check(input.Keys.SequenceEqual(["W"]) && attempt["result"] is "interrupted" && attempt["stage"] is "keyboard" &&
+            attempt["reason"] is "IOException" && attempt["itemId"] is 247834u && attempt["submittedVersion"] is long &&
+            Equals(after["submittedVersion"], attempt["submittedVersion"]) && after["windowOpen"] is false,
+            "W 发键中断也要保留物品、提交版本和后续关窗证据。");
+    }
+
     internal static async Task LootConfirmationWaitsForNewPublicationAsync()
     {
         var id = Guid.NewGuid();

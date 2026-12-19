@@ -210,7 +210,7 @@ internal sealed partial class WowSkillSnapshotProvider
             try
             {
                 var ui = Capture(channel, token, requireComplete: true, partition: partition);
-                if (_session != opened.Session || _pendingAuction is not null) return null;
+                if (_session != opened.Session || HasPendingTrade()) return null;
                 if (ui is not null)
                 {
                     if (!SameAuction(opened, ui.View) || !allowed(ui) ||
@@ -288,7 +288,7 @@ internal sealed partial class WowSkillSnapshotProvider
             {
                 var inventory = CaptureInputPublication(Inventory, token, new(ItemId: item.Id), out var fields)?.Value;
                 var observed = read();
-                if (_session != opened.Session || _pendingAuction is not null) return null;
+                if (_session != opened.Session || HasPendingTrade()) return null;
                 if (inventory is not null && observed is { } ui)
                 {
                     var current = inventory.Items.SingleOrDefault(candidate => candidate.Id == item.Id);

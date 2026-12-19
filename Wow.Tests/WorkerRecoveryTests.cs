@@ -79,6 +79,15 @@ internal static class WorkerRecoveryTests
             Require(runtime.Get(account).Activity?.Behavior?.Revision == runtime.Get(account).ProcessId,
                 "后台进程替换后不能沿用旧进程的模型。");
 
+            var request = logger.Entries.Single(e => e.EventName == "manager.worker_recovery_requested").Fields;
+            var recovered = logger.Entries.Single(e => e.EventName == "manager.worker_recovered").Fields;
+            Require(request.GetValueOrDefault("recoveryId") is Guid correlation &&
+                Equals(recovered["recoveryId"], correlation) && Equals(request["processId"], first) &&
+                Equals(recovered["previousProcessId"], first) && Equals(recovered["processId"], runtime.Get(account).ProcessId) &&
+                logger.Entries.Any(e => e.EventName == "worker.stopped" && Equals(e.Fields["processId"], first) &&
+                    e.Fields["shutdownMode"] is "graceful" && e.Fields["exitCode"] is 0),
+                "管理器要关联原进程、退出方式和接替进程。");
+
             await MarkCurrentProcessAsync();
             var recovery = runtime.RefreshAsync(account, stop.Token);
             await validating.Task.WaitAsync(stop.Token);
@@ -187,6 +196,12 @@ internal static class WorkerRecoveryTests
                 await Task.Delay(20, stop.Token);
             }
             Require(store.Read<string>("hunt") == "Return", "An unresponsive process must not lose return progress.");
+            var failed = logger.Entries.Where(e => e.EventName == "manager.worker_status_failed").ToArray();
+            Require(failed.Length == 3 && failed.All(e => Equals(e.Fields["processId"], original)) &&
+                failed[^1].Fields["consecutiveFailures"] is 3 && failed[^1].Fields["errorType"] is string &&
+                logger.Entries.Any(e => e.EventName == "manager.worker_recovered" &&
+                    Equals(e.Fields["previousProcessId"], original) && e.Fields["reason"] is "ipc_unresponsive"),
+                "IPC 连续失联要有三次独立证据，并关联到被替换的进程。");
             Require(runtime.Get(account) is { KillCount: 7, DeathCount: 2 } restored && restored.Started == started,
                 "失联恢复应使用最后一次成功读取的统计。");
             await runtime.RefreshAsync(neighbor, stop.Token);
@@ -197,6 +212,12 @@ internal static class WorkerRecoveryTests
                 "Polling must not recreate a worker after a manual stop.");
             await runtime.StartAsync(account, stop.Token);
             Require(store.Read<string>("hunt") is null, "A fresh launch must not run the canceled trip.");
+            var lastPid = runtime.Get(account).ProcessId;
+            await manager.StopAsync(account, stop.Token);
+            await runtime.RefreshAsync(account, stop.Token);
+            await runtime.RefreshAsync(account, stop.Token);
+            Require(logger.Entries.Count(e => e.EventName == "manager.worker_missing" &&
+                Equals(e.Fields["processId"], lastPid)) == 1, "运行中的后台消失要保留最后进程且只记录一次。");
         }
         finally
         {

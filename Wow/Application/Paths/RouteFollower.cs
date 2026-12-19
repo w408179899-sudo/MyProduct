@@ -221,7 +221,7 @@ internal sealed partial class RouteFollower(
                 {
                     if (replacement.Waypoints.Count == 0) return;
                     points = replacement.Waypoints.ToArray();
-                    activeWalk = replacement.ToWalkRequest();
+                    activeWalk = replacement.ToWalkRequest(request.NavigationReach);
                     index = 0;
                     request.WaypointChanged?.Invoke(points, index);
                     continue;

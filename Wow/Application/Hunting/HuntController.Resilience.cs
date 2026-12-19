@@ -11,6 +11,25 @@ internal sealed partial class HuntController
     private static readonly TimeSpan EngagementProgressLimit = TimeSpan.FromSeconds(12);
     private bool _inputReleasePending;
     private string? _failedOperation;
+    private volatile string _stepStage = "start";
+    private string? _failedStage;
+    private long? _failedReadId;
+    private DateTimeOffset _failureStarted;
+    private DateTimeOffset _nextStepReport;
+    private int _failureCount;
+    private int _releaseFailures;
+    private long _stepId;
+    private bool _stepCompleted;
+
+    private Dictionary<string, object?> StepFields() => new()
+    {
+        ["stepId"] = _stepId, ["state"] = State, ["stage"] = _stepStage,
+        ["startupStage"] = _startupStage, ["processId"] = _scope?.ProcessId,
+        ["mapId"] = _scope?.Map, ["targetId"] = _engaged, ["candidateId"] = _nominated,
+        ["maintenancePhase"] = _maintenanceTrip?.Phase.ToString(),
+        ["lootPhase"] = _huntLoot.Active?.Phase.ToString(),
+        ["releasePending"] = _inputReleasePending
+    };
     private DateTimeOffset _nextTickRecovery;
     private DateTimeOffset _nextRecoveryLog;
     private DateTimeOffset _nextReleaseLog;
@@ -20,7 +39,63 @@ internal sealed partial class HuntController
     private double _closestEngagedDistance;
     private bool _retriedEngagement;
 
-    internal Task TickAsync(CancellationToken token) => game.RunStepAsync(TickWithRecoveryAsync, token);
+    internal async Task TickAsync(CancellationToken token)
+    {
+        var id = ++_stepId;
+        _stepStage = "begin";
+        _stepCompleted = false;
+        var now = _clock.GetUtcNow();
+        try
+        {
+            await RunWatchedStepAsync(id, token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            var fields = StepFields();
+            fields["elapsedMs"] = (_clock.GetUtcNow() - now).TotalMilliseconds;
+            fields["errorType"] = error.GetType().Name;
+            if (error is OperationCanceledException && token.IsCancellationRequested)
+                logger.Info("hunt.step.cancelled", fields);
+            else
+            {
+                fields["reason"] = error.Message;
+                logger.Warn("hunt.step.interrupted", fields);
+            }
+            throw;
+        }
+
+        // Report only after workflow persistence and the session's step wrapper have returned.
+        if (!_stepCompleted) return;
+        var finished = _clock.GetUtcNow();
+        if (_nextStepReport == default) _nextStepReport = now.AddSeconds(30);
+        if (finished >= _nextStepReport || finished - now >= TimeSpan.FromSeconds(3))
+        {
+            var fields = StepFields();
+            fields["elapsedMs"] = (finished - now).TotalMilliseconds;
+            logger.Info("hunt.step.completed", fields);
+            _nextStepReport = finished.AddSeconds(30);
+        }
+    }
+
+    private async Task RunWatchedStepAsync(long id, CancellationToken token)
+    {
+        var started = Environment.TickCount64;
+        // The tick may block synchronously. Only inspect the stage marker from the timer thread.
+        await using var watch = new System.Threading.Timer(_ =>
+        {
+            try
+            {
+                logger.Warn("hunt.step.waiting", new Dictionary<string, object?>
+                {
+                    ["stepId"] = id, ["stage"] = _stepStage,
+                    ["elapsedMs"] = Environment.TickCount64 - started,
+                    ["cancellationRequested"] = token.IsCancellationRequested
+                });
+            }
+            catch (Exception) { /* Diagnostics must not terminate the worker on a timer thread. */ }
+        }, null, 3000, 30000);
+        await game.RunStepAsync(TickWithRecoveryAsync, token).ConfigureAwait(false);
+    }
 
     private async Task TickWithRecoveryAsync(CancellationToken token)
     {
@@ -39,9 +114,17 @@ internal sealed partial class HuntController
             ReportStartupWait();
             if (_failedOperation is { } recovered)
             {
-                logger.Info("hunt.snapshot.resumed", new Dictionary<string, object?> { ["operation"] = recovered });
+                var fields = StepFields();
+                fields["operation"] = recovered;
+                fields["failedStage"] = _failedStage;
+                fields["readId"] = _failedReadId;
+                fields["failureCount"] = _failureCount;
+                fields["elapsedMs"] = (_clock.GetUtcNow() - _failureStarted).TotalMilliseconds;
+                logger.Info("hunt.snapshot.resumed", fields);
+                _failureCount = 0;
                 _failedOperation = null;
             }
+            _stepCompleted = true;
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
             error is (TimeoutException or IOException or HuntInputReleaseException or OperationCanceledException))
@@ -68,11 +151,18 @@ internal sealed partial class HuntController
                 throw;
             }
             var operation = read?.Channel ?? error.GetType().Name;
+            if (_failureCount++ == 0) _failureStarted = now;
+            _failedStage = _stepStage;
+            _failedReadId = read?.ReadId;
             if (_failedOperation != operation || now >= _nextRecoveryLog)
             {
                 logger.Warn("hunt.operation.deferred", new Dictionary<string, object?>
                 {
                     ["state"] = State, ["operation"] = operation, ["channel"] = read?.Channel,
+                    ["stepId"] = _stepId, ["stage"] = _stepStage, ["failureCount"] = _failureCount, ["readId"] = read?.ReadId,
+                    ["failureElapsedMs"] = (_clock.GetUtcNow() - _failureStarted).TotalMilliseconds,
+                    ["errorType"] = error.GetType().Name, ["mapId"] = _scope?.Map,
+                    ["maintenancePhase"] = _maintenanceTrip?.Phase.ToString(),
                     ["startupStage"] = _startupStage,
                     ["targetId"] = read is { Subject: var id } && id != Guid.Empty ? id : _engaged,
                     ["processId"] = _scope?.ProcessId,
@@ -103,6 +193,13 @@ internal sealed partial class HuntController
         {
             await game.ReleaseAsync(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
             _inputReleasePending = false;
+            if (_releaseFailures > 0)
+            {
+                var fields = StepFields();
+                fields["failureCount"] = _releaseFailures;
+                logger.Info("hunt.input.release_recovered", fields);
+                _releaseFailures = 0;
+            }
             return true;
         }
         catch (Exception error) when (!token.IsCancellationRequested &&
@@ -110,11 +207,14 @@ internal sealed partial class HuntController
         {
             var now = _clock.GetUtcNow();
             _nextTickRecovery = now + RecoveryBackoff;
+            _releaseFailures++;
             if (now >= _nextReleaseLog)
             {
                 logger.Warn("hunt.input.release_unconfirmed", new Dictionary<string, object?>
                 {
-                    ["state"] = State, ["reason"] = error.Message
+                    ["state"] = State, ["reason"] = error.Message, ["stepId"] = _stepId,
+                    ["errorType"] = error.GetType().Name, ["failureCount"] = _releaseFailures,
+                    ["budgetMs"] = ReleaseBudget.TotalMilliseconds, ["retryMs"] = RecoveryBackoff.TotalMilliseconds
                 });
                 _nextReleaseLog = now.AddSeconds(10);
             }
