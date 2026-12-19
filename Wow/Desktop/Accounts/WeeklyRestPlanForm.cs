@@ -4,7 +4,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed class WeeklyRestPlanForm : Form
 {
-    internal WeeklyRestPlanForm(string account, WeeklyRestPlan plan, bool en)
+    internal WeeklyRestPlanForm(string account, WeeklyRestPlan plan, bool en, bool pending = false)
     {
         Name = "weeklyRestViewer";
         Text = (en ? "7-day rest plan · " : "7 天休息计划 · ") + account;
@@ -19,9 +19,12 @@ internal sealed class WeeklyRestPlanForm : Form
         var header = new Label
         {
             Dock = DockStyle.Top, Height = 54,
-            Text = zone + (en ? "    Preview only. This plan does not start or stop the account.\nSelect a date for details. Long rests require a flight master or an inn."
-                : "    仅预览，不控制账号启停，也不改变现有定时计划。\n选择日期查看明细。长休息地点限定为飞行师附近或旅店。")
+            Text = zone + (en ? "    Enable the plan in account settings to follow these times.\nSelect a date for details. Hunting resumes after each break."
+                : "    在账号设置中勾选「启用 7 天休息计划」并保存后生效。\n选择日期查看明细。休息期间保持在线，结束后自动恢复挂机。")
         };
+        if (pending)
+            header.Text = zone + (en ? "    New plan preview. Restart this account’s script to apply it."
+                : "    以下为新计划，重启该账号脚本后生效。当前脚本继续执行原计划。");
         var days = new DataGridView
         {
             Name = "weeklyRestDays", Dock = DockStyle.Top, Height = 244,
@@ -70,15 +73,9 @@ internal sealed class WeeklyRestPlanForm : Form
         var clear = new Button
         {
             Name = "clearWeeklyRestPlan", AutoSize = true,
-            Text = en ? "Clear plan and regenerate on next start" : "清除计划，下次启动重新生成"
+            Text = en ? "Reset plan. Restart script to apply" : "重置计划. 重启脚本生效"
         };
-        clear.Click += (_, _) =>
-        {
-            var question = en ? $"Clear the 7-day plan for {account}? It will regenerate on the next script start. Fixed schedules will stay unchanged."
-                : $"清除「{account}」当前的 7 天休息计划？下次启动该账号脚本时重新生成。固定定时计划保持不变。";
-            if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2) == DialogResult.Yes) DialogResult = DialogResult.Yes;
-        };
+        clear.Click += (_, _) => DialogResult = DialogResult.Yes;
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
         footer.Controls.Add(clear);
         Controls.AddRange([detail, days, header, footer]);

@@ -280,6 +280,41 @@ internal static partial class HuntTests
             "锁到攻击者后立即反击，期间不会重复发召唤键。");
     }
 
+    internal static async Task LostClaimSwitchesTargetAsync()
+    {
+        foreach (var mode in Enum.GetValues<HuntMode>())
+        foreach (var stage in new[] { "锁定确认", "战斗中", "技能复核" })
+        {
+            var first = FreeMonster("原目标", 15, 5);
+            var other = FreeMonster("下一只", 15, 10);
+            var game = FreeGame(first, other);
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with
+            {
+                Mode = mode, PathRadius = 45, ContestMonster = false
+            });
+            await bot.TickAsync(default);
+            Check(game.FacedPoints.Single() == first.Position, $"{mode} 先选近处目标");
+            ConfirmTarget(game, first);
+            if (stage != "锁定确认")
+            {
+                await bot.TickAsync(default);
+                Check(game.Spells.Count == 1, $"{mode} 已开始打原目标");
+            }
+            var count = game.Spells.Count;
+            // 附近列表仍保留原目标，验证本轮不会再次选中它。
+            if (stage != "技能复核")
+                game.World = game.World with { Target = game.World.Target with
+                    { Health = 80, Eligible = false, BlockedByClaim = true } };
+            game.Combat = Frame(first.Id) with { CanFight = false, BlockedByClaim = true };
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == count && game.FacedPoints.Last() == other.Position && game.Inputs.Count == 2,
+                $"{mode} {stage}确认归属丢失后同轮换怪");
+            ConfirmTarget(game, other);
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == count + 1, $"{mode} {stage}换怪后能重新开打");
+        }
+    }
+
     internal static async Task StalledDefenseCanReturnToOnlyAttackerAsync()
     {
         var original = FreeMonster("还在攻击角色的原目标", 15, 6) with { Target = Scope.Player };

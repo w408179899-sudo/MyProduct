@@ -29,7 +29,7 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         var current = CapturePublication(TransactionItem, token, item.Id, requireComplete: true);
         return current?.Value.Session == session && current.Value.Item is { } now &&
-            (now.Id, now.EntryId, now.Bag, now.Slot, now.Quantity) == (item.Id, item.EntryId, item.Bag, item.Slot, item.Quantity)
+            (now.Id, now.EntryId, now.Bag, now.Slot) == (item.Id, item.EntryId, item.Bag, item.Slot)
             ? current : null;
     }
 
@@ -50,7 +50,7 @@ internal sealed partial class WowSkillSnapshotProvider
         ReadPublishedAsync(TransactionItem, token, after.Partition, after: after, expectedSession: session);
 
     internal async Task<bool> TryDiscardStepAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
-        Rectangle target, DiscardPrompt? prompt, WowSnapshotStamp? after, bool allowQuestLoss,
+        Rectangle target, WowSnapshotStamp? after,
         Func<WowSnapshotStamp, WowSnapshotStamp, CancellationToken, Task> send, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -67,12 +67,28 @@ internal sealed partial class WowSkillSnapshotProvider
             var ui = view.Value;
             if (after is null)
             {
-                if (prompt != null || ui.Blocked || !ui.IsHovering(item, target)) return false;
+                if (ui.Blocked || !ui.IsHovering(item, target, forDiscard: true)) return false;
             }
-            else if (!view.Stamp.IsAfter(after.Value) || (prompt is null ? !ui.HoldingItem :
-                ui.Discard != prompt || prompt.Target(allowQuestLoss) != target || !prompt.Matches(item))) return false;
+            else if (!view.Stamp.IsAfter(after.Value) || !ui.HoldingItem) return false;
             token.ThrowIfCancellationRequested();
             await send(view.Stamp, bags.Stamp, token).ConfigureAwait(false);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<bool> TryConfirmDiscardAsync(SkillGameSession session, WowSnapshotStamp after,
+        Func<CancellationToken, Task> click, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var view = CapturePublication(DiscardUi, token, requireComplete: true);
+            if (view is null || !view.Stamp.IsAfter(after) || view.Value.Session != session ||
+                view.Value.Discard is not { CanConfirm: true } prompt ||
+                !prompt.Bounds.Contains(view.Value.Cursor.Position)) return false;
+            token.ThrowIfCancellationRequested();
+            await click(token).ConfigureAwait(false);
             return true;
         }
         finally { _gate.Release(); }

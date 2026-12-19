@@ -903,7 +903,9 @@ internal static partial class HuntTests
             "仍在名单里的死亡宠物不算活动宠物，允许进入召唤与复活流程。");
         memory.SetPetHealth(100);
         memory.SetMonsterTarget(Guid.NewGuid());
-        Check(!memory.AllowsAttacking() && memory.AllowsAttacking(contest: true), "只放行同一怪物，普通抢怪设置仍有效。");
+        Check(!memory.AllowsAttacking() && memory.World().Target.BlockedByClaim &&
+            memory.AllowsAttacking(contest: true) && !memory.World(contest: true).Target.BlockedByClaim,
+            "关闭抢怪时明确发布归属阻止，开启抢怪时放行。");
         memory.SetPetTarget(memory.Monster);
         memory.SetMonsterFlags(2);
         Check(!memory.AllowsAttacking(), "不能攻击的目标有宝宝参与也仍然拦截。");
@@ -1707,7 +1709,8 @@ internal static partial class HuntTests
                 };
             };
             var combat = _published.ReadAsync(default).GetAwaiter().GetResult();
-            Check(world.Target.Eligible == combat.CanFight, "锁定快照与发技能入口对同一只怪的宠物归属一致。");
+            Check(world.Target.Eligible == combat.CanFight && world.Target.BlockedByClaim == combat.BlockedByClaim,
+                "锁定快照与发技能入口对同一只怪的宠物归属一致。");
             return combat.CanFight;
         }
 

@@ -34,7 +34,7 @@ internal sealed record CarriedArrowStock(SkillGameSession Session, QuiverArrowSt
 
 [Flags]
 internal enum MerchantServices { Sale = 1, Arrows = 2, Repair = 4 }
-internal enum HearthstoneUseResult { Unavailable, Deferred, Sent, AtBindPoint }
+internal enum HearthstoneUseResult { Unavailable, Deferred, Sent, AtBindPoint, OnCooldown }
 
 internal sealed class MerchantTradingPausedException() : Exception("角色状态变化，整备已在下一笔交易前暂停。");
 

@@ -228,7 +228,7 @@ internal static partial class HuntTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var adapter = File.ReadAllText(Path.Combine(root!.FullName, "Wow", "Infrastructure", "Vmm", "DmaHuntSession.MonsterSnap.cs"));
         Check(adapter.Contains("snapshots.TryHuntInputAsync(") &&
-            !new[] { "MemRead", "WowSkillReader", "ReadForeground(", "ObserveHunt", "SkillObservation", "WowRoutePositionProbe" }
+            !new[] { "verifyGame", "MemRead", "WowSkillReader", "ReadForeground(", "ObserveHunt", "SkillObservation", "WowRoutePositionProbe" }
                 .Any(adapter.Contains), "吸附操作只能通过 Provider 核验和发布的快照定位");
         var settings = new MonsterSnapSettings { UseLeftClick = true };
         var camera = new CameraProjection(new(3618.2888f, -4380.8267f, 124.40146f),
@@ -257,9 +257,7 @@ internal static partial class HuntTests
         };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var foreground = true;
-        var game = new DmaHuntSession(provider, input, input, monsterSnap: settings,
-            verifyGame: (pid, _) => Task.FromResult(pid == Scope.ProcessId && foreground));
+        var game = new DmaHuntSession(provider, input, input, monsterSnap: settings);
         Task<bool> Select() => game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id);
         var moves = 0;
         input.OnMouseMove = (dx, dy) =>
@@ -281,11 +279,10 @@ internal static partial class HuntTests
         Check(!await game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
             shotGuard: (_, _, _, _) => false) && input.LeftButtons.Count == 0, "点击前射线被挡则不发送");
 
-        foreground = false;
-        Check(!await Select(), "非前台不点击");
-        foreground = true;
         reader.BagsShown = true;
-        Check(!await Select(), "背包打开不点击");
+        Check(!await Select() && input.Keys.Count > 0 && input.Keys.All(key => key == "Escape") &&
+            input.LeftButtons.Count == 0, "背包关不上时只尝试关窗，不点击怪物。");
+        input.Keys.Clear();
         reader.BagsShown = false;
         reader.Pose = reader.Pose with { Complete = false };
         Check(!await Select(), "旧镜头不能授权点击");
@@ -341,15 +338,11 @@ internal static partial class HuntTests
         moves = 0;
         Check(!await Select() && !await Select() && !await Select() && moves == 2 &&
             input.LeftButtons.Count == 0, "同一目标连续两次无法定位时暂停重试");
-        var hybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true },
-            verifyGame: (_, _) => Task.FromResult(foreground));
+        var hybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true });
         var missed = false;
         Check(!await hybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
             onMouseMiss: () => missed = true) && missed && input.Keys.Count == 0, "鼠标停滞通知下一轮补选");
         Task<bool> MixedTab() => hybrid.TryInputAsync(reader.World, HuntInput.SelectEnemyTab, default, candidate: unit.Id);
-        foreground = false;
-        Check(!await MixedTab(), "窗口失焦不补选");
-        foreground = true;
         reader.BagsShown = true;
         Check(!await MixedTab() && input.Keys.Count == 0, "背包打开时不补选");
         reader.BagsShown = false;

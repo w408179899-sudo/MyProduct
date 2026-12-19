@@ -270,26 +270,19 @@ internal static partial class Program
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(field.RectangleToScreen(field.ClientRectangle)));
                     }
                     rest.Checked = true;
-                    Require(!window.Checked && !start.Visible && Find<TextBox>(dialog, "restWindowStart").Visible);
+                    Require(!window.Checked && !start.Visible && Find<Button>(dialog, "weeklyRestPlan").Visible);
                     window.Checked = true;
                     Require(!rest.Checked && start.Visible && start.Text == "20:00");
                     rest.Checked = true;
                     Require(!window.Checked);
-                    Find<Button>(dialog, "removeRestWindow2").PerformClick();
-                    Find<TextBox>(dialog, "restWindowStart").Text = "06:00";
-                    Find<TextBox>(dialog, "restWindowEnd").Text = "08:00";
-                    Find<Button>(dialog, "addRestWindow").PerformClick();
-                    Find<TextBox>(dialog, "restWindowStart2").Text = "10:00";
-                    Find<TextBox>(dialog, "restWindowEnd2").Text = "11:00";
-                    Find<Button>(dialog, "addRestWindow").PerformClick();
-                    Find<Button>(dialog, "removeRestWindow3").PerformClick();
+                    Require(dialog.Controls.Find("addRestWindow", true).Length == 0 &&
+                        dialog.Controls.Find("restWindowStart", true).Length == 0 && rest.Text.Contains("7"));
                     Require(accounts.Load().Single().Schedule is null);
                     Find<Button>(dialog, "saveAccountSettings").PerformClick();
                     PumpUntil(() => form.HasSaved);
                 });
                 var saved = accounts.Load().Single().Schedule;
                 Require(saved is { OnlineEnabled: false, OnlineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
-                    saved.RestWindows is [{ Start: "06:00", End: "08:00" }, { Start: "10:00", End: "11:00" }] &&
                     saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
             }
@@ -398,9 +391,9 @@ internal static partial class Program
                     var offline = Find<CheckBox>(dialog, "dailyWindowEnabled");
                     var onlineRest = Find<CheckBox>(dialog, "dailyOnlineRest");
                     Require(!offline.Checked && onlineRest.Checked);
-                    Aligned("restWindowStart3", "restWindowEnd3");
+                    Require(onlineRest.Text.Contains("7"));
                     var card = Find<Control>(dialog, "accountDailySchedule");
-                    foreach (var key in new[] { "dailyOnlineRest", "addRestWindow", "restWindowStart3", "restWindowEnd3", "removeRestWindow3" })
+                    foreach (var key in new[] { "dailyOnlineRest", "weeklyRestPlan" })
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(VisualBounds(Find<Control>(dialog, key))));
                     offline.Checked = true;
                     Require(!onlineRest.Checked);

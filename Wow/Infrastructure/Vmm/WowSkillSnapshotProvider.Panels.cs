@@ -11,6 +11,7 @@ internal sealed record HuntPanels(SkillGameSession Session, bool Map, bool Bags,
     string[]? ActiveFrames = null)
 {
     internal bool OtherOpen => ActiveFrames is { Length: > 0 };
+    internal bool AnyOpen => Map || Bags || Blocked || OtherOpen;
     internal bool Matches(string key) => ActiveFrames?.Any(frame => WowRecoveryUi.ShortcutFrames[frame].Contains(key)) == true;
 
     internal string? OpenKey(bool bags, PanelKey key = PanelKey.M) =>
@@ -124,6 +125,43 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private static readonly Channel<HuntPanels> Panels = new("hunt.panels",
         (source, session, _, token) => ((IWowPanelSource)source).ObservePanels(session, token));
+
+    internal async Task<bool> ClearActionPanelsAsync(SkillGameSession session,
+        Func<CancellationToken, Task> close, CancellationToken token)
+    {
+        WowSnapshotStamp? boundary = null;
+        var nextClose = 0L;
+        var attempts = 0;
+        var start = Environment.TickCount64;
+        while (Environment.TickCount64 - start < 2200)
+        {
+            await _gate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                // Use the same visibility-only read as mouse selection, without resolving bag bindings.
+                var current = CaptureInputPublication(Panels, token, default, out var fields);
+                if (current != null && fields.Complete)
+                {
+                    if (current.Value.Session != session || boundary is { } last && !current.Stamp.IsAfter(last))
+                        return false;
+                    if (!current.Value.AnyOpen) return true;
+                    if (HasPendingTrade()) return false;
+                    if (Environment.TickCount64 >= nextClose)
+                    {
+                        if (attempts >= 6) return false;
+                        boundary = current.Stamp;
+                        token.ThrowIfCancellationRequested();
+                        await close(token).ConfigureAwait(false);
+                        attempts++;
+                        nextClose = Environment.TickCount64 + 300;
+                    }
+                }
+            }
+            finally { _gate.Release(); }
+            await Task.Delay(60, token).ConfigureAwait(false);
+        }
+        return false;
+    }
 
     internal async Task<bool> TryPanelActionAsync(SkillGameSession session, bool opening,
         Func<HuntPanels, CancellationToken, Task<bool>> action, CancellationToken token)

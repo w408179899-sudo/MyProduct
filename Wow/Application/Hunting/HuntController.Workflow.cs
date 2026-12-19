@@ -1,6 +1,8 @@
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Diagnostics;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -22,6 +24,19 @@ internal sealed partial class HuntController
 
     private Checkpoint? _saved;
     private bool _restored;
+
+    internal static void ResumeAfterOnlineRest(IWorkflowStore? store, SkillGameSession session, IAppLogger logger)
+    {
+        // The work phase has drained. Persist the new departure before a worker restart can restore idle travel.
+        if (store is null) return;
+        Checkpoint? saved;
+        try { saved = store.Read<Checkpoint>("hunt"); }
+        catch (InvalidDataException) { return; } // RestoreWorkflow handles invalid checkpoints.
+        if (saved is not { Mode: HuntMode.Free, FreeStarted: true } ||
+            saved.Player != session.Player || saved.Map != session.Map) return;
+        store.Save("hunt", saved with { FreeStarted = false });
+        logger.Info("hunt.free.restart_after_rest");
+    }
 
     private void SaveWorkflow()
     {

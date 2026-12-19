@@ -89,12 +89,12 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         if (observation is SkillObservation<HuntWorld> world && world.TargetReadings is { } target)
         {
-            var (eligible, defending) = TargetEligibility(Publish(TargetFacts, Guid.Empty, target), session);
+            var (eligible, defending, blockedByClaim) = TargetEligibility(Publish(TargetFacts, Guid.Empty, target), session);
             return (SkillObservation<T>)(object)(world with
             {
                 Value = world.Value with
                 {
-                    Target = world.Value.Target with { Eligible = eligible, Defending = defending },
+                    Target = world.Value.Target with { Eligible = eligible, Defending = defending, BlockedByClaim = blockedByClaim },
                     PlayerMana = world.Value.PlayerLevel is < HuntWorld.PetMinimumLevel ? null : world.Value.PlayerMana
                 }
             });
@@ -102,12 +102,13 @@ internal sealed partial class WowSkillSnapshotProvider
         if (observation is SkillObservation<SkillCombatFrame> combat && combat.CombatActions is { } actions &&
             combat.TargetReadings is { } selection)
         {
-            var (eligible, _) = TargetEligibility(Publish(TargetFacts, Guid.Empty, selection), session);
+            var (eligible, _, blockedByClaim) = TargetEligibility(Publish(TargetFacts, Guid.Empty, selection), session);
             var facts = Publish(CombatFacts, Guid.Empty, actions);
             reader.AcceptCombatActionFacts(facts);
             var categories = PublishCooldownCategories(facts.Value.Cooldowns);
             var hawks = PublishHawkActivity(facts);
-            var value = EvaluateCombat(combat.Value with { CanFight = eligible }, facts, categories, hawks, out var complete);
+            var value = EvaluateCombat(combat.Value with { CanFight = eligible, BlockedByClaim = blockedByClaim },
+                facts, categories, hawks, out var complete);
             return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete });
         }
         if (observation is SkillObservation<HuntCareSnapshot> care)
@@ -150,18 +151,18 @@ internal sealed partial class WowSkillSnapshotProvider
         return observation;
     }
 
-    private (bool Eligible, bool Defending) TargetEligibility(PublishedWowSnapshot<TargetReadings> target,
+    private (bool Eligible, bool Defending, bool BlockedByClaim) TargetEligibility(PublishedWowSnapshot<TargetReadings> target,
         SkillGameSession session)
     {
         var facts = target.Value;
         var defending = facts.Attackable && (HoldsDefense(facts.Id) ||
             HuntPetCombat.TargetsLocalSide(facts.EnemyTarget, session.Player, facts.Pets));
-        var eligible = facts.Attackable && (facts.Contest || !facts.Claimed || defending ||
-            HuntPetCombat.Priority(facts.Pets, facts.Id, Guid.Empty) > 0);
+        var blockedByClaim = facts.Attackable && facts.Claimed && !facts.Contest && !defending &&
+            HuntPetCombat.Priority(facts.Pets, facts.Id, Guid.Empty) == 0;
         var nextDefense = defending ? facts.Id : Guid.Empty;
         if ((GetPublication(Defense)?.Value.Id ?? Guid.Empty) != nextDefense)
             Publish(Defense, Guid.Empty, new(nextDefense));
-        return (eligible, defending);
+        return (facts.Attackable && !blockedByClaim, defending, blockedByClaim);
     }
 
     private bool HoldsDefense(Guid target) => target != Guid.Empty && GetPublication(Defense)?.Value.Id == target;

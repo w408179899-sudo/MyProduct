@@ -12,8 +12,9 @@ internal sealed partial class WowSkillSnapshotProvider
         (source, scope, _, token) => ((IWowTaxiObservationSource)source).ObserveTaxiWindow(scope, token),
         UiReloadFailure: error => error is TaxiWindowReadException
         {
-            Read.Step: "taxi_frame", InnerException: WowDmaShortReadException { Address: > 0 } read
-        } ? ("taxi_frame", read.Address) : null);
+            Read: { Step: "taxi_frame" } or { Step: "taxi_buttons", FrameState: "visible" },
+            InnerException: WowDmaShortReadException { Address: > 0 } read
+        } failure ? (failure.Read.Step, read.Address) : null);
     private (Guid Generation, bool MapOpen, bool GossipOpen, bool Blocked, string? FrameState)? _lastTaxiWindowState;
     private (Guid Generation, TaxiButton[] Buttons, TaxiButtonRejection[] RejectedSlots, long At)? _lastTaxiMapPublicationLog;
     private (Guid Generation, bool GossipOpen, long At)? _lastTaxiMapRetentionLog;

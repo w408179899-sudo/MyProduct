@@ -687,6 +687,33 @@ internal static partial class HuntTests
         static bool Boolean(FileLogEntry entry, string name) => Field(entry, name).GetBoolean();
     }
 
+    internal static async Task TaxiButtonRecoveryAsync(string scenario)
+    {
+        var fixture = new TaxiBoardingFixture { OpensServiceMap = n => scenario != "empty" || n == 3 };
+        fixture.ObserveWindow = window =>
+        {
+            if (scenario == "late" && fixture.InteractKeys < 3)
+                return window with { GossipOpen = false, Service = null };
+            if (!window.MapOpen || fixture.ReloadCommands != 0) return window;
+            if (scenario == "empty")
+                return fixture.ServiceClick.ElapsedMilliseconds < 6000 ? window with { Buttons = [] } : window;
+            if (scenario == "closed")
+            {
+                if (fixture.ServiceClicks != 1 || fixture.ServiceClick.ElapsedMilliseconds < 250) return window;
+                fixture.ServiceClick.Reset();
+                return window with { MapOpen = false, Buttons = [] };
+            }
+            if (scenario == "late" && fixture.ServiceClick.ElapsedMilliseconds > 5600) return window;
+            throw new TaxiWindowReadException(new("taxi_buttons", "visible"),
+                new WowDmaShortReadException("航点可见标志短读", 0x12345, 1, 0, 0));
+        };
+        await fixture.BoardAsync();
+        Check(fixture.Submissions == 1 && fixture.TicketClicks == 1 &&
+            fixture.ReloadCommands == (scenario == "persistent" ? 1 : 0) &&
+            fixture.InteractKeys == (scenario is "late" or "empty" ? 3 : scenario == "closed" ? 2 : 1),
+            "只在窗口确实关闭时重新交互，恢复后只能提交一次。" + fixture.Failures);
+    }
+
     internal static async Task TaxiRetriesBoardingAsync(string scenario)
     {
         var fixture = new TaxiBoardingFixture
@@ -1049,6 +1076,20 @@ internal static partial class HuntTests
         };
         var travel = new TaxiTravel(game, taxi, navigation, logger, clock, 800);
         var flightCallbacks = 0;
+        if (scenario == "retry")
+        {
+            taxi.Available = false;
+            await TryTravelAsync();
+            Check(await TryTravelAsync() == HuntMove.Interrupted && taxi.Attempts == 1,
+                "没有地面路线时应等待重试，不能转步行或连续交互。");
+            clock.Advance(2100);
+            taxi.Available = true;
+            await TryTravelAsync();
+            Check(taxi.Attempts == 2 && taxi.Tickets.Count == 1 && travel.AwaitingFlight &&
+                !logger.Entries.Any(e => e.EventName == "hunt.travel.taxi_ground_fallback"),
+                "未提交可重试，提交后必须等待起飞。");
+            return;
+        }
         await TryTravelAsync();
         Check(taxi.Tickets.Count == 1, "先从起点购票一次。");
 
@@ -1300,29 +1341,67 @@ internal static partial class HuntTests
             new(new([new(Guid.NewGuid(), 1, 2)]), true);
     }
 
-    internal static async Task FreeHuntStartupUsesTaxiAsync()
+    internal static async Task OnlineRestFreeHuntTaxiAsync()
     {
-        var origin = TaxiStation.Catalog.Single(point => point.EntryId == 10378);
-        var target = TaxiStation.Catalog.Single(point => point.EntryId == 2995);
-        var away = origin.Master with { X = origin.Master.X + 60 };
-        var home = target.Landing with { Y = target.Landing.Y - 7, Z = target.Landing.Z - 12 };
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var saved = new HuntController.Checkpoint(Scope.Player, Scope.Map, HuntMode.Free, null, FreeStarted: true);
+            var log = NoOpAppLogger.Instance;
+            foreach (var other in new[] { saved with { Player = Guid.NewGuid() }, saved with { Map = 0 },
+                saved with { Mode = HuntMode.Path }, saved with { Mode = HuntMode.Stationary } })
+            {
+                store.Save("hunt", other);
+                HuntController.ResumeAfterOnlineRest(store, Scope, log);
+                Check(store.Read<HuntController.Checkpoint>("hunt") == other, "休息回城不能改写其他角色、地图或模式的进度。");
+            }
+
+            store.Save("hunt", saved);
+            var clock = new Clock();
+            var rest = new OnlineRest(clock);
+            void Arrived() => HuntController.ResumeAfterOnlineRest(store, Scope, log);
+            await rest.TryHearthstoneAsync(() => Task.FromResult(HearthstoneUseResult.Sent), log, Arrived);
+            Check(store.Read<HuntController.Checkpoint>("hunt") == saved, "仅发出炉石不能重置自由打怪进度。");
+            clock.Advance(31_000);
+            await rest.TryHearthstoneAsync(() => Task.FromResult(HearthstoneUseResult.AtBindPoint), log, Arrived);
+            Check(store.Read<HuntController.Checkpoint>("hunt") == (saved with { FreeStarted = false }),
+                "确认休息回城后应只重置自由打怪出发标记。");
+            await FreeHuntStartupUsesTaxiAsync(new WorkerWorkflowStore(folder.FullName));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    internal static async Task FreeHuntStartupUsesTaxiAsync(IWorkflowStore? workflows = null)
+    {
+        var afterRest = workflows is not null;
+        var origin = TaxiStation.Catalog.Single(point => point.EntryId == (afterRest ? TaxiStation.OrgrimmarEntry : 10378u));
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == (afterRest ? 12616u : 2995u));
+        var away = afterRest ? new HuntRoutePoint(1639.802m, -4445.034m, 16.33546m) : origin.Master with { X = origin.Master.X + 60 };
+        var home = afterRest ? new HuntRoutePoint(3961.773m, -5214.203m, 114.23m) :
+            target.Landing with { Y = target.Landing.Y - 7, Z = target.Landing.Z - 12 };
         var clock = new Clock();
         var game = FreeGame();
         game.World = game.World with { Position = Position(away), OnTaxi = false };
         game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
         var planner = new FakeHuntNavigation
         {
-            Near = (from, to, _) => new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to))
+            Start = Ground,
+            Near = (from, to, _) => Ground(from, to)
         };
+        CoordinateRoute? Ground(RoutePosition from, HuntRoutePoint to) =>
+            afterRest && from.Point == away && to == home ? null :
+                new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to));
         var taxi = new TaxiFake(game, true);
         var options = Settings with
         {
             Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, home) }
         };
-        var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
+        var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi, workflows: workflows);
 
         await controller.TickAsync(default);
-        Check(taxi.Tickets.SequenceEqual([(origin.EntryId, target.EntryId)]), "自由打怪启动前往远处挂机点应比较航线。");
+        Check(taxi.Tickets.SequenceEqual([(origin.EntryId, target.EntryId)]),
+            $"自由打怪启动前往远处挂机点应比较航线。实际航线 {string.Join(",", taxi.Tickets)}，位置 {game.World.Position.Point}");
         var departureWalks = game.Moves.Count;
         await controller.TickAsync(default);
         game.World = game.World with { OnTaxi = null };

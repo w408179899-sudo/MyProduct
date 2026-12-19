@@ -294,8 +294,9 @@ internal static class Program
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
                 var initialStamp = WorkerLiveSettings.Stamp(paths);
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
+                var plans = new WeeklyRestPlanStore(paths.Workers, TimeProvider.System);
                 if (account != null)
-                    await new WeeklyRestPlanStore(paths.Workers, TimeProvider.System)
+                    await plans
                         .EnsureAsync([account], logger, token, workerStarted: true).ConfigureAwait(false);
                 var configuration = account is null ? null :
                     await AccountRunConfiguration.ResolveAsync(account, cloud, routes, filters, logger, token, maintenanceSchemes);
@@ -309,7 +310,7 @@ internal static class Program
                     Core.Radar.INavigationRadarStore radar = configuration.RadarMaps is { } maps
                         ? new CloudNavigationRadarStore(radarBuild, maps) : localRadar;
                     var readCache = new WorkerReadCacheSettings(new(paths.Settings), logger);
-                    var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger);
+                    var rhythm = new WorkerRhythmSettings(paths.Accounts, accounts, account, logger, plans);
                     var live = new WorkerLiveSettings(account, configuration, initialStamp, () => WorkerLiveSettings.Stamp(paths),
                         async ct =>
                         {

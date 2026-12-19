@@ -89,7 +89,10 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             Finish(purpose);
             return null;
         }
-        if (required && _leg == (purpose, destination) && _plan is null)
+        // Only an unsubmitted attempt schedules another boarding. A completed transit also
+        // clears _plan, but must not buy a second ticket when the landing walk is unavailable.
+        var retryWithoutWalk = _leg == (purpose, destination) && _retryFlightAt != default && ground is null;
+        if ((required || retryWithoutWalk) && _leg == (purpose, destination) && _plan is null)
         {
             if (clock.GetUtcNow() < _retryFlightAt) return HuntMove.Interrupted;
             _leg = null;
@@ -136,17 +139,20 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             else
             {
                 var distance = PointTaxiRoute.GroundDistance(frame.Position.Point, destination, ground);
-                logger.Info(Event(purpose, required ? "retry" : "walk_selected"), new Dictionary<string, object?>
+                var retryPlan = required || retryWithoutWalk || ground is null &&
+                    reason is "departure_walk_unavailable" or "landing_walk_unavailable" or "planning_timeout";
+                logger.Info(Event(purpose, retryPlan ? "retry" : "walk_selected"), new Dictionary<string, object?>
                 {
                     ["planId"] = planId, ["purpose"] = purpose, ["distance"] = distance, ["threshold"] = threshold,
                     ["reason"] = reason, ["mapId"] = frame.Position.MapId, ["groundRouteAvailable"] = ground is not null,
                     ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
                     ["elapsedMs"] = planning.ElapsedMilliseconds
                 });
-                if (required) return ScheduleFlightRetry();
+                if (retryPlan) return ScheduleFlightRetry();
             }
         }
         if (_plan is not { } plan) return null;
+        var mustRetry = required || ground is null;
         if (!AtStation(frame))
         {
             AttemptedInput = true;
@@ -156,11 +162,11 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
                 if (approach == HuntMove.Blocked)
                 {
                     _plan = null;
-                    logger.Info(Event(purpose, required ? "retry" : "ground_fallback"), new Dictionary<string, object?>
+                    logger.Info(Event(purpose, mustRetry ? "retry" : "ground_fallback"), new Dictionary<string, object?>
                     {
                         ["purpose"] = purpose, ["reason"] = "airport_unreachable", ["from"] = plan.From.EntryId, ["to"] = plan.To.EntryId
                     });
-                    if (required) return ScheduleFlightRetry();
+                    if (mustRetry) return ScheduleFlightRetry();
                 }
                 return approach == HuntMove.Blocked ? HuntMove.Interrupted : approach;
             }
@@ -181,11 +187,11 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         }, token, navigation.Taxis).ConfigureAwait(false);
         if (_transit is null)
         {
-            logger.Info(Event(purpose, required ? "retry" : "ground_fallback"), new Dictionary<string, object?>
+            logger.Info(Event(purpose, mustRetry ? "retry" : "ground_fallback"), new Dictionary<string, object?>
             {
                 ["purpose"] = purpose, ["reason"] = "boarding_not_submitted", ["from"] = plan.From.EntryId, ["to"] = plan.To.EntryId
             });
-            if (required) return ScheduleFlightRetry();
+            if (mustRetry) return ScheduleFlightRetry();
         }
         return HuntMove.Interrupted;
 

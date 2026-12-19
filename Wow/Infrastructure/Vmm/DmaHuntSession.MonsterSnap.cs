@@ -21,7 +21,7 @@ internal sealed partial class DmaHuntSession
     private async Task<bool> SelectWithMouseAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
         decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange, Action? onMouseMiss, CancellationToken token)
     {
-        if (candidate == Guid.Empty || verifyGame is null) return false;
+        if (candidate == Guid.Empty) return false;
         var failures = 0;
         if (_lastAimFailure is { } last && last.Session == expected.Session && last.Candidate == candidate)
         {
@@ -34,6 +34,7 @@ internal sealed partial class DmaHuntSession
             if (elapsed < TimeSpan.FromSeconds(3)) failures = last.Count;
         }
         await ReleaseCameraAsync().ConfigureAwait(false);
+        if (!await ClearActionPanelsAsync(expected.Session, token).ConfigureAwait(false)) return false;
         var moves = 0;
         var timer = Stopwatch.StartNew();
         var trace = new StringBuilder();
@@ -67,9 +68,6 @@ internal sealed partial class DmaHuntSession
                 return Block("outside_view");
             if (shotGuard is not null && !shotGuard(now, new(aim.Camera, cursor.Bounds), aim.Position, cancellation))
                 return Block("shot_obstructed");
-            if (!await verifyGame(now.Session.ProcessId, cancellation).ConfigureAwait(false))
-                return Block("not_foreground");
-
             trace.Append($"{timer.ElapsedMilliseconds}ms aim={point.X},{point.Y} cursor={cursor.Position.X},{cursor.Position.Y} ");
             var dx = point.X - cursor.Position.X;
             var dy = point.Y - cursor.Position.Y;

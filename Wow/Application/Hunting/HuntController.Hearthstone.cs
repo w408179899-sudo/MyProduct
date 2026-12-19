@@ -35,8 +35,7 @@ internal sealed partial class HuntController
         HuntRoutePoint resume, CancellationToken token)
     {
         var city = settings.Maintenance.City;
-        if (city is not null && (!settings.Maintenance.UseCityHearthstone || frame.Position.MapId == city.MapId &&
-            city.InCity(frame.Position.Point))) return false;
+        if (city is not null && !settings.Maintenance.UseCityHearthstone) return false;
         if (!needsRepair && !(city is not null && bagsFull))
         {
             ResetHearthstone();
@@ -67,7 +66,7 @@ internal sealed partial class HuntController
         }
         if (result != HearthstoneUseResult.Sent)
         {
-            logger.Info("hunt.maintenance.hearthstone_unavailable");
+            logger.Info("hunt.maintenance.hearthstone_unavailable", new Dictionary<string, object?> { ["result"] = result.ToString() });
             return false;
         }
         PauseLoot();

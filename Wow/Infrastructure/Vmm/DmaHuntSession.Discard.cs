@@ -9,7 +9,6 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class DmaHuntSession
 {
     internal BagFilterSettings DiscardRules { get; init; } = new();
-    internal IReadOnlySet<Guid>? ApprovedQuestDiscards { get; init; }
     private readonly HashSet<Guid> _discardSubmitted = [];
 
     private async Task<BagItem?> FindDiscardAsync(SkillGameSession session, CancellationToken token)
@@ -23,10 +22,10 @@ internal sealed partial class DmaHuntSession
     }
 
     private async Task<bool> DiscardAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
-        EquipmentUi ui, CancellationToken token, bool allowQuestLoss = false)
+        EquipmentUi ui, CancellationToken token)
     {
         if (_discardSubmitted.Contains(item.Id) || ui.Blocked || ui.CharacterShown ||
-            ui.Find(item) is not { } slot) return false;
+            ui.FindDiscardSlot(item) is not { } slot) return false;
         var screen = ui.Cursor.Bounds;
         var outside = new Rectangle(screen.Left + screen.Width / 3 - 6, screen.Top + screen.Height / 2 - 6, 12, 12);
         if (ui.Bags.Any(b => Rectangle.Inflate(b.Bounds, 40, 40).IntersectsWith(outside))) return false;
@@ -36,20 +35,21 @@ internal sealed partial class DmaHuntSession
         {
             var view = await snapshots.ReadDiscardUiAsync(session, hover, token).ConfigureAwait(false);
             if (view is null || view.Value.Blocked) return false;
-            if (view.Value.IsHovering(item, slot.Bounds)) break;
+            if (view.Value.IsHovering(item, slot.Bounds, forDiscard: true)) break;
             if (attempt >= 4) return false;
             hover = view.Stamp;
             await Task.Delay(65, token).ConfigureAwait(false);
         }
 
-        WowSnapshotStamp boundary = default;
+        WowSnapshotStamp boundary = default, inventoryBeforeClick = default;
         var down = false;
         try
         {
-            if (!await snapshots.TryDiscardStepAsync(session, filter, item, slot.Bounds, null, null, false,
-                async (stamp, _, ct) =>
+            if (!await snapshots.TryDiscardStepAsync(session, filter, item, slot.Bounds, null,
+                async (stamp, inventory, ct) =>
                 {
                     boundary = stamp;
+                    inventoryBeforeClick = inventory;
                     down = (await input.MouseDownAsync(InputMouseButton.Left, ct).ConfigureAwait(false)).Success;
                 }, token).ConfigureAwait(false) || !down) return false;
             await Task.Delay(120, token).ConfigureAwait(false);
@@ -75,34 +75,44 @@ internal sealed partial class DmaHuntSession
             await Task.Delay(attempt == 0 ? 150 : 80, token).ConfigureAwait(false);
             state = await snapshots.ReadDiscardUiAsync(session, boundary, token).ConfigureAwait(false);
             if (state is null || !state.Stamp.IsAfter(boundary)) return false;
-            if (state.Value.Discard != null) break;
+            if (state.Value.Discard is { } visible)
+            {
+                if (visible.CanConfirm) break;
+                boundary = state.Stamp;
+                continue;
+            }
             boundary = state.Stamp;
             if (!state.Value.HoldingItem || clickedOutside) continue;
-            if (!await snapshots.TryDiscardStepAsync(session, filter, item, outside, null, state.Stamp, false,
-                async (stamp, _, ct) =>
+            if (!await snapshots.TryDiscardStepAsync(session, filter, item, outside, state.Stamp,
+                async (stamp, inventory, ct) =>
                 {
                     boundary = stamp;
+                    inventoryBeforeClick = inventory;
                     clickedOutside = true;
                     await ClickInventoryAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
                 }, token).ConfigureAwait(false)) return false;
         }
-        if (state?.Value.Discard is not { } prompt || !prompt.Matches(item))
+        if (state?.Value.Discard is not { } prompt || !prompt.CanConfirm)
         {
-            Log("hunt.discard.prompt_unverified");
+            var view = state?.Value;
+            logger?.Info("hunt.discard.prompt_unverified", new Dictionary<string, object?>
+            {
+                ["item"] = item.Name, ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot,
+                ["quantity"] = item.Quantity, ["blocked"] = view?.Blocked, ["holdingItem"] = view?.HoldingItem,
+                ["clickedOutside"] = clickedOutside, ["promptKind"] = view?.Discard?.Kind,
+                ["buttonLabel"] = view?.Discard?.Label
+            });
             return false;
         }
-        var target = prompt.Target(allowQuestLoss);
+        var target = prompt.Bounds;
         await MoveToInventoryControlAsync(session, target, token).ConfigureAwait(false);
-        WowSnapshotStamp sent = default;
-        if (!await snapshots.TryDiscardStepAsync(session, filter, item, target, prompt, state.Stamp, allowQuestLoss,
-            async (_, inventory, ct) =>
+        if (!await snapshots.TryConfirmDiscardAsync(session, state.Stamp, async ct =>
             {
-                sent = inventory;
                 _discardSubmitted.Add(item.Id);
-                Log(target == prompt.Cancel ? "hunt.discard.quest_skipped" : "hunt.discard.sent");
+                Log("hunt.discard.sent");
                 await ClickInventoryAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
             }, token).ConfigureAwait(false)) return false;
-        if (target == prompt.Cancel) return false;
+        var sent = inventoryBeforeClick;
         for (var attempt = 0; attempt < 12; attempt++)
         {
             await Task.Delay(100, token).ConfigureAwait(false);

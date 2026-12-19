@@ -31,6 +31,7 @@ internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Loot
     int? Level = null, bool Defending = false)
 {
     public string? Name { get; init; }
+    internal bool BlockedByClaim { get; init; }
 }
 internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true)
 {

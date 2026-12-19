@@ -4,8 +4,15 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed partial class WowSkillReader : IWowHearthstoneBindingSource
+internal sealed partial class WowSkillReader : IWowHearthstoneBindingSource, IWowHearthstoneCooldownSource
 {
+    public SkillObservation<HearthstoneCooldown> ObserveHearthstoneCooldown(SkillGameSession session, CancellationToken token)
+    {
+        var rows = ReadCooldowns(token);
+        var tick = ReadUInt32LittleEndian(_memory.Relative(_memory.Layout.GameClock, 4));
+        return new(new(session, tick, rows), true);
+    }
+
     public SkillObservation<HearthstoneBinding> ObserveHearthstoneBinding(SkillGameSession session, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

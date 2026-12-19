@@ -112,14 +112,14 @@ internal static class GameRecoveryTests
         Require(logins == 1 && closing == 1, "Stopping while waiting for the old game must cancel re-login.");
     }
 
-    internal static async Task CloseWaitsForVerifiedForegroundAndStopsOnTimeoutAsync()
+    internal static async Task CloseWaitsForVerifiedProcessAndStopsOnTimeoutAsync()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var rejectFirst = new ExitSession(rejectFirstClose: true);
         var workflow = new GameAutoExit(rejectFirst, NoOpAppLogger.Instance, (_, token) => Task.Delay(1, token));
         await workflow.RunRecoveryAsync(stop.Token, TimeSpan.FromMilliseconds(20), TimeSpan.FromSeconds(1));
         Require(rejectFirst.CloseAttempts == 2 && rejectFirst.Actions.SequenceEqual([GameExitAction.CloseWindow]),
-            "A changed foreground window may be rechecked, but the close chord is only submitted once.");
+            "A changed process may be rechecked, but the close chord is only submitted once.");
 
         var stuck = new ExitSession(processNeverExits: true);
         var stuckFlow = new GameAutoExit(stuck, NoOpAppLogger.Instance, (_, token) => Task.Delay(1, token));
@@ -145,13 +145,13 @@ internal static class GameRecoveryTests
     {
         var process = 42;
         var readable = true;
-        var foreground = true;
+        var sameProcess = true;
         using var channel = new WowDesktopSnapshotChannel<int, GameExitSnapshot>("exit.close_window", () => process,
             (pid, generation, _) =>
             {
                 if (!readable) throw new IOException("injected partial desktop capture");
                 return Task.FromResult(new GameExitSnapshot(GameExitStage.Waiting,
-                    foreground ? GameExitAction.CloseWindow : GameExitAction.None, (uint)pid, Window: foreground ? 19u : 0u)
+                    sameProcess ? GameExitAction.CloseWindow : GameExitAction.None, (uint)pid, Identity: sameProcess ? 19u : 0u)
                     { SessionGeneration = generation });
             }, NoOpAppLogger.Instance);
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -168,10 +168,10 @@ internal static class GameRecoveryTests
         }
         Require(!await channel.VerifyAsync(state => state == expected, budget.Token), "Held state alone cannot authorize the close chord.");
         readable = true;
-        foreground = false;
-        Require(!await channel.VerifyAsync(state => state == expected, budget.Token), "The previous foreground window can no longer be closed.");
+        sameProcess = false;
+        Require(!await channel.VerifyAsync(state => state == expected, budget.Token), "The previous process can no longer be closed.");
         process++;
-        foreground = true;
+        sameProcess = true;
         Require(!await channel.VerifyAsync(state => state == expected, budget.Token), "A replacement process cannot be closed using the old request.");
     }
 
@@ -240,7 +240,7 @@ internal static class GameRecoveryTests
         {
             await new GameRecovery(logger, (_, token) => Task.Delay(1, token)).RunAsync(
                 _ => ++logins == 1 ? Task.FromResult(online) :
-                    Task.FromException<GameLoginSnapshot>(new DesktopMatchTimeoutException("多个候选")),
+                    Task.FromException<GameLoginSnapshot>(new DesktopMatchTimeoutException("启动超时")),
                 _ => Task.FromResult(screen), (_, token) => Task.Delay(Timeout.Infinite, token),
                 (_, dispatched, _) => { exits++; dispatched(); return Task.CompletedTask; }, stop.Token);
             throw new Exception("连续桌面识别超时必须停止重试");
@@ -420,8 +420,8 @@ internal static class GameRecoveryTests
         public Task<GameExitSnapshot> ReadCloseAsync(CancellationToken token) => Task.FromResult(++CloseReads switch
         {
             1 => new GameExitSnapshot(GameExitStage.Waiting, ProcessId: 42),
-            2 or 3 => new GameExitSnapshot(GameExitStage.Waiting, GameExitAction.CloseWindow, ProcessId: 42, Window: 13),
-            _ when processNeverExits => new GameExitSnapshot(GameExitStage.Waiting, GameExitAction.CloseWindow, ProcessId: 42, Window: 13),
+            2 or 3 => new GameExitSnapshot(GameExitStage.Waiting, GameExitAction.CloseWindow, ProcessId: 42, Identity: 19),
+            _ when processNeverExits => new GameExitSnapshot(GameExitStage.Waiting, GameExitAction.CloseWindow, ProcessId: 42, Identity: 19),
             _ => new GameExitSnapshot(GameExitStage.Exited, ProcessId: 42)
         });
 

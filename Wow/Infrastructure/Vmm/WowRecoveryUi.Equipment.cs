@@ -21,22 +21,19 @@ internal sealed record EquipmentUi(SkillGameSession Session, CursorSnapshot Curs
     internal MerchantBagSlot? Find(int bag, int slot, uint quantity = 1) =>
         Bags.SingleOrDefault(candidate => (candidate.Bag, candidate.Slot, candidate.Quantity) == (bag, slot, quantity));
 
-    internal bool IsHovering(BagItem item, Rectangle bounds) =>
-        Find(item)?.Bounds == bounds && bounds.Contains(Cursor.Position) && Tooltip.Length != 0 &&
+    internal MerchantBagSlot? FindDiscardSlot(BagItem item) =>
+        Bags.SingleOrDefault(slot => slot.Bag == item.Bag && slot.Slot == item.Slot);
+
+    internal bool IsHovering(BagItem item, Rectangle bounds, bool forDiscard = false) =>
+        (forDiscard ? FindDiscardSlot(item) : Find(item))?.Bounds == bounds &&
+        bounds.Contains(Cursor.Position) && Tooltip.Length != 0 &&
         AutoEquipRules.CleanTooltipText(Tooltip[0].Left) == item.Name;
 }
 
-internal sealed record DiscardPrompt(ulong Dialog, string Kind, string Message, string Label, Rectangle Bounds, Rectangle Cancel)
+internal sealed record DiscardPrompt(ulong Dialog, string Kind, string Label, Rectangle Bounds)
 {
-    internal Rectangle Target(bool allowQuestLoss) =>
-        Kind == "DELETE_ITEM" || Kind == "DELETE_QUEST_ITEM" && allowQuestLoss ? Bounds : Cancel;
-
-    internal bool Matches(BagItem item)
-    {
-        if (Label is not ("是" or "Yes") || item.Name is not { Length: > 0 } name) return false;
-        var first = Message.Split('\n')[0].Trim();
-        return first == $"确定要销毁{name}吗？" || first == $"Do you want to destroy {name}?";
-    }
+    internal bool CanConfirm => Kind is ("DELETE_ITEM" or "DELETE_QUEST_ITEM") &&
+        !Bounds.IsEmpty && AutoEquipRules.CleanTooltipText(Label) is ("是" or "Yes");
 }
 
 internal sealed record EquipmentBindConfirmation(ulong Dialog, int Bag, int BagSlot, HunterGearSlot? Destination, Rectangle Bounds)
@@ -194,23 +191,15 @@ internal sealed partial class WowRecoveryUi
             var name = $"StaticPopup{i}";
             if (Get(globals, name) != (TableType, dialog)) continue;
             var button = Get(globals, name + "Button1");
-            var font = Get(dialog, "Text");
-            if (font.Kind != TableType) font = Get(globals, name + "Text");
-            if (button.Kind != TableType || font.Kind != TableType) return null;
+            if (button.Kind != TableType) return null;
             var native = Native(button.Address);
             var bounds = viewport.Hit(ReadRect(native));
             var (offset, mask) = _equipmentButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
             if (bounds.IsEmpty || (memory.Read(native + offset, 1)[0] & mask) == 0) return null;
             var label = ReadLabel(memory, Native(Table(Get(button.Address, "Text"))));
-            var message = ReadLabel(memory, Native(font.Address), 256);
             if (Get(dialog, "which") != which || Get(globals, name + "Button1") != button ||
                 viewport.Hit(ReadRect(native)) != bounds || !ReadRect(Native(dialog)).Visible) return null;
-            if (Text(which) == "DELETE_ITEM") return new(dialog, Text(which), message, label, bounds, Rectangle.Empty);
-            var cancel = Get(globals, name + "Button2");
-            if (cancel.Kind != TableType ||
-                ReadLabel(memory, Native(Table(Get(cancel.Address, "Text")))) is not ("否" or "No")) return null;
-            var negative = viewport.Hit(ReadRect(Native(cancel.Address)));
-            return negative.IsEmpty ? null : new(dialog, Text(which), message, label, bounds, negative);
+            return new(dialog, Text(which), label, bounds);
         }
         return null;
     }

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Wow.Application.Scheduling;
+using Wow.Infrastructure.Config;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Localization;
@@ -17,6 +18,8 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
 {
     private readonly ConcurrentDictionary<Guid, DailyScheduleRunner> _runners = new();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    private readonly WeeklyRestPlanStore _plans = new(root, clock ?? TimeProvider.System);
 
     internal Task TickAsync(IReadOnlyList<AccountProfile> profiles, CancellationToken token)
     {
@@ -37,6 +40,15 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
         {
             if (profile.Schedule is { Enabled: true } settings)
             {
+                try
+                {
+                    settings = await _plans.ResolveAsync(profile.Id, settings, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!start && error is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    // An unknown resume boundary holds the pause until an explicit start.
+                    logger.Error("schedule.rest_plan_failed", error, new Dictionary<string, object?> { ["workerId"] = profile.Id });
+                }
                 if (start && settings.HasWindows && DailySchedule.Current(settings, _clock.GetUtcNow()).Action == DailyScheduleAction.Exit)
                     throw new InvalidOperationException("当前时间在设置的后台运行窗口之外。");
                 await Runner(profile.Id).SetManualPauseAsync(settings, pause: !start, token).ConfigureAwait(false);
@@ -117,7 +129,12 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
 
     private async Task TickOneAsync(Guid id, DailyScheduleRunner runner, DailyScheduleSettings settings, CancellationToken token)
     {
-        try { await runner.TickAsync(settings, token).ConfigureAwait(false); }
+        try
+        {
+            var resolved = await _plans.ResolveAsync(id, settings, token).ConfigureAwait(false);
+            if (resolved.OnlineRest && resolved.RestTransitions.Count == 0) return;
+            await runner.TickAsync(resolved, token).ConfigureAwait(false);
+        }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {

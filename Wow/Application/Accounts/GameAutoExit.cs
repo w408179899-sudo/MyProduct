@@ -7,7 +7,7 @@ internal enum GameExitStage { Waiting, World, Menu, Confirmation, Exiting, Exite
 internal enum GameExitAction { None, OpenMenu, ExitGame, QuitNow, CloseWindow }
 
 internal sealed record GameExitSnapshot(GameExitStage Stage, GameExitAction Action = GameExitAction.None,
-    uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? Detail = null, uint Window = 0)
+    uint ProcessId = 0, ulong Identity = 0, Rectangle Bounds = default, string? Detail = null)
 {
     internal Guid SessionGeneration { get; init; }
 }
@@ -110,7 +110,7 @@ internal sealed class GameAutoExit(IGameExitSession game, IAppLogger logger,
                     logger.Info("game_exit.confirmed", Fields(current));
                     return;
                 }
-                if (!submitted && current is { Action: GameExitAction.CloseWindow, Window: not 0 } &&
+                if (!submitted && current is { Action: GameExitAction.CloseWindow, ProcessId: not 0, Identity: not 0 } &&
                     await game.TryPerformAsync(current, deadline.Token, onExitDispatched).ConfigureAwait(false))
                 {
                     submitted = true;
@@ -121,7 +121,7 @@ internal sealed class GameAutoExit(IGameExitSession game, IAppLogger logger,
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
         {
-            throw new ExitTimeout(submitted ? "发送 Alt+F4 后游戏进程仍未退出。" : "未能核实原魔兽前台窗口，关闭请求等待超时。");
+            throw new ExitTimeout(submitted ? "发送 Alt+F4 后游戏进程仍未退出。" : "未能核实原魔兽进程，关闭请求等待超时。");
         }
     }
 

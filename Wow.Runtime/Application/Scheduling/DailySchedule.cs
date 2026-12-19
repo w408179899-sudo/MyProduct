@@ -20,18 +20,6 @@ public static class DailySchedule
     public static bool IsResting(DailyScheduleSettings? settings, DateTimeOffset now) =>
         settings is { OnlineRest: true } && Current(settings, now).Action == DailyScheduleAction.Rest;
 
-    // Older schedules only had a checkbox. Seed the editor with the gaps once.
-    public static List<DailyWindow> RestDefaults(DailyScheduleSettings settings)
-    {
-        var edges = Edges([new(settings.OnlineStart, settings.OnlineEnd), .. settings.AdditionalWindows ?? []]).OrderBy(pair => pair.Key).ToArray();
-        var gaps = new List<DailyWindow>();
-        for (var i = 0; i < edges.Length; i++)
-            if (!edges[i].Value)
-                gaps.Add(new(DailyScheduleSettings.Format(edges[i].Key),
-                    DailyScheduleSettings.Format(edges[(i + 1) % edges.Length].Key)));
-        return gaps;
-    }
-
     private static DateTimeOffset At(DateTimeOffset day, TimeOnly time) =>
         new(day.Year, day.Month, day.Day, time.Hour, time.Minute, 0, day.Offset);
 
@@ -55,9 +43,6 @@ public static class DailySchedule
 
     private static Dictionary<TimeOnly, DailyScheduleAction> Transitions(DailyScheduleSettings settings)
     {
-        if (settings.OnlineRest)
-            return Edges(settings.RestWindows ?? RestDefaults(settings)).ToDictionary(pair => pair.Key,
-                pair => pair.Value ? DailyScheduleAction.Rest : DailyScheduleAction.Start);
         return Edges([new(settings.OnlineStart, settings.OnlineEnd), .. settings.AdditionalWindows ?? []])
             .ToDictionary(pair => pair.Key, pair => pair.Value ? DailyScheduleAction.Start : DailyScheduleAction.Exit);
     }
@@ -65,8 +50,9 @@ public static class DailySchedule
     public static DailyScheduleDecision Current(DailyScheduleSettings settings, DateTimeOffset now)
     {
         now = now.ToOffset(settings.UtcOffset);
-        var latest = new DailyScheduleDecision(settings.OnlineRest ? DailyScheduleAction.Rest : DailyScheduleAction.Start,
-            DateTimeOffset.MinValue);
+        var latest = new DailyScheduleDecision(DailyScheduleAction.Start, DateTimeOffset.MinValue);
+        if (settings.OnlineRest)
+            return settings.RestTransitions.LastOrDefault(edge => edge.Occurrence <= now) ?? latest;
         foreach (var (time, action) in Transitions(settings))
         {
             var at = At(now, time);
@@ -85,13 +71,14 @@ public static class DailySchedule
     public static DateTimeOffset? NextResume(DailyScheduleSettings settings, DateTimeOffset now)
     {
         now = now.ToOffset(settings.UtcOffset);
-        if (settings.HasWindows)
+        if (settings.OnlineRest)
+            return settings.RestTransitions.FirstOrDefault(edge => edge.Action == DailyScheduleAction.Start &&
+                edge.Occurrence > now)?.Occurrence ?? DateTimeOffset.MaxValue;
+        if (settings.OnlineEnabled)
         {
             var starts = Transitions(settings).Where(edge => edge.Value == DailyScheduleAction.Start).Select(edge => edge.Key);
-            // With continuous rest there is no hunting boundary to clear a manual stop.
-            if (settings.OnlineRest && !starts.Any()) return DateTimeOffset.MaxValue;
             // For 24-hour coverage, a manual stop lasts until the first configured start.
-            return starts.DefaultIfEmpty(settings.OnlineRest ? default : DailyScheduleSettings.Parse(settings.OnlineStart))
+            return starts.DefaultIfEmpty(DailyScheduleSettings.Parse(settings.OnlineStart))
                 .Select(time => At(now, time)).Select(at => at > now ? at : at.AddDays(1)).Min();
         }
         if (!settings.RestartEnabled) return null;
@@ -103,7 +90,9 @@ public static class DailySchedule
     {
         var local = now.ToOffset(settings.UtcOffset);
         DailyScheduleDecision? next = null;
-        if (settings.HasWindows)
+        if (settings.OnlineRest)
+            next = settings.RestTransitions.FirstOrDefault(edge => edge.Occurrence > now);
+        else if (settings.OnlineEnabled)
         {
             foreach (var (time, action) in Transitions(settings))
             {

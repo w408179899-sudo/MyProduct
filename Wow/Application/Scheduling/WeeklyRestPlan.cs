@@ -101,6 +101,27 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
 
 internal sealed record WeeklyRestPlan(int Version, Guid AccountId, TimeSpan UtcOffset, RestDay[] Days)
 {
+    internal DailyScheduleDecision[] Transitions()
+    {
+        var edges = new List<DailyScheduleDecision>();
+        foreach (var day in Days)
+        {
+            var midnight = new DateTimeOffset(day.Date.ToDateTime(TimeOnly.MinValue), UtcOffset);
+            // Later dates already have both boundaries from the previous day's long rest.
+            if (day == Days[0] && day.CarryMinutes > 0)
+                Add(new RestSlot(0, day.CarryMinutes));
+            foreach (var slot in day.Ordinary.Append(day.LongRest).OrderBy(s => s.Start))
+                Add(slot);
+
+            void Add(RestSlot slot)
+            {
+                edges.Add(new(DailyScheduleAction.Rest, midnight.AddMinutes(slot.Start)));
+                edges.Add(new(DailyScheduleAction.Start, midnight.AddMinutes(slot.End)));
+            }
+        }
+        return edges.ToArray();
+    }
+
     internal bool Valid(Guid id)
     {
         if (Version is not (1 or 2) || AccountId != id || Days is not { Length: 7 } ||

@@ -60,6 +60,7 @@ internal sealed record SkillCombatFrame(
     ImmutableDictionary<uint, string?> Keys,
     float? ApproachRange = null)
 {
+    internal bool BlockedByClaim { get; init; }
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
         ImmutableDictionary<uint, SkillReadiness>.Empty;
     internal float? MeleeDistance { get; init; }

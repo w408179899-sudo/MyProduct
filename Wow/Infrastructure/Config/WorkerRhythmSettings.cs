@@ -5,20 +5,28 @@ using Wow.Infrastructure.Accounts;
 
 namespace Wow.Infrastructure.Config;
 
-internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore accounts, AccountProfile initial, IAppLogger logger)
+internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore accounts, AccountProfile initial, IAppLogger logger,
+    WeeklyRestPlanStore plans)
 {
     private HuntRhythm _current = initial.Rhythm ?? new();
     private DailyScheduleSettings? _schedule = initial.Schedule?.Normalize();
     private DateTime _stamp;
     private readonly object _sync = new();
 
+    private DailyScheduleSettings? Schedule()
+    {
+        Reload();
+        if (_schedule is not { OnlineRest: true }) return _schedule;
+        return plans.ResolveAsync(initial.Id, _schedule, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
     internal DailyScheduleAction ScheduledAction()
     {
         lock (_sync)
         {
-            Reload();
-            return _schedule is { HasWindows: true }
-                ? DailySchedule.Current(_schedule, DateTimeOffset.UtcNow).Action
+            var schedule = Schedule();
+            return schedule is { HasWindows: true }
+                ? DailySchedule.Current(schedule, plans.UtcNow).Action
                 : DailyScheduleAction.Start;
         }
     }
@@ -28,9 +36,9 @@ internal sealed class WorkerRhythmSettings(string path, JsonAccountProfileStore 
     {
         lock (_sync)
         {
-            Reload();
-            var now = DateTimeOffset.UtcNow;
-            return DailySchedule.IsResting(_schedule, now) ? DailySchedule.NextResume(_schedule!, now) : null;
+            var schedule = Schedule();
+            var now = plans.UtcNow;
+            return DailySchedule.IsResting(schedule, now) ? DailySchedule.NextResume(schedule!, now) : null;
         }
     }
 

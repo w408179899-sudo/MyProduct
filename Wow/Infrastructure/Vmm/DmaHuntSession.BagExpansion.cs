@@ -48,8 +48,7 @@ internal sealed partial class DmaHuntSession
 
             if (discard is not null)
             {
-                var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan,
-                    ApprovedQuestDiscards?.Contains(discard.Id) == true).ConfigureAwait(false);
+                var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan).ConfigureAwait(false);
                 return confirmed || _discardSubmitted.Contains(discard.Id)
                     ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
             }

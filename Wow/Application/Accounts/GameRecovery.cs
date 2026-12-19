@@ -74,8 +74,8 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
                     var current = await observe(token).ConfigureAwait(false);
                     if (NeedsExit(online, current) || reason == RecoveryReason.ColdWorld &&
                         current.Stage == LoginStage.InWorld && current.ProcessId == online.ProcessId &&
-                        current.ForegroundProcessIdentity == online.ForegroundProcessIdentity &&
-                        current.ForegroundProcessIdentity != 0 && current.Actor is not null && MatchesActor(online, current))
+                        current.ProcessIdentity == online.ProcessIdentity &&
+                        current.ProcessIdentity != 0 && current.Actor is not null && MatchesActor(online, current))
                     {
                         if (exitDispatched) throw new TimeoutException("等待上一次退出请求的结果。");
                         await exit(online with { Stage = current.Stage, Actor = current.Actor ?? online.Actor },
@@ -96,7 +96,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
                     var stopped = Fields(reason, online.ProcessId);
                     stopped["attempt"] = desktopTimeouts;
                     logger.Error("game_recovery.desktop_unresolved", error, stopped);
-                    throw new InvalidOperationException("连续三次登录超时仍无法确认桌面，请切到战网主窗口后重新启动账号。", error);
+                    throw new InvalidOperationException("连续三次未能启动游戏，请检查 Ctrl+Alt+B 快捷键及战网魔兽页面。", error);
                 }
                 var retry = TimeSpan.FromSeconds(++failures switch { 1 => 3, 2 => 10, _ => 30 });
                 var fields = Fields(reason, online.ProcessId);
@@ -174,7 +174,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
             // The desktop provider returns the original publication instance when it holds a failed capture.
             if (state.Stage == LoginStage.CharacterSelection && previous?.Stage == state.Stage &&
                 !ReferenceEquals(previous, state) && previous.SessionGeneration == state.SessionGeneration &&
-                previous.ProcessId == state.ProcessId && previous.ForegroundProcessIdentity == state.ForegroundProcessIdentity)
+                previous.ProcessId == state.ProcessId && previous.ProcessIdentity == state.ProcessIdentity)
                 return RecoveryReason.CharacterSelection;
             previous = state;
             await wait(MonitorInterval, token).ConfigureAwait(false);
@@ -182,7 +182,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
     }
 
     private static bool NeedsExit(GameLoginSnapshot online, GameLoginSnapshot current) =>
-        current.ProcessId == online.ProcessId && current.ForegroundProcessIdentity == online.ForegroundProcessIdentity &&
+        current.ProcessId == online.ProcessId && current.ProcessIdentity == online.ProcessIdentity &&
         current.Stage == LoginStage.Disconnected;
 
     private static bool MatchesActor(GameLoginSnapshot expected, GameLoginSnapshot current) =>

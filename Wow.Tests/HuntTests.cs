@@ -834,7 +834,7 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
@@ -872,7 +872,7 @@ internal static partial class HuntTests
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs", "WowSkillSnapshotProvider.Discard.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
             "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs",
-            "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowDesktopPointerProvider.cs"
+            "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs"
         };
         // Discover new typed collectors automatically, including default interface methods.
         var readerType = typeof(WowSkillReader);
@@ -1352,6 +1352,7 @@ internal static partial class HuntTests
         internal readonly List<string> SubmittedText = [];
         private string? _typedText;
         internal Action? OnLeftDown;
+        internal Action? OnRightDown;
         internal Action? OnForwardDown;
         internal Action<string>? OnKeyPress;
         internal bool FailLeftDown;
@@ -1362,6 +1363,7 @@ internal static partial class HuntTests
         internal Action<int, int>? OnMouseMove;
         internal int Releases;
         internal int ForwardUps;
+        internal bool ControlDown;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
         {
@@ -1389,12 +1391,14 @@ internal static partial class HuntTests
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (key == "ControlKey") ControlDown = true;
             if (key == "W") OnForwardDown?.Invoke();
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (key == "ControlKey") ControlDown = false;
             if (key == "W") ForwardUps++;
             return Task.FromResult(OperationResult.Ok());
         }
@@ -1403,6 +1407,7 @@ internal static partial class HuntTests
             cancellationToken.ThrowIfCancellationRequested();
             (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("down");
             if (button == InputMouseButton.Left) OnLeftDown?.Invoke();
+            if (button == InputMouseButton.Right) OnRightDown?.Invoke();
             return Task.FromResult(button == InputMouseButton.Left && FailLeftDown
                 ? OperationResult.Fail("Simulated lost mouse-down acknowledgement.") : OperationResult.Ok());
         }

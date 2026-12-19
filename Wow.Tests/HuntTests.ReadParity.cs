@@ -199,7 +199,7 @@ internal static partial class HuntTests
             var bot = new HuntController(Settings with { Mode = HuntMode.Stationary }, game, log, [], [],
                 progressMonitor: tracker.Progress, workflows: store);
             var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: Scope.ProcessId, CharacterName: "测试")
-                { Actor = Scope, ForegroundProcessIdentity = 42 };
+                { Actor = Scope, ProcessIdentity = 42 };
             var request = 0;
             try
             {
@@ -219,7 +219,7 @@ internal static partial class HuntTests
     internal static async Task WorldRecoverySequenceAsync()
     {
         var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: Scope.ProcessId, CharacterName: "测试")
-            { Actor = Scope, ForegroundProcessIdentity = 45 };
+            { Actor = Scope, ProcessIdentity = 45 };
         for (var count = 0; count <= 3; count++)
         {
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));

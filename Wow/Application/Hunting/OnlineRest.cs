@@ -47,11 +47,16 @@ internal sealed class OnlineRest(TimeProvider? time = null, Random? random = nul
         }
     }
 
-    internal async Task TryHearthstoneAsync(Func<Task<HearthstoneUseResult>> hearthstone, IAppLogger logger)
+    internal async Task TryHearthstoneAsync(Func<Task<HearthstoneUseResult>> hearthstone, IAppLogger logger,
+        Action? onArrived = null)
     {
         if (Arrived || _clock.GetUtcNow() < _retryAt) return;
         var result = await hearthstone().ConfigureAwait(false);
-        if (result == HearthstoneUseResult.AtBindPoint) _actionAt = NextAction();
+        if (result == HearthstoneUseResult.AtBindPoint)
+        {
+            onArrived?.Invoke();
+            _actionAt = NextAction();
+        }
         _retryAt = _clock.GetUtcNow().AddSeconds(result switch
         {
             HearthstoneUseResult.Deferred => 3,

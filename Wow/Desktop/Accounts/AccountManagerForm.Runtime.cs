@@ -103,7 +103,7 @@ internal sealed partial class AccountManagerForm
     {
         var profiles = ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId).ToArray();
         return Task.Run(() => Task.WhenAll(_workspace.Schedules.TickAsync(profiles, token),
-            _workspace.RestPlans.EnsureAsync(profiles, _workspace.Logger, token)), token);
+            _workspace.RestPlans.EnsureAsync(profiles.Where(p => p.Schedule?.OnlineRest != true), _workspace.Logger, token)), token);
     });
 
     private AccountProfile[] ProfilesOnScreen() => _grid.Rows.Cast<DataGridViewRow>()

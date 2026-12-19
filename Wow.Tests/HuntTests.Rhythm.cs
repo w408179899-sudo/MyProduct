@@ -183,7 +183,7 @@ internal static partial class Program
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
         var original = accounts.Load().Single();
         var read = new WorkerRhythmSettings(fixture.AccountsPath, new JsonAccountProfileStore(fixture.AccountsPath),
-            original, NoOpAppLogger.Instance);
+            original, NoOpAppLogger.Instance, new WeeklyRestPlanStore(fixture.Root, TimeProvider.System));
         Require(!read.Read().DynamicBehavior);
         var legacy = JsonSerializer.Deserialize<HuntRhythm>("""{"pace":0,"dynamicBehavior":true}""",
             new JsonSerializerOptions(JsonSerializerDefaults.Web));

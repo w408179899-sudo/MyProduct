@@ -3114,7 +3114,7 @@
   <data name="默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。" xml:space="preserve"><value>The default time zone is Beijing time. To change it, open Time zone and enter the difference from UTC in minutes. For example, use 540 for UTC+9.</value></data>
   <data name="请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。" xml:space="preserve"><value>Enter the full item name. Matching ignores case. Linen Cloth will not match Bolt of Linen Cloth.</value></data>
   <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If Linen Cloth appears under both Keep and Sell, it stays in your bag.</value></data>
-  <data name="「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。遇到放弃任务提示时默认选「否」。" xml:space="preserve"><value>Sell sends items to a vendor. Discard destroys matching stacks when hunting starts and after looting. The script selects No by default if deletion would abandon quests.</value></data>
+  <data name="「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。任务物品也会自动点「是」，可能同时放弃相关任务。" xml:space="preserve"><value>Sell sends items to a vendor. Discard destroys matching stacks when hunting starts and after looting. The script also selects Yes for quest items, which may abandon related quests.</value></data>
   <data name="比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。" xml:space="preserve"><value>If you set health to sit below 40% and stand at 90%, ending a fight at 35% triggers sitting. At 90%, your health is ready for standing.</value></data>
   <data name="只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。" xml:space="preserve"><value>Set Sit below to 0 for any row you want to ignore, such as mana or pet health.</value></data>
   <data name="在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。" xml:space="preserve"><value>Pick the same key you use to sit and stand in the game.</value></data>
@@ -3129,16 +3129,10 @@
   <data name="全天挂机" xml:space="preserve"><value>Online all day</value></data>
   <data name="挂机区间重叠，请调整上线或下线时间。" xml:space="preserve"><value>Time windows overlap. Adjust the start or end time.</value></data>
   <data name="可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。" xml:space="preserve"><value>Add multiple windows. Adjacent windows like 08:00–12:00 and 12:00–16:00 run continuously. Windows must not overlap, even across midnight.</value></data>
-  <data name="空闲期间在线休息" xml:space="preserve"><value>Stay online between runs</value></data>
+  <data name="启用 7 天休息计划" xml:space="preserve"><value>Enable 7-day rest plan</value></data>
   <data name="在线休息" xml:space="preserve"><value>Rest online</value></data>
-  <data name="两种模式只能选一种。选「定时挂机」时，只在挂机区间内挂机，其余时间下线。选「空闲期间在线休息」时，只在休息区间内回城待机，其余时间正常挂机。例如休息设为 12:00–13:00，脱战后用炉石回城，每隔 3～5 分钟按一次空格、A 或 D，A 和 D 成对出现，中间可穿插空格，13:00 恢复挂机。" xml:space="preserve"><value>Choose one mode. Run Schedule hunts during the listed windows and exits at other times. Online rest keeps the character online and hunts outside the rest windows. For a 12:00–13:00 rest, finish combat, use the Hearthstone, press Space, A or D every 3–5 minutes and resume hunting at 13:00. A and D are paired, with optional Spaces between them.</value></data>
-  <data name="全天在线休息" xml:space="preserve"><value>Rest online all day</value></data>
+  <data name="定时挂机和 7 天休息计划只能选一种。定时挂机在区间外下线。启用 7 天休息计划后，账号按每天的计划脱战回城，保持在线，休息结束自动恢复挂机。休息期间跳过定时重登。" xml:space="preserve"><value>Choose either scheduled hunting or the 7-day rest plan. Scheduled hunting logs out between windows. The rest plan returns the character to town after combat, stays online, skips restarts during breaks and resumes hunting when each break ends.</value></data>
   <data name="恢复挂机" xml:space="preserve"><value>Resume hunting</value></data>
-  <data name="＋ 添加休息区间" xml:space="preserve"><value>+ Add rest window</value></data>
-  <data name="休息开始" xml:space="preserve"><value>Rest from</value></data>
-  <data name="休息结束" xml:space="preserve"><value>Until</value></data>
-  <data name="请添加休息区间或取消在线休息。" xml:space="preserve"><value>Add a rest window or turn off online rest.</value></data>
-  <data name="休息区间重叠，请调整休息时间。" xml:space="preserve"><value>Rest windows overlap. Adjust the rest times.</value></data>
   <data name="搜索名单或输入关键字" xml:space="preserve"><value>Search or enter keyword</value></data>
   <data name="添加关键字" xml:space="preserve"><value>Add keyword</value></data>
   <data name="输入可搜索名单。添加 *科多兽* 后，名字含“科多兽”的怪物都会被过滤。" xml:space="preserve"><value>Type to search. Adding *Kodo* excludes all names containing “Kodo”.</value></data>

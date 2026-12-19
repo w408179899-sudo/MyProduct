@@ -8,14 +8,31 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
     IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement) : IGameLoginSession
 {
+    private bool _shortcutSent;
+
     public Task<GameLoginSnapshot> ReadAsync(string characterName, CancellationToken token) =>
         snapshots.ReadAsync(token);
 
     public async Task<bool> TryPerformAsync(GameLoginSnapshot expected, string characterName, CancellationToken token)
     {
         CheckAuthorization(token);
-        if (expected.Action == LoginAction.None || expected.Bounds.IsEmpty ||
+        if (expected.Action == LoginAction.None ||
             !await snapshots.VerifyAsync(expected, token).ConfigureAwait(false)) return false;
+        if (expected.Action is LoginAction.OpenBattleNet or LoginAction.LaunchGame)
+        {
+            // The shortcut also brings an existing tray instance back to the desktop.
+            if (!_shortcutSent)
+            {
+                CheckAuthorization(token);
+                await OpenLauncherAsync(input, token).ConfigureAwait(false);
+                _shortcutSent = true;
+            }
+            if (expected.Action == LoginAction.OpenBattleNet) return true;
+            await Task.Delay(TimeSpan.FromSeconds(8), token).ConfigureAwait(false);
+            return await LaunchAsync(input, expected.Bounds, ct => snapshots.VerifyAsync(expected, ct),
+                CheckAuthorization, token).ConfigureAwait(false);
+        }
+        if (expected.Bounds.IsEmpty) return false;
         var bounds = expected.Bounds;
         var point = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
         var mover = new FeedbackMouseMover(input, ct => snapshots.ReadCursorAsync(expected, ct), movementMode: pointMouseMovement);
@@ -31,25 +48,56 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
             return true;
         }
 
-        await ClickAsync(token).ConfigureAwait(false);
-        if (expected.Action is LoginAction.OpenBattleNet or LoginAction.EnterCharacter)
+        await ClickAsync(input, token).ConfigureAwait(false);
+        if (expected.Action == LoginAction.EnterCharacter)
         {
             // The character-selection double-click threshold belongs to the game UI.
             await Task.Delay(65, token).ConfigureAwait(false);
-            // Multiple desktop windows share the Explorer process. Recheck the handle between clicks.
-            var verified = expected.DesktopCandidates > 1
-                ? await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false)
-                : await snapshots.VerifyForegroundPointerAsync(expected, token).ConfigureAwait(false);
-            if (verified)
+            if (await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false))
             {
                 CheckAuthorization(token);
-                await ClickAsync(token).ConfigureAwait(false);
+                await ClickAsync(input, token).ConfigureAwait(false);
             }
         }
         return true;
     }
 
-    private async Task ClickAsync(CancellationToken token)
+    internal static async Task OpenLauncherAsync(IKeyboardInput input, CancellationToken token)
+    {
+        try
+        {
+            if (!(await input.KeyDownAsync("ControlKey", token).ConfigureAwait(false)).Success ||
+                !(await input.PressKeyAsync("Alt+B", TimeSpan.FromMilliseconds(75), token).ConfigureAwait(false)).Success)
+                throw new InvalidOperationException("战网启动快捷键 Ctrl+Alt+B 未获得设备确认。");
+        }
+        finally
+        {
+            using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            if (!(await input.KeyUpAsync("ControlKey", release.Token).ConfigureAwait(false)).Success)
+                throw new InvalidOperationException("战网启动快捷键 Ctrl 松键未获得设备确认。");
+        }
+    }
+
+    internal static async Task<bool> LaunchAsync(IKeyboardInput input, Rectangle bounds,
+        Func<CancellationToken, Task<bool>> verify, Action<CancellationToken> authorize, CancellationToken token)
+    {
+        if (bounds.IsEmpty || !new Rectangle(0, 0, 1280, 720).Contains(bounds)) return false;
+        // Single display, 1:1 pointer speed, acceleration off. Recheck the same launcher before each input.
+        foreach (var (dx, dy) in new[] { (-1280, -720), (bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2) })
+        {
+            if (!await verify(token).ConfigureAwait(false)) return false;
+            authorize(token);
+            if (!(await input.MoveMouseRelativeAsync(dx, dy, token).ConfigureAwait(false)).Success)
+                throw new InvalidOperationException("战网鼠标定位未获得设备确认。");
+            await Task.Delay(100, token).ConfigureAwait(false);
+        }
+        if (!await verify(token).ConfigureAwait(false)) return false;
+        authorize(token);
+        await ClickAsync(input, token).ConfigureAwait(false);
+        return true;
+    }
+
+    private static async Task ClickAsync(IKeyboardInput input, CancellationToken token)
     {
         try
         {

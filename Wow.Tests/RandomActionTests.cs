@@ -1,7 +1,9 @@
+using System.Numerics;
 using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Vmm;
 
@@ -27,6 +29,7 @@ internal static class RandomActionTests
         }
         var panels = File.ReadAllText(Path.Combine(root.FullName, "Wow/Infrastructure/Vmm/DmaHuntSession.Panels.cs"));
         if (!panels.Contains("snapshots.TryPanelActionAsync(") || !panels.Contains("snapshots.CheckMapAsync(") ||
+            !panels.Contains("snapshots.ClearActionPanelsAsync(") ||
             new[] { "ObservePanels(", "ObserveMapWindow(", "WowRecoveryUi", "WowSkillReader" }.Any(panels.Contains))
             throw new Exception("Panel input and confirmation must use the snapshot provider");
         var engine = worker.IndexOf("new HuntActionEngine(", StringComparison.Ordinal);
@@ -103,7 +106,7 @@ internal static partial class HuntTests
 {
     private sealed partial class FakeReader : IWowPanelSource
     {
-        internal bool MapShown, BagsShown, PartialPanel, OtherShown;
+        internal bool MapShown, BagsShown, PartialPanel, OtherShown, BlockingWindow;
         internal string ActiveFrame = "ProfessionsFrame";
         internal int MapReads;
         public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
@@ -112,7 +115,7 @@ internal static partial class HuntTests
             return new(new(session, MapShown), !PartialPanel);
         }
         public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token) =>
-            new(new(session, MapShown, BagsShown, false, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
+            new(new(session, MapShown, BagsShown, BlockingWindow, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
     }
 
     private sealed class PanelClock : TimeProvider
@@ -190,6 +193,105 @@ internal static partial class HuntTests
         }
         await game.FaceAsync(world, Start, (_, _) => Task.FromResult(false), default);
         Check(!source.OtherShown && !source.MapShown && input.Keys.SequenceEqual([key.ToString(), key.ToString()]), "Close before mouse");
+    }
+
+    internal static async Task CloseWindowsBeforeInputAsync()
+    {
+        var failures = new List<string>();
+        foreach (var action in new[] { "转向", "移动", "鼠标选怪" })
+        foreach (var window in new[] { "无窗口", "地图", "背包", "角色面板", "阻挡弹窗", "多层窗口" })
+        {
+            var layered = window == "多层窗口";
+            var unit = new NearbyMonster(Guid.NewGuid(), 1, "目标", new(10, 0, -1.15m));
+            var camera = new CameraProjection(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.2217305f);
+            var reader = new FakeReader
+            {
+                MapShown = layered || window == "地图", BagsShown = layered || window == "背包",
+                OtherShown = layered || window == "角色面板", ActiveFrame = "CharacterFrame",
+                BlockingWindow = window == "阻挡弹窗",
+                Monsters = new(new(Scope, [unit]), true),
+                Pose = new(new(Scope, new(Position(Start),
+                    new RouteCamera(action == "转向" ? 90 : 0, 10, Now) { Projection = camera }, false)), true)
+            };
+            bool Open() => reader.MapShown || reader.BagsShown || reader.OtherShown || reader.BlockingWindow;
+            var input = new RecordingInput();
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+            var engine = new HuntActionEngine(new ExamplePolicy(), new PanelClock(), new SelectFirst(PanelKey.M));
+            var game = new DmaHuntSession(provider, input, input, actions: engine, monsterSnap: new() { UseLeftClick = true });
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var world = await game.ReadWorldAsync(stop.Token);
+            var attempted = false;
+            var premature = false;
+            void Started(string actual)
+            {
+                premature |= Open();
+                // Walking can acquire the camera before pressing W.
+                if (action != actual) return;
+                attempted = true;
+                stop.Cancel();
+            }
+            input.OnRightDown = () => Started("转向");
+            input.OnForwardDown = () => Started("移动");
+            input.OnLeftDown = () => Started("鼠标选怪");
+            input.OnMouseMove = (dx, dy) =>
+            {
+                premature |= Open();
+                reader.RecoveryUi = new(Scope, new(new(dx, dy), new(0, 0, 1280, 720)));
+            };
+            input.OnKeyPress = key =>
+            {
+                if (key == "M") reader.MapShown = !reader.MapShown;
+                if (key == "SHIFT-B") reader.BagsShown = !reader.BagsShown;
+                if (key == "C") reader.OtherShown = !reader.OtherShown;
+                if (key != "Escape") return;
+                if (reader.BlockingWindow) reader.BlockingWindow = false;
+                else if (reader.MapShown) reader.MapShown = false;
+                else if (reader.OtherShown) reader.OtherShown = false;
+                else reader.BagsShown = false;
+            };
+            var goal = new HuntRoutePoint(20, 0, 0);
+            try
+            {
+                if (action == "转向")
+                    await game.FaceAsync(world, goal, (_, _) => Task.FromResult(true), stop.Token);
+                else if (action == "移动")
+                    await game.MoveAsync(world, new CoordinateRoute(world.Position.MapId, Start, [goal], 20).ToWalkRequest(),
+                        (_, _) => Task.FromResult(true), stop.Token);
+                else
+                    await game.TryInputAsync(world, HuntInput.SelectEnemy, stop.Token, candidate: unit.Id);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            if (premature || Open() || !attempted)
+                failures.Add($"{action}/{window} " + (premature ? "窗口未关就输入" : Open() ? "未关窗" : "未执行动作"));
+        }
+        Check(failures.Count == 0, string.Join("，", failures));
+    }
+
+    internal static async Task PanelClosureConfirmationAsync()
+    {
+        foreach (var changeSession in new[] { false, true })
+        {
+            var reader = new FakeReader { BagsShown = true };
+            var input = new RecordingInput();
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var game = new DmaHuntSession(provider, input, input);
+            var world = await game.ReadWorldAsync(stop.Token);
+            input.OnKeyPress = _ =>
+            {
+                reader.BagsShown = false;
+                if (changeSession) reader.Scope = Scope with { Player = Guid.NewGuid() };
+                else reader.PartialPanel = true;
+            };
+            var entered = false;
+            var result = await game.FaceAsync(world, Point1, (_, _) =>
+            {
+                entered = true;
+                return Task.FromResult(false);
+            }, stop.Token);
+            Check(result == HuntMove.Interrupted && !entered && input.Keys.SequenceEqual(["Escape"]) &&
+                input.CameraButtons.Count == 0, "关窗后没有同会话的完整确认时不重复按键或启动转向。");
+        }
     }
 
     internal static async Task PanelActionsAsync()

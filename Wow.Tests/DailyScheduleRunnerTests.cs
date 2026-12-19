@@ -133,31 +133,10 @@ internal static class DailyScheduleRunnerTests
 
     public static Task RestValidationAsync()
     {
-        var schedule = new DailyScheduleSettings { OnlineEnabled = true, OnlineRest = true, OnlineStart = "06:00",
-            OnlineEnd = "12:00", AdditionalWindows = [new("13:00", "17:00"), new("18:00", "23:59")] };
-        schedule.RestWindows = DailySchedule.RestDefaults(schedule);
-        Require(schedule.RestWindows is [{ Start: "12:00", End: "13:00" }, { Start: "17:00", End: "18:00" },
-            { Start: "23:59", End: "06:00" }], "Seed all gaps, including the overnight window.");
-        var saved = schedule.Normalize();
-        schedule.RestWindows.Clear();
-        Require(saved.RestWindows?.Count == 3, "Rest rows must be independent copies.");
-        foreach (var bad in new DailyWindow[] { new("05:59","06:01"), new("12:10","12:40"), new("23:00","07:00") })
-        {
-            var draft = saved.Clone();
-            draft.RestWindows!.Add(bad);
-            try { draft.Normalize(); throw new InvalidOperationException("Rest overlap accepted."); }
-            catch (FormatException) { }
-        }
-        Require(saved.OnlineRest && !saved.OnlineEnabled && saved.Enabled, "Legacy double selection becomes online rest only.");
-        saved.RestWindows = [new("09:00","10:00")];
-        saved = saved.Normalize();
-        Require(DailySchedule.IsResting(saved, DateTimeOffset.Parse("2026-12-15T09:15:00+08:00")),
-            "Inactive upper times must not conflict.");
-        var allDay = new DailyScheduleSettings { OnlineRest = true,
-            RestWindows = [new("00:00","12:00"), new("12:00","00:00")] }.Normalize();
-        var noon = DateTimeOffset.Parse("2026-12-15T12:00:00+08:00");
-        Require(DailySchedule.IsResting(allDay, noon) && DailySchedule.NextResume(allDay, noon) > noon,
-            "Adjacent all-day rest must respect manual stop.");
+        var saved = JsonSerializer.Deserialize<DailyScheduleSettings>(
+            """{"OnlineEnabled":true,"OnlineRest":true,"OnlineStart":"06:00","OnlineEnd":"12:00","RestWindows":[{"Start":"","End":""}]}""")!.Normalize();
+        Require(saved.OnlineRest && !saved.OnlineEnabled && saved.Enabled, "Old rest accounts use weekly mode.");
+        Require(!JsonSerializer.Serialize(saved).Contains("RestWindows"), "Drop obsolete rows.");
         saved.OnlineRest = false;
         saved.OnlineEnabled = true;
         Require(DailySchedule.Current(saved, DateTimeOffset.Parse("2026-12-15T12:00:00+08:00")).Action ==
@@ -165,60 +144,86 @@ internal static class DailyScheduleRunnerTests
         return Task.CompletedTask;
     }
 
-    public static async Task CustomRestAsync()
+    public static async Task WeeklyRestExecutionAsync()
     {
         var root = Directory.CreateTempSubdirectory("wow-rest-window-");
         try
         {
             var clock = new TestClock("2026-12-15T12:15:00+08:00");
             var runtime = new Runtime();
-            var settings = JsonSerializer.Deserialize<DailyScheduleSettings>(
-                """{"OnlineEnabled":false,"OnlineRest":true,"OnlineStart":"06:00","OnlineEnd":"12:00","RestWindows":[{"Start":"12:30","End":"13:00"},{"Start":"23:59","End":"06:00"}]}""")!.Normalize();
+            var settings = new DailyScheduleSettings { OnlineRest = true, RestartEnabled = true, RestartTimes = ["12:45"] };
             var profile = new AccountProfile(Guid.NewGuid(), "rest", "TestHunter", null) { Schedule = settings };
             var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
-            Require(!DailySchedule.IsResting(settings, clock.GetUtcNow()), "Outside rest, hunt normally.");
-            Require(DailySchedule.NextOccurrence(settings, clock.GetUtcNow())?.Action == DailyScheduleAction.Rest,
-                "Preview the next rest start.");
+            var store = new WeeklyRestPlanStore(root.FullName, clock);
+            var plan = (await store.LoadAsync(profile.Id, settings.UtcOffset, default))!;
+            var first = plan.Days[0].Date;
+            plan.Days[0] = new RestDay(first, 300, 0, new(1380,180), [new(750,30), new(900,120), new(1100,90)]);
+            for (int i = 1; i < 7; i++)
+                plan.Days[i] = new RestDay(first.AddDays(i), 300, 120, new(1380,180), [new(750,30), new(900,90)]);
+            Require(plan.Valid(profile.Id), "Valid dated fixture.");
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, profile.Id.ToString("N"), "weekly-rest.json"),
+                JsonSerializer.Serialize(plan));
             await schedules.TickAsync([profile], default);
-            clock.Set("2026-12-15T12:30:00+08:00");
+            var path = Path.Combine(root.FullName, "accounts.json");
+            var accounts = new Wow.Infrastructure.Accounts.JsonAccountProfileStore(path);
+            accounts.Update(_ => [profile]);
+            var worker = new WorkerRhythmSettings(path, accounts, profile, NoOpAppLogger.Instance, store);
+            Require(worker.ScheduledAction() == DailyScheduleAction.Start, "Hunt before the first break.");
+            clock.Set("2026-12-15T12:45:00+08:00");
+            Require(worker.ScheduledAction() == DailyScheduleAction.Rest && worker.RestUntil() == clock.GetUtcNow().AddMinutes(15),
+                "Worker follows the same ordinary break.");
             await schedules.TickAsync([profile], default);
-            Require(runtime.Lifecycle.SequenceEqual(["login","start"]), "Continue online when the rest begins.");
+            Require(runtime.Lifecycle.SequenceEqual(["login","start"]), "Skip restart during the short rest.");
             await schedules.ManualAsync(profile, false, default);
-            await schedules.ManualAsync(profile, true, default);
-            Require(runtime.Actions.Last() == "start", "Allow manual start while resting.");
+            clock.Set("2026-12-15T12:59:00+08:00");
+            await schedules.TickAsync([profile], default);
+            Require(runtime.Actions.Last() == "stop", "Respect pause until the actual rest end.");
             clock.Set("2026-12-15T13:00:00+08:00");
             await schedules.TickAsync([profile], default);
-            Require(!runtime.Lifecycle.Contains("exit") && DailySchedule.Current(settings, clock.GetUtcNow()).Action ==
-                DailyScheduleAction.Start, "Resume hunting without logging out.");
-            clock.Set("2026-12-16T05:59:00+08:00");
-            Require(DailySchedule.IsResting(settings, clock.GetUtcNow()), "Overnight rest.");
-            Require(DailySchedule.NextOccurrence(settings, clock.GetUtcNow())?.Action == DailyScheduleAction.Start,
-                "Resume at 06:00 without exiting.");
+            Require(runtime.Actions.Last() == "start" && !runtime.Lifecycle.Contains("exit"), "Resume without exiting.");
+            Require(worker.RestUntil() == null && worker.ScheduledAction() == DailyScheduleAction.Start, "Worker resumes.");
+            clock.Set("2026-12-15T23:55:00+08:00");
+            await schedules.ManualAsync(profile, false, default);
+            clock.Set("2026-12-16T00:05:00+08:00");
+            await schedules.TickAsync([profile], default);
+            Require(worker.RestUntil() == clock.GetUtcNow().AddMinutes(115) && runtime.Actions.Last() == "stop",
+                "The long rest carries over without waking a paused worker.");
+            clock.Set("2026-12-16T02:00:00+08:00");
+            await schedules.TickAsync([profile], default);
+            Require(worker.RestUntil() == null && runtime.Actions.Last() == "start", "Resume after the carry.");
+            var file = Path.Combine(root.FullName, profile.Id.ToString("N"), "weekly-rest.json");
+            var valid = await File.ReadAllTextAsync(file);
+            await File.WriteAllTextAsync(file, "{}");
+            await File.WriteAllTextAsync(file + ".bak", "{}");
+            await schedules.ManualAsync(profile, false, default);
+            await File.WriteAllTextAsync(file, valid);
+            clock.Set("2026-12-16T12:32:00+08:00");
+            await schedules.TickAsync([profile], default);
+            Require(runtime.Actions.Last() == "stop", "A damaged plan must not lose a manual stop.");
+            await schedules.ManualAsync(profile, true, default);
+            Require(runtime.Actions.Last() == "start", "Manual start clears the pause during rest.");
+            await store.ResetAsync(profile.Id, settings.UtcOffset, default);
+            clock.Set("2026-12-16T12:40:00+08:00");
+            Require(worker.RestUntil() == clock.GetUtcNow().AddMinutes(20), "Reset preserves the current break.");
+            clock.Set("2026-12-16T15:10:00+08:00");
+            Require(worker.RestUntil() == clock.GetUtcNow().AddMinutes(80), "Later breaks still use the active plan.");
         }
         finally { root.Delete(recursive: true); }
     }
 
-    public static async Task OnlineRestAsync()
+    public static Task OnlineRestAsync()
     {
-        var root = Directory.CreateTempSubdirectory("wow-rest-");
-        try
-        {
-            var clock = new TestClock("2026-12-15T06:00:00+08:00");
-            var runtime = new Runtime();
-            var settings = JsonSerializer.Deserialize<DailyScheduleSettings>(
-                """{"OnlineEnabled":true,"OnlineRest":true,"OnlineStart":"06:00","OnlineEnd":"12:00","AdditionalWindows":[{"Start":"13:00","End":"17:00"},{"Start":"18:00","End":"23:59"}]}""")!;
-            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "TestHunter", null) { Schedule = settings };
-            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
-            foreach (var time in new[] { "06:00", "12:00", "13:00", "17:00", "18:00", "23:59" })
-            {
-                clock.Set($"2026-12-15T{time}:00+08:00");
-                Require(DailySchedule.IsResting(settings, clock.GetUtcNow()) == (time is "12:00" or "17:00" or "23:59"),
-                    "Only the gaps are rest time.");
-                await schedules.TickAsync([profile], CancellationToken.None);
-            }
-            Require(runtime.Lifecycle.SequenceEqual(["login", "start"]), "Online rest must keep the worker and game running through all three gaps.");
-        }
-        finally { root.Delete(recursive: true); }
+        var now = DateTimeOffset.Parse("2026-12-15T23:30:00+08:00");
+        var plan = WeeklyRestPlan.Roll(Guid.NewGuid(), now.Offset, new DateOnly(2026,12,15), null, new Random(22));
+        plan.Days[0] = new RestDay(plan.Days[0].Date, 300, 0, new(1380,180), [new(400,120),new(800,120)]);
+        plan.Days[1] = new RestDay(plan.Days[1].Date, 360, 120, new(800,180), [new(200,30),new(500,30)]);
+        var settings = new DailyScheduleSettings { OnlineRest = true, RestTransitions = plan.Transitions() }.Normalize();
+        Require(DailySchedule.IsResting(settings, now) && DailySchedule.IsResting(settings, now.AddHours(2)), "Overnight rest.");
+        Require(DailySchedule.NextResume(settings, now) == now.AddMinutes(150) &&
+            DailySchedule.NextOccurrence(settings, now)?.Action == DailyScheduleAction.Start, "Resume at 02:00.");
+        Require(!DailySchedule.IsResting(settings, now.AddMinutes(150)) &&
+            DailySchedule.IsResting(settings, now.AddMinutes(230)), "Use tomorrow's own slots.");
+        return Task.CompletedTask;
     }
 
     public static async Task MultipleWindowsAsync()

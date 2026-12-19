@@ -14,9 +14,14 @@ internal sealed partial class DmaMerchantSale
         if (start.Position.MapId != city.MapId || !Ready(start, start)) throw new InvalidOperationException("请在整备城市所在大陆的安全位置开始整备。");
         var frame = start;
         var flight = city.Flight;
-        if (!city.InCity(frame.Position.Point) && settings.UseCityHearthstone)
+        if (settings.UseCityHearthstone)
         {
             var outcome = await game.TryCityHearthstoneAsync(frame, city, token).ConfigureAwait(false);
+            for (var retry = 0; outcome == HearthstoneUseResult.Deferred && retry < 3; retry++)
+            {
+                await Task.Delay(250, token).ConfigureAwait(false);
+                outcome = await game.TryCityHearthstoneAsync(frame, city, token).ConfigureAwait(false);
+            }
             log.Info("maintenance.city.hearth", new Dictionary<string, object?> { ["result"] = outcome.ToString() });
             if (outcome == HearthstoneUseResult.Sent)
             {

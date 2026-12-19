@@ -38,13 +38,21 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             while (true)
             {
                 var retry = await BoardOnceAsync(existing, afterKey).ConfigureAwait(false);
-                for (var retries = 0; retry is { } cause && retries < TaxiBoardingRetries; retries++)
+                // Opening the dialogue, publishing the map and loading its buttons have separate budgets.
+                // A retry check that times out still belongs to the stage that requested it.
+                var retries = new Dictionary<string, int>();
+                while (!committed && retry is { } cause)
                 {
+                    var stage = cause.WaitFor ?? cause.Phase;
+                    var count = retries.GetValueOrDefault(stage);
+                    if (count >= TaxiBoardingRetries) break;
+                    retries[stage] = count + 1;
                     boardingAttempt++;
                     logger?.Info("hunt.maintenance.taxi_boarding_retry", new Dictionary<string, object?>
                     {
                         ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
-                        ["boardingAttempt"] = boardingAttempt, ["reason"] = "window_timeout", ["phase"] = cause.Phase,
+                        ["boardingAttempt"] = boardingAttempt, ["reason"] = cause.Reason, ["phase"] = cause.Phase,
+                        ["stageRetry"] = count + 1,
                         ["waitFor"] = cause.WaitFor, ["retryDelayMs"] = (int)TaxiBoardingRetryDelay.TotalMilliseconds
                     });
                     await Task.Delay(TaxiBoardingRetryDelay, token).ConfigureAwait(false);
@@ -55,7 +63,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     WowSnapshotStamp? reopened = null;
                     using (var check = CancellationTokenSource.CreateLinkedTokenSource(token))
                     {
-                        check.CancelAfter(TaxiMasterWindowTimeout);
+                        check.CancelAfter(cause.Phase == "flight_map" ? TaxiMapTimeout : TaxiMasterWindowTimeout);
                         try
                         {
                             var current = await snapshots.ReadTaxiRetryStateAsync(expected.Session, check.Token).ConfigureAwait(false);
@@ -78,7 +86,6 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                         catch (OperationCanceledException) when (!token.IsCancellationRequested && check.IsCancellationRequested)
                         {
                             Unavailable("window_timeout", "retry_check");
-                            retry = ("retry_check", null);
                             continue;
                         }
                     }
@@ -121,7 +128,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             }
         }
 
-        async Task<(string Phase, string? WaitFor)?> BoardOnceAsync(TaxiWindow? existing, WowSnapshotStamp? afterKey)
+        async Task<(string Phase, string? WaitFor, string Reason)?> BoardOnceAsync(TaxiWindow? existing, WowSnapshotStamp? afterKey)
         {
             var masterWaitStarted = Stopwatch.GetTimestamp();
             var master = existing is { MapOpen: true } or { GossipOpen: true, Service: not null }
@@ -132,7 +139,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             {
                 Unavailable(master.Failure ?? "window_timeout", "master_window", master.Window,
                     (long)Stopwatch.GetElapsedTime(masterWaitStarted).TotalMilliseconds);
-                return master.Failure == "window_timeout" ? ("master_window", null) : null;
+                return master.Failure == "window_timeout" ? ("master_window", null, master.Failure) : null;
             }
 
             if (!opened.MapOpen && opened.Service is { } service && !await OpenTaxiMapAsync(service).ConfigureAwait(false))
@@ -146,7 +153,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 {
                     Unavailable(failure, "flight_map", map.Window,
                         (long)Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds, waitFor: "map_open");
-                    return failure == "window_timeout" ? ("flight_map", "map_open") : null;
+                    return failure == "window_timeout" ? ("flight_map", "map_open", failure) : null;
                 }
             }
 
@@ -160,7 +167,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             {
                 Unavailable(buttons.Failure ?? "window_timeout", "flight_map", buttons.Window,
                     (long)Stopwatch.GetElapsedTime(buttonsWaitStarted).TotalMilliseconds, waitFor: "buttons");
-                return buttons.Failure == "window_timeout" ? ("flight_map", "buttons") : null;
+                return buttons.Failure is "window_timeout" or "map_closed" ? ("flight_map", "buttons", buttons.Failure) : null;
             }
 
             if (directory is not null)

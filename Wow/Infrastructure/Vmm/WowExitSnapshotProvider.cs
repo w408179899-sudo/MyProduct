@@ -30,7 +30,7 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         _characterName = characterName;
         _original = original;
         _readLogin = readLogin;
-        _windows = new(vmm, logger);
+        _windows = new(vmm);
         _vmm = vmm;
         _exit = new("exit.ui", ReadScope, CaptureAsync, logger,
             frame =>
@@ -119,10 +119,8 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         if (stage == GameExitStage.Waiting && (TargetChanged(scope) || await LoginCanResumeAsync(scope, token).ConfigureAwait(false)))
             stage = GameExitStage.RecheckLogin;
         var state = new GameExitSnapshot(stage, ProcessId: _original?.ProcessId ?? 0) { SessionGeneration = generation };
-        if (stage == GameExitStage.Waiting && _windows.ReadForeground(token) is { } foreground &&
-            DesktopProcessIdentity.From(foreground.Owner) == scope.Game &&
-            _windows.ReadVerifiedForegroundWindow(foreground, token) is { UsableTopLevel: true } window)
-            state = state with { Action = GameExitAction.CloseWindow, Window = window.Handle };
+        if (stage == GameExitStage.Waiting && scope.Game.Pid != 0 && scope.Game.Process != 0)
+            state = state with { Action = GameExitAction.CloseWindow, Identity = scope.Game.Process };
         return state;
     }
 
@@ -131,14 +129,14 @@ internal sealed class WowExitSnapshotProvider : IDisposable
         if (_original?.Stage != LoginStage.Disconnected || _readLogin is null) return false;
         var state = await _readLogin(token).ConfigureAwait(false);
         return state.Stage is LoginStage.CharacterSelection or LoginStage.InWorld &&
-            state.ProcessId == scope.Game.Pid && state.ForegroundProcessIdentity == scope.Game.Process;
+            state.ProcessId == scope.Game.Pid && state.ProcessIdentity == scope.Game.Process;
     }
 
     private bool TargetChanged(ExitScope scope)
     {
         if (_original is { } original)
-            return original.ForegroundProcessIdentity == 0 || original.ProcessId != scope.Game.Pid ||
-                original.ForegroundProcessIdentity != scope.Game.Process ||
+            return original.ProcessIdentity == 0 || original.ProcessId != scope.Game.Pid ||
+                original.ProcessIdentity != scope.Game.Process ||
                 scope.Actor is { } actor && original.Actor != actor;
         return _actor is { } expected && (_process != scope.Game || scope.Actor is { } current && expected != current);
     }

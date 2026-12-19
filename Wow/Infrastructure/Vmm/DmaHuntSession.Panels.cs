@@ -52,6 +52,26 @@ internal sealed partial class DmaHuntSession : IHuntPanels
         }, token).ConfigureAwait(false);
     }
 
+    private async Task<bool> ClearActionPanelsAsync(SkillGameSession session, CancellationToken token)
+    {
+        if (_panel is { } panel && panel.Session == session && !snapshots.HasPendingTrade())
+        {
+            try { await ClosePanelAsync(token).ConfigureAwait(false); }
+            catch (TimeoutException) { return false; }
+        }
+        var cleared = await snapshots.ClearActionPanelsAsync(session, async ct =>
+        {
+            await ReleaseCameraAsync().ConfigureAwait(false);
+            var sent = await input.PressKeyAsync("Escape", Tap, ct).ConfigureAwait(false);
+            logger?.Info("hunt.panel.close_requested", new Dictionary<string, object?>
+                { ["key"] = "Escape", ["sent"] = sent.Success });
+        }, token).ConfigureAwait(false);
+        if (cleared) _panel = null;
+        else logger?.Info("hunt.panel.action_deferred", new Dictionary<string, object?>
+            { ["pendingTrade"] = snapshots.HasPendingTrade() });
+        return cleared;
+    }
+
     private async Task ClosePanelAsync(CancellationToken token)
     {
         var panel = _panel;

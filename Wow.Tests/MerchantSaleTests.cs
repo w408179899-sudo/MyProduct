@@ -326,35 +326,35 @@ internal static class MerchantSaleTests
 
         if (scenario == "stormwind")
         {
-            source.Session = source.Session with { Map = 0 };
-            source.World = source.World with { Session = source.Session, Position = source.World.Position with { MapId = 0 } };
-            source.BindingMap = 0;
-            source.BindingPoint = new(-10650.56m, 1166.948m, 34.41299m);
-            Check(await session.TryCityHearthstoneAsync(source.World, StormwindMaintenance.Route, timeout.Token) == HearthstoneUseResult.Unavailable &&
-                clicks == 0 && input.Keys.Count == 0, "非暴风城绑定不能用炉石。");
-            source.BindingPoint = StormwindMaintenance.Mail;
             source.BindingMap = 1;
-            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route)
-                == HearthstoneUseResult.Unavailable, "绑定坐标相同但地图错误必须拦截");
-            source.BindingMap = 0;
-            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route) is null,
-                "暴风城绑定可以继续核验施放条件。");
-            source.Session = source.Session with { Map = 1 };
-            source.World = source.World with { Session = source.Session, Position = source.World.Position with { MapId = 1 } };
-            Check(await provider.CheckHearthstoneDestinationAsync(source.Session, timeout.Token, fixedCity: StormwindMaintenance.Route) is null,
-                "从卡利姆多回暴风城核对目标城市而非出发大陆。");
+            source.Gear = [];
+            source.Cooldown = new(8690, 100, 500, 0, 0, 0, 0, 0, 0, ItemId: 6948);
+            source.Tick = 599;
+            Task<HearthstoneUseResult> Use() => session.TryCityHearthstoneAsync(source.World, StormwindMaintenance.Route, timeout.Token);
+            Check(await Use() == HearthstoneUseResult.OnCooldown && clicks == 0 && input.Keys.Count == 0, "冷却中不打开背包。");
+            source.Tick = 600;
+            source.Cooldown = new(123, 500, 900, 0, 0, 0, 1, 500, 1500, ItemId: 123);
+            Check(await provider.CheckHearthstoneAsync(source.Session, false, timeout.Token) is null, "其他物品和公共冷却不能拦截炉石。");
+            source.CdComplete = false;
+            Check(await Use() == HearthstoneUseResult.Deferred && clicks == 0, "冷却读取不完整不能使用。");
+            source.CdComplete = true;
+            source.Cooldown = new(8690, 0, 0, 1, 500, 200, 0, 0, 0);
+            Check(await Use() == HearthstoneUseResult.OnCooldown, "炉石类别冷却生效。");
+            source.Tick = 700;
+            source.CooldownOnHover = true;
+            Check(await Use() == HearthstoneUseResult.Deferred && clicks == 0, "悬停时进入冷却，不点击。");
+            source.CooldownOnHover = false;
+            source.Tick = 800;
+            Check(await Use() == HearthstoneUseResult.Sent && clicks == 1, "冷却结束后不受绑定地点和耐久限制。");
+            return;
         }
-        else if (scenario == "rest")
+        if (scenario == "rest")
         {
             source.Gear = [];
-            Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) != HearthstoneUseResult.Sent &&
-                input.Keys.Count == 0, "Intact gear cannot trigger a repair return.");
             var frame = source.World with { OnTaxi = false };
             Task<bool> Press(string key) => session.RestKeyAsync(frame.Session, key, timeout.Token);
             source.World = frame with { PlayerCastingOrChanneling = true };
-            Check(!await Press("Space") &&
-                await session.RestHearthstoneAsync(frame, timeout.Token) != HearthstoneUseResult.Sent &&
-                clicks == 0 && input.Keys.Count == 0, "Casting blocks rest input.");
+            Check(!await Press("Space"), "Casting blocks rest input.");
             source.World = frame;
             source.InCombat = true;
             Check(!await Press("A") &&
@@ -363,6 +363,9 @@ internal static class MerchantSaleTests
             source.InCombat = false;
             Check(await session.RestHearthstoneAsync(frame, timeout.Token) == HearthstoneUseResult.Sent &&
                 clicks == 1, "Rest can hearth without broken gear.");
+            source.BindingPoint = point;
+            Check(await session.RestHearthstoneAsync(frame, timeout.Token) == HearthstoneUseResult.AtBindPoint &&
+                clicks == 1, "在线休息到达后不重复点击。");
             int before = input.Keys.Count;
             source.World = frame with { OnTaxi = true };
             Check(!await Press("D"), "No rest input on taxi.");
@@ -377,54 +380,16 @@ internal static class MerchantSaleTests
             return;
         }
 
-        if (scenario == "short-read")
-        {
-            source.BindingShortRead = true;
-            await session.TryUseHearthstoneAsync(source.World, timeout.Token);
-            Check(clicks == 0 && input.Keys.Count == 0, "炉石绑定坐标短读时不能开背包或使用炉石。");
-            source.BindingShortRead = false;
-        }
-
-        if (scenario is "near" or "short-read" or "distance-edge" or "height-edge")
-        {
-            var destinations = new List<HuntRoutePoint>();
-            var navigation = new HuntTests.FakeHuntNavigation
-            {
-                Near = (_, destination, _) =>
-                {
-                    destinations.Add(destination);
-                    return null;
-                }
-            };
-            var settings = new AccountAutomationSettings { AutoHuntEnabled = true, Maintenance = new() { RepairNpc = vendor } };
-            var bot = new HuntController(settings, session, log, [], [], new HearthstoneMaintenanceClock(), navigation, session);
-            await bot.TickAsync(timeout.Token);
-            Check(clicks == 0 && input.Keys.Count == 0 && destinations.Contains(vendor.Position!.Value),
-                "在同地图的炉石返程点附近时直接走向修理商，跳过开背包和使用炉石。");
-        }
-        else if (scenario == "rebound")
-        {
-            var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
-            Check(result == HearthstoneUseResult.Deferred && source.BindingPoint == point && clicks == 0,
-                "鼠标移到炉石期间重新绑定到脚下时，点击复核须中止炉石使用。");
-            Check(await session.TryUseHearthstoneAsync(source.World, timeout.Token) == HearthstoneUseResult.AtBindPoint,
-                "下一轮使用新发布的绑定，跳过去修理。");
-        }
-        else
-        {
-            var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
-            Check(result == HearthstoneUseResult.Sent && clicks == 1 && input.Keys.SequenceEqual(["Shift+B"]),
-                "其他地图、相同平面位置的其他楼层及距离较远时仍可按原流程使用炉石。");
-        }
+        source.BindingShortRead = scenario == "short-read";
+        var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
+        Check(result == HearthstoneUseResult.Sent && clicks == 1 && input.Keys.SequenceEqual(["Shift+B"]),
+            "整备炉石忽略绑定地点、距离和绑定记录读取状态。");
     }
 
     private sealed class BoundHearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint origin)
-        : HearthstoneMaintenanceSource(npc, bags, origin), IWowHearthstoneBindingSource, IWowInventoryAccessSource
+        : HearthstoneMaintenanceSource(npc, bags, origin), IWowHearthstoneBindingSource
     {
-        internal bool InCombat;
-        public SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token) =>
-            new(new(session, 3, 15, World.Life, InCombat, World.PlayerCastingOrChanneling, Guid.Empty), true);
-
+        internal bool CooldownOnHover;
         internal uint BindingMap;
         internal HuntRoutePoint BindingPoint;
         internal bool BindingShortRead;
@@ -439,6 +404,8 @@ internal static class MerchantSaleTests
         public override SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token)
         {
             var ui = base.ObserveEquipmentUi(session, token);
+            if (CooldownOnHover && ui.Value.Tooltip.Length > 0)
+                Cooldown = new(0, Tick, 100, 0, 0, 0, 0, 0, 0, ItemId: 6948);
             if (RebindOnHover && ui.Value.Tooltip.Length > 0) BindingPoint = World.Position.Point;
             return ui;
         }
@@ -471,9 +438,18 @@ internal static class MerchantSaleTests
     }
 
     private class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
-        IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource
+        IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
+        IWowHearthstoneCooldownSource, IWowInventoryAccessSource
     {
         internal HuntWorld World;
+        internal bool InCombat;
+        internal uint Tick;
+        internal SkillCooldown Cooldown;
+        internal bool CdComplete = true;
+        public SkillObservation<HearthstoneCooldown> ObserveHearthstoneCooldown(SkillGameSession session, CancellationToken token) =>
+            new(new(session, Tick, [Cooldown]), CdComplete);
+        public SkillObservation<InventoryAccess> ObserveInventoryAccess(SkillGameSession session, bool equipment, CancellationToken token) =>
+            new(new(session, 3, 15, World.Life, InCombat, World.PlayerCastingOrChanneling, Guid.Empty), true);
 
         internal HearthstoneMaintenanceSource(CleanupNpcBinding npc, BagItem[] bags, HuntRoutePoint field) : base(npc, bags)
         {

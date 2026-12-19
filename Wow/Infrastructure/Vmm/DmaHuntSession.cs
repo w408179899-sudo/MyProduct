@@ -21,7 +21,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
-    MonsterSnapSettings? monsterSnap = null, Func<uint, CancellationToken, Task<bool>>? verifyGame = null) :
+    MonsterSnapSettings? monsterSnap = null) :
     IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
@@ -108,7 +108,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         if (action == HuntInput.SelectEnemy && monsterSnap is { UseLeftClick: true })
             return await SelectWithMouseAsync(expected, candidate == Guid.Empty ? petEnemy : candidate, petEnemy,
                 selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss, token).ConfigureAwait(false);
-        if (action == HuntInput.SelectEnemyTab && (monsterSnap?.Hybrid != true || verifyGame is null)) return false;
+        if (action == HuntInput.SelectEnemyTab && monsterSnap?.Hybrid != true) return false;
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
             HuntInput.SelectEnemyTab => DispatchHybridTabAsync(now, cancellation),
@@ -119,7 +119,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             tabShotGuard: shotGuard, onSelectionOutOfRange: onSelectionOutOfRange).ConfigureAwait(false);
 
         async Task<bool> DispatchHybridTabAsync(HuntWorld now, CancellationToken cancellation) =>
-            now.OnTaxi != true && await verifyGame!(now.Session.ProcessId, cancellation).ConfigureAwait(false) &&
+            now.OnTaxi != true &&
             await DispatchEnemySelectionAsync(expected, now, petEnemy, candidate, cancellation).ConfigureAwait(false);
     }
 
@@ -271,7 +271,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private async Task<HuntMove> RunMovementAsync(HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
     {
-        await ClosePanelAsync(token).ConfigureAwait(false);
+        if (!await ClearActionPanelsAsync(expected.Session, token).ConfigureAwait(false))
+            return HuntMove.Interrupted;
         RouteFollower? follower = null;
         CameraFeedbackBoundary? lastPose = null;
         ResetMovementFeedback();

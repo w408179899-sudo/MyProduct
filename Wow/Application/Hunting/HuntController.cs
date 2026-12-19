@@ -386,6 +386,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (IsFreeHunt && SkipExpiredFreeSelection(frame)) return false;
         if (_selectedAt is not { } pressed) return false;
+        if (frame.Target.Id == _nominated && frame.Target is { Health: > 0, BlockedByClaim: true })
+        {
+            AbandonClaimedTarget(_nominated);
+            return false;
+        }
         if (frame.Target.Id == _nominated && frame.Target is { Eligible: true, Health: > 0 })
         {
             if (!_nominatedDefense && frame.Target.Position is { } aim && monsterObstacles.CoversDanger(aim))
@@ -659,6 +664,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         }
 
+        if (frame.Target.BlockedByClaim)
+        {
+            AbandonClaimedTarget(_engaged);
+            return false;
+        }
+
         if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
         {
             ResetEngagement();
@@ -687,8 +698,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
-        if (combat.Session != frame.Session || combat.Target != _engaged || !combat.CanFight ||
-            frame.Target.Position is not { } position) return true;
+        if (combat.Session != frame.Session || combat.Target != _engaged) return true;
+        if (combat.BlockedByClaim)
+        {
+            AbandonClaimedTarget(_engaged);
+            return false;
+        }
+        if (!combat.CanFight || frame.Target.Position is not { } position) return true;
         var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
         if ((!inRange && !outOfArrows) || sight is AttackSight.Blocked or AttackSight.Unavailable)
         {
@@ -939,6 +955,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _home = route.Points.Count > 0 && (route.MapId ?? frame.Position.MapId) == frame.Position.MapId
             ? route.Points[^1] : frame.Position.Point;
         _homeMap = frame.Position.MapId;
+    }
+
+    private void AbandonClaimedTarget(Guid target)
+    {
+        logger.Info("hunt.combat.claim_lost", new Dictionary<string, object?> { ["targetId"] = target });
+        Exclude(target);
     }
 
     private void Exclude(Guid target)

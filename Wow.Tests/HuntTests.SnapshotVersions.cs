@@ -217,21 +217,14 @@ internal static partial class HuntTests
         Check(!reload.Contains("WowLoginWindows") && !reload.Contains("ReadForeground(") &&
             !typeof(GameUiReloadState).GetProperties().Any(property => property.Name == "Foreground"),
             "界面重载只依赖游戏快照，不应读取桌面前台或依赖 Windows 符号。");
-        var exit = File.ReadAllText(Path.Combine(vmm, "WowExitSnapshotProvider.cs"));
-        var normal = exit[..exit.IndexOf("private async Task<GameExitSnapshot> CaptureCloseAsync", StringComparison.Ordinal)];
-        Check(!exit.Contains("WowDesktopPointerProvider") && !normal.Contains("ReadForeground(") &&
-            !normal.Contains("ReadVerifiedForegroundWindow(") && !exit.Contains("DesktopBounds"),
-            "正常退出只用游戏 UI 和游戏光标，桌面前台检查只用于 Alt+F4。");
         Check(!File.ReadAllText(Path.Combine(vmm, "WowRecoveryUi.Login.cs")).Contains("ReadAppForeground") &&
             typeof(CharacterSelectionView).GetProperty("Foreground") is null, "选角不依赖前台标志。");
-        Check(!exit.Contains("_windows.ReadWindows(", StringComparison.Ordinal) &&
-            exit.Contains("_windows.ReadVerifiedForegroundWindow(", StringComparison.Ordinal),
-            "退出只核验当前激活窗口，不能依赖其他窗口可读。");
-        foreach (var name in new[] { "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs" })
+        foreach (var name in new[] { "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs", "WowLoginWindows.cs" })
         {
             var provider = File.ReadAllText(Path.Combine(vmm, name));
-            Check(provider.Contains("_windows = new(vmm, logger)", StringComparison.Ordinal),
-                $"{name} 须把当前账号的日志传给桌面采集器，记录 Windows 模块校验失败。");
+            Check(!new[] { "ReadForeground(", "ReadVerifiedForegroundWindow(", "WowDesktopPointerProvider",
+                "win32kbase", "MapModule", "ReadWindows(" }.Any(provider.Contains),
+                $"{name} 登录和退出不得依赖 Windows 桌面布局或前台窗口。");
         }
         foreach (var name in new[] { "WowGameLoginSession.cs", "WowGameExitSession.cs" })
         {

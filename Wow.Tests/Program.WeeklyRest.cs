@@ -79,17 +79,25 @@ internal static partial class Program
             expired.Days[6].Date == new DateOnly(2027,1,25) && expired.Days[0].CarryMinutes == 0);
         var profile = new AccountProfile(id, "reset", "", null);
         var untouched = File.ReadAllText(legacyFile);
-        await store.ClearAsync(id, default);
-        Require(!File.Exists(path) && !File.Exists(path + ".bak") && File.Exists(path + ".reset"));
+        await store.ResetAsync(id, offset, default);
+        Require(File.Exists(path) && File.Exists(path + ".bak") && File.Exists(path + ".reset"));
+        Require(JsonSerializer.Serialize(await Read()) == JsonSerializer.Serialize(expired));
+        var pending = await store.LoadPendingAsync(id, offset, default);
+        Require(pending != null && JsonSerializer.Serialize(pending) != JsonSerializer.Serialize(expired));
+        var firstReset = JsonSerializer.Serialize(pending);
+        await store.ResetAsync(id, offset, default);
         store = new WeeklyRestPlanStore(fixture.Root, clock);
+        pending = await store.LoadPendingAsync(id, offset, default);
+        Require(pending != null && JsonSerializer.Serialize(pending) != firstReset);
+        Require(JsonSerializer.Serialize(await Read()) == JsonSerializer.Serialize(expired));
         clock.Set("2027-01-20T01:00:00");
         await store.EnsureAsync([profile], NoOpAppLogger.Instance, default);
-        Require(await store.LoadAsync(id, offset, default) == null && !File.Exists(path));
+        Require(JsonSerializer.Serialize((await Read()).Days[0]) == JsonSerializer.Serialize(expired.Days[1]));
         await store.EnsureAsync([profile], NoOpAppLogger.Instance, default, workerStarted: true);
         Require(File.Exists(path) && File.Exists(path + ".bak") && !File.Exists(path + ".reset"));
         var regenerated = await Read();
         Require(regenerated.Valid(id) && regenerated.Days[0].Date == new DateOnly(2027,1,20) &&
-            JsonSerializer.Serialize(regenerated.Days[0]) != JsonSerializer.Serialize(expired.Days[1]));
+            JsonSerializer.Serialize(regenerated.Days[0]) == JsonSerializer.Serialize(pending!.Days[1]));
         await store.EnsureAsync([profile], NoOpAppLogger.Instance, default, workerStarted: true);
         Require(JsonSerializer.Serialize(await Read()) == JsonSerializer.Serialize(regenerated) &&
             File.ReadAllText(legacyFile) == untouched);
@@ -114,7 +122,8 @@ internal static partial class Program
                 Require(grid.ReadOnly && grid.RowCount == 7 && detail.ReadOnly && detail.Top >= grid.Bottom);
                 grid.CurrentCell = grid.Rows[6].Cells[0];
                 Require(detail.Text.Contains("2026-12-24") && detail.Text.Contains(en ? "Long rest" : "长休息"));
-                dialog.Close();
+                clear.PerformClick();
+                Require(dialog.DialogResult == DialogResult.Yes);
             });
         }
     }

@@ -184,7 +184,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                          !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
                                     {
                                         reportActivity?.Invoke("在线休息");
-                                        await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger).ConfigureAwait(false);
+                                        await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger,
+                                            () => HuntController.ResumeAfterOnlineRest(workflows, frame.Session, logger)).ConfigureAwait(false);
                                         if (rest.Arrived) arrival = frame.Session;
                                     }
                                     await Task.Delay(300, ct).ConfigureAwait(false);
@@ -269,15 +270,13 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             async Task RunSkillsAsync(HuntStallTracker stall, AccountAutomationSettings runAutomation, bool reconcile,
                                 CancellationToken cancellationToken)
                             {
-                                using var pointer = runAutomation.AutoHuntEnabled && runAutomation.MonsterSnap?.UseLeftClick == true
-                                    ? new WowDesktopPointerProvider(new WowLoginWindows(vmm, logger), logger) : null;
                                 var game = new DmaHuntSession(session, keyboard, keyboard,
                                     currentRadar, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
                                     actions: actions, reportActivity: reportActivity,
-                                    monsterSnap: runAutomation.MonsterSnap, verifyGame: pointer is null ? null : pointer.VerifyGameAsync)
+                                    monsterSnap: runAutomation.MonsterSnap)
                                 {
                                     DiscardRules = runAutomation.Maintenance.BagFilter.Normalize()
                                 };

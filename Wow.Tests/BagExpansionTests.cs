@@ -24,7 +24,7 @@ internal static class BagExpansionTests
         var sends = 0;
         WowSnapshotStamp sent = default, drag = default;
         Task<bool> Drag() => provider.TryDiscardStepAsync(source.Scope, new() { Discard = ["历史书"] },
-            item, bounds, null, null, false, (view, stamp, _) =>
+            item, bounds, null, (view, stamp, _) =>
             {
                 drag = view;
                 sends++;
@@ -40,16 +40,40 @@ internal static class BagExpansionTests
         source.Complete = false;
         Check(!await Drag(), "实例未核实不能拖拽。");
         source.Complete = true;
-        Check(await Drag() && sends == 1 && source.InventoryReads == 0, "只核对目标实例和悬停名称，无需扩容数据。");
-        var ordinary = new DiscardPrompt(1, "DELETE_ITEM", "确定要销毁历史书吗？", "是", bounds, Rectangle.Empty);
+        source.Carried = item with { Quantity = 3 };
+        var hover = await provider.ReadDiscardUiAsync(source.Scope, null, timeout.Token);
+        Check(hover is not null && hover.Value.IsHovering(source.Carried, bounds, forDiscard: true) &&
+            !hover.Value.IsHovering(source.Carried, bounds), "只有丢弃允许背包格显示数量与记录不同。");
+        Check(await Drag() && sends == 1 && source.InventoryReads == 0, "拖动时忽略同一实例的数量变化。");
+        source.Carried = item;
+        var ordinary = new DiscardPrompt(1, "DELETE_ITEM", "是", bounds);
+        var fish = item with { Name = "新鲜的斑点黄尾鱼", Quantity = 2 };
+        Check(ordinary.CanConfirm && (ordinary with { Label = "Yes" }).CanConfirm &&
+            !(ordinary with { Label = "否" }).CanConfirm && !(ordinary with { Kind = "OTHER" }).CanConfirm,
+            "只确认销毁弹窗的肯定按钮，无需正文。");
+        source.Carried = fish;
+        source.Prompt = ordinary;
+        var stacked = await provider.ReadDiscardUiAsync(source.Scope, drag, timeout.Token);
+        var clicks = 0;
+        Task<bool> ConfirmFish() => provider.TryConfirmDiscardAsync(source.Scope, stacked!.Stamp,
+            _ => { clicks++; return Task.CompletedTask; }, timeout.Token);
+        source.Prompt = ordinary with { Label = "否" };
+        Check(!await ConfirmFish(), "没有是按钮时不点击。");
+        source.Prompt = ordinary;
+        source.Carried = fish with { Quantity = 5 };
+        var reads = source.TransactionReads;
+        source.Complete = false;
+        Check(await ConfirmFish() && clicks == 1 && source.TransactionReads == reads,
+            "看到是直接点一次，点击前不重新读取物品。");
+        source.Complete = true;
+        source.Carried = item;
         source.Prompt = ordinary;
         var shown = await provider.ReadDiscardUiAsync(source.Scope, drag, timeout.Token);
         Check(shown is not null && shown.Stamp.IsAfter(drag), "弹窗必须来自拖动后的新版本。");
-        Task<bool> Confirm(WowSnapshotStamp after) => provider.TryDiscardStepAsync(source.Scope,
-            new() { Discard = ["历史书"] }, item, bounds, ordinary, after, false,
-            (_, stamp, _) => { sends++; sent = stamp; return Task.CompletedTask; }, timeout.Token);
-        source.Prompt = ordinary with { Message = "确定要销毁其他物品吗？" };
-        Check(!await Confirm(shown!.Stamp), "按钮下的物品变化，拒绝确认。");
+        Task<bool> Confirm(WowSnapshotStamp after) => provider.TryConfirmDiscardAsync(source.Scope, after,
+            _ => { sends++; return Task.CompletedTask; }, timeout.Token);
+        source.Prompt = ordinary with { Bounds = new(400, 400, 50, 20) };
+        Check(!await Confirm(shown!.Stamp), "鼠标不在是按钮上，拒绝点击。");
         source.Prompt = ordinary;
         Check(!await Confirm(shown.Stamp with { Generation = Guid.NewGuid() }), "不能跨会话确认。");
         Check(await Confirm(shown.Stamp) && sends == 2, "同一销毁弹窗可以确认一次。");
@@ -58,11 +82,11 @@ internal static class BagExpansionTests
         source.Carried = null;
         var gone = await provider.ReadDiscardInventoryAsync(source.Scope, same!.Stamp, timeout.Token);
         Check(gone is not null && gone.Stamp.IsAfter(same.Stamp) && gone.Value.Item is null, "新版本确认物品消失。");
-        var prompt = new DiscardPrompt(1, "DELETE_QUEST_ITEM", "确定要销毁历史书吗？", "是", bounds, new(200, 80, 50, 20));
-        Check(prompt.Matches(item) && !prompt.Matches(item with { Name = "书" }) &&
-            !(prompt with { Label = "否" }).Matches(item) && prompt.Target(false) == prompt.Cancel &&
-            prompt.Target(true) == bounds && (prompt with { Kind = "DELETE_ITEM" }).Target(false) == bounds,
-            "必须核对全名和按钮，任务物品需要单独授权。");
+        source.Carried = item;
+        source.Prompt = ordinary with { Kind = "DELETE_QUEST_ITEM" };
+        var quest = await provider.ReadDiscardUiAsync(source.Scope, shown.Stamp, timeout.Token);
+        Check(await provider.TryConfirmDiscardAsync(source.Scope, quest!.Stamp, _ => { sends++; return Task.CompletedTask; },
+            timeout.Token) && sends == 3, "名单里的任务物品同样点是。");
     }
 
     internal static void RecognizesOrdinaryBagCapacity()
@@ -286,8 +310,12 @@ internal static class BagExpansionTests
         }
         public SkillObservation<BagInventory> ObserveAuctionInventory(SkillGameSession session, CancellationToken token) =>
             new(new([Carried!, new(Guid.NewGuid(), 2, null, 0, null, 2, 1)]), false);
-        public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token) =>
-            new(new(session, id, Carried is null ? null : Carried with { Name = null }), Complete);
+        internal int TransactionReads;
+        public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token)
+        {
+            TransactionReads++;
+            return new(new(session, id, Carried is null ? null : Carried with { Name = null }), Complete);
+        }
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged, CancellationToken token) => throw new NotSupportedException();
