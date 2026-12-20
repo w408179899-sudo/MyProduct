@@ -446,6 +446,17 @@ internal static partial class Program
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+                    tabs.SelectTab("specialSettingsPage");
+                    Require(tabs.SelectedTab?.Text == (language == UiText.English ? "Special settings" : "特殊设置"));
+                    var enabled = Find<CheckBox>(dialog, "deathStopEnabled");
+                    var minutes = Find<NumericUpDown>(dialog, "deathStopMinutes");
+                    var count = Find<NumericUpDown>(dialog, "deathStopCount");
+                    Require(enabled.Visible && count.Visible && count.Right <= count.Parent!.ClientSize.Width);
+                    enabled.Checked = false;
+                    Require(!minutes.Enabled && !count.Enabled);
+                    enabled.Checked = true;
+                    Require(minutes.Enabled && count.Enabled);
+                    tabs.SelectedIndex = 0;
                     foreach (var key in new[] { "chaseStartAngle", "combatYawTolerance", "attackDistance", "attackBuffer" })
                     {
                         var slider = Find<TrackBar>(dialog, key);

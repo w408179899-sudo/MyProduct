@@ -3364,4 +3364,11 @@
   <data name="延迟补偿" xml:space="preserve"><value>Lag offset</value></data>
   <data name="普通移动增益" xml:space="preserve"><value>Normal gain</value></data>
   <data name="拍卖移动增益" xml:space="preserve"><value>Auction gain</value></data>
+  <data name="特殊设置" xml:space="preserve"><value>Special settings</value></data>
+  <data name="死亡保护" xml:space="preserve"><value>Death protection</value></data>
+  <data name="启用死亡停挂" xml:space="preserve"><value>Stop on death</value></data>
+  <data name="统计时长（分钟）" xml:space="preserve"><value>Window (minutes)</value></data>
+  <data name="例如，设为 30 分钟、2 次，同一角色在任意 30 分钟内第 2 次死亡时停止挂机。" xml:space="preserve"><value>Example: With 30 minutes and 2 deaths, automation stops after two deaths in any 30-minute period.</value></data>
+  <data name="停挂后定时计划暂停，手动启动账号可清除记录。" xml:space="preserve"><value>Schedules pause until you start the account manually, which clears the history.</value></data>
+  <data name="{0}分钟内死亡{1}次，已停止" xml:space="preserve"><value>Stopped (deaths: {1} in {0}m)</value></data>
 </root>

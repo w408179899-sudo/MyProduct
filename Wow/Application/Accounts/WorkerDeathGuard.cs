@@ -1,3 +1,4 @@
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Infrastructure.Config;
@@ -6,8 +7,13 @@ namespace Wow.Application.Accounts;
 
 internal static class WorkerDeathGuard
 {
-    internal static bool IsStopped(string folder) =>
-        new WorkerWorkflowStore(folder).Read<DeathWindow>("death")?.Stopped == true;
+    internal static bool IsStopped(string folder) => ReadStopRule(folder) is not null;
+
+    internal static DeathStopSettings? ReadStopRule(string folder)
+    {
+        var state = new WorkerWorkflowStore(folder).Read<DeathWindow>("death");
+        return state is { Stopped: true } ? state.Rule ?? new() : null;
+    }
 
     internal static HuntDeathCounter Create(string folder, Guid workerId, IAppLogger logger, Action stop)
     {
@@ -29,7 +35,8 @@ internal static class WorkerDeathGuard
             }
             logger.Warn(window.Stopped ? "worker.repeated_death_stop" : "worker.death_recorded",
                 new Dictionary<string, object?> { ["workerId"] = workerId, ["deathAt"] = window.LastDeath,
-                    ["previousDeathAt"] = previous?.LastDeath, ["windowMinutes"] = 30 });
+                    ["previousDeathAt"] = previous?.LastDeath, ["windowMinutes"] = window.Rule?.Minutes,
+                    ["deathLimit"] = window.Rule?.Count, ["enabled"] = window.Rule?.Enabled });
             previous = window;
         }
     }

@@ -10,6 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Core/Hunting/TaxiStations.json" LogicalName="Wow.TaxiStations.json" />
     <Reference Include="BehaviorEngine">
       <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
       <Private>true</Private>

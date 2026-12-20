@@ -14,7 +14,7 @@ internal sealed partial class HuntController
         bool RetryingArrows = false, bool ArrowStockLimitReached = false, bool RepairUnavailable = false,
         bool StoppedEarly = false, bool ReopenAfterClose = false, bool DeferSupplies = false,
         bool RetryAuction = false, bool CanCloseAuction = false, bool OpenAbandoned = false,
-        bool Stormwind = false, bool AtReturnStation = false, string? FixedCity = null);
+        bool Stormwind = false, bool AtReturnStation = false, string? FixedCity = null, uint ReturnStation = 0);
 
     internal sealed record Checkpoint(Guid Player, uint Map, HuntMode Mode, TripCheckpoint? Trip,
         TaxiTravel.Flight? Flight = null, HuntRoutePoint? Home = null, uint HomeMap = 0, bool ReturnAfterFight = false,
@@ -46,7 +46,7 @@ internal sealed partial class HuntController
             trip.BagsFull, trip.LowDurability, trip.RefillArrows, trip.StopIndex, trip.Waypoint, trip.MailboxVisited,
             trip.UsedTaxi, trip.RetryingArrows, trip.ArrowStockLimitReached, trip.RepairUnavailable, trip.StoppedEarly,
             trip.ReopenAfterClose, trip.DeferSupplies, trip.RetryAuction, trip.CanCloseAuction, trip.OpenAbandoned,
-            trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key);
+            trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key, trip.ReturnStation);
         var state = new Checkpoint(scope.Player, scope.Map, settings.Mode, snapshot, _pointTaxi?.Snapshot, _home,
             _homeMap, _returnAfterFight, _freeStarted, _pathPoint, _direction, _patrolFinished, _recoveryState,
             _revivePoint, _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt);
@@ -103,7 +103,7 @@ internal sealed partial class HuntController
             _maintenanceTrip = new(t.Resume, t.Stops, t.BagsFull, t.LowDurability, t.RefillArrows)
             {
                 Auctioneer = t.Auctioneer, Phase = phase, StopIndex = t.StopIndex, Waypoint = t.Waypoint,
-                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null)), AtReturnStation = t.AtReturnStation,
+                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null)), AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation,
                 MailboxVisited = t.MailboxVisited, UsedTaxi = t.UsedTaxi, RetryingArrows = t.RetryingArrows,
                 ArrowStockLimitReached = t.ArrowStockLimitReached, RepairUnavailable = t.RepairUnavailable,
                 StoppedEarly = t.StoppedEarly, ReopenAfterClose = t.ReopenAfterClose, DeferSupplies = t.DeferSupplies,

@@ -1,0 +1,296 @@
+{
+  "layout": "1.60.1.71542",
+  "mapId": 1,
+  "origin": 3310,
+  "viewport": [
+    1280,
+    720
+  ],
+  "mapBounds": [
+    15,
+    45,
+    553,
+    570
+  ],
+  "nodes": [
+    {
+      "slot": 1,
+      "label": "雷霆崖，莫高雷",
+      "bounds": [
+        256,
+        366,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        248,
+        328
+      ],
+      "fareCopper": 45,
+      "hoverPoints": [
+        [
+          266,
+          374
+        ],
+        [
+          267,
+          377
+        ]
+      ]
+    },
+    {
+      "slot": 2,
+      "label": "奥格瑞玛，杜隆塔尔",
+      "bounds": [
+        353,
+        301,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        345,
+        263
+      ],
+      "fareCopper": null,
+      "hoverPoints": [
+        [
+          357,
+          309
+        ],
+        [
+          364,
+          305
+        ]
+      ]
+    },
+    {
+      "slot": 3,
+      "label": "十字路口，贫瘠之地",
+      "bounds": [
+        314,
+        349,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        306,
+        311
+      ],
+      "fareCopper": 99,
+      "hoverPoints": [
+        [
+          318,
+          358
+        ],
+        [
+          321,
+          355
+        ]
+      ]
+    },
+    {
+      "slot": 5,
+      "label": "乱风岗 ，千针石林",
+      "bounds": [
+        310,
+        459,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        302,
+        421
+      ],
+      "fareCopper": 486,
+      "hoverPoints": [
+        [
+          317,
+          467
+        ],
+        [
+          317,
+          463
+        ]
+      ]
+    },
+    {
+      "slot": 6,
+      "label": "葬影村，凄凉之地",
+      "bounds": [
+        184,
+        378,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        176,
+        340
+      ],
+      "fareCopper": 522,
+      "hoverPoints": [
+        [
+          189,
+          382
+        ],
+        [
+          189,
+          385
+        ]
+      ]
+    },
+    {
+      "slot": 7,
+      "label": "加基森，塔纳利斯",
+      "bounds": [
+        340,
+        496,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        332,
+        458
+      ],
+      "fareCopper": 657,
+      "hoverPoints": [
+        [
+          348,
+          504
+        ],
+        [
+          350,
+          506
+        ]
+      ]
+    },
+    {
+      "slot": 8,
+      "label": "莫沙彻营地，菲拉斯",
+      "bounds": [
+        252,
+        437,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        244,
+        399
+      ],
+      "fareCopper": 756,
+      "hoverPoints": [
+        [
+          259,
+          442
+        ],
+        [
+          261,
+          444
+        ]
+      ]
+    },
+    {
+      "slot": 9,
+      "label": "瓦罗莫克，艾萨拉",
+      "bounds": [
+        354,
+        257,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        346,
+        219
+      ],
+      "fareCopper": 747,
+      "hoverPoints": [
+        [
+          364,
+          261
+        ],
+        [
+          362,
+          264
+        ]
+      ]
+    },
+    {
+      "slot": 14,
+      "label": "碎木岗哨，灰谷",
+      "bounds": [
+        313,
+        287,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        305,
+        249
+      ],
+      "fareCopper": 477,
+      "hoverPoints": [
+        [
+          318,
+          295
+        ],
+        [
+          318,
+          296
+        ]
+      ]
+    },
+    {
+      "slot": 17,
+      "label": "陶拉祖营地，贫瘠之地",
+      "bounds": [
+        298,
+        392,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        290,
+        354
+      ],
+      "fareCopper": 198,
+      "hoverPoints": [
+        [
+          305,
+          399
+        ],
+        [
+          304,
+          400
+        ]
+      ]
+    },
+    {
+      "slot": 19,
+      "label": "棘齿城，贫瘠之地",
+      "bounds": [
+        340,
+        358,
+        15,
+        15
+      ],
+      "relativeCenter": [
+        332,
+        320
+      ],
+      "fareCopper": 198,
+      "hoverPoints": [
+        [
+          348,
+          364
+        ],
+        [
+          346,
+          366
+        ]
+      ]
+    }
+  ],
+  "observedAt": [
+    "2026-12-20T17:41:46.8978493+08:00",
+    "2026-12-20T17:42:27.5582091+08:00"
+  ]
+}

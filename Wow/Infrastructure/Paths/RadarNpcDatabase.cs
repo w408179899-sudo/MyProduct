@@ -34,6 +34,17 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
                 CREATE TABLE IF NOT EXISTS taxi_stations(
                     map INTEGER NOT NULL, entry INTEGER NOT NULL, slot INTEGER NOT NULL, label TEXT NOT NULL,
                     landing TEXT, PRIMARY KEY(map, entry));
+                CREATE TABLE IF NOT EXISTS taxi_evidence(
+                    player TEXT NOT NULL, map INTEGER NOT NULL, entry INTEGER NOT NULL, origin INTEGER NOT NULL,
+                    slot INTEGER NOT NULL, observed INTEGER NOT NULL, PRIMARY KEY(player,map,entry,origin));
+                CREATE TABLE IF NOT EXISTS taxi_icons(
+                    map INTEGER NOT NULL, slot INTEGER NOT NULL, label TEXT NOT NULL,
+                    x INTEGER NOT NULL, y INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+                    PRIMARY KEY(map,slot,label));
+                CREATE TABLE IF NOT EXISTS taxi_hover(
+                    map INTEGER NOT NULL, entry INTEGER NOT NULL, slot INTEGER NOT NULL, label TEXT NOT NULL,
+                    x INTEGER NOT NULL, y INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+                    PRIMARY KEY(map,entry));
                 CREATE TABLE IF NOT EXISTS imports(stamp INTEGER PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS observations(block TEXT PRIMARY KEY, observed INTEGER, count INTEGER);
                 """;

@@ -1,3 +1,4 @@
+using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 
@@ -6,6 +7,12 @@ namespace Wow.Core.Hunting;
 internal sealed record TaxiStation(uint EntryId, uint MapId, int Slot, string ChineseName, string EnglishName,
     HuntRoutePoint Master, HuntRoutePoint Landing)
 {
+    // Slot is a character observation. HintSlot only permits planning and a live lookup.
+    internal int HintSlot { get; init; }
+    internal bool Verified { get; init; }
+    internal Rectangle HoverHint { get; init; }
+    internal int SearchSlot => Slot > 0 ? Slot : HintSlot;
+
     internal const uint OrgrimmarEntry = 3310;
 
     // Kalimdor MCNK area 1637. Each terrain chunk spans 100/3 yards from its upper edge.
@@ -60,11 +67,16 @@ internal sealed record TaxiStation(uint EntryId, uint MapId, int Slot, string Ch
          string.Equals(name, EnglishName, StringComparison.OrdinalIgnoreCase));
 }
 
+internal readonly record struct TaxiIcon(int Slot, Rectangle Bounds);
+
 internal interface ITaxiDirectory
 {
     IReadOnlyList<TaxiStation> Load(uint map, Guid player);
+    IReadOnlyList<TaxiIcon> MissingIcons(uint map, IReadOnlyList<TaxiIcon> visible);
+    void SaveIcon(TaxiStation source, TaxiIcon icon, string label);
     void Observe(TaxiStation source, Guid player, int[] visible, int slot, string label);
     void Landed(TaxiStation station, HuntRoutePoint point, uint from, TimeSpan elapsed);
+    void Confirm(TaxiStation station, Guid player, int slot, Rectangle bounds, uint origin = 0) { }
     double? FlightSeconds(uint from, uint to);
 }
 

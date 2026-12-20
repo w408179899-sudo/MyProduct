@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Reuse the existing isolated diagnostic friend assembly. -->
+    <AssemblyName>Wow.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Wow/Wow.csproj" />
+    <Reference Include="BehaviorEngine" HintPath="../Dependencies/BehaviorEngine/BehaviorEngine.dll" />
+  </ItemGroup>
+</Project>

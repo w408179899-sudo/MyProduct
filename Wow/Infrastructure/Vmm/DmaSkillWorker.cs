@@ -32,6 +32,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
         guard.UseDmaLeaseAsync(hardware, installRoot, cancellation => guard.UseKmBoxExclusiveAsync(hardware.KmBox,
             async lease =>
             {
+                deaths.Rule = automation.DeathStop;
                 var recoveryCharacter = loginCharacter.Trim();
                 var currentRadar = radarMaps;
                 using var model = behavior is null ? new HuntModelRuntime(logger, report: reportBehavior) : null;
@@ -242,6 +243,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         WorkerLiveSettings.Same(automation.Skills, next.Skills)
                                         ? next with { Skills = resolved.Skills } : null;
                                     automation = next;
+                                    deaths.Rule = next.DeathStop;
                                     keyboard.Motion = next.MouseMotion;
                                     excludedNames = run.ExcludedMonsters;
                                     priorities = run.RevivePriorities;

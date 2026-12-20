@@ -26,6 +26,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     {
         await ClosePanelAsync(token).ConfigureAwait(false);
         var boardingAttempt = 1;
+        var surveyAttempted = false;
         var interactionKeyAttempted = false;
         bool? interactionKeyAcknowledged = null;
         var committed = false;
@@ -176,7 +177,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             if (directory is not null)
             {
                 // Learn the origin only from the current-station tooltip. Never click a discovery candidate.
-                var slot = from.Slot;
+                var slot = from.SearchSlot;
                 var label = from.ChineseName;
                 if (slot == 0)
                 {
@@ -198,20 +199,35 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                         if (!IsCurrent(tooltip.Detail)) continue;
                         slot = buttonToCheck.Slot;
                         label = tooltip.Label;
+                        if (StandardMap(tooltip))
+                            directory.SaveIcon(from, new(slot, buttonToCheck.Bounds), label);
                         break;
                     }
                 }
-                directory.Observe(from, expected.Session.Player, ready.Buttons.Select(b => b.Slot).ToArray(), slot, label);
+                // Only an actual "you are here" tooltip may create a new shared mapping.
+                directory.Observe(from, expected.Session.Player, ready.Buttons.Select(b => b.Slot).ToArray(),
+                    from.SearchSlot == 0 ? slot : 0, label);
+                if (!surveyAttempted && StandardMap(ready))
+                {
+                    surveyAttempted = true;
+                    if (await SurveyAsync(ready, directory, slot) is not { } current) return null;
+                    ready = current;
+                }
             }
-            static bool IsCurrent(string text) => text.Trim().TrimEnd('.', '。') is "你在这里" or "You are here" or "You Are Here";
 
             var destination = await FindDestinationAsync(ready, settleDelayMs).ConfigureAwait(false);
             if (destination is not { Button: { } button, Window: { } hovered } ||
                 !TaxiWindow.TryReadFare(hovered.Detail, out var fare) || !await IsSafeAsync(token).ConfigureAwait(false))
             { Unavailable("destination_offer", "destination"); return null; }
 
+            bool byHint = !hovered.Buttons.Contains(button);
+            if (!byHint)
+                directory?.Confirm(to, expected.Session.Player, button.Slot,
+                    StandardMap(hovered) ? button.Bounds : Rectangle.Empty);
+
             if (!await snapshots.TryTaxiInputAsync(expected.Session, from, ui => ui.MapOpen &&
-                ui.Buttons.Contains(button) && button.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) &&
+                (byHint ? IsTarget(ui, button) : ui.Buttons.Contains(button)) &&
+                button.HoverBounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) &&
                 TaxiWindow.TryReadFare(ui.Detail, out var currentFare) && currentFare == fare,
                 async cancel =>
                 {
@@ -220,6 +236,78 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     await ClickServiceAsync(cancel).ConfigureAwait(false);
                 }, token, fare).ConfigureAwait(false)) Unavailable("purchase_guard");
             return null;
+        }
+
+        static bool IsCurrent(string text) => text.Trim().TrimEnd('.', '。') is "你在这里" or "You are here" or "You Are Here";
+
+        async Task<TaxiWindow?> SurveyAsync(TaxiWindow initial, ITaxiDirectory store, int originSlot)
+        {
+            // The normal destination lookup learns its own coordinates. Never issue a click here.
+            var icons = initial.Buttons.Where(b => b.Slot != to.SearchSlot &&
+                    b.Bounds is { Width: >= 8 and <= 24, Height: >= 8 and <= 24 } &&
+                    initial.MapBounds.Contains(b.Bounds))
+                .Select(b => new TaxiIcon(b.Slot, b.Bounds)).ToArray();
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+            budget.CancelAfter(TimeSpan.FromSeconds(5));
+            var window = initial;
+            try
+            {
+                var missing = store.MissingIcons(from.MapId, icons);
+                if (missing.Count == 0) return initial;
+                foreach (var icon in missing)
+                {
+                    var button = new TaxiButton(icon.Slot, icon.Bounds);
+                    bool Accept(TaxiWindow ui) => ui.Session == expected.Session && !ui.Blocked &&
+                        StandardMap(ui) && ui.Buttons.Contains(button);
+                    if (!await IsSafeAsync(budget.Token).ConfigureAwait(false)) return null;
+                    if (!Accept(window)) break;
+                    var previous = window.Label;
+                    var inside = button.Bounds.Contains(window.Cursor.Position);
+                    await MoveCursorAsync(button.HoverBounds, survey: Accept, limit: budget.Token).ConfigureAwait(false);
+                    string? label = null;
+                    var confirmed = false;
+                    for (int poll = 0; poll < 6; poll++)
+                    {
+                        var boundary = await snapshots.DispatchTaxiInteractionAsync(_ => Task.CompletedTask, budget.Token)
+                            .ConfigureAwait(false);
+                        await Task.Delay(90, budget.Token).ConfigureAwait(false);
+                        var next = await snapshots.ReadTaxiWindowAfterAsync(expected.Session, boundary, budget.Token)
+                            .ConfigureAwait(false);
+                        if (next is null || next.Blocked || !next.MapOpen) return null;
+                        window = next;
+                        if (!Accept(next) || !button.HoverBounds.Contains(next.Cursor.Position)) break;
+                        var currentStation = icon.Slot == originSlot && IsCurrent(next.Detail) && from.MatchesName(next.Label);
+                        if (string.IsNullOrWhiteSpace(next.Label) || !inside && previous == next.Label ||
+                            !currentStation && !TaxiWindow.TryReadFare(next.Detail, out _))
+                        {
+                            label = null;
+                            continue;
+                        }
+                        if (label == next.Label)
+                        {
+                            confirmed = true;
+                            store.SaveIcon(from, icon, label);
+                            break;
+                        }
+                        label = next.Label;
+                    }
+                    logger?.Info("taxi.survey.hover", new Dictionary<string, object?>
+                        { ["mapId"] = from.MapId, ["slot"] = icon.Slot, ["label"] = label,
+                          ["bounds"] = icon.Bounds.ToString(), ["confirmed"] = confirmed });
+                }
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
+            {
+                logger?.Info("taxi.survey.timeout");
+            }
+            catch (Exception error) when (error is IOException or MouseMovementTimeoutException)
+            {
+                logger?.Error("taxi.survey.interrupted", error);
+            }
+            token.ThrowIfCancellationRequested();
+            var latest = await snapshots.ReadTaxiWindowAsync(token).ConfigureAwait(false);
+            return latest.Session == expected.Session && latest.MapOpen && !latest.Blocked &&
+                await IsSafeAsync(token).ConfigureAwait(false) ? latest : null;
         }
 
         async Task<WowSnapshotStamp?> FaceAndInteractAsync(CancellationToken cancel, bool jumpFirst = false)
@@ -362,15 +450,26 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             { return (last, "window_timeout"); }
         }
 
+        static bool StandardMap(TaxiWindow ui) => ui.MapOpen &&
+            ui.Cursor.Bounds == new Rectangle(0, 0, 1280, 720) && ui.MapBounds == new Rectangle(15, 45, 553, 570);
+
+        bool CanProbe(TaxiWindow ui) => StandardMap(ui) && to.SearchSlot > 0 &&
+            to.HoverHint is { Width: >= 8 and <= 24, Height: >= 8 and <= 24 } &&
+            ui.MapBounds.Contains(to.HoverHint) && ui.Buttons.Length > 0 &&
+            !ui.Buttons.Any(b => b.Slot == to.SearchSlot || b.Bounds.IntersectsWith(to.HoverHint));
+
+        bool IsTarget(TaxiWindow ui, TaxiButton button) => ui.Buttons.Contains(button) ||
+            button.Slot == to.SearchSlot && button.Bounds == to.HoverHint && CanProbe(ui);
+
         async Task<(TaxiButton Button, TaxiWindow Window)?> FindDestinationAsync(TaxiWindow window, int settleDelayMs)
         {
             logger?.Info("hunt.maintenance.taxi_button_search", new Dictionary<string, object?>
             {
                 ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
                 ["phase"] = "destination", ["boardingAttempt"] = boardingAttempt,
-                ["station"] = to.ChineseName, ["expectedSlot"] = to.Slot,
+                ["station"] = to.ChineseName, ["expectedSlot"] = to.SearchSlot,
                 ["mouseMovementMode"] = pointMouseMovement.ToString(),
-                ["expectedSlotVisible"] = window.Buttons.Any(button => button.Slot == to.Slot),
+                ["expectedSlotVisible"] = window.Buttons.Any(button => button.Slot == to.SearchSlot),
                 ["taxiButtonSlots"] = string.Join(",", window.Buttons.Select(button => button.Slot)),
                 ["settleDelayMs"] = settleDelayMs
             });
@@ -380,8 +479,15 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             var cursorRetries = 0;
             while (tried.Count < 24)
             {
-                var candidate = window.Buttons.OrderByDescending(button => button.Slot == to.Slot)
-                    .FirstOrDefault(button => !tried.Contains(button));
+                var hint = new TaxiButton(to.SearchSlot, to.HoverHint);
+                var candidate = window.Buttons.FirstOrDefault(b => b.Slot == to.SearchSlot && !tried.Contains(b));
+                if (candidate is null && !tried.Contains(hint) && CanProbe(window) && !to.MatchesName(window.Label))
+                {
+                    candidate = hint;
+                    logger?.Info("hunt.maintenance.taxi_hover_hint", new Dictionary<string, object?>
+                        { ["to"] = to.EntryId, ["slot"] = hint.Slot, ["bounds"] = hint.Bounds.ToString() });
+                }
+                candidate ??= window.Buttons.FirstOrDefault(button => !tried.Contains(button));
                 if (candidate is null)
                 {
                     var remaining = TaxiMapTimeout - Stopwatch.GetElapsedTime(searchStarted);
@@ -393,6 +499,8 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     continue;
                 }
 
+                // Never silently downgrade a live button to a remembered coordinate if it disappears.
+                var probing = !window.Buttons.Contains(candidate);
                 tried.Add(candidate);
                 while (true)
                 {
@@ -409,9 +517,11 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                         throw;
                     }
                     var waitStarted = Stopwatch.GetTimestamp();
-                    var hover = await WaitForWindowAsync(ui => ui.Buttons.Contains(candidate) &&
-                        candidate.Bounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) && TaxiWindow.TryReadFare(ui.Detail, out _),
-                        TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
+                    var boundary = await snapshots.DispatchTaxiInteractionAsync(_ => Task.CompletedTask, token).ConfigureAwait(false);
+                    var hover = await WaitForWindowAsync(ui =>
+                        (probing ? IsTarget(ui, candidate) : ui.Buttons.Contains(candidate)) &&
+                        candidate.HoverBounds.Contains(ui.Cursor.Position) && to.MatchesName(ui.Label) && TaxiWindow.TryReadFare(ui.Detail, out _),
+                        TaxiTooltipTimeout, requireOpenMap: true, afterKey: boundary).ConfigureAwait(false);
                     LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
                     if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
                     if (hover is not { Window: { } latest, Failure: "window_timeout" }) return null;
@@ -445,7 +555,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 logger.Info("hunt.maintenance.taxi_button_hover", new Dictionary<string, object?>
                 {
                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
-                    ["phase"] = "destination", ["station"] = to.ChineseName, ["expectedSlot"] = to.Slot,
+                    ["phase"] = "destination", ["station"] = to.ChineseName, ["expectedSlot"] = to.SearchSlot,
                     ["cursorRetries"] = cursorRetries, ["slot"] = candidate.Slot, ["buttonBounds"] = candidate.Bounds.ToString(),
                     ["observedButtonBounds"] = observedButton?.Bounds.ToString(),
                     ["cursorX"] = ui?.Cursor.Position.X, ["cursorY"] = ui?.Cursor.Position.Y, ["cursorInside"] = inside,
@@ -458,16 +568,18 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             }
         }
 
-        Task MoveCursorAsync(Rectangle targetBounds, Action<TaxiWindow>? observe = null)
+        Task MoveCursorAsync(Rectangle targetBounds, Action<TaxiWindow>? observe = null,
+            Func<TaxiWindow, bool>? survey = null, CancellationToken? limit = null)
         {
             var mover = new FeedbackMouseMover(input, async cancel =>
             {
                 var ui = await snapshots.ReadTaxiWindowAsync(cancel).ConfigureAwait(false);
                 observe?.Invoke(ui);
-                return !ui.Blocked && ui.Session == expected.Session && (ui.GossipOpen || ui.MapOpen)
+                return !ui.Blocked && ui.Session == expected.Session && (ui.GossipOpen || ui.MapOpen) &&
+                    (survey is null || survey(ui))
                     ? ui.Cursor : throw new IOException("航线窗口已改变。");
             }, confirmationTimeout: TaxiPointerTimeout, movementMode: pointMouseMovement, logger: logger, context: "taxi");
-            return mover.MoveIntoAsync(targetBounds, TaxiPointerTimeout, token);
+            return mover.MoveIntoAsync(targetBounds, TaxiPointerTimeout, limit ?? token);
         }
     }
 

@@ -181,6 +181,16 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
 
     internal void Confirmed() { lock (_gate) Reset("confirmed"); }
     internal void Waiting() { lock (_gate) { ClearReads(); Reset("waiting", keepReload: true); } }
+    internal void WaitingForTaxiRoute()
+    {
+        lock (_gate)
+        {
+            // Only defer movement inactivity. Publication age still drives read recovery.
+            _lastProgress = "waiting_for_taxi_route";
+            _since = clock.GetTimestamp();
+        }
+    }
+
     internal void WaitingForTargets() { lock (_gate) Reset("waiting_for_targets", keepReload: true); }
     internal bool ReloadSent { get { lock (_gate) return _reload; } }
 

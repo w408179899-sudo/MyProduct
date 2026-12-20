@@ -53,6 +53,9 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _returnDistance = Number("returnHomeDistance", 1, 500, 1);
     private readonly NumericUpDown _stalledSeconds = Number("stalledTargetExclusionSeconds", 1, 300);
     private readonly TrackBar _combatYaw = ChaseSlider("combatYawTolerance", 1, 30, AccountAutomationSettings.DefaultCombatYawTolerance * 2);
+    private readonly CheckBox _deathStopEnabled = Check(UiText.Get("启用死亡停挂"), "deathStopEnabled");
+    private readonly NumericUpDown _deathStopMinutes = Number("deathStopMinutes", 1, DeathStopSettings.MaxMinutes);
+    private readonly NumericUpDown _deathStopCount = Number("deathStopCount", 1, DeathStopSettings.MaxCount);
     private readonly TrackBar _chaseAngle = ChaseSlider("chaseStartAngle", 0, 45, AccountAutomationSettings.DefaultChaseStartAngle);
     private readonly TrackBar _attackDistance = ChaseSlider("attackDistance", 5, 35, 30);
     private readonly TrackBar _attackBuffer = ChaseSlider("attackBuffer", 0, 10, 5);
@@ -226,6 +229,9 @@ internal sealed partial class AccountSettingsForm
             page.Controls.Add(body);
         }
 
+        _deathStopEnabled.CheckedChanged += (_, _) =>
+            _deathStopMinutes.Enabled = _deathStopCount.Enabled = _deathStopEnabled.Checked;
+        TrackChanges(_deathStopEnabled, _deathStopMinutes, _deathStopCount);
         TrackChanges(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, _hunter, _pickPetSummonKey, _pickPetAttackKey, _pickPetReviveKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
             _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
@@ -310,6 +316,10 @@ internal sealed partial class AccountSettingsForm
         _returnDistance.Value = settings.ReturnHomeDistance;
         _stalledSeconds.Value = settings.StalledTargetExclusionSeconds;
         _combatYaw.Value = (int)Math.Round(Math.Clamp(settings.CombatYawTolerance, .5m, 15m) * 2);
+        _deathStopEnabled.Checked = settings.DeathStop.Enabled;
+        _deathStopMinutes.Enabled = _deathStopCount.Enabled = settings.DeathStop.Enabled;
+        _deathStopMinutes.Value = settings.DeathStop.Minutes;
+        _deathStopCount.Value = settings.DeathStop.Count;
         _chaseAngle.Value = Math.Clamp(settings.ChaseStartAngle, 0, 45);
         _attackDistance.Value = Math.Clamp(settings.AttackDistance, 5, 35);
         _attackBuffer.Value = Math.Clamp(settings.AttackBuffer, 0, 10);
@@ -384,6 +394,12 @@ internal sealed partial class AccountSettingsForm
         ReturnHomeDistance = _returnDistance.Value,
         StalledTargetExclusionSeconds = (int)_stalledSeconds.Value,
         CombatYawTolerance = _combatYaw.Value / 2m,
+        DeathStop = new()
+        {
+            Enabled = _deathStopEnabled.Checked,
+            Minutes = (int)_deathStopMinutes.Value,
+            Count = (int)_deathStopCount.Value
+        },
         ChaseStartAngle = _chaseAngle.Value,
         AttackDistance = _attackDistance.Value,
         AttackBuffer = _attackBuffer.Value,

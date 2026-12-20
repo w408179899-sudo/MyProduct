@@ -79,13 +79,13 @@ internal static partial class HuntTests
                 navigation, Position(start), end, RouteArrival.Auctioneer, 800, null, HuntMonsterObstacles.Empty, default, out _, player);
             Check(directory.Load(1, player).All(s => s.EntryId != 9548), "普通商人不能成为候选飞行师。");
             Check(Choose(shop, city) is { From.EntryId: 8020, To.EntryId: 3310 }, "更近的飞行师不可达时应选择夏恩去奥格瑞玛。");
-            Check(Choose(city, shop) is null, "没有航点提示时不能按飞行师名字买票。");
+            Check(Choose(city, shop)?.To is { Slot: 0, HintSlot: 8 }, "内置资料只提供候选，不授予角色解锁记录。");
             var source = Choose(shop, city)!.From;
             directory.Observe(source, player, [2, 8], 8, "莫沙彻营地，菲拉斯");
             Check(Choose(city, shop) is { From.EntryId: 3310, To.EntryId: 8020 }, "已核实航点后可以返程。");
             Check(!directory.Load(0, player).Any(s => s.EntryId == 8020), "不能跨地图规划。");
             directory.Observe(source, player, [2], 8, "无效提示");
-            Check(Choose(city, shop) is null, "当前角色未显示的落点不能用于返程。");
+            Check(Choose(city, shop)?.To.EntryId == 8020, "单次缺少按钮应保留本角色历史站点。");
             directory.Observe(source, player, [2, 8], 0, "");
             Check(Choose(city, shop)?.To.MatchesName("莫沙彻营地，菲拉斯") == true, "缺失提示不能清空已核实的名称。");
             var landing = master with { X = master.X + 2 };
@@ -1243,7 +1243,7 @@ internal static partial class HuntTests
         }
 
         internal async Task BoardAsync(CancellationToken token = default, IAppLogger? additionalLogger = null, bool repeat = false,
-            ITaxiDirectory? directory = null, TaxiStation? source = null)
+            ITaxiDirectory? directory = null, TaxiStation? source = null, TaxiStation? destination = null)
         {
             var readsDuringLoad = 0;
             var nextSession = Scope with { Player = Guid.NewGuid() };
@@ -1289,7 +1289,7 @@ internal static partial class HuntTests
                 Check(await provider.TryRepairAllAsync(merchant, repair, _ => Task.CompletedTask, limit.Token) is not null,
                     "模拟上一笔修理已经提交，尚未确认。");
             }
-            await game.TryBoardTaxiAsync(reader.World, source ?? _from, _to, (_, _) => Task.FromResult(true),
+            await game.TryBoardTaxiAsync(reader.World, source ?? _from, destination ?? _to, (_, _) => Task.FromResult(true),
                 () => Submissions++, limit.Token, directory);
             if (repeat && Submissions == 0)
                 await game.TryBoardTaxiAsync(reader.World, _from, _to, (_, _) => Task.FromResult(true),

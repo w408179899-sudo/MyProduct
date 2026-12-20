@@ -1,0 +1,315 @@
+{
+  "asOf": "2026-12-20",
+  "stations": [
+    {
+      "mapId": 0,
+      "entry": 352,
+      "slot": 1,
+      "label": "暴风城，艾尔文森林",
+      "landing": [
+        -8832.77,
+        478.623,
+        109.616
+      ],
+      "landingSource": "taxi_stations",
+      "npcName": "杜加尔·朗德瑞克",
+      "master": [
+        -8832.475,
+        484.288,
+        109.6139
+      ],
+      "masterSource": "sites",
+      "historicalBounds": [
+        247,
+        426,
+        15,
+        15
+      ],
+      "matchedEvents": 9
+    },
+    {
+      "mapId": 0,
+      "entry": 523,
+      "slot": 2,
+      "label": "哨兵岭，西部荒野",
+      "landing": [
+        -10628.89,
+        1036.68,
+        34.06
+      ],
+      "landingSource": "taxi_stations",
+      "npcName": "索尔",
+      "master": [
+        -10628.32,
+        1037.265,
+        34.10891
+      ],
+      "masterSource": "sites",
+      "historicalBounds": [
+        232,
+        471,
+        16,
+        15
+      ],
+      "matchedEvents": 18
+    },
+    {
+      "mapId": 0,
+      "entry": 931,
+      "npcName": "艾蕾娜·斯托姆法瑟",
+      "master": [
+        -9435.215,
+        -2234.882,
+        69.11053
+      ],
+      "masterSource": "sites"
+    },
+    {
+      "mapId": 1,
+      "entry": 2995,
+      "slot": 1,
+      "label": "雷霆崖，莫高雷",
+      "english": "Thunder Bluff, Mulgore",
+      "master": [
+        -1196.75,
+        26.078,
+        176.949
+      ],
+      "landing": [
+        -1197.21,
+        29.71,
+        176.95
+      ],
+      "source": "TaxiStation.Catalog",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 3310,
+      "slot": 2,
+      "label": "奥格瑞玛，杜隆塔尔",
+      "english": "Orgrimmar, Durotar",
+      "master": [
+        1676.252,
+        -4313.452,
+        61.568
+      ],
+      "landing": [
+        1677.59,
+        -4315.71,
+        61.16692
+      ],
+      "source": "TaxiStation.Catalog",
+      "landingSource": "taxi_stations",
+      "historicalBounds": [
+        353,
+        301,
+        15,
+        15
+      ],
+      "matchedEvents": 2,
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 3615,
+      "slot": 3,
+      "label": "十字路口，贫瘠之地",
+      "english": "Crossroads, The Barrens",
+      "master": [
+        -437.137,
+        -2596.005,
+        95.788
+      ],
+      "landing": [
+        -441.8,
+        -2596.08,
+        96.06
+      ],
+      "source": "TaxiStation.Catalog",
+      "landingSource": "taxi_stations",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 6726,
+      "slot": 6,
+      "label": "葬影村，凄凉之地",
+      "english": "Shadowprey Village, Desolace",
+      "master": [
+        -1770.37,
+        3262.193,
+        5.108521
+      ],
+      "landing": [
+        -1767.64,
+        3263.89,
+        4.94
+      ],
+      "source": "TaxiStation.Catalog",
+      "npcName": "萨隆",
+      "masterSource": "sites",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 8020,
+      "slot": 8,
+      "label": "莫沙彻营地，菲拉斯",
+      "landing": [
+        -4419.86,
+        199.31,
+        25.06
+      ],
+      "landingSource": "taxi_stations",
+      "npcName": "夏恩",
+      "master": [
+        -4421.943,
+        198.1458,
+        25.0631
+      ],
+      "masterSource": "sites",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 8610,
+      "slot": 9,
+      "label": "瓦罗莫克，艾萨拉",
+      "landing": [
+        3661.52,
+        -4390.38,
+        113.05
+      ],
+      "landingSource": "taxi_stations",
+      "npcName": "克隆姆",
+      "master": [
+        3664.021,
+        -4390.448,
+        113.0555
+      ],
+      "masterSource": "sites",
+      "historicalBounds": [
+        354,
+        257,
+        15,
+        15
+      ],
+      "matchedEvents": 8,
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 10378,
+      "slot": 17,
+      "label": "陶拉祖营地，贫瘠之地",
+      "english": "Camp Taurajo, The Barrens",
+      "master": [
+        -2384.084,
+        -1880.944,
+        95.85
+      ],
+      "landing": [
+        -2380.67,
+        -1882.67,
+        95.85
+      ],
+      "source": "TaxiStation.Catalog",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 12616,
+      "slot": 14,
+      "label": "碎木岗哨，灰谷",
+      "english": "Splintertree Post, Ashenvale",
+      "master": [
+        2305.636,
+        -2520.149,
+        103.81
+      ],
+      "landing": [
+        2302.39,
+        -2524.55,
+        104.281
+      ],
+      "source": "TaxiStation.Catalog",
+      "survey": "20261220-3310.json"
+    },
+    {
+      "mapId": 1,
+      "entry": 16227,
+      "slot": 19,
+      "label": "棘齿城，贫瘠之地",
+      "english": "Ratchet, The Barrens",
+      "master": [
+        -898.246,
+        -3769.652,
+        11.71
+      ],
+      "landing": [
+        -894.59,
+        -3773.01,
+        11.48
+      ],
+      "source": "TaxiStation.Catalog",
+      "survey": "20261220-3310.json"
+    }
+  ],
+  "durations": [
+    {
+      "mapId": 0,
+      "origin": 352,
+      "destination": 523,
+      "seconds": 79.113419
+    },
+    {
+      "mapId": 0,
+      "origin": 523,
+      "destination": 352,
+      "seconds": 82.4212709
+    },
+    {
+      "mapId": 1,
+      "origin": 3310,
+      "destination": 8020,
+      "seconds": 362.6857376
+    },
+    {
+      "mapId": 1,
+      "origin": 3310,
+      "destination": 8610,
+      "seconds": 99.4547673
+    },
+    {
+      "mapId": 1,
+      "origin": 3615,
+      "destination": 3310,
+      "seconds": 142.7405535
+    },
+    {
+      "mapId": 1,
+      "origin": 3615,
+      "destination": 8610,
+      "seconds": 169.4881962
+    },
+    {
+      "mapId": 1,
+      "origin": 8020,
+      "destination": 3310,
+      "seconds": 406.3464209
+    },
+    {
+      "mapId": 1,
+      "origin": 8610,
+      "destination": 3310,
+      "seconds": 122.4371174
+    },
+    {
+      "mapId": 1,
+      "origin": 8610,
+      "destination": 3615,
+      "seconds": 173.245936
+    }
+  ]
+}

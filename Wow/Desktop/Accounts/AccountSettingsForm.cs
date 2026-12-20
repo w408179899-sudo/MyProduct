@@ -134,7 +134,8 @@ internal sealed partial class AccountSettingsForm : Form
         _tabs.TabPages.Add(CreateHuntPage());
         if (navigationPage is not null) _tabs.TabPages.Add(navigationPage);
         var motionPage = Page(UiText.Get("鼠标移动"), "mouseMotionPage");
-        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage]);
+        var specialPage = Page(UiText.Get("特殊设置"), "specialSettingsPage");
+        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage, specialPage]);
         if ((_cloudDraft?.Automation ?? account.Automation)?.Mode != HuntMode.Free) _tabs.TabPages.Add(_pathPage);
         _mode.SelectedIndexChanged += (_, _) => UpdatePathTabVisibility();
         Disposed += (_, _) =>
@@ -185,7 +186,17 @@ internal sealed partial class AccountSettingsForm : Form
             (_cloudDraft is null && _cloudSource.Checked &&
                 (args.TabPage == _pathPage || args.TabPage == _skillPage ||
                     (navigationPage is not null && args.TabPage == navigationPage) ||
-                    args.TabPage == _maintenancePage || args.TabPage == _carePage || args.TabPage == motionPage));
+                    args.TabPage == _maintenancePage || args.TabPage == _carePage || args.TabPage == motionPage || args.TabPage == specialPage));
+        BuildOnSelection(_tabs, specialPage, () =>
+        {
+            var stack = Stack();
+            Section(stack, UiText.Get("死亡保护"),
+                Row(_deathStopEnabled, Caption(UiText.Get("统计时长（分钟）")), _deathStopMinutes,
+                    Caption(UiText.Get("死亡次数")), _deathStopCount),
+                Row(Caption(UiText.Get("例如，设为 30 分钟、2 次，同一角色在任意 30 分钟内第 2 次死亡时停止挂机。"))),
+                Row(Caption(UiText.Get("停挂后定时计划暂停，手动启动账号可清除记录。"))));
+            specialPage.Controls.Add(stack);
+        });
         BuildOnSelection(_tabs, motionPage, () =>
         {
             _motion = new MouseMotionEditor(_settings.MouseMotion, MarkDirty, testMouse);

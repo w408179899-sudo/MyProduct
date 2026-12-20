@@ -30,11 +30,11 @@ internal static partial class Program
                 return Task.FromResult((profile, Resolve(profile)));
             }, NoOpAppLogger.Instance, report: tracker.Settings);
         var updated = original with { CharacterName = "two", Automation = original.Automation with
-            { EnableLoot = false, HunterEnabled = true, Mode = HuntMode.Free } };
+            { EnableLoot = false, HunterEnabled = true, Mode = HuntMode.Free, DeathStop = new() { Minutes = 12, Count = 4 } } };
         accounts.Update(_ => [other, updated]);
         live.Poll();
         Require(live.Character == "two" && live.Pending?.Configuration.Automation is
-            { HunterEnabled: true, EnableLoot: false, Mode: HuntMode.Free });
+            { HunterEnabled: true, EnableLoot: false, Mode: HuntMode.Free, DeathStop: { Minutes: 12, Count: 4 } });
         Require(tracker.Current is { SettingsPending: true, SettingsFailed: false });
         live.Apply(live.Pending!);
         Require(tracker.Current is { SettingsPending: false, Name: "挂机" });

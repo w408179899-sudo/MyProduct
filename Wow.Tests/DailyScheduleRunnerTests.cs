@@ -273,6 +273,7 @@ internal static class DailyScheduleRunnerTests
             void Die()
             {
                 var counter = WorkerDeathGuard.Create(folder.FullName, profile.Id, NoOpAppLogger.Instance, stop.Cancel);
+                counter.Rule = new() { Minutes = 15, Count = 3 };
                 counter.Observe(session, HuntLife.Alive);
                 counter.Observe(session, HuntLife.Dead);
             }
@@ -280,7 +281,10 @@ internal static class DailyScheduleRunnerTests
             Require(!stop.IsCancellationRequested, "First death must allow recovery.");
             store.Begin(recovery: true);
             Die();
-            Require(stop.IsCancellationRequested, "Second death must cancel the worker.");
+            Require(!stop.IsCancellationRequested, "Second death must allow recovery.");
+            store.Begin(recovery: true);
+            Die();
+            Require(stop.IsCancellationRequested, "Third death must cancel the worker.");
             store.Begin(recovery: false, scheduled: true);
             var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
             await schedules.TickAsync([profile], CancellationToken.None);
@@ -293,7 +297,7 @@ internal static class DailyScheduleRunnerTests
             for (var poll = 0; poll < 2; poll++)
             {
                 await accounts.RefreshAsync(profile.Id, CancellationToken.None);
-                Require(accounts.Get(profile.Id) is { Active: false, Status: "30分钟内死亡2次，已停止" },
+                Require(accounts.Get(profile.Id) is { Active: false, Status: "15分钟内死亡3次，已停止" },
                     "Repeated refresh must show the death stop reason.");
             }
             store.Begin(recovery: false);

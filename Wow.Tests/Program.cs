@@ -297,6 +297,17 @@ internal static partial class Program
             ("营地扫描 新点击不会保存上一次快照", () => CampNpcScanTests.ClickUsesItsOwnPublicationAsync().GetAwaiter().GetResult()),
             ("营地扫描 去重并保留已登记和同类不同位置的 NPC", CampNpcScanTests.SavedScansKeepEarlierSitesAndDistinctSpawns),
             ("整备飞行比较距离兼容旧配置", HuntTests.MaintenanceTaxiDefaults),
+            ("整备飞行 自动补齐 手动停止", () => Task.Run(() => HuntTests.TaxiSurveyInterruptedAsync(true)).GetAwaiter().GetResult()),
+            ("整备飞行 自动补齐 按钮消失继续选站", () => Task.Run(() => HuntTests.TaxiSurveyInterruptedAsync(false)).GetAwaiter().GetResult()),
+            ("整备飞行 自动补齐 增量共享及后续绑定", () => Task.Run(() => HuntTests.TaxiAutoSurveyAsync(false)).GetAwaiter().GetResult()),
+            ("整备飞行 自动补齐 缺报价不影响乘机", () => Task.Run(() => HuntTests.TaxiAutoSurveyAsync(true)).GetAwaiter().GetResult()),
+            ("整备飞行 坐标兜底 同名报价", () => Task.Run(() => HuntTests.TaxiHintAsync("ok")).GetAwaiter().GetResult()),
+            ("整备飞行 坐标兜底 布局变化", () => Task.Run(() => HuntTests.TaxiHintAsync("layout")).GetAwaiter().GetResult()),
+            ("整备飞行 坐标兜底 名称不符", () => Task.Run(() => HuntTests.TaxiHintAsync("label")).GetAwaiter().GetResult()),
+            ("整备飞行 坐标兜底 余额不足", () => Task.Run(() => HuntTests.TaxiHintAsync("balance")).GetAwaiter().GetResult()),
+            ("整备飞行 续跑记住出发站", HuntTests.TaxiReturnAfterRestart),
+            ("整备飞行 单条超时与等待保护", HuntTests.TaxiBudgetAndRetry),
+            ("整备飞行 艾萨拉旧数据故障回放", HuntTests.TaxiAzsharaReplay),
             ("整备飞行 莫沙彻悬停只记录本站", () => HuntTests.TaxiLearnsOriginAsync().GetAwaiter().GetResult()),
             ("整备飞行 莫沙彻刷新飞行师与返程", HuntTests.MojacheTaxi),
             ("整备飞行 葬影村和奥格瑞玛双向规划", HuntTests.ShadowpreyTaxiIsAvailableInBothDirections),
@@ -2048,9 +2059,16 @@ internal static partial class Program
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage"]));
+                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage"]));
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
+            tabs.SelectTab("specialSettingsPage");
+            Require(Find<CheckBox>(dialog, "deathStopEnabled").Checked);
+            Require(Find<NumericUpDown>(dialog, "deathStopMinutes").Value == 30);
+            Require(Find<NumericUpDown>(dialog, "deathStopCount").Value == 2);
+            Find<NumericUpDown>(dialog, "deathStopMinutes").Value = 15;
+            Find<NumericUpDown>(dialog, "deathStopCount").Value = 3;
+            tabs.SelectedIndex = 0;
             var mode = Find<ComboBox>(dialog, "hangupMode");
             var savedSchemes = Find<ComboBox>(dialog, "savedAccountSchemes");
             Require(mode.SelectedIndex == (int)HuntMode.Free && Find<NumericUpDown>(dialog, "targetAcquireDistance").Value == 40);
@@ -2164,6 +2182,7 @@ internal static partial class Program
         });
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
+        Require(sourceSettings.DeathStop is { Enabled: true, Minutes: 15, Count: 3 });
         Require(sourceSettings.AutoEquip is { Enabled: true, LevelLimit: 23 });
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m) { PrecisionTurning = true });
@@ -2307,7 +2326,7 @@ internal static partial class Program
         Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Stationary;
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
         Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-            ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "pathSettingsPage"]));
+            ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"]));
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
         Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";

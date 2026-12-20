@@ -11,6 +11,21 @@ internal enum HuntMode
     Free
 }
 
+internal sealed record DeathStopSettings
+{
+    internal const int MaxMinutes = 1440;
+    internal const int MaxCount = 100;
+    public bool Enabled { get; init; } = true;
+    public int Minutes { get; init; } = 30;
+    public int Count { get; init; } = 2;
+
+    internal DeathStopSettings Normalize() => this with
+    {
+        Minutes = Math.Clamp(Minutes, 1, MaxMinutes),
+        Count = Math.Clamp(Count, 1, MaxCount)
+    };
+}
+
 internal sealed record AccountAutomationSettings
 {
     // Keep deserialization of older accounts and schemes independent of new account defaults.
@@ -71,6 +86,7 @@ internal sealed record AccountAutomationSettings
     public decimal CombatYawTolerance { get; init; } = DefaultCombatYawTolerance;
     public int ChaseStartAngle { get; init; } = DefaultChaseStartAngle;
     public int AttackDistance { get; init; } = 30;
+    public DeathStopSettings DeathStop { get; init; } = new();
     public int AttackBuffer { get; init; } = 5;
     internal int AttackLimit => AttackDistance + AttackBuffer;
     public decimal NavigationReach { get; init; } = 3m;
@@ -124,6 +140,7 @@ internal sealed record AccountAutomationSettings
         CombatYawTolerance = Math.Clamp(CombatYawTolerance, .5m, 15m),
         ChaseStartAngle = Math.Clamp(ChaseStartAngle, 0, 45),
         AttackDistance = Math.Clamp(AttackDistance, 5, 35),
+        DeathStop = (DeathStop ?? new()).Normalize(),
         AttackBuffer = Math.Clamp(AttackBuffer, 0, 10),
         NavigationReach = Math.Clamp(NavigationReach, .85m, 5m),
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),

@@ -676,6 +676,11 @@ internal sealed partial class HuntController
         else if (progress.Advance(remaining, now)) trip.RouteFailures = 0;
 
         var moved = await TryTravelForMaintenanceAsync(trip, frame, destination, reach, token).ConfigureAwait(false);
+        if (moved == HuntMove.Interrupted && _pointTaxi?.WaitingForRoute == true)
+        {
+            progress.Pause(_clock.GetTimestamp());
+            return moved;
+        }
         if (moved != HuntMove.Interrupted || _pointTaxi?.AwaitingFlight == true ||
             TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ||
             _clock.GetElapsedTime(progress.LastProgress) < MaintenanceNoProgressLimit)
@@ -1061,5 +1066,6 @@ internal sealed partial class HuntController
         internal decimal MerchantArrival = MerchantReach;
         internal CityRoute? City;
         internal bool AtReturnStation;
+        internal uint ReturnStation;
     }
 }

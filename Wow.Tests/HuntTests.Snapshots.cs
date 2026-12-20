@@ -434,6 +434,29 @@ internal static partial class HuntTests
         deaths.Observe(actor, HuntLife.Dead);
         Check(stops == 1 && deaths.Count == 3, "滚动窗口含恰好半小时，鬼魂重复发布只停一次。");
 
+        var custom = new HuntDeathCounter(clock) { Rule = new() { Minutes = 10, Count = 3 } };
+        void Die()
+        {
+            custom.Observe(actor, HuntLife.Alive);
+            custom.Observe(actor, HuntLife.Dead);
+        }
+        Die();
+        clock.Advance(360000);
+        Die();
+        clock.Advance(360000);
+        Die();
+        Check(!custom.Stopped, "相邻间隔小于十分钟，但三次死亡不在同一个十分钟窗口。");
+        clock.Advance(240000);
+        Die();
+        Check(custom.Stopped, "最近十分钟内第三次死亡触发停挂，含窗口边界。");
+        custom = new(clock) { Rule = new() { Enabled = false, Count = 1 } };
+        Die();
+        Die();
+        Check(!custom.Stopped && custom.Count == 2, "关闭死亡保护仍统计死亡次数。");
+        custom.Rule = new() { Count = 1 };
+        Die();
+        Check(custom.Stopped, "一次阈值在首次死亡时停挂。");
+
         var prior = new DeathWindow(actor.Player, clock.GetUtcNow(), false);
         foreach (var player in new[] { Guid.NewGuid(), actor.Player })
         {

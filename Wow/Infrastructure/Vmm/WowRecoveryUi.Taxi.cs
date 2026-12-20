@@ -28,6 +28,8 @@ internal sealed class TaxiWindowReadException(TaxiFrameRead read, Exception inne
 internal sealed record TaxiWindow(SkillGameSession Session, CursorSnapshot Cursor, bool Blocked, bool GossipOpen,
     RecoveryButton? Service, bool MapOpen, TaxiButton[] Buttons, string Label, string Detail)
 {
+    internal Rectangle MapBounds { get; init; }
+
     private static readonly Regex Coins = new(@"\G\s*(\d+)\|A:coin-(gold|silver|copper):14:14:2:0\|a",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
 
@@ -147,7 +149,7 @@ internal sealed partial class WowRecoveryUi
                 "读取空运对话期间航线窗口发生变化。");
         else
             Require(VisibleFrame(viewport, menu, "TaxiFrame") == map, "读取期间航线图发生变化：TaxiFrame 可见区域已变化。");
-        return new(session, viewport.Cursor, blocked, gossip.Open, gossip.Button, !map.IsEmpty, buttons.ToArray(), label, detail);
+        return new(session, viewport.Cursor, blocked, gossip.Open, gossip.Button, !map.IsEmpty, buttons.ToArray(), label, detail) { MapBounds = map };
 
         Rectangle Bounds(string name) => VisibleFrame(viewport, Get(globals, name), name);
         string TooltipLine(string name)

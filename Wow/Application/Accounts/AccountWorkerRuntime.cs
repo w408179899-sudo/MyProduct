@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Wow.Application.Licensing;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Localization;
 using Wow.Infrastructure.Vmm;
 using Wow.Infrastructure.WorkerProcesses;
 
@@ -58,9 +59,9 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             {
                 state.Disarm(generation);
                 state.Previous = null;
-                if (HasDeathStop(accountId))
+                if (ReadDeathStop(accountId) is { } rule)
                 {
-                    _statuses[accountId] = new("30分钟内死亡2次，已停止");
+                    _statuses[accountId] = new(UiText.Format("{0}分钟内死亡{1}次，已停止", rule.Minutes, rule.Count));
                     return;
                 }
                 if (_statuses.TryRemove(accountId, out var previous) && previous.Active)
@@ -160,16 +161,16 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
     private bool MayRecover(RecoveryState state, long generation) =>
         state.IsWanted(generation) && (!requireAuthorization || license.IsAuthorized);
 
-    private bool HasDeathStop(Guid id)
+    private DeathStopSettings? ReadDeathStop(Guid id)
     {
         var folder = workers.WorkerFolder(id);
         // Avoid the workflow store's missing-file retries on every idle account poll.
-        if (!File.Exists(Path.Combine(folder, "workflow-death.json"))) return false;
-        try { return WorkerDeathGuard.IsStopped(folder); }
+        if (!File.Exists(Path.Combine(folder, "workflow-death.json"))) return null;
+        try { return WorkerDeathGuard.ReadStopRule(folder); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             logger.Error("manager.death_status_failed", error, new Dictionary<string, object?> { ["workerId"] = id });
-            return false;
+            return null;
         }
     }
 
