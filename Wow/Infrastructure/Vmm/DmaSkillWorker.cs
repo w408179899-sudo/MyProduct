@@ -62,15 +62,18 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         Port = address.Port,
                         Mac = address.Mac
                     });
+                    keyboard.Motion = automation.MouseMotion;
                     var reader = new WowSkillReader(vmm,
                         contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                         freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
                         checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
-                        limitHuntSkillReach: automation.AutoHuntEnabled, care: automation.Care,
+                        limitHuntSkillReach: automation.AutoHuntEnabled, attackLimit: automation.AttackLimit, care: automation.Care,
                         observeCombatLife: !automation.AutoHuntEnabled,
-                        statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect);
+                        statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect)
+                        { PanelLogger = logger };
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
                     using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe,
+                        petLevelLimit: automation.EffectivePetLevelLimit,
                         observeMerchant: collector is null ? null : collector.Offer) { TradeStore = workflows, ReadBagRules = live is null ? null : live.Filter };
                     return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
@@ -84,7 +87,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             // A replaced worker may have left keys held on the device.
                             await ReleaseForTransitionAsync(exclusive).ConfigureAwait(false);
                             // Desktop capture has its own reader state while the active automation publishes game data.
-                            var desktopReader = new WowSkillReader(vmm, requestReconnect: reconnect);
+                            var desktopReader = new WowSkillReader(vmm, requestReconnect: reconnect) { PanelLogger = logger };
                             using var login = new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
                             var hasEntered = false;
                             var originalCharacter = loginCharacter.Trim();
@@ -113,7 +116,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                                 using var pinnedLogin = recoveryCharacter == originalCharacter ? null :
                                     new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
-                                var loginSession = new WowGameLoginSession(pinnedLogin ?? login, keyboard, authorized, pointMouseMovement);
+                                var loginSession = new WowGameLoginSession(pinnedLogin ?? login, keyboard, authorized, pointMouseMovement, logger);
                                 var current = await new GameAutoLogin(loginSession, logger).RunAsync(recoveryCharacter, cancellationToken)
                                     .ConfigureAwait(false);
                                 hasEntered = true;
@@ -129,7 +132,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
                                 using var exit = new WowExitSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger,
                                     target, login.ReadRecoveryAsync);
-                                await new GameAutoExit(new WowGameExitSession(exit, keyboard, authorized, pointMouseMovement), logger)
+                                await new GameAutoExit(new WowGameExitSession(exit, keyboard, authorized, pointMouseMovement, logger), logger)
                                     .RunRecoveryAsync(cancellationToken, onExitDispatched: onExitDispatched).ConfigureAwait(false);
                             }
 
@@ -239,6 +242,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         WorkerLiveSettings.Same(automation.Skills, next.Skills)
                                         ? next with { Skills = resolved.Skills } : null;
                                     automation = next;
+                                    keyboard.Motion = next.MouseMotion;
                                     excludedNames = run.ExcludedMonsters;
                                     priorities = run.RevivePriorities;
                                     pointMouseMovement = change.Movement;

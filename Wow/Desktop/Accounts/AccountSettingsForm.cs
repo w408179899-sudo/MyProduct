@@ -34,6 +34,7 @@ internal sealed partial class AccountSettingsForm : Form
     private RouteSettingsEditor[] _routeEditors = [];
     private ObstacleSettingsEditor? _obstacle;
     private CoordinateNavigationPage? _navigation;
+    private MouseMotionEditor? _motion;
     private AccountAutomationSettings _settings = new();
     private DailyScheduleSettings? _scheduleDraft;
     private readonly NumericUpDown _pointSpacing = Number("pathPointSpacing", 0.3m, 100, 1);
@@ -64,7 +65,8 @@ internal sealed partial class AccountSettingsForm : Form
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory = null,
         bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
         IMaintenanceSchemeStore? maintenanceSchemes = null, IFreeHuntPointStore? freeHuntPoints = null,
-        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null)
+        Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null,
+        Func<MouseTrial, CancellationToken, Task>? testMouse = null)
     {
         _account = account;
         _bagBaseline = SharedBagRules.Rules(account).Normalize();
@@ -96,7 +98,7 @@ internal sealed partial class AccountSettingsForm : Form
                 readNavigationPosition: readNavigationPosition, inspectRadar: inspectRadar,
                 validateRadarDoor: validateRadarDoor, cloud: cloud, cloudDocument: document, readNavigationDirectory: ReadNavigationDirectory,
                 readInventory: readInventory, showManualNavigation: showManualNavigation,
-                watchRadarPosition: watchRadarPosition, freeHuntPoints: _freeHuntPoints);
+                watchRadarPosition: watchRadarPosition, freeHuntPoints: _freeHuntPoints, testMouse: testMouse);
         }
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
@@ -131,7 +133,8 @@ internal sealed partial class AccountSettingsForm : Form
         var navigationPage = showManualNavigation ? Page(UiText.Get("寻路"), "coordinateNavigationPage") : null;
         _tabs.TabPages.Add(CreateHuntPage());
         if (navigationPage is not null) _tabs.TabPages.Add(navigationPage);
-        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage]);
+        var motionPage = Page(UiText.Get("鼠标移动"), "mouseMotionPage");
+        _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage]);
         if ((_cloudDraft?.Automation ?? account.Automation)?.Mode != HuntMode.Free) _tabs.TabPages.Add(_pathPage);
         _mode.SelectedIndexChanged += (_, _) => UpdatePathTabVisibility();
         Disposed += (_, _) =>
@@ -182,7 +185,12 @@ internal sealed partial class AccountSettingsForm : Form
             (_cloudDraft is null && _cloudSource.Checked &&
                 (args.TabPage == _pathPage || args.TabPage == _skillPage ||
                     (navigationPage is not null && args.TabPage == navigationPage) ||
-                    args.TabPage == _maintenancePage || args.TabPage == _carePage));
+                    args.TabPage == _maintenancePage || args.TabPage == _carePage || args.TabPage == motionPage));
+        BuildOnSelection(_tabs, motionPage, () =>
+        {
+            _motion = new MouseMotionEditor(_settings.MouseMotion, MarkDirty, testMouse);
+            motionPage.Controls.Add(_motion);
+        });
         var radarPosition = readNavigationPosition ?? readRoutePosition;
         NavigateToCoordinate? navigateWithCalibration = navigate is null ? null : (request, progress, token) =>
             navigate(request.Walk ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token);
@@ -409,7 +417,7 @@ internal sealed partial class AccountSettingsForm : Form
     private Panel CreatePathDiagnostics()
     {
         _cameraYaw.Width = _cameraPitch.Width = 80;
-        var defaults = RouteDragOptions.FromEnvironment();
+        var defaults = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
         _cameraYaw.PlaceholderText = defaults.YawPixelsPerDegree.ToString(CultureInfo.InvariantCulture);
         _cameraPitch.PlaceholderText = defaults.PitchPixelsPerDegree.ToString(CultureInfo.InvariantCulture);
         var body = Stack();
@@ -425,7 +433,7 @@ internal sealed partial class AccountSettingsForm : Form
     {
         var yawValid = TryRead(_cameraYaw.Text, out var yaw);
         var pitchValid = TryRead(_cameraPitch.Text, out var pitch);
-        calibration = new(yaw, pitch);
+        calibration = new(yaw, pitch) { PrecisionTurning = true };
         return yawValid && pitchValid;
 
         static bool TryRead(string text, out decimal? result)
@@ -445,6 +453,7 @@ internal sealed partial class AccountSettingsForm : Form
     {
         var normalized = settings.Normalize();
         _settings = normalized;
+        _motion?.LoadProfile(normalized.MouseMotion);
         if (_cloudDraft is null)
         {
             _localPortableRadar = normalized.PortableRules is { } portable
@@ -468,6 +477,7 @@ internal sealed partial class AccountSettingsForm : Form
 
     private AccountAutomationSettings ReadAutomationSettings() => ReadHuntSettings() with
     {
+        MouseMotion = _motion?.Profile ?? _settings.MouseMotion,
         PathPointSpacing = _pointSpacing.Value,
         MonsterAvoidance = ReadMonsterAvoidance().NormalizeOverride(),
         CameraCalibration = ReadCameraCalibration(),
@@ -539,13 +549,12 @@ internal sealed partial class AccountSettingsForm : Form
         var baseline = _bagBaseline;
         var character = _loginCharacter.Text;
         var schedule = _scheduleDraft;
-        var pointMouseMovement = ReadPointMouseMovement();
         _status.Text = UiText.Get("正在保存账号设置…");
         await Task.Run(() =>
         {
             if (!string.IsNullOrWhiteSpace(_account.Automation?.FreeHunt?.LegacyClientDirectory))
                 _workspace?.NavigationClient.ReadConfiguredDirectory();
-            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule, pointMouseMovement, baseline);
+            _accounts.SaveConfiguration(_account.Id, name, settings, _schemes, character, schedule, baseline);
         });
 
         _bagBaseline = settings.Maintenance.BagFilter.Normalize();

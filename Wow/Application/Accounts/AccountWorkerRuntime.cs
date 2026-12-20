@@ -58,6 +58,11 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             {
                 state.Disarm(generation);
                 state.Previous = null;
+                if (HasDeathStop(accountId))
+                {
+                    _statuses[accountId] = new("30分钟内死亡2次，已停止");
+                    return;
+                }
                 if (_statuses.TryRemove(accountId, out var previous) && previous.Active)
                     logger.Warn("manager.worker_missing", new Dictionary<string, object?>
                     {
@@ -154,6 +159,19 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
 
     private bool MayRecover(RecoveryState state, long generation) =>
         state.IsWanted(generation) && (!requireAuthorization || license.IsAuthorized);
+
+    private bool HasDeathStop(Guid id)
+    {
+        var folder = workers.WorkerFolder(id);
+        // Avoid the workflow store's missing-file retries on every idle account poll.
+        if (!File.Exists(Path.Combine(folder, "workflow-death.json"))) return false;
+        try { return WorkerDeathGuard.IsStopped(folder); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            logger.Error("manager.death_status_failed", error, new Dictionary<string, object?> { ["workerId"] = id });
+            return false;
+        }
+    }
 
     private RecoveryState GetRecovery(Guid id) => _recovery.GetOrAdd(id, static _ => new());
 

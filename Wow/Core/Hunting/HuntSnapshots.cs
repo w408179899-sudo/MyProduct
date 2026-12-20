@@ -58,7 +58,6 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal const string SelectEnemyKey = "Tab";
     internal const string InteractionKey = "F";
     internal const int SkillReach = 35;
-    internal const int RangedStopDistance = 30;
     internal const int PetMinimumLevel = 10;
     private const int PetReviveManaPercent = 80;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
@@ -73,7 +72,6 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
         Target is { Eligible: true, Health: > 0 };
     internal double? TargetDistance => Target.Position is { } point ? PathRecordingBuffer.Distance(Position.Point, point) : null;
-    internal bool TargetWithinSkillReach => TargetDistance is <= SkillReach;
     internal bool MatchesGhostCorpse(HuntWorld expected) => Session == expected.Session && Life == HuntLife.Ghost &&
         expected.Life == HuntLife.Ghost && Corpse is { } corpse && expected.Corpse is { } original &&
         corpse.MapId == Position.MapId && original.MapId == corpse.MapId && original.Point == corpse.Point;
@@ -140,7 +138,7 @@ internal interface IHuntSession : ISkillCombatSession
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
-        CancellationToken token, bool precise = false);
+        CancellationToken token, bool precise = false, double? combatYawTolerance = null);
     bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => true;
     Task ReleaseAsync(CancellationToken token);
 }

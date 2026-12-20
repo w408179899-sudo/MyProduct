@@ -843,7 +843,7 @@ internal static partial class HuntTests
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
-                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "Wallet", "World" }),
+                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -874,7 +874,7 @@ internal static partial class HuntTests
         var collectors = new HashSet<string>(StringComparer.Ordinal)
         {
             "WowSkillReader.Hunt.cs", "WowSkillSnapshotProvider.Rounds.cs", "WowSkillSnapshotProvider.cs", "WowSkillSnapshotProvider.Merchant.cs", "WowSkillSnapshotProvider.Auction.cs",
-            "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
+            "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.CommonRecovery.cs", "WowSkillSnapshotProvider.RecoverySteps.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs", "WowSkillSnapshotProvider.Transactions.cs",
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs", "WowSkillSnapshotProvider.Discard.cs",
             "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
@@ -1265,10 +1265,12 @@ internal static partial class HuntTests
             World = World with { Position = World.Position with { Point = request.Route.Points[^1] } };
             return HuntMove.Arrived;
         }
+        internal double? LastCombatYawTolerance;
         public async Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false)
+            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false, double? combatYawTolerance = null)
         {
             Faces++;
+            LastCombatYawTolerance = combatYawTolerance;
             FacedPoints.Add(target);
             if (precise) PreciselyFacedPoints.Add(target);
             OnFace?.Invoke();

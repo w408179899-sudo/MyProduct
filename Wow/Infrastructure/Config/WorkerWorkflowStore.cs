@@ -43,6 +43,7 @@ internal sealed class WorkerWorkflowStore(string folder) : IWorkflowStore
         _inheritedTrades.Clear();
         if (!recovery) Clear("hunt");
         if (recovery || scheduled) return;
+        Clear("death");
         foreach (var file in Directory.EnumerateFiles(folder, "workflow-trade-*.json"))
             _inheritedTrades.Add(Path.GetFileNameWithoutExtension(file)["workflow-".Length..]);
     }

@@ -137,6 +137,43 @@ internal static class NavigationBundleTests
             "不能跨层接入");
     }
 
+    internal static void OrgrimmarInnAscent()
+    {
+        var city = OrgrimmarMaintenance.Route;
+        var master = TaxiStation.Catalog.Single(s => s.EntryId == 3310).Master;
+        var start = new RoutePosition(1, new(1636.816m, -4442.3m, 15.40646m), DateTimeOffset.UnixEpoch);
+        var inn = start with { Point = new(1633.99m, -4439.37m, 15.5167m) };
+        int reads = 0;
+        string NoMap() { reads++; return ""; }
+        using var nav = new DmaHuntNavigation(NoMap, null, new(), null, NoOpAppLogger.Instance);
+        var route = nav.PlanTravelLeg(start, master, RouteArrival.FlightMaster.Radius, default)!;
+        Check(route is { Waypoints.Count: 25, RecordedPassages: 1, Length: > 282.42 and < 282.43 } &&
+            route.Waypoints[0] == start.Point && route.Waypoints[^2] == new HuntRoutePoint(1681.107m, -4316.832m, 61.30136m) &&
+            route.Waypoints[^1] == master && !route.PlannedIndices().Any(), "保留原录制并追加多拉斯。");
+        var walk = route!.ToWalkRequest(5m);
+        Check(walk.Route.Points.SequenceEqual(route.Waypoints) && !walk.Route.Loop && walk.CornerReachDistance == .45m &&
+            walk.JumpWaypoints.Count == 0, "按录制顺序单向行走，不套用普通转角滑块。");
+        Check(city.Plan(inn, city.Flight, nav, null, default)?.Waypoints.SequenceEqual(route.Waypoints) == true &&
+            nav.PlanTravelLeg(inn, city.Flight, .85, default)?.Waypoints.SequenceEqual(route.Waypoints) == true &&
+            reads == 0, "旅店老板位置的固定整备和点对点都无需动态规划。");
+        var village = TaxiStation.Catalog.Single(s => s.EntryId == 3615);
+        var trip = PointTaxiRoute.Choose(nav, inn, village.Landing, RouteArrival.Ground(2.25),
+            5000, null, HuntMonsterObstacles.Empty, default, out _, purpose: "city_out");
+        Check(trip?.From.EntryId == 3310 && trip.To == village, "出城选站应能使用旅店接驳。");
+        Check(OrgrimmarInnRoute.TryCreate(inn with { MapId = 0 }, master) == null &&
+            OrgrimmarInnRoute.TryCreate(inn with { Point = inn.Point with { Z = 21 } }, master) == null &&
+            OrgrimmarInnRoute.TryCreate(inn, city.Mail) == null &&
+            OrgrimmarInnRoute.TryCreate(inn with { Point = city.Auction.Position!.Value }, master) == null,
+            "不要替换其他起点、楼层或服务路线。");
+        var blocked = HuntMonsterObstacles.From(
+            [new(Guid.NewGuid(), 1, "路障", route.Waypoints[3], Level: 35, Aggressive: true)], 15);
+        using var wall = new DmaHuntNavigation(NoMap, null, new ObstacleSettings
+            { Enabled = true, Segments = [new(1650, -4400, 1690, -4400)] }, null, NoOpAppLogger.Instance);
+        Check(nav.PlanTravelLeg(inn, master, 2.75, default, blocked) == null &&
+            wall.PlanTravelLeg(inn, master, 2.75, default) == null && city.Plan(inn, city.Flight, wall, null, default) == null,
+            "固定路线仍须检查怪物和手绘墙。");
+    }
+
     internal static void OrgrimmarAuctionDescent()
     {
         var city = TaxiStation.Catalog.Single(s => s.EntryId == 3310);
@@ -152,7 +189,7 @@ internal static class NavigationBundleTests
             var route = nav.PlanTravelLeg(actual, auction, reach, default);
             Check(reads == 0 && route is { Waypoints.Count: 34, DetailedGround: true, RecordedPassages: 1,
                     Length: > 233 and < 234, JumpWaypoints.Count: 0, CenteredCorners.Count: 11 } &&
-                route.Start == actual.Point && RouteArrival.Auctioneer.Contains(route.Waypoints[^1], auction),
+                !route.PlannedIndices().Any() && route.Start == actual.Point && RouteArrival.Auctioneer.Contains(route.Waypoints[^1], auction),
                 "落地后去邮箱区域和拍卖师均应直接使用完整下塔路线，无需打开地图。");
             var walk = route!.ToWalkRequest();
             Check(walk.CornerReachOverride?.Invoke(0) == .35m && walk.CornerReachOverride(5) == .90m &&
@@ -210,6 +247,21 @@ internal static class NavigationBundleTests
             "楼梯旗杆前的实测停点应有同层右移落脚点。");
 
         var outbound = navigation.PlanTravelLeg(origin, city.Master, 2.75, default);
+        var flag = origin with { Point = new(1670.115m, -4427.615m, 17.88247m) };
+        var approach = navigation.PlanTravelLeg(flag, city.Master, 2.75, default);
+        Check(approach is { RecordedPassages: 1, JumpWaypoints.Count: 1 } && approach.IsPlannedLeg(0) &&
+            !approach.IsPlannedLeg(approach.JumpWaypoints[0]) && approach.IsPlannedLeg(approach.Waypoints.Count - 1),
+            "旗杆到通道的 A* 路段和上塔后的 A* 路段可脱困，固定跳点不能脱困。");
+        Check(navigation.PlanRecovery(flag, HuntBlockMemory.EscapeDirection(flag.Point, approach!.Waypoints[0], 1),
+            [], default) is { Waypoints.Count: 1 }, "旗杆停点应能规划脱困短步。");
+        var memory = new HuntBlockMemory();
+        for (var i = 0; i < HuntBlockMemory.Limit; i++)
+            memory.Record(flag.Point, city.Master, approach.Waypoints[0], flag.CapturedAt);
+        var exclusion = memory.Apply(HuntMonsterObstacles.Empty, flag.CapturedAt);
+        var detour = navigation.PlanTravelLeg(flag, city.Master, 2.75, default, exclusion);
+        Check(exclusion.Blocks(approach) && detour is not null && !exclusion.Blocks(detour) &&
+            RouteArrival.FlightMaster.Contains(detour.Waypoints[^1], city.Master),
+            "旗杆记忆应挡住旧路线，并允许重算绕行到飞行管理员。");
         var inbound = navigation.PlanTravelLeg(origin with { Point = city.Landing }, auction, .85, default);
         Check(outbound is { DetailedGround: true, Waypoints.Count: > 10, RecordedPassages: > 0, JumpWaypoints.Count: 1 } &&
             RouteArrival.FlightMaster.Contains(outbound.Waypoints[^1], city.Master),

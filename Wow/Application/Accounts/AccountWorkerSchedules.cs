@@ -101,6 +101,7 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
 
         async Task DispatchAsync(DailyScheduleDecision decision, CancellationToken token)
         {
+            if (WorkerDeathGuard.IsStopped(Path.Combine(root, id.ToString("N")))) return;
             // Rest and Start both need a worker. An active worker changes mode in place.
             if (decision.Action == DailyScheduleAction.Exit ||
                 decision.Action == DailyScheduleAction.Restart && exitedRestart != decision.Occurrence)

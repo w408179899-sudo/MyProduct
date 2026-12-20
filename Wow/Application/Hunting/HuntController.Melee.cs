@@ -142,7 +142,7 @@ internal sealed partial class HuntController
         if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
             !AllowsRange(frame, aim)) return false;
 
-        var faced = await game.FaceAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
+        var faced = await FaceMonsterAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
             .ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return false;

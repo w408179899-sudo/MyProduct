@@ -33,7 +33,7 @@ internal sealed partial class WowRecoveryUi
     {
         if (Get(globals, "GlueDialog") is not (TableType, var dialog)) return false;
         VerifyFrameVisibility();
-        if (!ExitFrameVisible(dialog) || Get(dialog, "which") is not (String, var kind) || Text((String, kind)) != "OKAY")
+        if (!ExitFrameVisible(dialog, "GlueDialog") || Get(dialog, "which") is not (String, var kind) || Text((String, kind)) != "OKAY")
             return false;
 
         return HasCode(Get(globals, "GlueDialogText")) || HasCode(Get(dialog, "Text")) ||

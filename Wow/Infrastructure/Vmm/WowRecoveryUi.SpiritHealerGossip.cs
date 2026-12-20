@@ -33,7 +33,7 @@ internal sealed partial class WowRecoveryUi
         Func<ulong, GossipButtonScan?, bool> accepts, CancellationToken token, GossipButtonScan? scan = null)
     {
         var gossip = Get(globals, "GossipFrame");
-        var panel = VisibleFrame(viewport, gossip);
+        var panel = VisibleFrame(viewport, gossip, "GossipFrame");
         if (panel.IsEmpty) return default;
         if (scan is not null) scan.PanelBounds = panel;
         var frame = Table(gossip);
@@ -82,7 +82,7 @@ internal sealed partial class WowRecoveryUi
                 scan?.RejectFrame(info.Kind != TableType ? "missing_info_table" : "different_option_table");
                 continue;
             }
-            var bounds = VisibleFrame(viewport, Native(child), out var shown);
+            var bounds = VisibleFrame(viewport, Native(child), out var shown, "GossipOption", child: true);
             if (bounds.IsEmpty)
             {
                 scan?.RejectFrame(shown ? "empty_button_bounds" : "hidden_button");
@@ -96,11 +96,11 @@ internal sealed partial class WowRecoveryUi
             }
             if (button is not null) return Missing("multiple_clickable_buttons");
             button = new((int)(NumberField(matches[0], "gossipOptionID") ?? 0), bounds);
-            Require(GetGossipElementData(child, out _) == data && VisibleFrame(viewport, Native(child)) == bounds,
+            Require(GetGossipElementData(child, out _) == data && VisibleFrame(viewport, Native(child), "GossipOption", child: true) == bounds,
                 "NPC 对话选项正在变化。");
         }
 
-        Require(Get(globals, "GossipFrame") == gossip && VisibleFrame(viewport, gossip) == panel &&
+        Require(Get(globals, "GossipFrame") == gossip && VisibleFrame(viewport, gossip, "GossipFrame") == panel &&
             Get(frame, "gossipOptions") == options && accepts(matches[0], null) &&
             Get(view.Address, "frames") == frames, "NPC 对话窗口正在变化。");
         if (scan is not null) scan.Result = button is null ? "no_clickable_button" : "ready";

@@ -13,7 +13,7 @@ internal sealed record AccountProfile(Guid Id, string Name, string CharacterName
     public HuntRhythm? Rhythm { get; init; }
     public DailyScheduleSettings? Schedule { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public PointMouseMovementMode PointMouseMovement { get; init; }
+    public PointMouseMovementMode PointMouseMovement => PointMouseMovementMode.Natural;
     public string SchemeName { get; init; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CloudPlanBinding? CloudPlan { get; init; }

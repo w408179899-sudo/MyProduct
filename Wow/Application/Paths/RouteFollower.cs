@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Application.Input;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Diagnostics;
@@ -115,7 +116,11 @@ internal sealed partial class RouteFollower(
                     }
 
                     var errors = AngleErrors(pose, target);
-                    var restart = _forward && Math.Abs(errors.Yaw) > _drag.RestartYawThreshold;
+                    var chaseAngle = _drag.PrecisionTurning && finalPoint && !jumpPending
+                        ? request.ChaseStartAngle?.Invoke() : null;
+                    var startAngle = chaseAngle ?? 0;
+                    var restartAngle = Math.Max(startAngle, _drag.RestartYawThreshold);
+                    var restart = _forward && Math.Abs(errors.Yaw) > restartAngle;
                     if (restart)
                     {
                         await StopForwardAsync(token, refreshRoute is null ? null : "turn").ConfigureAwait(false);
@@ -124,11 +129,13 @@ internal sealed partial class RouteFollower(
                     if (!_forward)
                     {
                         await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
-                        if (restart || !WithinTurnTolerance(errors, _drag.PathYawTolerance))
+                        if (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || !WithinTurnTolerance(errors, _drag.PathYawTolerance))
                         {
                             var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
                             var turnStarted = _clock.GetTimestamp();
-                            var turn = await AlignAsync(target, map, tolerance, fixedMove: restart, token).ConfigureAwait(false);
+                            var turn = await TraceTurnAsync("route", target,
+                                () => AlignAsync(target, map, tolerance, fixedMove: restart, token, startAngle: startAngle), result => result.Aligned)
+                                .ConfigureAwait(false);
                             pose = turn.Pose;
                             if (!turn.Aligned)
                             {
@@ -156,14 +163,16 @@ internal sealed partial class RouteFollower(
                     }
                     else
                     {
-                        if (distance > _drag.DisableMovingAdjustmentDistance)
+                        if (chaseAngle.HasValue || distance > _drag.DisableMovingAdjustmentDistance)
                         {
-                            (pose, crossedDuringAdjustment) = await AdjustWhileMovingAsync(pose, target, reach, map, precise, token)
+                            var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
+                            (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
+                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, restartAngle, movingTolerance, chaseAngle.HasValue, token), _ => true, pose)
                                 .ConfigureAwait(false);
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
                             if (crossedDuringAdjustment || remaining <= reach ||
-                                Math.Abs(AngleErrors(pose, target).Yaw) > _drag.RestartYawThreshold) continue;
+                                Math.Abs(AngleErrors(pose, target).Yaw) > restartAngle) continue;
                         }
                         var now = _clock.GetTimestamp();
                         if (Distance(current, progressPoint) >= 0.5)
@@ -263,21 +272,26 @@ internal sealed partial class RouteFollower(
     }
 
     private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
-        double reach, uint map, bool precise, CancellationToken token)
+        double reach, uint map, bool precise, double restartAngle, double yawTolerance, bool chasing, CancellationToken token)
     {
         const int maxStepCounts = 3;
         var errors = AngleErrors(pose, target);
-        var remainingX = Math.Abs(errors.Yaw) > _drag.MovingYawTolerance
+        var remainingX = Math.Abs(errors.Yaw) > yawTolerance
             ? Math.Abs(DragX(errors.Yaw / 2, _drag.YawPixelsPerDegree, false)) : 0;
         var remainingY = Math.Abs(errors.Pitch) > _drag.PitchTolerance
             ? Math.Abs(DragY(errors.Pitch / 2, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) : 0;
+        using var xs = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingX, maxStepCounts).GetEnumerator() : null;
+        using var ys = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingY, maxStepCounts).GetEnumerator() : null;
+        static int NextStep(IEnumerator<int>? steps, int remaining) =>
+            steps?.MoveNext() == true ? steps.Current : Math.Min(maxStepCounts, remaining);
+
         while (remainingX > 0 || remainingY > 0)
         {
             if (!CanAdjust()) break;
             var moved = false;
-            if (remainingX > 0 && Math.Abs(errors.Yaw) > _drag.MovingYawTolerance)
+            if (remainingX > 0 && Math.Abs(errors.Yaw) > yawTolerance)
             {
-                var dx = Math.Sign(DragX(errors.Yaw, _drag.YawPixelsPerDegree, false)) * Math.Min(maxStepCounts, remainingX);
+                var dx = Math.Sign(DragX(errors.Yaw, _drag.YawPixelsPerDegree, false)) * NextStep(xs, remainingX);
                 if (await SendAndReadAsync(dx, 0).ConfigureAwait(false)) return (pose, true);
                 remainingX -= Math.Abs(dx);
                 moved = true;
@@ -287,7 +301,7 @@ internal sealed partial class RouteFollower(
             if (remainingY > 0 && Math.Abs(errors.Pitch) > _drag.PitchTolerance)
             {
                 var dy = Math.Sign(DragY(errors.Pitch, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) *
-                    Math.Min(maxStepCounts, remainingY);
+                    NextStep(ys, remainingY);
                 if (await SendAndReadAsync(0, dy).ConfigureAwait(false)) return (pose, true);
                 remainingY -= Math.Abs(dy);
                 moved = true;
@@ -300,13 +314,15 @@ internal sealed partial class RouteFollower(
         {
             errors = AngleErrors(pose, target);
             return !Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, precise) &&
-                Math.Abs(errors.Yaw) <= _drag.RestartYawThreshold && !WithinTurnTolerance(errors, _drag.MovingYawTolerance);
+                Math.Abs(errors.Yaw) <= restartAngle && !WithinTurnTolerance(errors, yawTolerance, chasing);
         }
 
         async Task<bool> SendAndReadAsync(int dx, int dy)
         {
             var before = pose;
+            _turn?.BeginPass(dx, dy, false);
             await SendCameraStepAsync(dx, dy, token).ConfigureAwait(false);
+            if (_turn != null) _turn.Stats.Stage = "feedback";
             var started = _clock.GetTimestamp();
             do
             {

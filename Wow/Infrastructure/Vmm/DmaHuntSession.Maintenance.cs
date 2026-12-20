@@ -99,6 +99,8 @@ internal sealed partial class DmaHuntSession
         if (opened is null && selected && (retrySelection || city))
         {
             await Task.Delay(350, token).ConfigureAwait(false);
+            if (!await snapshots.PrepareServiceRetryAsync(UiRemedy.Merchant, expected.Session, token)
+                .ConfigureAwait(false)) return false;
             opened = await TryInteractAsync().ConfigureAwait(false);
         }
         if (opened is null && retrySelection && !selected && !city && npc.Position is { } point &&
@@ -115,11 +117,14 @@ internal sealed partial class DmaHuntSession
             confirmed = await WaitForMerchantAsync(expected,
                 current => current.Merchant == opened && current.EntryId == npc.EntryId, token).ConfigureAwait(false);
         }
+        if (confirmed is null && await TryInteractAsync(opened).ConfigureAwait(false) == opened)
+            confirmed = await WaitForMerchantAsync(expected,
+                current => current.Merchant == opened && current.EntryId == npc.EntryId, token).ConfigureAwait(false);
         if (confirmed is null) return false;
         _maintenanceWindow = confirmed;
         return true;
 
-        Task<Guid?> TryInteractAsync() => snapshots.TryMerchantInteractionAsync(expected, npc,
+        Task<Guid?> TryInteractAsync(Guid? retryTarget = null) => snapshots.TryMerchantInteractionAsync(expected, npc,
             async (key, cancellation) =>
             {
                 if (key != HuntWorld.InteractionKey)
@@ -128,7 +133,7 @@ internal sealed partial class DmaHuntSession
                     selected = true;
                 }
                 return (await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false)).Success;
-            }, token);
+            }, token, retryTarget);
     }
 
     public async Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,

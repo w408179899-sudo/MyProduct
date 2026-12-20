@@ -255,9 +255,12 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
             return hit.Width > 0 && hit.Height > 0 && Bounds.Contains(hit) ? hit : Rectangle.Empty;
         }
 
+        internal static bool ValidPoint(float x, float y) =>
+            float.IsFinite(x) && float.IsFinite(y) && Math.Abs(x) < 10 && Math.Abs(y) < 10;
+
         private Point Pixels(float x, float y)
         {
-            Require(float.IsFinite(x) && float.IsFinite(y) && Math.Abs(x) < 10 && Math.Abs(y) < 10, "游戏 UI 坐标非法。");
+            Require(ValidPoint(x, y), "游戏 UI 坐标非法。");
             return new((int)MathF.Round((x - Root.Left) * Bounds.Width / Root.Width),
                 (int)MathF.Round((Root.Top - y) * Bounds.Height / Root.Height));
         }

@@ -16,7 +16,8 @@ internal sealed partial class HuntController
 
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
-        bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m)
+        bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m,
+        bool recoverStationApproach = false)
     {
         if (navigation is not { } planner) return HuntMove.Blocked;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
@@ -47,6 +48,10 @@ internal sealed partial class HuntController
         var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
             (next, observed) => !progress.Blocks(next, observed), observedAt, ignoreDanger);
         var moved = await MoveAsync(current, progress.Track(request), guard, token).ConfigureAwait(false);
+        if (recoverStationApproach && moved == HuntMove.Blocked && _blockedHeading is not null &&
+            route.IsPlannedLeg(progress.NextPoint))
+            return await TryRecoverNavigationAsync(current, point, keepMoving, token, ignoreDanger: ignoreDanger)
+                .ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return moved;
 
         var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -186,7 +191,7 @@ internal sealed partial class HuntController
             FreeNavigation.FindDirect(current.Position, [aim], token) < 0)) return null;
 
         SetState(HuntState.Approach);
-        var request = SinglePoint(current, aim, .85m) with
+        var request = ChasePoint(current, aim, .85m) with
         {
             PreciseNavigation = true,
             MovingTarget = trackTarget ? () => aim : null
@@ -350,6 +355,7 @@ internal sealed partial class HuntController
         private int _nextPoint;
 
         internal bool PassedFirstWaypoint => _nextPoint > 0;
+        internal int NextPoint => _nextPoint;
 
         internal (int Along, int AtExit) ExitRisk(HuntWorld frame, HuntMonsterObstacles obstacles) =>
             DangerExit.Risk(frame.Position.Point, _points, _nextPoint, obstacles);

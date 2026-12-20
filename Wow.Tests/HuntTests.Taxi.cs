@@ -963,6 +963,16 @@ internal static partial class HuntTests
             "重新定位只移动鼠标，命中后只购票一次，连续偏出不购票。");
     }
 
+    internal static async Task TaxiEdgeHoverAsync()
+    {
+        var fixture = new TaxiBoardingFixture { CursorWhenMapOpens = new Point(314, 352) };
+        fixture.ObserveWindow = window => window.MapOpen && window.Cursor.Position.X == 314
+            ? window with { Label = "", Detail = "" } : window;
+        await fixture.BoardAsync();
+        Check(fixture.MapMoves == 1 && fixture.TicketClicks == 1 && fixture.Submissions == 1,
+            "航点边缘无提示时应移到图标内侧，核实票价后只提交一次。");
+    }
+
     internal static async Task TaxiAcceptsCursorInsideVerifiedButtonAsync(bool startsInside)
     {
         var observedHit = new Point(324, 357);
@@ -1332,7 +1342,7 @@ internal static partial class HuntTests
             new(UiReloadRead?.Invoke() ?? throw new NotSupportedException(), true);
 
         public SkillObservation<MerchantSellUi> ObserveMerchant(SkillGameSession session, bool readSlots, CancellationToken token) =>
-            new(ReloadTestMerchant ?? throw new NotSupportedException(), true);
+            new(RecoveryMerchantRead?.Invoke() ?? ReloadTestMerchant ?? throw new NotSupportedException(), true);
 
         public SkillObservation<MerchantSellUi> ObserveMerchantServices(SkillGameSession session, MerchantServices services, CancellationToken token) =>
             ObserveMerchant(session, false, token);
@@ -1370,6 +1380,66 @@ internal static partial class HuntTests
             await FreeHuntStartupUsesTaxiAsync(new WorkerWorkflowStore(folder.FullName));
         }
         finally { folder.Delete(true); }
+    }
+
+    internal static async Task StationBlockMemoryAsync(bool mixed, int index, bool recover)
+    {
+        var station = TaxiStation.Catalog.Single(p => p.EntryId == 10378);
+        var landing = TaxiStation.Catalog.Single(p => p.EntryId == 2995).Landing;
+        var home = landing with { Y = landing.Y - 7, Z = landing.Z - 12 };
+        var away = station.Master with { X = station.Master.X + 60 };
+        var clock = new Clock();
+        var game = FreeGame();
+        game.World = game.World with { Position = Position(away), OnTaxi = false };
+        game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
+        var directions = new List<HuntRoutePoint?>();
+        var toward = away with { X = away.X + 12 };
+        var planner = new FakeHuntNavigation
+        {
+            Near = (from, to, _) => to != station.Master ? GroundRoute(from, to) :
+                GroundRoute(from, to) with
+                {
+                    Waypoints = [toward, toward, to],
+                    RecordedPassages = mixed ? 1 : 0,
+                    PlannedLegs = mixed ? new HashSet<int> { 0, 2 } : null
+                },
+            Recover = (from, direction, _) =>
+            {
+                directions.Add(direction);
+                return GroundRoute(from, away with { Y = away.Y + 2 });
+            }
+        };
+        var taxi = new TaxiFake(game, true);
+        var settings = Settings with { Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, home) } };
+        var controller = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
+        var stalls = 0;
+        game.FollowMovement = (walk, _, _) =>
+        {
+            var end = walk.Route.Points[^1];
+            if (end == station.Master)
+            {
+                stalls++;
+                walk.WaypointChanged?.Invoke(walk.Route.Points, index);
+                game.World = game.World with { Position = Position(away) };
+                throw new RouteWalkBlockedException("blocked") { BlockedWaypoint = walk.Route.Points[index] };
+            }
+            game.World = game.World with { Position = Position(end) };
+            return Task.FromResult(HuntMove.Arrived);
+        };
+        for (var tick = 0; tick < 6; tick++)
+        {
+            await controller.TickAsync(default);
+            clock.Advance(3100);
+        }
+        Check(stalls > 0 && taxi.Tickets.Count == 0, $"必须模拟前往飞行点受阻，且不能购票，实际受阻 {stalls} 次。");
+        if (!recover)
+        {
+            Check(directions.Count == 0, "固定通道不应触发记忆脱困。");
+            return;
+        }
+        Check(directions.Count == 3 && directions[0]?.Y > away.Y && directions[1]?.Y < away.Y &&
+            directions[2]?.X < away.X, $"飞行点 A* 路段应依次左右、后退，实际 {directions.Count} 次。");
+        Check(planner.NearObstacles.Any(o => o?.Blocks(away, toward) == true), "飞行点重算必须避开重复卡住的方向。");
     }
 
     internal static async Task FreeHuntStartupUsesTaxiAsync(IWorkflowStore? workflows = null)

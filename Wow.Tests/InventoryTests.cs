@@ -78,7 +78,7 @@ internal static class InventoryTests
         var bagFrame = Frame();
         var bags = Table(bagFrame);
         Set(bags, "Items", 5, slots);
-        var globals = Table(0, taxiMap || scenario != null ? (byte)8 : repairOnly ? (byte)7 : (byte)5);
+        var globals = Table(0, taxiMap || taxiGossip || scenario != null ? (byte)8 : repairOnly ? (byte)7 : (byte)5);
         Set(globals, "UIParent", 5, Table(Frame()));
         Set(globals, "TradeFrame", 5, trade);
         Set(globals, "MailFrame", 5, mail);
@@ -117,6 +117,7 @@ internal static class InventoryTests
             AlternateKeyFlag1: 0x4320, AlternateKeyFlag2: 0x4330, AlternateKeyFlag3: 0x4340) : null!;
         var failFirstSlot = false;
         ulong unreadableVisibility = 0;
+        var flagLog = new InMemoryAppLogger();
         var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
             if (address == unreadableVisibility && size == 1)
@@ -131,7 +132,10 @@ internal static class InventoryTests
             if (address < heap || address + (uint)size > heap + (uint)bytes.Length)
                 throw new IOException("窗口原生页未映射。");
             return At(address, size).ToArray();
-        });
+        })
+        {
+            UiDiagnostics = new(flagLog, 123, "world", _ => 0, _ => 1)
+        };
         var session = new SkillGameSession(123, module, heap, Guid.NewGuid(), 1);
         var ui = new WowRecoveryUi(memory);
         if (scenario != null)
@@ -146,6 +150,23 @@ internal static class InventoryTests
                 Set(globals, "AuctionHouseFrame", 5, Table(closed));
                 Set(globals, "AuctionHouseMultisellProgressFrame", 5, Table(0x50004000));
                 Check(!ui.ReadAuctionWindow(session).Blocked, "关闭拍卖行时忽略批量进度");
+                unreadableVisibility = closed + WowRecoveryUi.FrameVisibilityOffset;
+                try
+                {
+                    ui.ReadAuctionWindow(session);
+                    throw new InvalidOperationException("诊断复读成功不能放行原始短读");
+                }
+                catch (WowDmaShortReadException error)
+                {
+                    Check(Equals(error.Data["panelFrame"], "AuctionHouseFrame"), "保留原始窗口名");
+                }
+                var failure = flagLog.Entries.Single();
+                Check(failure.EventName == "ui.flag.failure" &&
+                    Equals(failure.Fields["resolvedSameAddress"], true) && Equals(failure.Fields["lastShown"], false) &&
+                    Equals(failure.Fields["panelStep"], "visibility"), "拍卖行主窗口诊断");
+                unreadableVisibility = 0;
+                Check(!ui.ReadAuctionWindow(session).Blocked && flagLog.Entries.Last().EventName == "ui.flag.recovered",
+                    "后续采集读到拍卖行显示位才记录恢复");
                 Set(panels, "left", 5, vendor);
                 Check(ui.ReadAuctionWindow(session).Blocked, "商人开启时阻止拍卖");
                 At(closed + 0x11C, 1)[0] = 2;
@@ -183,6 +204,11 @@ internal static class InventoryTests
                 Set(globals, "TaxiFrame", 5, selectionTaxi);
                 Check(!ui.ReadPanels(session, selection: true).Blocked, "休眠飞行窗口原生页未映射时允许选怪");
                 unreadableVisibility = bagFrame + 0x11C;
+                Check(ui.ReadWakePanel(session, UiRemedy.Bags, "B") is { Safe: true, Open: null },
+                    "恢复预检必须保留背包状态未知");
+                instructions[module + 0x2030] = [1];
+                Check(!ui.ReadWakePanel(session, UiRemedy.Bags, "B").Safe, "光标携带物品时不能开关背包");
+                instructions[module + 0x2030] = [0];
                 var reports = new List<WowDmaShortReadException>();
                 Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen && reports.Count == 1 &&
                     Equals(reports[0].Data["panelFrame"], "ContainerFrameCombinedBags"), "走路单独记录背包显示位短读");
@@ -190,6 +216,7 @@ internal static class InventoryTests
                 At(menu + 0x11C, 1)[0] = 2;
                 Set(globals, "GameMenuFrame", 5, Table(menu));
                 Check(ui.ReadPanels(session, true, reports.Add).Blocked, "背包短读不能掩盖打开的菜单");
+                Check(!ui.ReadWakePanel(session, UiRemedy.Bags, "B").Safe, "背包恢复不能绕过菜单保护");
                 unreadableVisibility = menu + 0x11C;
                 Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen &&
                     Equals(reports.Last().Data["panelFrame"], "GameMenuFrame"), "移动未检测到菜单时按关闭处理");
@@ -380,6 +407,32 @@ internal static class InventoryTests
             var ready = ui.ReadTaxiWindow(session, default, out _, out var identified, out _);
             Check(ready is { GossipOpen: true, Service.Slot: 95852 } && identified is { Result: "ready" } &&
                 identified.Options.Count == 1, "按钮核对通过应发布有效的按钮，且一致性复查不重复记录选项。");
+            // Doras, 2026-12-20: TaxiFrame claims visibility before its geometry is initialized.
+            var staleMap = Frame();
+            Set(globals, "TaxiFrame", 5, Table(staleMap));
+            Set(globals, "NUM_TAXI_BUTTONS", 3, 0);
+            Set(option, "gossipOptionID", 3, BitConverter.DoubleToUInt64Bits(98541));
+            Convert.FromHexString("028EA7AF51BDF0B42FBDDD5D31BDCFAC").CopyTo(At(staleMap + 0x40, 16));
+            var service = ui.ReadTaxiWindow(session, default, out var mapScan, out var options, out var stateRead);
+            Check(service is { GossipOpen: true, Service.Slot: 98541, MapOpen: false, Buttons.Length: 0 } &&
+                options?.Result == "ready" && mapScan == null && stateRead.FrameState == "invalid_bounds_gossip",
+                "无航点的异常地图不应遮蔽已核实的空运对话。");
+            void RequireInvalidMap()
+            {
+                try { ui.ReadTaxiWindow(session, default, out _, out _, out _); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("地图异常且没有独立有效的空运对话时不得发布。");
+            }
+            Set(option, "status", 3, BitConverter.DoubleToUInt64Bits(1));
+            RequireInvalidMap();
+            Set(option, "status", 3, 0);
+            Set(globals, "NUM_TAXI_BUTTONS", 3, BitConverter.DoubleToUInt64Bits(1));
+            RequireInvalidMap();
+            Set(globals, "TaxiFrame", 5, Table(Frame()));
+            Set(globals, "TaxiButton1", 5, Table(Frame()));
+            Check(ui.ReadTaxiWindow(session, default, out _, out _, out _) is
+                { MapOpen: true, GossipOpen: false, Service: null, Buttons: [{ Slot: 1 }] },
+                "出现有效地图后仅发布已核验的航点。");
             return;
         }
         if (repairOnly)

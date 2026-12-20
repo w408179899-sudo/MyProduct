@@ -13,6 +13,9 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
 {
     // Null keeps the current route. A replacement with no waypoints ends movement.
     internal Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? RefreshRoute { get; init; }
+    // A detour can switch to direct pursuit during the same walk. Null keeps normal route precision.
+    internal Func<int?>? ChaseStartAngle { get; init; }
+    internal double CombatYawTolerance { get; init; } = AccountAutomationSettings.DefaultCombatYawTolerance;
     // Update a single pursuit point without restarting the walk or its progress timers.
     internal Func<HuntRoutePoint>? MovingTarget { get; init; }
     internal Action<IReadOnlyList<HuntRoutePoint>, int>? WaypointChanged { get; init; }

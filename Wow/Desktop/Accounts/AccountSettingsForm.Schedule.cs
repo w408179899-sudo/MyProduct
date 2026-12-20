@@ -19,6 +19,7 @@ internal sealed partial class AccountSettingsForm
 
         var windows = new WindowEditor(schedule);
         var english = UiText.Language == UiText.English;
+        var editor = new RestEditor(schedule.RestRules ?? new RestRules(), english);
         var weekly = Button(english ? "View 7-day rest plan" : "查看 7 天休息计划", "weeklyRestPlan");
         weekly.Enabled = _workspace != null;
         weekly.Click += async (_, _) =>
@@ -29,8 +30,9 @@ internal sealed partial class AccountSettingsForm
             {
                 var saved = _accounts.Load().Single(a => a.Id == _account.Id);
                 var offset = saved.Schedule?.UtcOffset ?? DailySchedule.Offset;
-                var pending = await _workspace.RestPlans.LoadPendingAsync(saved.Id, offset, default);
-                var plan = pending ?? await _workspace.RestPlans.LoadAsync(saved.Id, offset, default);
+                var rules = saved.Schedule?.RestRules;
+                var pending = await _workspace.RestPlans.LoadPendingAsync(saved.Id, offset, default, rules);
+                var plan = pending ?? await _workspace.RestPlans.LoadAsync(saved.Id, offset, default, rules);
                 if (IsDisposed || Disposing) return;
                 if (plan == null)
                 {
@@ -41,7 +43,7 @@ internal sealed partial class AccountSettingsForm
                 using var viewer = new WeeklyRestPlanForm(saved.Name, plan, english, pending != null);
                 if (viewer.ShowDialog(this) == DialogResult.Yes)
                 {
-                    await _workspace.RestPlans.ResetAsync(saved.Id, offset, default);
+                    await _workspace.RestPlans.ResetAsync(saved.Id, offset, default, rules);
                     if (!IsDisposed) MessageBox.Show(this, english ? "Plan reset. Restart this account’s script to apply it."
                         : "计划已重置，重启该账号脚本后生效。", saved.Name);
                 }
@@ -85,7 +87,7 @@ internal sealed partial class AccountSettingsForm
                 "比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。",
                 "定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。",
                 "默认按北京时间填写。用其他时区时，点「时区」填写它与 UTC 相差的分钟数。比如 UTC+9 填 540。"
-            ], onlineRow, windows, restRow, restartRow, Row(next), help, zoneRow);
+            ], onlineRow, windows, restRow, editor.Card, restartRow, Row(next), help, zoneRow);
         card.Name = "accountDailySchedule";
         onlineRow.WrapContents = restartRow.WrapContents = help.WrapContents = true;
 
@@ -108,7 +110,26 @@ internal sealed partial class AccountSettingsForm
         restart.CheckedChanged += Changed;
         windows.Changed += Changed;
         slots.TextChanged += Changed;
-        offset.ValueChanged += Changed;
+        offset.ValueChanged += (_, _) => editor.Select(null);
+        editor.Changed += Changed;
+        editor.Generate.Click += (_, _) =>
+        {
+            try
+            {
+                var draft = ReadSchedule();
+                var today = DateOnly.FromDateTime((_workspace?.RestPlans.UtcNow ?? DateTimeOffset.UtcNow)
+                    .ToOffset(draft.UtcOffset).DateTime);
+                var rules = editor.Rules with { PreviewSeed = Random.Shared.Next(), PreviewStart = today };
+                rules.Validate();
+                var plan = Infrastructure.Config.WeeklyRestPlanStore.BuildPlan(_account.Id, draft.UtcOffset, today, null, rules);
+                using var viewer = new WeeklyRestPlanForm(_account.Name, plan, english, draft: true);
+                if (viewer.ShowDialog(this) == DialogResult.Yes) editor.Select(rules.PreviewSeed, today);
+            }
+            catch (FormatException error)
+            {
+                MessageBox.Show(this, error.Message, editor.Generate.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
         Activated += (_, _) => RefreshSchedule();
         RefreshSchedule();
         return card;
@@ -124,6 +145,7 @@ internal sealed partial class AccountSettingsForm
         {
             OnlineEnabled = online.Checked,
             OnlineRest = rest.Checked,
+            RestRules = editor.Rules,
             OnlineStart = windows.First.Start,
             OnlineEnd = windows.First.End,
             AdditionalWindows = windows.Additional,
@@ -135,6 +157,7 @@ internal sealed partial class AccountSettingsForm
         void RefreshSchedule()
         {
             var draft = ReadSchedule();
+            editor.Card.Visible = draft.OnlineRest;
             windows.Visible = windows.AddButton.Visible = draft.OnlineEnabled;
             slotsField.Visible = separator.Visible = draft.RestartEnabled;
             onlineOff.Visible = !draft.OnlineEnabled;

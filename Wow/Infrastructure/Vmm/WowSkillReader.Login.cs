@@ -36,7 +36,11 @@ internal sealed partial class WowSkillReader
                 return bytes?.Length == length ? bytes : throw new WowDmaShortReadException(
                     "魔兽世界角色界面读取不完整。", address, length, bytes?.Length ?? 0, null, nameof(ObserveCharacterSelection), process.PID);
             }
-            var memory = new WowSkillMemory(module, WowSkillSignatures.Resolve(module, ReadLogin), ReadLogin);
+            var memory = new WowSkillMemory(module, WowSkillSignatures.Resolve(module, ReadLogin), ReadLogin)
+            {
+                UiDiagnostics = PanelLogger is null ? null : new(PanelLogger, process.PID, "login_exit",
+                    process.MemVirt2Phys, address => ReadLogin(address, 1).Length)
+            };
             current = (identity, module, new WowRecoveryUi(memory));
             _loginUi = current;
         }

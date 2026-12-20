@@ -18,6 +18,12 @@ internal sealed partial class HuntController
 
     private async Task<bool> TickMendPetAsync(HuntWorld frame, CancellationToken token)
     {
+        if (!settings.AllowsPetCare(frame.PlayerLevel))
+        {
+            _mendPetQueuedAt = default;
+            _mendPetAttempt = null;
+            return false;
+        }
         if (_mendPetRules.Length == 0 || game is not IHuntCareSession care ||
             _mendPetAttempt is null && _clock.GetUtcNow() < _nextMendPet) return false;
         var snapshot = await ReadCareForHuntAsync(care, frame.Session, token, _mendPetAttempt?.Rule).ConfigureAwait(false);

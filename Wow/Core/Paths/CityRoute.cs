@@ -42,6 +42,9 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
     {
         token.ThrowIfCancellationRequested();
         if (start.MapId != MapId) return null;
+        if (Key == "Orgrimmar" && destination == Flight &&
+            OrgrimmarInnRoute.TryCreate(start, destination) is { } ascent)
+            return obstacles?.Blocks(ascent) == true || !navigation.AllowsFixedRoute(ascent) ? null : ascent;
         var leg = Legs.FirstOrDefault(candidate => candidate.Destination == destination);
         if (leg is null) return null;
         var merchant = destination == Merchant.Position;
@@ -50,6 +53,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
         var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;
         List<HuntRoutePoint> points = [];
+        HashSet<int> plannedLegs = [];
         HashSet<HuntRoutePoint> precise = [];
         if (distance > 3 || Math.Abs(start.Point.Z - path[nearest].Z) > 1.5m)
         {
@@ -57,6 +61,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
             if (join is null || join.MapId != MapId || PathRecordingBuffer.Distance(join.Waypoints.LastOrDefault(start.Point), path[nearest]) > .85)
                 return null;
             points.AddRange(join.Waypoints);
+            plannedLegs.UnionWith(join.PlannedIndices());
             precise.UnionWith(join.PreciseCorners);
             precise.UnionWith(join.CenteredCorners);
             precise.Add(path[nearest]);
@@ -71,6 +76,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         var route = new CoordinateRoute(MapId, start.Point, points, length)
         {
             PreciseCorners = precise,
+            PlannedLegs = plannedLegs,
             JumpWaypoints = jump < 0 ? [] : [jump],
             DetailedGround = true, FinalReach = merchant ? .35m : .85m, ProjectedGoal = points[^1]
         };

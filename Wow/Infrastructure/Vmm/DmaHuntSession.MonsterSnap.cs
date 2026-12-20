@@ -37,10 +37,11 @@ internal sealed partial class DmaHuntSession
         if (!await ClearActionPanelsAsync(expected.Session, token, "mouse_select").ConfigureAwait(false)) return false;
         var moves = 0;
         var timer = Stopwatch.StartNew();
-        var trace = new StringBuilder();
+        var trace = new StringBuilder($"mode={pointMouseMovement} ");
         Point previousCursor = default, previousAim = default, command = default;
         int driftX = 0, driftY = 0;
         double gainX = 1, gainY = 1;
+        Point? naturalTarget = null;
         bool moved;
         while (true)
         {
@@ -54,6 +55,25 @@ internal sealed partial class DmaHuntSession
             {
                 _lastAimFailure = null;
                 return true;
+            }
+            // The provider owns its gate inside AimAsync. Release it before reading cursor feedback.
+            if (naturalTarget is { } target)
+            {
+                naturalTarget = null;
+                var mover = new FeedbackMouseMover(input, async ct =>
+                {
+                    var ui = await snapshots.ReadRecoveryUiInSessionAsync(expected.Session, ct).ConfigureAwait(false);
+                    if (ui is null || ui.PopupOpen || ui.GossipOpen)
+                        throw new MouseMovementTimeoutException("选怪期间角色会话或界面已变化。");
+                    return ui.Cursor;
+                }, movementMode: pointMouseMovement, logger: logger, context: $"selection/{candidate:D}/{moves}");
+                try
+                {
+                    await mover.MoveAsync(target, token, Math.Min(3, settings.TolerancePixels)).ConfigureAwait(false);
+                }
+                catch (MouseMovementTimeoutException) { return Block("cursor_outside"); }
+                catch (InvalidOperationException) { return Block("move_failed"); }
+                continue;
             }
             if (!moved) return false;
             await Task.Delay(settings.MoveMs, token).ConfigureAwait(false);
@@ -74,6 +94,12 @@ internal sealed partial class DmaHuntSession
             if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > settings.TolerancePixels)
             {
                 if (moves > settings.Corrections) return Block("cursor_outside");
+                if (pointMouseMovement == PointMouseMovementMode.Natural)
+                {
+                    naturalTarget = point;
+                    moves++;
+                    return false;
+                }
                 if (moves > 0)
                 {
                     if (cursor.Position == previousCursor) return Block("cursor_stalled");
@@ -95,10 +121,12 @@ internal sealed partial class DmaHuntSession
                 command = new(dx, dy);
                 trace.Append($"move={dx},{dy} | ");
                 moves++;
+                var sendStart = Stopwatch.GetTimestamp();
                 var result = input is ITimedMouseCurveInput timed
                     ? await timed.MoveMouseCurveAsync(new(dx, dy), new(dx / 3, dy / 3), new(dx * 2 / 3, dy * 2 / 3),
                         settings.MoveMs, cancellation).ConfigureAwait(false)
                     : await input.MoveMouseRelativeAsync(dx, dy, cancellation).ConfigureAwait(false);
+                trace.Append($"sendMs={Stopwatch.GetElapsedTime(sendStart).TotalMilliseconds:F2} ");
                 moved = result.Success;
                 return moved ? false : Block("move_failed");
             }
@@ -117,7 +145,8 @@ internal sealed partial class DmaHuntSession
                 if (!(await input.MouseUpAsync(InputMouseButton.Left, release.Token).ConfigureAwait(false)).Success)
                     await ReleaseAsync(release.Token).ConfigureAwait(false);
             }
-            snapshots.LogSelectionInput(expected, candidate, "mouse", acknowledged ? "acknowledged" : "uncertain", mouse: true);
+            snapshots.LogSelectionInput(expected, candidate, "mouse", acknowledged ? "acknowledged" : "uncertain", mouse: true,
+                aimTrace: trace.ToString(), elapsedMs: timer.Elapsed.TotalMilliseconds);
             // A lost acknowledgement can still mean the click reached the game. Wait for target confirmation.
             return true;
         }

@@ -6,14 +6,18 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal interface IWowEquipmentObservationSource
+internal interface IWowPointerObservationSource
+{
+    SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token);
+}
+
+internal interface IWowEquipmentObservationSource : IWowPointerObservationSource
 {
     SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token);
     SkillObservation<EquipmentUi> ObserveDiscardUi(SkillGameSession session, CancellationToken token) =>
         ObserveBagUi(session, token);
     SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token);
-    SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token);
 }
 
 internal sealed record InventoryAccess(SkillGameSession Session, byte ClassId, int? Level, HuntLife Life,
@@ -37,7 +41,11 @@ internal sealed partial class WowSkillReader : IWowInventoryAccessSource
     private WowSkillMemory EquipmentMemory(SkillGameSession session)
     {
         if (_equipmentMemory is not null) return _equipmentMemory;
-        var memory = new WowSkillMemory(session.Module, _memory.Layout, ReadUncached);
+        var memory = new WowSkillMemory(session.Module, _memory.Layout, ReadUncached)
+        {
+            UiDiagnostics = PanelLogger is null ? null : new(PanelLogger, session.ProcessId, "equipment",
+                address => _process!.MemVirt2Phys(address), address => ReadUncached(address, 1).Length)
+        };
         _equipmentUnits = new(memory);
         _equipmentBindings = new(memory);
         _equipmentUi = null;
@@ -102,7 +110,7 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<EquipmentUi> GearUi = new("inventory.equipment_ui",
         (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentUi(session, token));
     private static readonly Channel<EquipmentPointer> GearPointer = new("inventory.equipment_pointer",
-        (source, session, _, token) => ((IWowEquipmentObservationSource)source).ObserveEquipmentPointer(session, token));
+        (source, session, _, token) => ((IWowPointerObservationSource)source).ObserveEquipmentPointer(session, token));
 
     private SkillObservation<T> ObserveInventoryWithAccess<T>(Channel<T> channel,
         PublishedWowSnapshot<InventoryAccess> publication, CancellationToken token) where T : class
@@ -134,6 +142,9 @@ internal sealed partial class WowSkillSnapshotProvider
         ReadInSessionAsync(GearUi, session, token);
     internal Task<EquipmentPointer> ReadEquipmentPointerAsync(CancellationToken token) =>
         ReadForHuntAsync(GearPointer, token);
+
+    internal Task<EquipmentPointer?> ReadPointerInSessionAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(GearPointer, session, token);
 
     internal Task<bool> TryToggleEquipmentWindowAsync(SkillGameSession session, AutoEquipSettings settings,
         bool character, bool open, string key, Func<string, CancellationToken, Task> press, CancellationToken token) =>

@@ -156,7 +156,7 @@ internal sealed partial class HuntController
 
         if (resourcesOnly && _careAttempt is { Rule.UsesAura: false }) return true;
 
-        if (_careAttempt is null && NextCareRule(snapshot, now, allowRecovery, resourcesOnly) is { } rule)
+        if (_careAttempt is null && NextCareRule(frame, snapshot, now, allowRecovery, resourcesOnly) is { } rule)
         {
             var recipient = snapshot.Recipient(rule)!;
             _nextCareAction[rule.Action] = now + TimeSpan.FromSeconds(rule.RepeatSeconds);
@@ -194,8 +194,9 @@ internal sealed partial class HuntController
     private bool CanStartCareRest(HuntCareSnapshot snapshot, DateTimeOffset now) =>
         now >= _nextCareRest && settings.Care.Rest.IsConfigured && snapshot.ShouldSit(settings.Care.Rest);
 
-    private CareRule? NextCareRule(HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery, bool resourcesOnly) =>
+    private CareRule? NextCareRule(HuntWorld frame, HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery, bool resourcesOnly) =>
         settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
+            (rule.Subject != CareSubject.PetHealth || settings.AllowsPetCare(frame.PlayerLevel)) &&
             (!resourcesOnly || !rule.UsesAura) &&
             (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
             snapshot.CanActivate(rule));
@@ -206,13 +207,14 @@ internal sealed partial class HuntController
         var now = _clock.GetUtcNow();
         if (now < _nextMovementCare || game is not IHuntCareSession care) return false;
         var canCheckOrdinary = !onlyMendPet && (_careAttempt is null || resourcesOnly && now >= _careAttempt.Deadline);
-        var canCheckMendPet = _mendPetRules.Length != 0 && (_mendPetAttempt is not null || now >= _nextMendPet);
+        var canCheckMendPet = _mendPetRules.Length != 0 && settings.AllowsPetCare(frame.PlayerLevel) &&
+             (_mendPetAttempt is not null || now >= _nextMendPet);
         if (!canCheckOrdinary && !canCheckMendPet) return false;
         _nextMovementCare = now + MovingScanInterval;
         var snapshot = await ReadCareForHuntAsync(care, frame.Session, token).ConfigureAwait(false);
         if (snapshot is not { Life: HuntLife.Alive } || snapshot.Session != frame.Session) return false;
         if (canCheckMendPet && ShouldPauseForMendPet(snapshot, now)) return true;
-        return canCheckOrdinary && (NextCareRule(snapshot, now, allowRecovery: resourcesOnly, resourcesOnly) is not null ||
+        return canCheckOrdinary && (NextCareRule(frame, snapshot, now, allowRecovery: resourcesOnly, resourcesOnly) is not null ||
             resourcesOnly && CanStartCareRest(snapshot, now));
     }
 

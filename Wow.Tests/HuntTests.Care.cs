@@ -15,6 +15,49 @@ internal static partial class HuntTests
     private static readonly CareAction CarePotion = new(CareMethod.Potion, 118, "D5");
     private static readonly CareAction MendPet = new(CareMethod.Skill, 3661, "D4");
 
+    internal static async Task PetLevelLimitAsync()
+    {
+        var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75);
+        var limited = Settings with { PetLevelLimitEnabled = true, PetLevelLimit = 12 };
+        var before = CareFrame(true, MendPet);
+        var expected = FrameWorld() with { PlayerLevel = 13 };
+        var reader = new FakeReader
+        {
+            World = expected,
+            CareInputRead = _ => new(before, true) { RequiredCareActionCount = before.ReadyKeys.Count }
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input, petLevelLimit: 12);
+        var session = new DmaHuntSession(provider, input, input);
+        await session.ReadWorldAsync(default);
+        foreach (int? level in new int?[] { 12, null })
+        {
+            reader.World = expected with { PlayerLevel = level };
+            Check(!await session.TrySummonPetAsync(expected, "D1", default) &&
+                !await session.TryRevivePetAsync(expected, "D2", default) &&
+                !await provider.TryCareActionAsync(before, heal, default) && input.Keys.Count == 0,
+                "临发时角色等级受限或未核验，不沿用旧等级。");
+        }
+        reader.World = expected;
+        Check(await provider.TryCareActionAsync(before, heal, default), "临发核实 13 级后允许治疗。");
+        foreach (var level in new int?[] { null, 11, 12, 13 })
+        {
+            var game = new Fake { World = FrameWorld() with { PlayerLevel = level }, Care = CareFrame(true, MendPet) };
+            var bot = NewBot(game, new Clock(), limited with { Care = new() { Rules = [heal] } });
+            await bot.TickAsync(default);
+            Check(game.CareActions.Count == (level == 13 ? 1 : 0), $"治疗按角色等级判断 {level}");
+
+            var clock = new Clock();
+            game = new Fake { World = FrameWorld() with { PlayerLevel = level } };
+            bot = NewBot(game, clock, limited with { HunterEnabled = true });
+            await bot.TickAsync(default);
+            clock.Advance(2100);
+            await bot.TickAsync(default);
+            Check(level == 13 ? game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]) :
+                game.PetSummonKeys.Count == 0 && bot.State != HuntState.SummonPet, $"召唤和复活按角色等级判断 {level}");
+        }
+    }
+
     internal static async Task MendPetTakesPriorityOverOtherCareAsync()
     {
         var potion = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, CarePotion);
@@ -57,7 +100,7 @@ internal static partial class HuntTests
             SetMeleeTestTarget(game, Guid.NewGuid(), new(20, 0, 0));
             var ready = CareFrame(inCombat: true, MendPet);
             game.Care = ready with { Casting = true, CastingSpell = 20900, GameTick = 100 };
-            var controller = new HuntController(Settings with { Care = new() { Rules = [heal] } }, game, log, [], [], clock);
+            var controller = new HuntController(Settings with { Care = new() { Rules = [heal] } }, game, log, [], [], clock, new FakeHuntNavigation());
 
             await controller.TickAsync(default);
             Check(controller.State == HuntState.Care && game.Spells.Count == 0 && game.CareActions.Count == 0,

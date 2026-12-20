@@ -103,7 +103,7 @@ internal sealed partial class WowSkillSnapshotProvider
         return key is null ? Task.FromResult(false) : TryCareInputAsync(expected, key, new(CareAction: rule.Action, MendPet: rule.IsMendPet),
             (now, fields) => fields.CareKey && (!rule.IsMendPet || rule.Timing == CareTiming.Always || fields.CareActivity) &&
                 IsCareRecipientVerified(expected, rule, now, fields) && now.ReadyKey(rule) == key,
-            token);
+            token, checkPetLevel: rule.Subject == CareSubject.PetHealth);
     }
 
     private static bool IsCareRecipientVerified(HuntCareSnapshot expected, CareRule rule, HuntCareSnapshot now, InputFields fields)
@@ -137,10 +137,19 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
+    private bool VerifyPetCareLevel(HuntCareSnapshot expected, CancellationToken token)
+    {
+        if (petLevelLimit == 0) return true;
+        var world = CaptureInputPublication(World, token, default, out var verified)?.Value;
+        return world is { Life: HuntLife.Alive } && world.Session == expected.Session &&
+            verified.PlayerLevel && world.PlayerLevel > petLevelLimit;
+    }
+
     private bool VerifyCareBagItem(HuntCareSnapshot expected, CareRule rule, BagItem item, CancellationToken token)
     {
         if (item.EntryId != rule.Action.ActionId || item.Quantity == 0 || item.Name is not { Length: > 0 }) return false;
         var generation = _publicationGeneration;
+        if (rule.Subject == CareSubject.PetHealth && !VerifyPetCareLevel(expected, token)) return false;
         var care = CaptureInputPublication(Care, token, new(CareAction: rule.Action), out var fields)?.Value;
         return care is not null && care.Session == expected.Session && fields.CareBagItem && care.CanUseBagItem(rule) &&
             IsCareRecipientVerified(expected, rule, care, fields) &&
@@ -158,12 +167,13 @@ internal sealed partial class WowSkillSnapshotProvider
             token);
 
     private async Task<bool> TryCareInputAsync(HuntCareSnapshot expected, string key, InputSubject subject,
-        Func<HuntCareSnapshot, InputFields, bool> canDispatch, CancellationToken token)
+        Func<HuntCareSnapshot, InputFields, bool> canDispatch, CancellationToken token, bool checkPetLevel = false)
     {
         if (keyboard is null || !KmBoxNetKeyboardInput.SupportsKey(key)) return false;
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (checkPetLevel && !VerifyPetCareLevel(expected, token)) return false;
             var observed = CaptureInputPublication(Care, token, subject, out var fields)?.Value;
             if (observed is null || observed.Session != expected.Session || observed.Life != HuntLife.Alive ||
                 !canDispatch(observed, fields))

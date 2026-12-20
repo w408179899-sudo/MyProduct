@@ -56,7 +56,7 @@ internal sealed partial class WowRecoveryUi
     {
         var (view, detail) = ReadAuction(session, context =>
             SellPanel(context).IsEmpty
-                ? (Selling: false, Tab: VisibleFrame(context.Viewport, Get(context.Globals, "AuctionHouseFrameSellTab")))
+                ? (Selling: false, Tab: VisibleFrame(context.Viewport, Get(context.Globals, "AuctionHouseFrameSellTab"), "AuctionHouseFrameSellTab"))
                 : (Selling: true, Tab: Rectangle.Empty),
             static (before, after) =>
             {
@@ -100,7 +100,7 @@ internal sealed partial class WowRecoveryUi
                 var total = Table(Get(Table(Get(sellTable, "TotalPrice")), "MoneyDisplayFrame"));
                 totalPrice = Copper(Get(total, "rawCopper"));
             }
-            var post = EnabledAuctionButton(context.Viewport, Get(sellTable, "PostButton"));
+            var post = EnabledAuctionButton(context.Viewport, Get(sellTable, "PostButton"), "PostButton", child: true);
             if (!context.Bounds.Contains(post)) post = Rectangle.Empty;
             return (true, new(bag!.Value, slot!.Value, null, totalPrice, post, panel.Commodity));
         }
@@ -120,7 +120,7 @@ internal sealed partial class WowRecoveryUi
         var (view, detail) = ReadAuction(session, context =>
             (HasDraft: ReadSellState(context).HasDraft,
              Button: AuctionCloseHit(context.Bounds,
-                 EnabledAuctionButton(context.Viewport, Get(context.Globals, "AuctionHouseFrameCloseButton")))),
+                 EnabledAuctionButton(context.Viewport, Get(context.Globals, "AuctionHouseFrameCloseButton"), "AuctionHouseFrameCloseButton"))),
             static (before, after) =>
             {
                 Require(before.HasDraft == after.HasDraft, "读取期间拍卖登记状态发生变化。");
@@ -154,7 +154,7 @@ internal sealed partial class WowRecoveryUi
     {
         var (state, globals, viewport) = ReadViewport();
         var frame = Get(globals, "AuctionHouseFrame");
-        var bounds = VisibleFrame(viewport, frame);
+        var bounds = VisibleFrame(viewport, frame, "AuctionHouseFrame");
         var popup = ShownDialogs(globals);
         _merchantCursorMode ??= Resolve(memory, CursorModeCode, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF");
         var held = memory.Relative(_merchantCursorMode.Value, 1)[0];
@@ -170,7 +170,7 @@ internal sealed partial class WowRecoveryUi
         }
 
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state, "读取期间拍卖界面脚本状态发生变化。");
-        Require(Get(globals, "AuctionHouseFrame") == frame && VisibleFrame(viewport, frame) == bounds,
+        Require(Get(globals, "AuctionHouseFrame") == frame && VisibleFrame(viewport, frame, "AuctionHouseFrame") == bounds,
             "读取期间拍卖窗口身份、可见性或位置发生变化。");
         Require(popup.AsSpan().SequenceEqual(ShownDialogs(globals)), "读取期间拍卖弹窗状态发生变化。");
         Require(memory.Relative(_merchantCursorMode.Value, 1)[0] == held, "读取期间拍卖鼠标持有物品状态发生变化。");
@@ -179,7 +179,7 @@ internal sealed partial class WowRecoveryUi
         return (new(session, viewport.Cursor, bounds, blocked), detail);
 
         bool BatchBusy() => !bounds.IsEmpty &&
-            !VisibleFrame(viewport, Get(globals, "AuctionHouseMultisellProgressFrame")).IsEmpty;
+            !VisibleFrame(viewport, Get(globals, "AuctionHouseMultisellProgressFrame"), "AuctionHouseMultisellProgressFrame").IsEmpty;
     }
 
     private static void VerifySellState((bool Selling, bool HasDraft) before, (bool Selling, bool HasDraft) after)
@@ -198,19 +198,19 @@ internal sealed partial class WowRecoveryUi
     {
         var table = Table(context.Frame);
         var commodities = Get(table, "CommoditiesSellFrame");
-        if (!VisibleFrame(context.Viewport, commodities).IsEmpty) return new(Table(commodities), true);
+        if (!VisibleFrame(context.Viewport, commodities, "CommoditiesSellFrame", child: true).IsEmpty) return new(Table(commodities), true);
         var item = Get(table, "ItemSellFrame");
-        return VisibleFrame(context.Viewport, item).IsEmpty ? default : new(Table(item), false);
+        return VisibleFrame(context.Viewport, item, "ItemSellFrame", child: true).IsEmpty ? default : new(Table(item), false);
     }
 
-    private Rectangle EnabledAuctionButton(UiViewport viewport, (byte Kind, ulong Address) frame)
+    private Rectangle EnabledAuctionButton(UiViewport viewport, (byte Kind, ulong Address) frame, string key, bool child = false)
     {
         if (frame.Kind != TableType) return Rectangle.Empty;
         var button = Native(Table(frame));
-        var hit = VisibleFrame(viewport, button);
+        var hit = VisibleFrame(viewport, button, key, child);
         if (hit.IsEmpty) return Rectangle.Empty;
         var (offset, mask) = _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
-        return (memory.Read(button + offset, 1)[0] & mask) != 0 ? hit : Rectangle.Empty;
+        return ButtonEnabled(button, offset, mask, key, child) ? hit : Rectangle.Empty;
     }
 
     private readonly record struct AuctionReadContext(ulong Globals, UiViewport Viewport, Rectangle Bounds, (byte Kind, ulong Address) Frame);

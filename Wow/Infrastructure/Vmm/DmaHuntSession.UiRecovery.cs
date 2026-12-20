@@ -7,7 +7,14 @@ internal sealed partial class DmaHuntSession
 {
     public Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) =>
         stall is null ? step(token) : snapshots.RunHuntStepAsync(step, token,
-            input is ITextInput ? ReloadGameUiAsync : null, stall.RequestRecovery);
+            input is ITextInput ? ReloadGameUiAsync : null, stall.RequestRecovery, PressRecoveryKeyAsync, stall.Progress);
+
+    private async Task<bool> PressRecoveryKeyAsync(string key, CancellationToken token)
+    {
+        if (!(await reset.ReleaseAllAsync(token).ConfigureAwait(false)).Success) return false;
+        _cameraInput.Clear();
+        return (await input.PressKeyAsync(key, Tap, token).ConfigureAwait(false)).Success;
+    }
 
     public async Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token)
     {

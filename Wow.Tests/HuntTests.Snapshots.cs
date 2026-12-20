@@ -78,6 +78,29 @@ internal static partial class HuntTests
         Check(!dispatched, "Input still requires a verified session.");
     }
 
+    internal static async Task ChaseSkillLimitAsync()
+    {
+        var enemy = Guid.NewGuid();
+        var id = Opening.SpellId;
+        var slot = new SkillBarEntry(1, false, SkillBarActionKind.Spell, id, ["D1"]);
+        var reader = new FakeReader();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        foreach (var (limit, distance, range, ready) in new[] { (40, 38, 40, true), (35, 38, 40, false),
+            (40, 38, 30, false), (27, 28, 35, false), (27, 27, 35, true) })
+        {
+            var action = new CombatSpellReadings(id, false, [slot], new(0, range, 0), true, Opening: true);
+            reader.CombatRead = () => new(Frame(enemy), true)
+            {
+                TargetReadings = new(enemy, Attackable: true, Claimed: false, Contest: false, Guid.Empty, []),
+                CombatActions = new(100, [], distance, 0, false, true, 1, false, 1, [1], [0], [action], AttackLimit: limit)
+            };
+            var combat = await provider.ReadAsync(stop.Token);
+            Check((combat.ReadyKey(id) != null) == ready && (combat.OpeningSkills![id].Key != null) == ready,
+                $"续打上限 {limit} 码，距离 {distance} 码，技能射程 {range} 码");
+        }
+    }
+
     internal static async Task RejectedObservationDoesNotChangeDefenseOrCooldownAsync()
     {
         var reader = new FakeReader();
@@ -389,6 +412,37 @@ internal static partial class HuntTests
         Check(await ReadRouteAsync() is null, "停止移动后雷达不保留旧路线。");
 
         async Task<RadarActiveRoute?> ReadRouteAsync() => (await provider.TryReadRadarPositionAsync(deadline.Token))?.ActiveRoute;
+    }
+
+    internal static void RepeatedDeathStops()
+    {
+        var clock = new Clock();
+        var actor = new SkillGameSession(1, 2, 3, Guid.NewGuid());
+        var stops = 0;
+        var deaths = new HuntDeathCounter(clock) { Changed = state => { if (state.Stopped) stops++; } };
+        deaths.Observe(actor, HuntLife.Dead);
+        deaths.Observe(actor, HuntLife.Alive);
+        deaths.Observe(actor, HuntLife.Dead);
+        deaths.Observe(actor with { Map = 2 }, HuntLife.Ghost);
+        clock.Advance(1800001);
+        deaths.Observe(actor, HuntLife.Alive);
+        deaths.Observe(actor, HuntLife.Dead);
+        Check(stops == 0 && deaths.Count == 2, "超出半小时的两次死亡不停止。");
+        clock.Advance(1800000);
+        deaths.Observe(actor, HuntLife.Alive);
+        deaths.Observe(actor, HuntLife.Ghost);
+        deaths.Observe(actor, HuntLife.Dead);
+        Check(stops == 1 && deaths.Count == 3, "滚动窗口含恰好半小时，鬼魂重复发布只停一次。");
+
+        var prior = new DeathWindow(actor.Player, clock.GetUtcNow(), false);
+        foreach (var player in new[] { Guid.NewGuid(), actor.Player })
+        {
+            var restored = new HuntDeathCounter(clock, prior);
+            var next = actor with { ProcessId = 5, Player = player };
+            restored.Observe(next, HuntLife.Alive);
+            restored.Observe(next, HuntLife.Dead);
+            Check(restored.Stopped == (player == actor.Player), "恢复时仅同角色延续死亡记录。");
+        }
     }
 
     internal static async Task CountsPlayerDeathsFromPublishedSnapshotsAsync()

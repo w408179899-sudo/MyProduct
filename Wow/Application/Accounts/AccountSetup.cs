@@ -2,7 +2,6 @@ using Wow.Core.Accounts;
 using Wow.Core.Hardware;
 using Wow.Application.Hardware;
 using Wow.Application.Scheduling;
-using Wow.Core.Input;
 
 namespace Wow.Application.Accounts;
 
@@ -58,7 +57,6 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             return [.. current, new AccountProfile(id, name, characterName.Trim(), change.Saved.Id)
             {
                 GameLoginAccount = loginAccount.Trim(),
-                PointMouseMovement = PointMouseMovementMode.Segmented,
                 Automation = current.Count == 0 ? AccountAutomationSettings.ForNewAccount() :
                     AccountAutomationSettings.ForNewAccount().WithLists(SharedBagRules.Rules(current[0])),
                 Rhythm = new(),
@@ -76,12 +74,11 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         Edit(id, (account, current) => ApplySettings(account, current, name, loginAccount, newPassword, enableFileLogging));
 
     public void SaveCloudPlan(Guid id, CloudPlanBinding binding, CloudPlanSettings? applyPreferences,
-        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null)
+        string? characterName = null, DailyScheduleSettings? schedule = null)
     {
         Edit(id, (account, _) => ApplySchedule(ApplyCharacterName(account, characterName) with
         {
-            CloudPlan = binding,
-            PointMouseMovement = pointMouseMovement ?? account.PointMouseMovement
+            CloudPlan = binding
         },
             schedule ?? (applyPreferences is null ? null : applyPreferences.Schedule ?? new DailyScheduleSettings())));
     }
@@ -94,7 +91,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         }, shareLists: true);
 
     public void SaveConfiguration(Guid id, string schemeName, AccountAutomationSettings settings, IAccountSchemeStore schemes,
-        string? characterName = null, DailyScheduleSettings? schedule = null, PointMouseMovementMode? pointMouseMovement = null,
+        string? characterName = null, DailyScheduleSettings? schedule = null,
         BagFilterSettings? bagBaseline = null)
     {
         var normalizedName = AccountScheme.NormalizeName(schemeName);
@@ -118,8 +115,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             {
                 SchemeName = normalizedName,
                 Automation = automation,
-                CloudPlan = null,
-                PointMouseMovement = pointMouseMovement ?? account.PointMouseMovement
+                CloudPlan = null
             };
             if (candidate is not null)
             {
@@ -209,7 +205,7 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
         var normalized = schedule.Normalize();
         if (normalized.Enabled && string.IsNullOrWhiteSpace(account.CharacterName))
             throw new InvalidOperationException("启用定时计划前，请先填写游戏角色名。");
-        return account with { Schedule = normalized.Enabled ? normalized : null };
+        return account with { Schedule = normalized.Enabled || normalized.RestRules != null ? normalized : null };
     }
 
     public int Remove(IReadOnlySet<Guid> ids)

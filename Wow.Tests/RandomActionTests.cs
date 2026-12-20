@@ -109,6 +109,7 @@ internal static partial class HuntTests
         internal bool MapShown, BagsShown, PartialPanel, OtherShown, BlockingWindow;
         internal string ActiveFrame = "ProfessionsFrame";
         internal int MapReads;
+        internal string BadPanel = "ContainerFrame8";
         internal bool FailFrameRead;
         internal bool OnlyBagUnreadable;
         public SkillObservation<HuntPanels> ObserveMovementPanels(SkillGameSession session, CancellationToken token,
@@ -116,7 +117,7 @@ internal static partial class HuntTests
         {
             if (!OnlyBagUnreadable) return ObservePanels(session, token);
             report(new WowDmaShortReadException("bag", 123, 1, 0, null)
-                { Data = { ["panelFrame"] = "ContainerFrame8", ["panelStep"] = "visibility" } });
+                { Data = { ["panelFrame"] = BadPanel, ["panelStep"] = "visibility" } });
             return new(new(session, MapShown, false, BlockingWindow, null), true);
         }
         public SkillObservation<MapWindow> ObserveMapWindow(SkillGameSession session)
@@ -126,7 +127,7 @@ internal static partial class HuntTests
         }
         public SkillObservation<HuntPanels> ObservePanels(SkillGameSession session, CancellationToken token) =>
             FailFrameRead ? throw new WowDmaShortReadException("short", 123, 1, 0, null, "WowRecoveryUi.FrameShown")
-                { Data = { ["panelFrame"] = "ContainerFrame8", ["panelStep"] = "visibility" } } :
+                { Data = { ["panelFrame"] = BadPanel, ["panelStep"] = "visibility" } } :
                 new(new(session, MapShown, BagsShown, BlockingWindow, "SHIFT-B", OtherShown ? [ActiveFrame] : []), !PartialPanel);
     }
 
@@ -277,6 +278,57 @@ internal static partial class HuntTests
                 failures.Add($"{action}/{window} " + (premature ? "窗口未关就输入" : Open() ? "未关窗" : "未执行动作"));
         }
         Check(failures.Count == 0, string.Join("，", failures));
+    }
+
+    internal static void BagVisibilityLog()
+    {
+        var key = new UiFlag("ContainerFrameCombinedBags");
+        const ulong native = 0x20000, address = native + WowRecoveryUi.FrameVisibilityOffset;
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var reads = new List<ulong>();
+        var diagnostics = new UiFlagDiagnostics(log, 1220, "equipment", _ => 0, at =>
+        {
+            reads.Add(at);
+            if (at == address) throw new WowDmaShortReadException("short", at, 1, 0, null);
+            return 1;
+        }, clock);
+        diagnostics.Success(key, native, false);
+        Check(reads.Count == 0 && log.Entries.Count == 0, "成功读取无额外诊断");
+        clock.Advance(100);
+        diagnostics.Failure(key, address, () => native + 4096);
+        var first = log.Entries.Single();
+        Check(first.EventName == "hunt.bag_visibility.failure" &&
+            Equals(first.Fields["lastNative"], "0x20000") && Equals(first.Fields["lastShown"], false) &&
+            Equals(first.Fields["translation"], "unavailable") && Equals(first.Fields["retryBytes"], 0) &&
+            Equals(first.Fields["neighborBytes"], 1) && Equals(first.Fields["resolvedSameAddress"], false) &&
+            Equals(first.Fields["resolvedBytes"], 1) && reads.SequenceEqual([address, address ^ 1UL, address + 4096]),
+            "记录最后成功、同页对照和窗口重定位");
+        clock.Advance(59999);
+        diagnostics.Failure(key, address, () => native);
+        Check(log.Entries.Count == 1 && reads.Count == 3, "持续短读限频");
+        clock.Advance(1);
+        diagnostics.Failure(key, address, () => throw new IOException());
+        Check(Equals(log.Entries.Last().Fields["resolvedNative"], "IOException"), "复查异常独立记录");
+        diagnostics.Success(key, native, true);
+        var recovered = log.Entries.Last();
+        Check(recovered.EventName == "hunt.bag_visibility.recovered" &&
+            Equals(recovered.Fields["sameAddress"], true) && Equals(recovered.Fields["failureCount"], 3),
+            "恢复由后续实际采集确认");
+        new UiFlagDiagnostics(log, 1220, "equipment", _ => 1, _ => 1, clock).Failure(key, address, () => native);
+        Check(log.Entries.Last().Fields["lastSuccessAt"] is null &&
+            Equals(log.Entries.Last().Fields["translation"], "mapped"), "换会话不沿用成功记录");
+        var child = new UiFlag("PostButton", 0x80, native, Enabled: true);
+        diagnostics.Success(child, native, false);
+        diagnostics.Failure(child, native + child.Offset, null);
+        var failedButton = log.Entries.Last();
+        Check(failedButton.EventName == "ui.flag.failure" && Equals(failedButton.Fields["lastEnabled"], false) &&
+            Equals(failedButton.Fields["resolvedNative"], "not_global"), "子按钮不按全局名查找");
+        diagnostics.Success(child with { Child = native + 4096 }, native + 4096, true);
+        diagnostics.Success(new UiFlag("PostButton", Child: native), native, true);
+        Check(log.Entries.Last() == failedButton, "其他控件或显示状态不能确认按钮恢复");
+        diagnostics.Success(child, native, true);
+        Check(Equals(log.Entries.Last().Fields["recoveredEnabled"], true), "独立确认按钮可用位恢复");
     }
 
     internal static async Task PanelClosureConfirmationAsync()

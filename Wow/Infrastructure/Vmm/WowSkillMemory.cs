@@ -10,6 +10,7 @@ internal sealed class WowSkillMemory(ulong module, WowSkillLayout layout, Func<u
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal WowSkillLayout Layout { get; } = layout;
+    internal UiFlagDiagnostics? UiDiagnostics { get; init; }
     internal ulong ModuleAddress(uint rva) => module + rva;
     internal byte[] Relative(uint rva, int length) => Read(ModuleAddress(rva), length);
     internal ulong UInt64(ulong address) => ReadUInt64LittleEndian(Read(address, 8));

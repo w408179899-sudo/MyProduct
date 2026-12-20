@@ -19,7 +19,8 @@ internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableAr
 
 internal sealed record CombatActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, float Distance, float Reach,
     bool Hunter, bool LimitReach, int Page, bool Special, int? BoundPage, byte[] Requirements, byte[] Resources,
-    ImmutableArray<CombatSpellReadings> Spells, ushort? Difficulty = null, HawkSummonReadings? HawkSummons = null);
+    ImmutableArray<CombatSpellReadings> Spells, ushort? Difficulty = null, HawkSummonReadings? HawkSummons = null,
+    int AttackLimit = HuntWorld.SkillReach);
 
 internal sealed record SkillNamesSnapshot(ImmutableDictionary<uint, string> Names);
 
@@ -215,7 +216,7 @@ internal sealed partial class WowSkillSnapshotProvider
             foreach (var spell in facts.Spells)
             {
                 var id = spell.SpellId;
-                if (facts.LimitReach && facts.Distance > HuntWorld.SkillReach)
+                if (facts.LimitReach && facts.Distance > facts.AttackLimit)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
                     if (spell.Opening) opening[id] = new(null, SkillReadiness.OutsideSkillRange);

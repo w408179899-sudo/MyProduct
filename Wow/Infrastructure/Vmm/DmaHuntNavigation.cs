@@ -85,6 +85,16 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         HuntMonsterObstacles? monsterObstacles = null)
     {
         token.ThrowIfCancellationRequested();
+        if (OrgrimmarInnRoute.TryCreate(start, destination) is { } ascent &&
+            monsterObstacles?.Blocks(ascent) != true && AllowsFixedRoute(ascent))
+        {
+            logger.Info("hunt.navigation.orgrimmar_inn_to_flight", new Dictionary<string, object?>
+            {
+                ["startX"] = start.Point.X, ["startY"] = start.Point.Y, ["startZ"] = start.Point.Z,
+                ["waypoints"] = ascent.Waypoints.Count, ["length"] = ascent.Length, ["reach"] = reach
+            });
+            return ascent;
+        }
         if (OrgrimmarAuctionRoute.TryCreate(start, destination, reach) is { } descent &&
             monsterObstacles?.Blocks(descent) != true && RespectWalls(descent, LoadMap(start.MapId)) is not null)
         {
@@ -157,6 +167,8 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                     CenteredCorners = [.. approach.CenteredCorners, .. remaining.CenteredCorners],
                     PreciseCorners = [.. approach.PreciseCorners, .. passage.Path, .. remaining.PreciseCorners],
                     RecordedPassages = 1 + remaining.RecordedPassages,
+                    PlannedLegs = approach.PlannedIndices()
+                        .Concat(remaining.PlannedIndices().Select(index => following + index)).ToHashSet(),
                     JumpWaypoints = jump < 0
                         ? remaining.JumpWaypoints.Select(index => index + following).ToArray()
                         : [jump, .. remaining.JumpWaypoints.Select(index => index + following)]

@@ -55,7 +55,10 @@ internal static partial class HuntTests
             Check(Format() == "后台运行中", "旧后台没有动作时显示原状态。");
             worker = new("未运行", Activity: first);
             Check(Format() == "未运行", "停止后不显示旧动作。");
+            worker = new("30分钟内死亡2次，已停止", Activity: first);
+            Check(Format() == worker.Status, "连续死亡停机后显示原因。");
             UiText.Language = UiText.English;
+            Check(Format() == "Stopped (2 deaths/30m)", "连续死亡停机原因支持英文。");
             foreach (var state in Enum.GetValues<HuntState>())
             {
                 var label = HuntController.ActivityName(state);

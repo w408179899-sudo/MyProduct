@@ -224,6 +224,65 @@ internal static partial class HuntTests
         Check(game.Moves.Count == 3 && game.Spells.Count == 2, "追击中断后回到 34 码仍需继续接近。");
     }
 
+    internal static async Task MovingCastYawAsync()
+    {
+        foreach (var (tolerance, yaw, cast) in new[] { (5m, 5d, true), (5m, 8d, false), (3.5m, 4d, false), (8m, -8d, true) })
+        {
+            var enemy = FreeMonster("移动施法朝向", 15, 36);
+            var game = FreeGame(enemy);
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(),
+                Settings with { Mode = HuntMode.Free, CombatYawTolerance = tolerance });
+            await bot.TickAsync(default);
+            ConfirmTarget(game, enemy);
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                game.World = game.World with { Position = Position(new(6, 0, 0)) };
+                Check(!await keepMoving(game.World with { ForwardYaw = yaw }, token), "进入射程停止接近");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Spells.Count == (cast ? 1 : 0),
+                $"移动中误差 {yaw}° 容差 {tolerance}° 发键={cast}");
+            if (!cast)
+            {
+                await bot.TickAsync(default);
+                Check(game.Spells.Count == 1 && game.Moves.Count == 1 && game.LastCombatYawTolerance == (double)tolerance,
+                    "射程内按战斗容差修正朝向后直接出手");
+            }
+        }
+    }
+
+    internal static async Task CustomAttackRangeAsync()
+    {
+        foreach (var buffer in new[] { 0, 3, 10 })
+        {
+            var enemy = FreeMonster("自定义射程", 15, 26);
+            var game = FreeGame(enemy);
+            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(),
+                Settings with { Mode = HuntMode.Free, AttackDistance = 24, AttackBuffer = buffer });
+            await bot.TickAsync(default);
+            ConfirmTarget(game, enemy);
+            game.Combat = FrameWithOpening(enemy.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 15 };
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                Check(await keepMoving(game.World with { ForwardYaw = 0 }, token) && game.Spells.Count == 0,
+                    "首次接近不能提前使用缓冲");
+                game.World = game.World with { Position = Position(new(2, 0, 0)) };
+                Check(!await keepMoving(game.World with { ForwardYaw = 0 }, token) && game.Spells.Count == 1,
+                    "到自定义攻击距离直接发键");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+            game.World = game.World with { Target = game.World.Target with { Position = new(26 + buffer, 0, 0) } };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && game.Spells.Count == 1, "缓冲边界不追击，不重复起手");
+            game.World = game.World with { Target = game.World.Target with { Position = new(26.1m + buffer, 0, 0) } };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 2, "超出自定义缓冲后恢复追击");
+        }
+    }
+
     internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight)
     {
         var enemy = FreeMonster("真实移动入口的模拟目标", 15, 36);
@@ -233,6 +292,8 @@ internal static partial class HuntTests
             CombatRead = () => new(FrameWithOpening(enemy.Id), true)
         };
         var input = new RecordingInput { OnForwardDown = () => ObservePosition(6) };
+        int? releasesAtCast = null;
+        input.OnKeyPress = _ => releasesAtCast = input.ForwardUps;
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
         var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: keepRight);
@@ -240,9 +301,9 @@ internal static partial class HuntTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await bot.TickAsync(deadline.Token);
-        Check(input.Keys.Count == 0 && input.ForwardUps == 1 &&
+        Check(input.Keys.Count == 1 && releasesAtCast == 0 && input.ForwardUps == 1 &&
             input.CameraButtons.SequenceEqual(keepRight ? new[] { "down" } : ["down", "up"]),
-            "到 30 码松开 W 后再准备起手，并按账号设置处理右键。");
+            "到 30 码先起手再松开 W，并按账号设置处理右键。");
         if (keepRight)
         {
             var world = await session.ReadWorldAsync(deadline.Token);

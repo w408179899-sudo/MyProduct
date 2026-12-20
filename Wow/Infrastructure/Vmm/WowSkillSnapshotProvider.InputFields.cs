@@ -8,7 +8,8 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillSnapshotProvider
 {
     private readonly record struct InputSubject(uint SpellId = 0, CareAction? CareAction = null, Guid ItemId = default,
-        Guid MonsterId = default, bool OpeningSkill = false, bool MendPet = false, bool AllowOptionalPanelVisibility = false);
+        Guid MonsterId = default, bool OpeningSkill = false, bool MendPet = false, bool AllowOptionalPanelVisibility = false,
+        string? PanelAction = null);
 
     private readonly record struct CareFields(bool Health, bool Mana, bool Auras);
 

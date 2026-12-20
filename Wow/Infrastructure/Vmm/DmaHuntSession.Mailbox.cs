@@ -142,6 +142,8 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
 
         async Task<MailboxWindow?> OpenAsync(MailboxObject box, int attempt)
         {
+            if (openDispatched && !await snapshots.PrepareServiceRetryAsync(UiRemedy.Mailbox, expected.Session, token)
+                .ConfigureAwait(false)) return null;
             using var open = CancellationTokenSource.CreateLinkedTokenSource(token);
             var openStarted = Environment.TickCount64;
             phase = "before_input";
@@ -265,7 +267,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
             var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
             var mouse = new FeedbackMouseMover(input, async ct =>
                 (await snapshots.ReadMailboxWindowAsync(window.Session, ct).ConfigureAwait(false))?.Cursor
-                    ?? throw new InvalidOperationException("邮箱光标会话已变化。"), movementMode: pointMouseMovement);
+                    ?? throw new InvalidOperationException("邮箱光标会话已变化。"), movementMode: pointMouseMovement, logger: logger, context: "mailbox");
             try { await mouse.MoveAsync(center, cancellation, arrivalTolerance: 3, targetSize: bounds.Size).ConfigureAwait(false); }
             catch (MouseMovementTimeoutException) { return null; }
             return await snapshots.TryClickMailboxAsync(window, control, async ct =>

@@ -643,7 +643,7 @@ internal static class MerchantSaleTests
         public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token) =>
             new(new(session, World.PlayerLevel, !World.PlayerCastingOrChanneling, [],
                 [new(Gear[0].Id, "皮甲手套", HunterGearSlot.Hands), new(Gear[1].Id, "皮甲靴", HunterGearSlot.Feet)]), true);
-        public SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
+        public virtual SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
             new(new(session, new(Cursor, new(0, 0, 800, 600))), true);
         public SkillObservation<EquipmentUi> ObserveBagUi(SkillGameSession session, CancellationToken token) =>
             ObserveEquipmentUi(session, token);
@@ -766,7 +766,7 @@ internal static class MerchantSaleTests
         var item = Item("灰色杂物", ItemQuality.Poor, 1);
         var settings = new MaintenanceSettings { CleanupNpc = npc };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        foreach (var mode in new[] { PointMouseMovementMode.Standard, PointMouseMovementMode.Segmented })
+        foreach (var mode in Enum.GetValues<PointMouseMovementMode>())
         {
             var source = new Source(npc, [item]) { Cursor = new Point(200, 20) };
             var input = new Input(source);
@@ -774,7 +774,8 @@ internal static class MerchantSaleTests
             var result = await DmaMerchantSale.SellAsync(settings, provider, input, NoOpAppLogger.Instance,
                 deadline.Token, MerchantServices.Sale, pointMouseMovement: mode);
             var followsSelectedMode = mode == PointMouseMovementMode.Standard ? input.Moves.FirstOrDefault() == new Point(-70, 0)
-                : input.Moves.Any(move => move.Y != 0);
+                : input.Moves.Any(move => move.Y != 0) && (mode != PointMouseMovementMode.Natural ||
+                    input.Moves.All(move => Math.Max(Math.Abs(move.X), Math.Abs(move.Y)) <= 8));
             Check(followsSelectedMode && input.Clicks == 1 && result.Sold.SequenceEqual([item]),
                 "商人出售使用选定的移动方式，到位后只发送一次点击并确认出售结果。");
         }
@@ -1743,13 +1744,16 @@ internal static class MerchantSaleTests
             "登记格位变化不能确认原单");
     }
 
-    internal static async Task ManualAuctionInputAsync(bool blockOnRecheck, string? bagReadFails = null, bool changePriceOnRecheck = false)
+    internal static async Task ManualAuctionInputAsync(bool blockOnRecheck, string? bagReadFails = null, bool changePriceOnRecheck = false,
+        bool slowNatural = false, bool stallFirstMove = false)
     {
         var point = new HuntRoutePoint(5, 5, 5);
         var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true, SellsGoods = false };
         BagItem[] items = bagReadFails == "close" ? [] : [Item("中皮", ItemQuality.Common, 2), Item("重皮", ItemQuality.Common, 3)];
         var filter = new BagFilterSettings { Auction = ["中皮", "重皮"] }.Normalize();
         var source = new AuctionSource(npc, items, point) { FailBagReadWithDraft = bagReadFails == "draft" };
+        source.SlowWindow = slowNatural;
+        source.StallFirstMove = stallFirstMove;
         List<string> events = [];
         var input = new Input(source)
         {
@@ -1810,8 +1814,9 @@ internal static class MerchantSaleTests
         using var scratch = new TradeScratch();
         if (bagReadFails == "resume-draft") scratch.Store.Save(WowSkillSnapshotProvider.DraftKey(source.Session), items[0]);
         using var snapshots = new WowSkillSnapshotProvider(source, logger) { TradeStore = scratch.Store };
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(bagReadFails is "post-late" or "post-resume" ? 22 : 5));
-        var listing = await new DmaAuctionListing(snapshots, input, logger).ListAsync(source.World, npc, filter, deadline.Token,
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(slowNatural || bagReadFails is "post-late" or "post-resume" ? 22 : 5));
+        var mode = slowNatural ? PointMouseMovementMode.Natural : PointMouseMovementMode.Standard;
+        var listing = await new DmaAuctionListing(snapshots, input, logger, mode).ListAsync(source.World, npc, filter, deadline.Token,
             keepTrading: bagReadFails is "post-resume" or "resume-draft" ? _ => Task.FromResult(true) : null,
             onOpened: _ => source.FailBagRead = source.FailPriceRead = bagReadFails == "close");
         if (bagReadFails == "resume-draft")
@@ -1894,7 +1899,15 @@ internal static class MerchantSaleTests
             return;
         }
         var expectCancelled = blockOnRecheck;
-        Check(source.Faults == (expectCancelled ? 1 : 2), "创建前的短读应在 Provider 内重试。");
+        if (stallFirstMove)
+            Check(logger.Entries.Count(e => e.EventName == "maintenance.auction.pointer_retry") == 1,
+                "首次移动超时后应重新核对拍卖窗口并只补一次移动。");
+        if (slowNatural)
+            foreach (var entry in logger.Entries.Where(e => e.EventName == "mouse.move"))
+                Console.WriteLine(string.Join(" ", entry.Fields!.Where(f => f.Key is "plannedMs" or "elapsedMs" or
+                    "lastX" or "lastY" or "stage" or "outcome" or "corrections").Select(f => $"{f.Key}={f.Value}")));
+        Check(source.Faults == (expectCancelled ? 1 : 2),
+            $"创建前的短读应在 Provider 内重试。次数 {source.Faults}，操作 {string.Join(",", events)}，失败 {listing.Failure}");
         Check(expectCancelled
             ? events.SequenceEqual(["F", "tab", "register:2"]) && source.Open && listing is { Listed: 0, Pending: null, Failure.Length: > 0, WindowClosed: null }
             : events.SequenceEqual(["F", "tab", "register:2", "post:2", "register:3", "post:3", "close"]) && !source.Open &&
@@ -2127,10 +2140,19 @@ internal static class MerchantSaleTests
         internal AuctionDraft? Draft;
 
         private AuctionWindowUi Window(SkillGameSession session) =>
-            new(session, new(Cursor, new(0, 0, 800, 600)), Open ? new(200, 100, 300, 300) : Rectangle.Empty, AuctionPopup);
+            new(session, new(Cursor, SlowWindow ? new(0, 0, 1280, 720) : new(0, 0, 800, 600)),
+                Open ? new(200, 100, 300, 300) : Rectangle.Empty, AuctionPopup);
 
-        public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session) =>
-            FailAuctionWindow ? throw new IOException("拍卖主窗口短读") : new(Window(session), true);
+        internal bool SlowWindow;
+        internal bool StallFirstMove, IgnoredMove;
+        public override SkillObservation<EquipmentPointer> ObserveEquipmentPointer(SkillGameSession session, CancellationToken token) =>
+            new(new(session, Window(session).Cursor), true);
+        public SkillObservation<AuctionWindowUi> ObserveAuctionWindow(SkillGameSession session)
+        {
+            if (IgnoredMove) StallFirstMove = false;
+            if (SlowWindow) Thread.Sleep(75);
+            return FailAuctionWindow ? throw new IOException("拍卖主窗口短读") : new(Window(session), true);
+        }
 
         public SkillObservation<AuctionSellTabUi> ObserveAuctionSellTab(SkillGameSession session) =>
             FailSellTab ? throw new IOException("拍卖出售页短读") : new(new(Window(session), Selling, Tab), true);
@@ -2596,6 +2618,11 @@ internal static class MerchantSaleTests
         public Task<OperationResult> MoveMouseRelativeAsync(int deltaX, int deltaY, CancellationToken cancellationToken)
         {
             Moves.Add(new Point(deltaX, deltaY));
+            if (source is AuctionSource { StallFirstMove: true } auction)
+            {
+                auction.IgnoredMove = true;
+                return Task.FromResult(OperationResult.Ok());
+            }
             source.Cursor.Offset(deltaX, deltaY);
             return Task.FromResult(OperationResult.Ok());
         }

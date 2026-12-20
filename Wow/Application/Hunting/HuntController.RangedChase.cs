@@ -1,3 +1,4 @@
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
 
@@ -5,6 +6,10 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
+    private Task<HuntMove> FaceMonsterAsync(HuntWorld frame, HuntRoutePoint target,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token) =>
+        game.FaceAsync(frame, target, keepFacing, token, combatYawTolerance: (double)settings.CombatYawTolerance);
+
     private bool _reachedRangedStopDistance;
     private AttackSight? _lastAttackSight;
 
@@ -31,8 +36,8 @@ internal sealed partial class HuntController
     {
         if (frame.Target.Id != _engaged || frame.TargetDistance is not { } distance) return false;
         // Keep the buffer through stopping and facing, even before the first cast.
-        if (distance <= HuntWorld.RangedStopDistance) _reachedRangedStopDistance = true;
-        else if (distance > HuntWorld.SkillReach) _reachedRangedStopDistance = false;
+        if (distance <= settings.AttackDistance) _reachedRangedStopDistance = true;
+        else if (distance > settings.AttackLimit) _reachedRangedStopDistance = false;
         return _reachedRangedStopDistance;
     }
 
@@ -49,7 +54,10 @@ internal sealed partial class HuntController
         if (_skills.OpeningApproachRange(combat) is > 0) return null;
         if (EnteredHunterMeleeRange(frame) || _hunterRangedSpells is { Count: 0 })
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "cast_distance";
-        return RangedCombatFrame(combat).ShouldApproach && !_skills.HasReadyOpening(combat) ? null : "cast_distance";
+        var ranged = RangedCombatFrame(combat);
+        if (ranged.ShouldApproach && !_skills.HasReadyOpening(combat)) return null;
+        await TryCastWhileWalkingAsync(frame, ranged, token).ConfigureAwait(false);
+        return "cast_distance";
     }
 
     private async Task<string?> CheckRangedApproachAsync(HuntWorld frame, SkillGameSession session, CancellationToken token)
@@ -70,7 +78,32 @@ internal sealed partial class HuntController
         if (EnteredHunterMeleeRange(frame)) return "melee_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false)) return "arrows_depleted";
 
-        var needsCloserRange = _skills.OpeningApproachRange(combat) is > 0 || !combat.HasReadySkill && combat.ApproachRange is > 0;
-        return inRange && !needsCloserRange ? "cast_distance" : null;
+        var needsCloserRange = _skills.OpeningApproachRange(combat) is > 0 ||
+            !combat.HasReadySkill && !_skills.HasReadyOpening(combat) && combat.ApproachRange is > 0;
+        if (!inRange || needsCloserRange) return null;
+        await TryCastWhileWalkingAsync(frame, combat, token).ConfigureAwait(false);
+        return "cast_distance";
+    }
+
+    private async Task TryCastWhileWalkingAsync(HuntWorld walking, SkillCombatFrame combat, CancellationToken token)
+    {
+        // Only the walking callback carries the published camera heading. Never start a nested turn here.
+        if (walking.ForwardYaw is null || walking.Target.BlockedByClaim || combat.Busy || combat.BlockedByClaim || _skills.HasPendingAction ||
+            !TryGetCombatTarget(walking, combat, out var aim) || !FacingFreeCandidate(walking, aim, (double)settings.CombatYawTolerance) ||
+            !combat.HasReadySkill && !_skills.HasReadyOpening(combat)) return;
+
+        await _skills.TickAsync(combat, token, beforeInput: ct => ConfirmAsync(false, ct),
+            beforeOpeningInput: ct => ConfirmAsync(true, ct)).ConfigureAwait(false);
+
+        async Task<bool> ConfirmAsync(bool opening, CancellationToken cancellation)
+        {
+            var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+            return !current.Target.BlockedByClaim && TryGetCombatTarget(current, combat, out var target) &&
+                WithinAttackDistance(current) &&
+                FacingFreeCandidate(current with { ForwardYaw = walking.ForwardYaw }, target, (double)settings.CombatYawTolerance) &&
+                (opening || _hunterRangedSpells is null ||
+                    HunterCombatDistance.AllowsInput(melee: false, current.TargetDistance!.Value)) &&
+                await ConfirmAttackAvoidanceAsync(current, cancellation).ConfigureAwait(false);
+        }
     }
 }

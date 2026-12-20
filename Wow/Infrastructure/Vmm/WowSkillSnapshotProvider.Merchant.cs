@@ -212,16 +212,32 @@ internal sealed partial class WowSkillSnapshotProvider
         ReadAsync(MerchantRepair, token);
 
     internal async Task<Guid?> TryMerchantInteractionAsync(HuntWorld expected, CleanupNpcBinding binding,
-        Func<string, CancellationToken, Task<bool>> press, CancellationToken token)
+        Func<string, CancellationToken, Task<bool>> press, CancellationToken token, Guid? retryTarget = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (HasPendingTrade() || _uiReloadInProgress) return null;
+            if (retryTarget is not null)
+            {
+                if (!_blockages.TryGetValue(MerchantCursor.Name, out var fault) ||
+                    fault.Count < 2 || _accountClock.GetElapsedTime(fault.Last) > WaitGap ||
+                    !SafeUiRecovery(expected.Session, fault.Generation, token)) return null;
+            }
             var target = CaptureComplete(MerchantInteractionTarget, token);
             var ui = CaptureComplete(MerchantCursor, token);
-            if (target is not { Alive: true } || target.Session != expected.Session ||
-                ui is null || ui.Session != expected.Session || ui.Merchant != Guid.Empty ||
+            if (target is not { Alive: true } || target.Session != expected.Session || HasPendingTrade() ||
+                ui is null || ui.Session != expected.Session ||
                 ui.BlockingPopup || ui.Held != MerchantCursorItem.Empty) return null;
+            if (retryTarget is { } original)
+            {
+                if (target.Target != original || !target.CanInteractWith(binding)) return null;
+                if (ui.Merchant == original) return original;
+                if (ui.Merchant != Guid.Empty) return null;
+                logger.Info("recovery.service_retry", new Dictionary<string, object?>
+                    { ["strategy"] = "Merchant", ["processId"] = expected.Session.ProcessId, ["entryId"] = binding.EntryId });
+            }
+            if (ui.Merchant != Guid.Empty) return null;
             if (target.CanInteractWith(binding))
             {
                 // Once a press is sent, confirm the opened window even if the input acknowledgement is lost.

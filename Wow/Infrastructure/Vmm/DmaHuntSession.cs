@@ -270,9 +270,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
 
     public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false) =>
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false, double? combatYawTolerance = null) =>
         RunMovementAsync("face", expected, keepFacing,
-            async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise).ConfigureAwait(false)
+            async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise, combatYawTolerance).ConfigureAwait(false)
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
     private async Task<HuntMove> RunMovementAsync(string action, HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
@@ -393,7 +393,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (current?.Session != expected.Session || current.Button(action) != target)
                 throw new RecoveryButtonChanged();
             return current.Cursor;
-        }, movementMode: pointMouseMovement);
+        }, movementMode: pointMouseMovement, logger: logger, context: "recovery");
         try
         {
             await mover.MoveAsync(center, token, arrivalTolerance: 3, targetSize: target.Bounds.Size).ConfigureAwait(false);

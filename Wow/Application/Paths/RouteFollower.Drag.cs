@@ -15,13 +15,22 @@ internal sealed record RouteDragOptions(int Prime = 3, int Tail = 0, bool Gradie
     bool UseWorldPitch = true, double TargetPitch = 20, double MinTargetPitch = -65, double MaxTargetPitch = 85,
     bool UseWowCameraFeedback = false)
 {
+    internal bool PrecisionTurning { get; init; }
+    internal double CorrectionCountsPerDegree { get; init; }
+
     public static RouteDragOptions ForCamera(CameraTurnCalibration calibration)
     {
         var normalized = calibration.Normalize();
         var options = FromEnvironment();
         return options with
         {
-            YawPixelsPerDegree = (double?)normalized.YawPixelsPerDegree ?? options.YawPixelsPerDegree,
+            PrecisionTurning = normalized.PrecisionTurning,
+            YawPixelsPerDegree = (double?)normalized.YawPixelsPerDegree ??
+                (normalized.PrecisionTurning ? 4.45 : options.YawPixelsPerDegree),
+            CorrectionCountsPerDegree = (double?)normalized.YawPixelsPerDegree ?? 4.6,
+            PathYawTolerance = normalized.PrecisionTurning ? 1 : options.PathYawTolerance,
+            MovingYawTolerance = normalized.PrecisionTurning ? 1 : options.MovingYawTolerance,
+            TurnYawTolerance = normalized.PrecisionTurning ? .5 : options.TurnYawTolerance,
             PitchPixelsPerDegree = (double?)normalized.PitchPixelsPerDegree ?? options.PitchPixelsPerDegree
         };
     }

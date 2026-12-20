@@ -38,6 +38,11 @@ internal sealed record AccountAutomationSettings
 
     public bool AutoHuntEnabled { get; init; }
     public bool HunterEnabled { get; init; }
+    internal const int MaximumPetLevelLimit = 255;
+    public bool PetLevelLimitEnabled { get; init; }
+    public int PetLevelLimit { get; init; } = 12;
+    internal int EffectivePetLevelLimit => PetLevelLimitEnabled ? PetLevelLimit : 0;
+    internal bool AllowsPetCare(int? playerLevel) => !PetLevelLimitEnabled || playerLevel > PetLevelLimit;
     public string PetSummonKey { get; init; } = DefaultPetSummonKey;
     public string PetAttackKey { get; init; } = DefaultPetAttackKey;
     public string PetReviveKey { get; init; } = DefaultPetReviveKey;
@@ -46,6 +51,7 @@ internal sealed record AccountAutomationSettings
     public decimal PathRadius { get; init; } = 30;
     public decimal TargetAcquireDistance { get; init; } = 29;
     public bool EnableLoot { get; init; } = true;
+    public Wow.Core.Input.MouseMotionSettings MouseMotion { get; init; } = new();
     public MonsterSnapSettings MonsterSnap { get; init; } = new();
     public bool KeepRightMouseDown { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();
@@ -60,11 +66,24 @@ internal sealed record AccountAutomationSettings
     public bool ReturnHomeAfterCombat { get; init; }
     public decimal ReturnHomeDistance { get; init; } = 5;
     public int StalledTargetExclusionSeconds { get; init; } = 60;
+    internal const int DefaultCombatYawTolerance = 15;
+    internal const int DefaultChaseStartAngle = 1;
+    public decimal CombatYawTolerance { get; init; } = DefaultCombatYawTolerance;
+    public int ChaseStartAngle { get; init; } = DefaultChaseStartAngle;
+    public int AttackDistance { get; init; } = 30;
+    public int AttackBuffer { get; init; } = 5;
+    internal int AttackLimit => AttackDistance + AttackBuffer;
     public decimal NavigationReach { get; init; } = 3m;
     public decimal PathReachDistance { get; init; } = 5;
     public decimal PathPointSpacing { get; init; } = 5;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public CameraTurnCalibration CameraCalibration { get; init; }
+    // Preserve custom gains when loading older accounts and local or cloud schemes.
+    private readonly CameraTurnCalibration _cameraCalibration = new() { PrecisionTurning = true };
+    public CameraTurnCalibration CameraCalibration
+    {
+        get => _cameraCalibration;
+        init => _cameraCalibration = value with { PrecisionTurning = true };
+    }
     // Accept the retired allowlist in existing account, local scheme and cloud settings.
     public IReadOnlyList<string>? TargetNames { init { } }
     public HuntRouteSettings ReviveRoute { get; init; } = new();
@@ -88,10 +107,12 @@ internal sealed record AccountAutomationSettings
     internal AccountAutomationSettings Normalize() => this with
     {
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
+        PetLevelLimit = Math.Clamp(PetLevelLimit, 1, MaximumPetLevelLimit),
         PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
         FreeHunt = (FreeHunt ?? new()).Normalize(),
+        MouseMotion = (MouseMotion ?? new()).Normalize(),
         MonsterSnap = (MonsterSnap ?? new()).Normalize(),
         MonsterAvoidance = MonsterAvoidance?.NormalizeOverride(),
         AutoEquip = (AutoEquip ?? new()).Normalize(),
@@ -100,6 +121,10 @@ internal sealed record AccountAutomationSettings
         TargetAcquireDistance = Math.Clamp(TargetAcquireDistance, 1, 500),
         ReturnHomeDistance = Math.Clamp(ReturnHomeDistance, 1, 500),
         StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
+        CombatYawTolerance = Math.Clamp(CombatYawTolerance, .5m, 15m),
+        ChaseStartAngle = Math.Clamp(ChaseStartAngle, 0, 45),
+        AttackDistance = Math.Clamp(AttackDistance, 5, 35),
+        AttackBuffer = Math.Clamp(AttackBuffer, 0, 10),
         NavigationReach = Math.Clamp(NavigationReach, .85m, 5m),
         PathReachDistance = Math.Clamp(PathReachDistance, 0.5m, 50),
         PathPointSpacing = Math.Clamp(PathPointSpacing, 0.3m, 100),
@@ -130,7 +155,14 @@ internal readonly record struct CameraTurnCalibration(decimal? YawPixelsPerDegre
     internal const decimal Minimum = 0.1m;
     internal const decimal Maximum = 100m;
 
-    internal CameraTurnCalibration Normalize() => new(Normalize(YawPixelsPerDegree), Normalize(PitchPixelsPerDegree));
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PrecisionTurning { get; init; }
+
+    internal CameraTurnCalibration Normalize() => this with
+    {
+        YawPixelsPerDegree = Normalize(YawPixelsPerDegree),
+        PitchPixelsPerDegree = Normalize(PitchPixelsPerDegree)
+    };
 
     private static decimal? Normalize(decimal? value) => value is > 0 ? Math.Clamp(value.Value, Minimum, Maximum) : null;
 }

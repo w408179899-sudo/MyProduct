@@ -224,7 +224,7 @@ internal sealed partial class DmaMerchantSale
             var current = await snapshots.ReadSaleWindowAsync(cancellation, readSlots: false).ConfigureAwait(false);
             if (!CurrentMerchant(merchant, current)) throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
             return current.Cursor;
-        }, movementMode: pointMouseMovement).MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);
+        }, movementMode: pointMouseMovement, logger: snapshots.MotionLogger, context: "merchant").MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);
     }
 
     internal static async Task ClickAsync(IKeyboardInput input, InputMouseButton button, CancellationToken token)

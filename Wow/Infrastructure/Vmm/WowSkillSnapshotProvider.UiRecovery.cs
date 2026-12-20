@@ -44,9 +44,10 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     private sealed record WaitScope(
-        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> Dispatch, Action? Restart)
+        Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> Dispatch, Action? Restart,
+        Func<string, CancellationToken, Task<bool>>? Press, HuntProgressMonitor? Progress)
     {
-        internal Func<CancellationToken, Task>? Recover;
+        internal Func<CancellationToken, Task>? Recover, Common;
     }
     private readonly AsyncLocal<WaitScope?> _waitScope = new();
     private readonly Dictionary<(object Channel, Guid Partition), HuntWait> _huntWaits = new();
@@ -143,15 +144,19 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private sealed record AuctionRecovery(HuntRoutePoint Position, bool Opening);
 
+    private Task<T?> ReloadBlockedChannelAsync<T>(Channel<T> channel, SkillGameSession expected, WaitScope scope,
+        Blockage fault, CancellationToken token) where T : class =>
+        TryRecoverUiAsync(channel, expected, null, scope.Dispatch, token, common: fault);
+
     internal Task<AuctionWindowUi?> RecoverAuctionWindowAsync(SkillGameSession expected, HuntRoutePoint position, bool opening,
         Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch, CancellationToken token) =>
         TryRecoverUiAsync(AuctionWindow, expected, null, dispatch, token, auction: new(position, opening));
 
     private async Task<T?> TryRecoverUiAsync<T>(Channel<T> channel, SkillGameSession expected,
         Func<CancellationToken, Task<bool>>? canRecover, Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>> dispatch,
-        CancellationToken token, AuctionRecovery? auction = null, HuntWait? fault = null, ActionRead<T>? action = null) where T : class
+        CancellationToken token, AuctionRecovery? auction = null, HuntWait? fault = null, ActionRead<T>? action = null, Blockage? common = null) where T : class
     {
-        var hunt = fault is not null || ReferenceEquals(channel, RecoveryCharacter) || ReferenceEquals(channel, World) ||
+        var hunt = common is not null || fault is not null || ReferenceEquals(channel, RecoveryCharacter) || ReferenceEquals(channel, World) ||
             ReferenceEquals(channel, Nearby);
         var taxi = ReferenceEquals(channel, TaxiMap);
         if (auction is null ? !taxi && !hunt : !ReferenceEquals(channel, AuctionWindow))
@@ -199,11 +204,14 @@ internal sealed partial class WowSkillSnapshotProvider
                 await _gate.WaitAsync(input.Token).ConfigureAwait(false);
                 try
                 {
-                    if (_uiReloadInProgress || _session != expected || reader is not IWowUiReloadObservationSource) return null;
+                    if (_uiReloadInProgress || common is null && Volatile.Read(ref _recovering) != 0 ||
+                        _session != expected || reader is not IWowUiReloadObservationSource) return null;
                     string step;
                     UiReadFailure failure = default;
                     if (hunt)
                     {
+                        if (common is not null && (_publicationGeneration != common.Generation ||
+                            _blockages.GetValueOrDefault(channel.Name) != common)) return null;
                         if (fault is not null && !CurrentWait(fault)) return null;
                         step = fault is null ? channel.Name + "_after_local" : "publication_timeout";
                         if (ReadOriginal(input.Token, check) is not null || _session != expected) return null;
@@ -258,7 +266,7 @@ internal sealed partial class WowSkillSnapshotProvider
             }
 
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-            wait.CancelAfter(ReloadWindowTimeout);
+            wait.CancelAfter(common is null ? ReloadWindowTimeout : CommonRecovery.Confirmation);
             using var confirmation = NewRequest();
             try
             {
@@ -306,7 +314,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
         PublishedWowSnapshot<T>? ReadOriginal(CancellationToken cancellation, ActionRequest<T>? request)
         {
-            if (fault is null) return CapturePublication(channel, cancellation);
+            if (fault is null) return CapturePublication(channel, cancellation, requireComplete: common is not null);
             var partition = fault.Key.Partition;
             var beforeVersion = _publicationVersion;
             var result = CaptureAndPublish(channel, cancellation, partition, false, null, out _, request);

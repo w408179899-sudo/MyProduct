@@ -256,7 +256,8 @@ internal static partial class HuntTests
             Pose = new(new(Scope, new(Position(Start), new RouteCamera(0, 0, Now) { Projection = camera }, false)), true)
         };
         var input = new RecordingInput();
-        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var motionLog = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, motionLog, input);
         var game = new DmaHuntSession(provider, input, input, monsterSnap: settings);
         Task<bool> Select() => game.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id);
         var moves = 0;
@@ -338,6 +339,54 @@ internal static partial class HuntTests
         moves = 0;
         Check(!await Select() && !await Select() && !await Select() && moves == 2 &&
             input.LeftButtons.Count == 0, "同一目标连续两次无法定位时暂停重试");
+        var natural = new DmaHuntSession(provider, input, input, logger: motionLog, monsterSnap: settings,
+            pointMouseMovement: Wow.Core.Input.PointMouseMovementMode.Natural);
+        var steps = new List<Point>();
+        input.OnMouseMove = (dx, dy) =>
+        {
+            steps.Add(new(dx, dy));
+            var current = reader.RecoveryUi.Cursor.Position;
+            reader.RecoveryUi = new(Scope, new(new(current.X + dx, current.Y + dy), bounds));
+        };
+        Check(await natural.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+            steps.Count > 1 && steps.All(step => Math.Abs(step.X) <= 8 && Math.Abs(step.Y) <= 8) &&
+            input.LeftButtons.SequenceEqual(["down", "up"]), "自然移动微步接近并重新核验目标后只点一次");
+        Check(Equals(motionLog.Entries.Last(e => e.EventName == "mouse.move").Fields!["context"], $"selection/{unit.Id:D}/1") &&
+            motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["aimTrace"]?.ToString()?.Contains("mode=Natural") == true,
+            "自然移动和选怪结果可按目标关联");
+        input.LeftButtons.Clear();
+        reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+        var updateCursor = input.OnMouseMove;
+        var naturalHybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true },
+            pointMouseMovement: Wow.Core.Input.PointMouseMovementMode.Natural);
+        var shiftedPoint = new HuntRoutePoint(10, -.65m, -1.15m);
+        var shifted = unit with { Position = shiftedPoint };
+        steps.Clear();
+        input.OnMouseMove = (dx, dy) =>
+        {
+            updateCursor!(dx, dy);
+            if (steps.Count == 1) reader.Monsters = new(new(Scope, [shifted]), true);
+        };
+        Check(await naturalHybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+            camera.Project(shiftedPoint, bounds, settings) is { } updated &&
+            Math.Abs(reader.RecoveryUi.Cursor.Position.X - updated.X) <= settings.TolerancePixels &&
+            Math.Abs(reader.RecoveryUi.Cursor.Position.Y - updated.Y) <= settings.TolerancePixels &&
+            steps.Count > 1 && steps.All(step => Math.Abs(step.X) <= 8 && Math.Abs(step.Y) <= 8) &&
+            input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0,
+            "混合选怪的鼠标分支也使用自然移动，怪物横移后重新瞄准，只点击一次且不补 Tab");
+        input.LeftButtons.Clear();
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+        input.OnMouseMove = (dx, dy) =>
+        {
+            updateCursor!(dx, dy);
+            reader.Monsters = new(new(Scope, []), true);
+        };
+        Check(!await natural.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+            input.LeftButtons.Count == 0, "自然移动期间目标消失不能点击");
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+        input.OnMouseMove = (_, _) => moves++;
         var hybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true });
         var missed = false;
         Check(!await hybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,

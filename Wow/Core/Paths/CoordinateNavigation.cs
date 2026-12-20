@@ -49,6 +49,14 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
     internal IReadOnlyCollection<HuntRoutePoint> PreciseCorners { get; init; } = [];
     internal int RecordedPassages { get; init; }
+    // Each index describes the incoming segment. A recorded entrance can also be an A* endpoint.
+    internal IReadOnlySet<int>? PlannedLegs { get; init; }
+    internal bool IsPlannedLeg(int index) => index >= 0 && index < Waypoints.Count &&
+        (PlannedLegs?.Contains(index) ?? (RecordedPassages == 0 &&
+            (!ThroughDoor || PreciseCorners.Count > 0 && !PreciseCorners.Contains(Waypoints[index])) &&
+            !JumpWaypoints.Contains(index)));
+
+    internal IEnumerable<int> PlannedIndices() => Enumerable.Range(0, Waypoints.Count).Where(IsPlannedLeg);
     internal decimal FinalReach { get; init; } = .85m;
 
     // Arrival limits apply to the destination only, independently of ordinary turns.

@@ -16,6 +16,12 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     internal static readonly TimeSpan RestartDelay = TimeSpan.FromSeconds(60);
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
+    private long? _uiRecoveryStart;
+
+    internal void SetUiRecovery(bool active)
+    {
+        lock (_gate) _uiRecoveryStart = active ? clock.GetTimestamp() : null;
+    }
     private HuntWorld? _last;
     private string _lastProgress = "started";
     private HuntRoutePoint _anchor;
@@ -213,6 +219,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
                 Reset("pending_trade", keepReload: true);
                 return HuntRecoveryAction.None;
             }
+            if (_uiRecoveryStart is { } started && clock.GetElapsedTime(started) < TimeSpan.FromSeconds(70))
+                return HuntRecoveryAction.None;
             var elapsed = clock.GetElapsedTime(_since);
             var worldAge = _world.Age(clock);
             var monsterAge = _monsters.Age(clock);

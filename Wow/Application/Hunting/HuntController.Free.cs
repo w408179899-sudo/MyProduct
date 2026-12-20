@@ -474,7 +474,7 @@ internal sealed partial class HuntController
 
         BeginSelection(id);
         SetState(HuntState.Acquire);
-        var faced = await game.FaceAsync(frame, position, async (current, cancellation) =>
+        var faced = await FaceMonsterAsync(frame, position, async (current, cancellation) =>
             _clock.GetUtcNow() < nextScan || await RefreshTargetAsync(current, cancellation).ConfigureAwait(false) &&
             CheckTargetDrift(position, straight: true), token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived)
@@ -612,6 +612,7 @@ internal sealed partial class HuntController
                 return stopReason is null;
             }, token, !continuous && planned is { ThroughDoor: false } ? settings.TargetAcquireDistance : null,
                 refreshRoute: continuous ? ReplaceRoute : null, routeProgress: routeProgress,
+                chaseStartAngle: () => straight ? settings.ChaseStartAngle : null,
                 preciseProgressTimeout: _nominatedDefense ? null : FreeApproachProgressTimeout).ConfigureAwait(false);
 
             walkingDirect = straight;
@@ -747,7 +748,7 @@ internal sealed partial class HuntController
         BeginSelection(id);
         if (settings.MonsterSnap.Hybrid && !mouseAvailable) _hybridTab = true;
         if ((settings.MonsterSnap.UseLeftClick && !_hybridTab) || IsSelectedFreeCandidate(frame, id)) return frame;
-        var faced = await game.FaceAsync(frame, position,
+        var faced = await FaceMonsterAsync(frame, position,
             (current, _) => Task.FromResult(Valid(current)), token).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return null;
@@ -779,11 +780,11 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private static bool FacingFreeCandidate(HuntWorld frame, HuntRoutePoint point)
+    private static bool FacingFreeCandidate(HuntWorld frame, HuntRoutePoint point, double tolerance = RouteFollower.PreLockYawTolerance)
     {
         var from = frame.Position.Point;
         var bearing = Math.Atan2((double)(point.Y - from.Y), (double)(point.X - from.X)) * 180 / Math.PI;
-        return frame.ForwardYaw is { } yaw && Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) <= RouteFollower.PreLockYawTolerance;
+        return frame.ForwardYaw is { } yaw && Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) <= tolerance;
     }
 
     private static double Distance(HuntWorld frame, HuntRoutePoint point) => RouteFollower.Distance(frame.Position.Point, point);
@@ -1047,14 +1048,15 @@ internal sealed partial class HuntController
     private async Task<HuntMove> FollowFreeRouteAsync(HuntWorld frame, CoordinateRoute route,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, decimal? targetRange = null,
         Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? refreshRoute = null, HuntRouteProgress? routeProgress = null,
-        TimeSpan? preciseProgressTimeout = null, decimal navigationReach = .85m)
+        TimeSpan? preciseProgressTimeout = null, decimal navigationReach = .85m, Func<int?>? chaseStartAngle = null)
     {
         if (route.Waypoints.Count == 0) return HuntMove.Arrived;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
-        var request = route.GroundWalk(navigationReach, settings.NavigationReach) with { RefreshRoute = refreshRoute, PreciseProgressTimeout = preciseProgressTimeout };
+        var request = route.GroundWalk(navigationReach, settings.NavigationReach) with { RefreshRoute = refreshRoute, ChaseStartAngle = chaseStartAngle,
+            CombatYawTolerance = (double)settings.CombatYawTolerance, PreciseProgressTimeout = preciseProgressTimeout };
         if (targetRange is { } range)
         {
             var points = route.Waypoints.ToArray();

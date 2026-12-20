@@ -12,7 +12,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = true, bool freeHunt = false, bool checkPetSummon = false,
     bool limitHuntSkillReach = false, HuntCareSettings? care = null, bool observeCombatLife = false,
-    IReadOnlyList<StatusSkill>? statusSkills = null, Action? requestReconnect = null)
+    IReadOnlyList<StatusSkill>? statusSkills = null, Action? requestReconnect = null, int attackLimit = HuntWorld.SkillReach)
     : IWowSkillObservationSource, IWowHuntObservationSource, IWowCleanupNpcObservationSource, IWowInventoryObservationSource, IWowMaintenanceSuppliesSource,
         IWowMerchantObservationSource, IWowMerchantInteractionSource, IWowAuctionObservationSource, IWowHuntCareObservationSource, IWowCharacterObservationSource,
         IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
@@ -46,6 +46,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         contest = !hunt || automation.ContestMonster;
         checkPetSummon = hunt && automation.HunterEnabled;
         limitHuntSkillReach = hunt;
+        attackLimit = automation.AttackLimit;
         observeCombatLife = !hunt;
         statusSkills = automation.Skills.Enabled ? automation.Skills.Status : [];
         care = automation.Care;
@@ -146,7 +147,11 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         if (_session != session)
         {
             var layout = WowSkillSignatures.Resolve(session.Module, Read);
-            _memory = new(session.Module, layout, Read, ReadUncached);
+            _memory = new(session.Module, layout, Read, ReadUncached)
+            {
+                UiDiagnostics = PanelLogger is null ? null : new(PanelLogger, session.ProcessId, "world",
+                    address => _process!.MemVirt2Phys(address), address => ReadUncached(address, 1).Length)
+            };
             _bindings = new(_memory);
             _combatBindings = new();
             _combatBindings.Configure(_configured);
@@ -318,7 +323,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             RangedSkillReadFailures = failures,
             CombatActions = new(now, cooldowns, units.Distance, units.Reach, _hunterMelee.Count != 0,
                 limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources,
-                actions.ToImmutable(), difficulty, hawkSummons)
+                actions.ToImmutable(), difficulty, hawkSummons, attackLimit)
         };
     }
 

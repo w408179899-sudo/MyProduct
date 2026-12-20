@@ -1402,8 +1402,8 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 1 &&
             input.Events.Where(item => item is "w-down" or "w-up" or "cast-while-walking" or "cast-standing")
-                .SequenceEqual(["w-down", "w-up", "cast-standing"]) &&
-            target.X - player.X == 30 && !input.Walking, "锁怪后只按住一次 W，进入 30 码松键后发起手。");
+                .SequenceEqual(["w-down", "cast-while-walking", "w-up"]) &&
+            target.X - player.X == 30 && !input.Walking, "锁怪后只按住一次 W，进入 30 码发起手再松键。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }

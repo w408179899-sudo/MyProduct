@@ -41,7 +41,7 @@ internal sealed partial class WowRecoveryUi
             step = "native";
             var native = Native(Table(frame));
             step = "visibility";
-            return FrameShown(native);
+            return FrameShown(native, key);
         }
         catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
         {
@@ -84,7 +84,7 @@ internal sealed partial class WowRecoveryUi
             var native = Native(table);
             return Detected(() =>
             {
-                try { return FrameShown(native); }
+                try { return FrameShown(native, key, child: true); }
                 catch (WowDmaShortReadException error)
                 {
                     error.Data["panelFrame"] = key;
@@ -232,7 +232,7 @@ internal sealed partial class WowSkillSnapshotProvider
                     ? (prior.Channel == MovementPanels.Name ? MovementPanels : Panels)
                     : (movement ? MovementPanels : Panels);
                 var current = CaptureInputPublication(channel, token,
-                    new(AllowOptionalPanelVisibility: movement && boundary is null && !HasPendingTrade()), out var fields);
+                    new(AllowOptionalPanelVisibility: movement && boundary is null && !HasPendingTrade(), PanelAction: action), out var fields);
                 if (current != null && fields.Complete)
                 {
                     if (current.Value.Session != session) return Failed("session_changed");

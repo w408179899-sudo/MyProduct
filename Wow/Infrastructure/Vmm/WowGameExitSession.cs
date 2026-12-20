@@ -6,7 +6,8 @@ using Wow.Core.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
-    IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement) : IGameExitSession
+    IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement,
+    Wow.Core.Diagnostics.IAppLogger? logger = null) : IGameExitSession
 {
     public Task<GameExitSnapshot> ReadAsync(CancellationToken token) => snapshots.ReadAsync(token);
     public Task<GameExitSnapshot> ReadCloseAsync(CancellationToken token) => snapshots.ReadCloseAsync(token);
@@ -33,7 +34,7 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
 
         var bounds = expected.Bounds;
         var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        var mover = new FeedbackMouseMover(input, cancel => snapshots.ReadCursorAsync(expected, cancel), movementMode: pointMouseMovement);
+        var mover = new FeedbackMouseMover(input, cancel => snapshots.ReadCursorAsync(expected, cancel), movementMode: pointMouseMovement, logger: logger, context: "exit");
         try
         {
             await mover.MoveAsync(center, token, arrivalTolerance: 2, targetSize: bounds.Size).ConfigureAwait(false);

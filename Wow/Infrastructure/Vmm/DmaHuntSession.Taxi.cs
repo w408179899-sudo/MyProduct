@@ -79,6 +79,9 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                             window = observed;
                             if (!window.MapOpen && !window.GossipOpen)
                             {
+                                if (!await snapshots.PrepareServiceRetryAsync(UiRemedy.Taxi, expected.Session, check.Token)
+                                    .ConfigureAwait(false))
+                                { Unavailable("unsafe_to_interact", "retry_check"); return; }
                                 reopened = await FaceAndInteractAsync(check.Token).ConfigureAwait(false);
                                 if (reopened is null) return;
                             }
@@ -181,7 +184,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     foreach (var buttonToCheck in ready.Buttons.OrderBy(b => known.Contains(b.Slot)).Take(24))
                     {
                         if (!await IsSafeAsync(token).ConfigureAwait(false)) return null;
-                        await MoveCursorAsync(buttonToCheck.Bounds, _ => { }).ConfigureAwait(false);
+                        await MoveCursorAsync(buttonToCheck.HoverBounds, _ => { }).ConfigureAwait(false);
                         var hint = await WaitForWindowAsync(ui => ui.Buttons.Contains(buttonToCheck) &&
                             buttonToCheck.Bounds.Contains(ui.Cursor.Position) && !string.IsNullOrWhiteSpace(ui.Label) &&
                             (IsCurrent(ui.Detail) || TaxiWindow.TryReadFare(ui.Detail, out _)),
@@ -398,7 +401,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     TaxiWindow? moveWindow = null;
                     try
                     {
-                        await MoveCursorAsync(candidate.Bounds, ui => moveWindow = ui).ConfigureAwait(false);
+                        await MoveCursorAsync(candidate.HoverBounds, ui => moveWindow = ui).ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is IOException or MouseMovementTimeoutException)
                     {
@@ -463,7 +466,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 observe?.Invoke(ui);
                 return !ui.Blocked && ui.Session == expected.Session && (ui.GossipOpen || ui.MapOpen)
                     ? ui.Cursor : throw new IOException("航线窗口已改变。");
-            }, confirmationTimeout: TaxiPointerTimeout, movementMode: pointMouseMovement);
+            }, confirmationTimeout: TaxiPointerTimeout, movementMode: pointMouseMovement, logger: logger, context: "taxi");
             return mover.MoveIntoAsync(targetBounds, TaxiPointerTimeout, token);
         }
     }

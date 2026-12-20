@@ -92,7 +92,7 @@ internal sealed partial class WowRecoveryUi
             Held = mode switch { 0 => MerchantCursorItem.Empty, 1 or 8 => MerchantCursorItem.Item, _ => MerchantCursorItem.Other }
         };
 
-        Rectangle FrameHit((byte Kind, ulong Address) value) => VisibleFrame(viewport, value);
+        Rectangle FrameHit((byte Kind, ulong Address) value) => VisibleFrame(viewport, value, "MerchantFrame");
 
         MerchantControls ReadControls(WowInventoryLayout? layout, uint merchantEntryId)
         {
@@ -155,9 +155,9 @@ internal sealed partial class WowRecoveryUi
                     var field = Get(globals, key);
                     if (field.Kind != TableType) return Rectangle.Empty;
                     var native = Native(Table(field));
-                    var bounds = VisibleFrame(viewport, native);
+                    var bounds = VisibleFrame(viewport, native, key);
                     return !bounds.IsEmpty && (!insideWindow || vendorHit.Contains(bounds)) &&
-                        (memory.Read(native + enabledOffset, 1)[0] & enabledMask) != 0
+                        ButtonEnabled(native, enabledOffset, enabledMask, key)
                         ? bounds : Rectangle.Empty;
                 }
             }
@@ -168,18 +168,17 @@ internal sealed partial class WowRecoveryUi
         }
     }
 
-    private Rectangle VisibleFrame(UiViewport viewport, (byte Kind, ulong Address) value) => value.Kind == TableType
-        ? VisibleFrame(viewport, Native(Table(value))) : Rectangle.Empty;
+    private Rectangle VisibleFrame(UiViewport viewport, (byte Kind, ulong Address) value, string key, bool child = false) =>
+        value.Kind == TableType ? VisibleFrame(viewport, Native(Table(value)), key, child) : Rectangle.Empty;
 
-    private Rectangle VisibleFrame(UiViewport viewport, ulong frame) => VisibleFrame(viewport, frame, out _);
+    private Rectangle VisibleFrame(UiViewport viewport, ulong frame, string key, bool child = false) =>
+        VisibleFrame(viewport, frame, out _, key, child);
 
-    private Rectangle VisibleFrame(UiViewport viewport, ulong frame, out bool shown)
+    private Rectangle VisibleFrame(UiViewport viewport, ulong frame, out bool shown, string key, bool child = false)
     {
-        shown = FrameShown(frame);
+        shown = FrameShown(frame, key, child);
         return shown ? viewport.Hit(ReadRect(frame)) : Rectangle.Empty;
     }
-
-    private bool FrameShown(ulong frame) => (memory.Read(frame + 0x11C, 1)[0] & 2) != 0;
 
     private MerchantBagSlot[] ReadBagSlots(ulong globals, UiViewport viewport, Rectangle excluded, CancellationToken token) =>
         ReadBagSlots(globals, viewport, excluded, token, out _);
@@ -191,13 +190,14 @@ internal sealed partial class WowRecoveryUi
         var slots = new List<MerchantBagSlot>();
         var visible = false;
         var merged = Get(globals, "ContainerFrameCombinedBags");
-        if (!VisibleFrame(viewport, merged).IsEmpty) AddSlots(merged);
+        if (!VisibleFrame(viewport, merged, "ContainerFrameCombinedBags").IsEmpty) AddSlots(merged);
         else
         {
             for (var i = 1; i <= 13; i++)
             {
-                var frame = Get(globals, $"ContainerFrame{i}");
-                if (!VisibleFrame(viewport, frame).IsEmpty) AddSlots(frame);
+                var key = $"ContainerFrame{i}";
+                var frame = Get(globals, key);
+                if (!VisibleFrame(viewport, frame, key).IsEmpty) AddSlots(frame);
             }
         }
         Require(slots.DistinctBy(slot => (slot.Bag, slot.Slot)).Count() == slots.Count, "可见背包格位重复。");
@@ -251,7 +251,7 @@ internal sealed partial class WowRecoveryUi
             var quantity = hasItem ? Integer(Get(button, "count"), 1, int.MaxValue) : 0;
             if (quantity is null) return null;
             if (native == 0) native = Native(button);
-            var hit = VisibleFrame(viewport, native);
+            var hit = VisibleFrame(viewport, native, "BagSlot", child: true);
             if (hit.IsEmpty) return null;
             if (hit.IntersectsWith(excluded))
             {

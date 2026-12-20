@@ -22,7 +22,7 @@ internal sealed partial class HuntController
         return _pointTaxi.TryTravelAsync(purpose, frame, destination, RouteArrival.Ground((double)reach), ground, obstacles, keepMoving,
             (current, station, cancellation) => MoveToPlannedPointAsync(current, station, RouteArrival.StationReach,
                 keepApproaching ?? keepMoving, cancellation, useStairNavigation: true, preciseEnd: false,
-                ignoreDanger: ignoreDanger), token, onFlight);
+                ignoreDanger: ignoreDanger, recoverStationApproach: true), token, onFlight);
     }
 
     private TaxiTravel NewTaxiTravel() => new(game, taxi!, navigation!, logger, _clock,

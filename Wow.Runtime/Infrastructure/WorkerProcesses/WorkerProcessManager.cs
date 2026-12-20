@@ -332,8 +332,9 @@ public sealed class WorkerProcessManager
         { throw new TimeoutException("读取后台状态超时。"); }
     }
 
-    private string StateFile(Guid id) => Path.Combine(_root, id.ToString("N"), "worker.json");
-    private string LaunchFile(Guid id) => Path.Combine(_root, id.ToString("N"), "launch.json");
+    internal string WorkerFolder(Guid id) => Path.Combine(_root, id.ToString("N"));
+    private string StateFile(Guid id) => Path.Combine(WorkerFolder(id), "worker.json");
+    private string LaunchFile(Guid id) => Path.Combine(WorkerFolder(id), "launch.json");
 
     internal sealed record WorkerSnapshotReply<T>(T? Snapshot) where T : class;
 }

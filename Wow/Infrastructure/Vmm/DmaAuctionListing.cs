@@ -154,6 +154,8 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
     {
         for (var retry = 0; retry <= AuctionOpenRetries; retry++)
         {
+            if (retry > 0 && !await snapshots.PrepareServiceRetryAsync(UiRemedy.Auction, arrived.Session, token)
+                .ConfigureAwait(false)) break;
             (WowSnapshotStamp? Sent, AuctionWindowUi? Opened) attempt;
             using (var inputDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
@@ -360,10 +362,38 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
         await snapshots.ReadAuctionWindowAsync(opened.Session, token).ConfigureAwait(false) is { } ui &&
         WowSkillSnapshotProvider.SameAuction(opened, ui) ? ui : throw new InvalidOperationException("拍卖行窗口已变化或有弹窗。");
 
-    private Task MoveAsync(AuctionWindowUi opened, Rectangle bounds, CancellationToken token) =>
-        new FeedbackMouseMover(input, async cancellation => (await ReadOpenAsync(opened, cancellation).ConfigureAwait(false)).Cursor,
-            movementMode: movementMode).MoveAsync(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2),
-            token, arrivalTolerance: 3, targetSize: bounds.Size);
+    private async Task MoveAsync(AuctionWindowUi opened, Rectangle bounds, CancellationToken token)
+    {
+        var initial = true;
+        async Task<CursorSnapshot> ReadCursorAsync(CancellationToken cancellation)
+        {
+            if (initial || movementMode != PointMouseMovementMode.Natural)
+            {
+                initial = false;
+                return (await ReadOpenAsync(opened, cancellation).ConfigureAwait(false)).Cursor;
+            }
+            var pointer = await snapshots.ReadPointerInSessionAsync(opened.Session, cancellation).ConfigureAwait(false);
+            return pointer?.Session == opened.Session ? pointer.Cursor : throw new InvalidOperationException("拍卖角色会话已变化。");
+        }
+        var mover = new FeedbackMouseMover(input, ReadCursorAsync, movementMode: movementMode, logger: logger, context: "auction")
+            { AuctionWindowFeedback = true };
+        var target = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await mover.MoveAsync(target, token, arrivalTolerance: 3, targetSize: bounds.Size).ConfigureAwait(false);
+                return;
+            }
+            catch (MouseMovementTimeoutException ex) when (ex.DeadlineExpired && movementMode == PointMouseMovementMode.Natural &&
+                attempt < mover.Motion.Retries && !token.IsCancellationRequested)
+            {
+                initial = true;
+                logger?.Info("maintenance.auction.pointer_retry", new Dictionary<string, object?>
+                    { ["targetX"] = target.X, ["targetY"] = target.Y, ["attempt"] = attempt + 2 });
+            }
+        }
+    }
 }
 
 internal sealed record AuctionItemResult(AuctionPostConfirmation? Confirmation, bool Submitted, string? Failure,

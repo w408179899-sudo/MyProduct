@@ -18,22 +18,26 @@ internal static partial class Program
         var hours = new HashSet<int>();
         var counts = new HashSet<int>();
         var carry = 0;
+        int previousEnd = -1440;
         for (int i = 0; i < 30000; i++)
         {
             var day = RestDay.Generate(date.AddDays(i), carry, random);
-            Require(day.Valid() && day.LongRest.Minutes >= 180 && day.Ordinary.All(s => s.Minutes is >= 6 and < 180));
+            Require(day.Valid() && day.LongRest.Minutes is >= 180 and <= 270 && day.Ordinary.All(s => s.Minutes is >= 20 and < 180));
             Require(day.TargetMinutes == carry + day.Ordinary.Sum(x => x.Minutes) +
                 Math.Min(day.LongRest.Minutes, 1440 - day.LongRest.Start));
-            Require(day.Ordinary.Length is >= 2 and <= 5);
-            counts.Add(day.Ordinary.Length);
+            Require(day.TargetMinutes is >= 480 and <= 600 && day.Ordinary.Length is >= 5 and <= 7);
+            foreach (var slot in day.Ordinary.Append(day.LongRest).OrderBy(s => s.Start))
+            {
+                Require(i * 1440 + slot.Start - previousEnd >= 35);
+                previousEnd = i * 1440 + slot.End;
+            }
+            counts.Add(day.RestCount);
             hours.Add(day.LongRest.Start / 60);
             carry = day.CarryOut;
         }
-        Require(hours.Count == 24 && counts.SetEquals([2, 3, 4, 5]));
-        for (int c = 288; c <= 294; c++)
+        Require(hours.Count == 24 && counts.SetEquals([6, 7, 8]));
+        for (int c = 0; c <= 294; c++)
             Require(RestDay.Generate(date, c, random).Valid());
-        var tight = new RestDay(date, 300, 0, new(100, 294), [new(500, 6)]).Upgrade(random);
-        Require(tight.Valid() && tight.Ordinary.Length == 2 && tight.TargetMinutes == 300);
         WeeklyRestPlan week;
         do { week = WeeklyRestPlan.Roll(id, offset, date, null, random); } while (week.Days[6].CarryOut == 0);
         var next = WeeklyRestPlan.Roll(id, offset, date.AddDays(7), week, random);
@@ -42,6 +46,40 @@ internal static partial class Program
         using var fixture = new Fixture();
         var clock = new DailyScheduleTests.Clock("2026-12-18T23:59:00");
         var store = new WeeklyRestPlanStore(fixture.Root, clock);
+        var customId = Guid.NewGuid();
+        var rules = new RestRules
+        {
+            CountMin = 5, CountMax = 5, LongCountMin = 2, LongCountMax = 2,
+            OrdinaryCountMin = 3, OrdinaryCountMax = 3, OrdinaryMin = 30, OrdinaryMax = 40,
+            LongMin = 140, LongMax = 195, HuntMin = 60, DailyMin = 420, DailyMax = 450, PreviewSeed = 733,
+            PreviewStart = date
+        };
+        var preview = WeeklyRestPlanStore.BuildPlan(customId, offset, date, null, rules);
+        Require(preview.Valid(customId) && preview.Days.All(d => d.RestCount == 5 && d.LongRests.Count() == 2 &&
+            d.LongRests.All(s => s.Minutes is >= 140 and <= 195) && d.Ordinary.All(s => s.Minutes is >= 30 and <= 40) &&
+            d.TargetMinutes is >= 420 and <= 450));
+        var schedule = new DailyScheduleSettings { OnlineRest = true, RestRules = rules };
+        var tomorrow = WeeklyRestPlanStore.BuildPlan(customId, offset, date.AddDays(1), null, rules);
+        Require(JsonSerializer.Serialize(tomorrow.Days.Take(6)) == JsonSerializer.Serialize(preview.Days.Skip(1)));
+        await store.LoadAsync(customId, offset, default);
+        await store.ResetAsync(customId, offset, default);
+        Require((await store.ResolveAsync(customId, schedule, default)).RestTransitions.SequenceEqual(preview.Transitions()));
+        Require(await store.LoadPendingAsync(customId, offset, default, rules) == null);
+        await store.EnsureAsync([new AccountProfile(customId, "custom", "", null) { Schedule = schedule }],
+            NoOpAppLogger.Instance, default, workerStarted: true);
+        var reloaded = await new WeeklyRestPlanStore(fixture.Root, clock).LoadAsync(customId, offset, default, rules);
+        Require(JsonSerializer.Serialize(preview) == JsonSerializer.Serialize(reloaded));
+        var fixedRule = new RestRules { DailyMin = 240, DailyMax = 240, LongMin = 240, LongMax = 240,
+            CountMin = 1, CountMax = 1, OrdinaryCountMin = 0, OrdinaryCountMax = 0, HuntMin = 1200 };
+        schedule.RestRules = fixedRule;
+        var fixedEdges = (await store.ResolveAsync(customId, schedule, default)).RestTransitions;
+        Require(fixedEdges.Count == 14 && fixedEdges[1].Occurrence - fixedEdges[0].Occurrence == TimeSpan.FromHours(4));
+        foreach (var invalid in new[] { rules with { LongMax = 60 }, rules with { HuntMin = 250 },
+            rules with { CountMin = 6, CountMax = 8 }, rules with { DailyMin = 700, DailyMax = 720 } })
+        {
+            try { invalid.Validate(); throw new Exception("Accepted an impossible plan"); }
+            catch (FormatException) { }
+        }
         async Task<WeeklyRestPlan> Read() => (await store.LoadAsync(id, offset, default))!;
         var legacyId = Guid.NewGuid();
         var legacyDays = Enumerable.Range(0, 7).Select(i => new RestDay(date.AddDays(i), 300, 0, new(100, 180),
@@ -52,9 +90,15 @@ internal static partial class Program
         string legacyFile = Path.Combine(folder, "weekly-rest.json");
         await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(legacy));
         var upgraded = await store.LoadAsync(legacyId, offset, default);
-        Require(upgraded != null && upgraded.Version == 2 && upgraded.Valid(legacyId) &&
-            upgraded.Days.All(d => d.Ordinary.Length is >= 2 and <= 5 && d.TargetMinutes == 300 && d.LongRest == new RestSlot(100,180)) &&
-            upgraded.Days[1].Ordinary.SequenceEqual(legacyDays[1].Ordinary));
+        Require(upgraded != null && upgraded.Version == 4 && upgraded.Valid(legacyId) &&
+            upgraded.Days.All(d => d.Valid()));
+        var v2 = new WeeklyRestPlan(2, legacyId, offset, Enumerable.Range(0, 7).Select(i =>
+            new RestDay(date.AddDays(i), 480, i == 0 ? 120 : 0, new(150, 180),
+                i == 0 ? [new(500, 120), new(700, 60)] : [new(500, 120), new(700, 90), new(900, 90)])).ToArray());
+        Require(v2.Valid(legacyId));
+        await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(v2));
+        upgraded = await store.LoadAsync(legacyId, offset, default);
+        Require(upgraded is { Version: 4 } && upgraded.Valid(legacyId) && upgraded.Days[0].CarryMinutes == 120);
         Require(File.ReadAllText(legacyFile) == File.ReadAllText(legacyFile + ".bak"));
         Require(JsonSerializer.Serialize(await store.LoadAsync(legacyId, offset, default)) == JsonSerializer.Serialize(upgraded));
         var copies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Read()));
@@ -120,6 +164,7 @@ internal static partial class Program
                 Require(clear.Visible && clear.Right <= clear.Parent!.ClientSize.Width);
                 var detail = Find<TextBox>(dialog, "weeklyRestDetail");
                 Require(grid.ReadOnly && grid.RowCount == 7 && detail.ReadOnly && detail.Top >= grid.Bottom);
+                Require((int)grid.Rows[6].Cells["count"].Value! == plan.Days[6].Ordinary.Length + 1);
                 grid.CurrentCell = grid.Rows[6].Cells[0];
                 Require(detail.Text.Contains("2026-12-24") && detail.Text.Contains(en ? "Long rest" : "长休息"));
                 clear.PerformClick();

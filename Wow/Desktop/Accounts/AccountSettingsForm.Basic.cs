@@ -1,5 +1,4 @@
 using Wow.Core.Accounts;
-using Wow.Core.Input;
 using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
@@ -23,8 +22,8 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _stationaryRadius = Number("stationaryRadius", 1, 500, 1);
     private readonly CheckBox _autoHunt = Check(UiText.Get("启用自动挂机"), "autoHuntEnabled");
     private readonly TextBox _loginCharacter = TextField("autoLoginCharacter");
-    private readonly RadioButton _pointMouseStandard = new() { Name = "pointMouseStandard", Text = UiText.Get("现有移动"), AutoSize = true };
-    private readonly RadioButton _pointMouseSegmented = new() { Name = "pointMouseSegmented", Text = UiText.Get("分段移动"), AutoSize = true };
+    private readonly CheckBox _petLevelLimitEnabled = Check(UiText.Get("角色等级 ≤"), "petLevelLimitEnabled");
+    private readonly NumericUpDown _petLevelLimit = Number("petLevelLimit", 1, AccountAutomationSettings.MaximumPetLevelLimit);
     private readonly CheckBox _hunter = Check(UiText.Get("猎人"), "hunterEnabled");
     private readonly Button _pickPetSummonKey = Button("=", "petSummonKey");
     private readonly Button _pickPetAttackKey = Button("-", "petAttackKey");
@@ -53,6 +52,17 @@ internal sealed partial class AccountSettingsForm
     private readonly CheckBox _combatReturn = Check(UiText.Get("战斗结束回原点"), "returnHomeAfterCombat");
     private readonly NumericUpDown _returnDistance = Number("returnHomeDistance", 1, 500, 1);
     private readonly NumericUpDown _stalledSeconds = Number("stalledTargetExclusionSeconds", 1, 300);
+    private readonly TrackBar _combatYaw = ChaseSlider("combatYawTolerance", 1, 30, AccountAutomationSettings.DefaultCombatYawTolerance * 2);
+    private readonly TrackBar _chaseAngle = ChaseSlider("chaseStartAngle", 0, 45, AccountAutomationSettings.DefaultChaseStartAngle);
+    private readonly TrackBar _attackDistance = ChaseSlider("attackDistance", 5, 35, 30);
+    private readonly TrackBar _attackBuffer = ChaseSlider("attackBuffer", 0, 10, 5);
+
+    private static TrackBar ChaseSlider(string name, int min, int max, int value) => new()
+    {
+        Name = name, Minimum = min, Maximum = max, Value = value, LargeChange = 1,
+        Width = 160, AutoSize = false, Height = 30, TickStyle = TickStyle.None
+    };
+
     private readonly TrackBar _navigationReach = new()
     {
         Name = "navigationReach", Minimum = 17, Maximum = 100, TickFrequency = 10,
@@ -84,6 +94,8 @@ internal sealed partial class AccountSettingsForm
         _freeStartCaption.Margin = new Padding(3, 2, 4, 4);
         var start = Row(_pickFreeStart, _clearFreeStart);
         var coordinates = Row(_freeStartCaption);
+        _petLevelLimit.Enabled = _petLevelLimitEnabled.Checked;
+        _petLevelLimitEnabled.CheckedChanged += (_, _) => _petLevelLimit.Enabled = _petLevelLimitEnabled.Checked;
         var petSummonLabel = ConfigurePetKey(_pickPetSummonKey, UiText.Get("召唤宠物"), () => _petSummonKey, ApplyPetSummonKey);
         var petAttackLabel = ConfigurePetKey(_pickPetAttackKey, UiText.Get("宠物攻击"), () => _petAttackKey, ApplyPetAttackKey);
         var petReviveLabel = ConfigurePetKey(_pickPetReviveKey, UiText.Get("宠物复活"), () => _petReviveKey, ApplyPetReviveKey);
@@ -95,7 +107,7 @@ internal sealed partial class AccountSettingsForm
                 "路径打怪沿录好的路线走，边走边找怪。自由打怪会自己找路。",
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
-            ], Row(_autoHunt), modeRow, radius, levelRange, start, coordinates, hunter);
+            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, radius, levelRange, start, coordinates, hunter);
 
         var stationary = Row(_idleReturn, _idleSit);
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
@@ -111,8 +123,27 @@ internal sealed partial class AccountSettingsForm
         var equipmentLevel = Caption(UiText.Get("低于等级"));
         _autoEquip.CheckedChanged += (_, _) => equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
         equipmentLevel.Enabled = _autoEquipLevel.Enabled = _autoEquip.Checked;
+        Control ChaseRow(TrackBar slider, string title, string unit)
+        {
+            slider.AccessibleName = title;
+            var value = Caption("");
+            void RefreshValue()
+            {
+                value.Text = slider == _combatYaw ? $"{slider.Value / 2m:0.#}°" : $"{slider.Value}{unit}";
+                if (slider == _attackBuffer)
+                    value.Text += en ? $" (to {_attackDistance.Value + slider.Value} yd)" :
+                        $"（续打至 {_attackDistance.Value + slider.Value} 码）";
+            }
+            RefreshValue();
+            slider.ValueChanged += (_, _) => { RefreshValue(); MarkDirty(); };
+            if (slider == _attackBuffer) _attackDistance.ValueChanged += (_, _) => RefreshValue();
+            return Row(Caption(title), slider, value);
+        }
         var combat = SectionWithHelp("战斗行为", "huntCombatHelp",
             [
+                "战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前按 W，近处已在射程内则只转向。",
+                "直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。",
+                "攻击距离 30 码、缓冲 5 码时，首次到 30 码就尝试发技能，原目标退到 35 码仍可续打。超过 35 码需重新接近到 30 码。技能本身的射程仍然有效。",
                 "主动怪是靠近后可能先打你的怪。自由打怪时，勾选优先攻击，同一优先级里会先考虑它们。",
                 "卡怪排除时长填 30 秒，卡住的怪被跳过后，要等 30 秒才会再考虑它。",
                 "原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。",
@@ -120,7 +151,11 @@ internal sealed partial class AccountSettingsForm
             ], Row(_loot, _preferAggressive, _counter),
             Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
-            Row(_contest), stationary, returnAfterCombat, stalled, reach, precision);
+            Row(_contest), stationary, returnAfterCombat, stalled, reach, precision,
+            ChaseRow(_chaseAngle, en ? "Chase start angle" : "转向吸附角度", "°"),
+            ChaseRow(_combatYaw, en ? "Combat tolerance" : "战斗朝向容差", "°"),
+            ChaseRow(_attackDistance, en ? "Attack distance" : "攻击距离", en ? " yd" : " 码"),
+            ChaseRow(_attackBuffer, en ? "Attack buffer" : "攻击缓冲", en ? " yd" : " 码"));
         _holdRight.CheckedChanged += (_, _) => MarkDirty();
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
         _returnDistance.Enabled = false;
@@ -168,14 +203,6 @@ internal sealed partial class AccountSettingsForm
             _loginCharacter.MaxLength = 64;
             TrackChanges(_loginCharacter);
             var login = SettingsLayout.Section(UiText.Get("游戏登录"), Row(Caption(UiText.Get("角色名")), _loginCharacter));
-            var mouse = SectionWithHelp("鼠标移动", "pointMouseHelp",
-                [
-                    "这项决定系统怎样把游戏里的鼠标移到要点击的位置。平时可以用「现有移动」。",
-                    "「分段移动」会把较远的鼠标移动分成几小段。比如从屏幕左边移到右边的按钮时，鼠标会沿途分几次移动。"
-                ], Row(_pointMouseStandard, _pointMouseSegmented));
-            _pointMouseSegmented.Checked = _account.PointMouseMovement == PointMouseMovementMode.Segmented;
-            _pointMouseStandard.Checked = !_pointMouseSegmented.Checked;
-            _pointMouseSegmented.CheckedChanged += (_, _) => MarkDirty();
             var timing = CreateAccountScheduleSection();
             _localSections = [hunt, combat, routes, snap];
             var columns = new TableLayoutPanel
@@ -187,7 +214,7 @@ internal sealed partial class AccountSettingsForm
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, mouse, hunt, combat), 0, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, hunt, combat), 0, 0);
             columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, snap, scheme, timing), 1, 0);
             page.Controls.Add(columns);
             columns.ResumeLayout(false);
@@ -199,15 +226,12 @@ internal sealed partial class AccountSettingsForm
             page.Controls.Add(body);
         }
 
-        TrackChanges(_autoHunt, _hunter, _pickPetSummonKey, _pickPetAttackKey, _pickPetReviveKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
+        TrackChanges(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, _hunter, _pickPetSummonKey, _pickPetAttackKey, _pickPetReviveKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
             _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
             _freeLevelsBelow, _freeLevelsAbove);
         return page;
     }
-
-    private PointMouseMovementMode ReadPointMouseMovement() =>
-        _pointMouseSegmented.Checked ? PointMouseMovementMode.Segmented : PointMouseMovementMode.Standard;
 
     private void ApplyFreeHuntStart(FreeHuntStart? start, string? presetName = null)
     {
@@ -258,6 +282,8 @@ internal sealed partial class AccountSettingsForm
     private void ApplyHuntSettings(AccountAutomationSettings settings)
     {
         _autoHunt.Checked = settings.AutoHuntEnabled;
+        _petLevelLimitEnabled.Checked = settings.PetLevelLimitEnabled;
+        _petLevelLimit.Value = settings.PetLevelLimit;
         _hunter.Checked = settings.HunterEnabled;
         ApplyPetSummonKey(settings.PetSummonKey);
         ApplyPetAttackKey(settings.PetAttackKey);
@@ -283,6 +309,10 @@ internal sealed partial class AccountSettingsForm
         _combatReturn.Checked = settings.ReturnHomeAfterCombat;
         _returnDistance.Value = settings.ReturnHomeDistance;
         _stalledSeconds.Value = settings.StalledTargetExclusionSeconds;
+        _combatYaw.Value = (int)Math.Round(Math.Clamp(settings.CombatYawTolerance, .5m, 15m) * 2);
+        _chaseAngle.Value = Math.Clamp(settings.ChaseStartAngle, 0, 45);
+        _attackDistance.Value = Math.Clamp(settings.AttackDistance, 5, 35);
+        _attackBuffer.Value = Math.Clamp(settings.AttackBuffer, 0, 10);
         _navigationReach.Value = (int)Math.Round(Math.Clamp(settings.NavigationReach, .85m, 5m) * 20);
         _reachDistance.Value = settings.PathReachDistance;
     }
@@ -324,6 +354,8 @@ internal sealed partial class AccountSettingsForm
     private AccountAutomationSettings ReadHuntSettings() => new()
     {
         AutoHuntEnabled = _autoHunt.Checked,
+        PetLevelLimitEnabled = _petLevelLimitEnabled.Checked,
+        PetLevelLimit = (int)_petLevelLimit.Value,
         HunterEnabled = _hunter.Checked,
         PetSummonKey = _petSummonKey,
         PetAttackKey = _petAttackKey,
@@ -351,6 +383,10 @@ internal sealed partial class AccountSettingsForm
         ReturnHomeAfterCombat = _combatReturn.Checked,
         ReturnHomeDistance = _returnDistance.Value,
         StalledTargetExclusionSeconds = (int)_stalledSeconds.Value,
+        CombatYawTolerance = _combatYaw.Value / 2m,
+        ChaseStartAngle = _chaseAngle.Value,
+        AttackDistance = _attackDistance.Value,
+        AttackBuffer = _attackBuffer.Value,
         NavigationReach = _navigationReach.Value / 20m,
         PathReachDistance = _reachDistance.Value
     };

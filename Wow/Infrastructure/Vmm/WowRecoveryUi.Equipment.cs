@@ -97,7 +97,7 @@ internal sealed partial class WowRecoveryUi
         return new(session, viewport.Cursor, blocked, bags, !character.IsEmpty, equipped, tooltip, BindConfirmation: bindConfirmation,
             HoldingItem: forDiscard && holdingItem && shown.Length == 0 && !HasBlockingWindow(), Discard: discard);
 
-        Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key));
+        Rectangle Frame(string key) => VisibleFrame(viewport, Get(globals, key), key);
         Rectangle CharacterBounds()
         {
             if (!ContainsPanel(globals, panels, "CharacterFrame")) return Rectangle.Empty;
@@ -195,7 +195,7 @@ internal sealed partial class WowRecoveryUi
             var native = Native(button.Address);
             var bounds = viewport.Hit(ReadRect(native));
             var (offset, mask) = _equipmentButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
-            if (bounds.IsEmpty || (memory.Read(native + offset, 1)[0] & mask) == 0) return null;
+            if (bounds.IsEmpty || !ButtonEnabled(native, offset, mask, name + "Button1")) return null;
             var label = ReadLabel(memory, Native(Table(Get(button.Address, "Text"))));
             if (Get(dialog, "which") != which || Get(globals, name + "Button1") != button ||
                 viewport.Hit(ReadRect(native)) != bounds || !ReadRect(Native(dialog)).Visible) return null;
@@ -239,7 +239,7 @@ internal sealed partial class WowRecoveryUi
                 var hit = viewport.Hit(ReadRect(native));
                 if (hit.IsEmpty) return Rectangle.Empty;
                 var (offset, mask) = _equipmentButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
-                if ((memory.Read(native + offset, 1)[0] & mask) == 0) return Rectangle.Empty;
+                if (!ButtonEnabled(native, offset, mask, buttonName)) return Rectangle.Empty;
                 var label = ReadLabel(memory, Native(Table(Get(button.Address, "Text"))));
                 return label.Length != 0 && label == Text(Get(globals, "OKAY")) ? hit : Rectangle.Empty;
             }

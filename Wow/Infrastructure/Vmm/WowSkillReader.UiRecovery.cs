@@ -115,6 +115,6 @@ internal sealed partial class WowRecoveryUi
         return new(session, identity, dialogs.Length != 0 || menuOpen, chat.Kind == TableType ? chat.Address : 0);
 
         bool MenuShown((byte Kind, ulong Address) value) =>
-            value.Kind == TableType && FrameShown(Native(Table(value)));
+            value.Kind == TableType && FrameShown(Native(Table(value)), "GameMenuFrame");
     }
 }

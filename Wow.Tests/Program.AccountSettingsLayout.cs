@@ -98,13 +98,91 @@ internal static partial class Program
             avoidance.GetProperty("groupDistance").GetDecimal() == 22);
     }
 
-    private static void AccountPointMouseModeCanBeEdited()
+    private static void MouseMotionPage()
+    {
+        var previous = UiText.Language;
+        try
+        {
+            foreach (var language in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = language;
+                using var fixture = new Fixture();
+                var accounts = fixture.NewAccounts();
+                accounts.Add(Profile(1), "TestHunter", fixture.Online);
+                var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+                using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+                DriveDialog(() => form.ShowDialog(), d => d == form, d =>
+                {
+                    Find<TabControl>(d, "accountSettingsTabs").SelectTab("mouseMotionPage");
+                    var speed = Find<TrackBar>(d, "motionMean");
+                    Require(speed.Value == 100);
+                    speed.Value = 113;
+                    var budget = Find<NumericUpDown>(d, "motionBudgetMsValue");
+                    Require(budget.Minimum == 400 && budget.Value == 10_000 && budget.Maximum == 10_000);
+                    budget.Value = 3000;
+                    Require(Find<TrackBar>(d, "motionBudgetMs").Value == 3000);
+                    var test = Find<Button>(d, "simulateMotion");
+                    Require(test.Visible && test.Enabled && !Find<Button>(d, "liveMotion").Enabled);
+                    test.PerformClick();
+                    PumpUntil(() => test.Enabled);
+                    Require(Find<Label>(d, "motionResult").Text.Contains("ms"));
+                    if (Environment.GetEnvironmentVariable("WOW_MOTION_PREVIEW") is { Length: > 0 } output)
+                    {
+                        var page = Find<TabPage>(d, "mouseMotionPage");
+                        using var bitmap = new Bitmap(page.Width, page.Height);
+                        page.DrawToBitmap(bitmap, page.ClientRectangle);
+                        bitmap.Save(Path.Combine(output, $"motion-{language}.png"));
+                    }
+                    Find<Button>(d, "overlayMotion").PerformClick();
+                    Require(Find<Label>(d, "motionResult").Text.Contains("100"));
+                    var sections = Find<TabControl>(d, "motionSections");
+                    foreach (TabPage section in sections.TabPages)
+                    {
+                        sections.SelectedTab = section;
+                        Require(section.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<TrackBar>()
+                            .All(t => t.Visible && t.Width > 40));
+                    }
+                    Find<TextBox>(d, "accountSchemeName").Text = "Motion";
+                    Find<Button>(d, "saveAccountSettings").PerformClick();
+                    PumpUntil(() => form.HasSaved);
+                    var scheme = schemes.Load().Single().Settings;
+                    Require(scheme.MouseMotion.Mean == 113 && scheme.MouseMotion.BudgetMs == 3000);
+                    var cloud = System.Text.Json.JsonSerializer.Serialize(scheme, CloudPlanSettings.Json);
+                    Require(System.Text.Json.JsonSerializer.Deserialize<AccountAutomationSettings>(cloud, CloudPlanSettings.Json)!
+                        .Normalize().MouseMotion == scheme.MouseMotion);
+                    d.Close();
+                });
+                using var saved = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+                DriveDialog(() => saved.ShowDialog(), d => d == saved, d =>
+                {
+                    Find<TabControl>(d, "accountSettingsTabs").SelectTab("mouseMotionPage");
+                    Require(Find<TrackBar>(d, "motionMean").Value == 113);
+                    Require(Find<NumericUpDown>(d, "motionBudgetMsValue").Value == 3000);
+                    Find<Button>(d, "resetMotion").PerformClick();
+                    Require(Find<NumericUpDown>(d, "motionBudgetMsValue").Value == 10_000);
+                    Require(Find<TrackBar>(d, "motionMean").Value == 100);
+                    d.Close();
+                });
+            }
+        }
+        finally { UiText.Language = previous; }
+    }
+
+    private static void AccountUsesFixedMotion()
     {
         using var fixture = new Fixture();
         var accounts = fixture.NewAccounts();
         accounts.Add(Profile(1), "TestHunter", fixture.Online);
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
 
+        var old = System.Text.Json.JsonSerializer.Deserialize<AccountProfile>(
+            """{"PointMouseMovement":1,"Automation":{"CameraCalibration":{"PrecisionTurning":false,"YawPixelsPerDegree":8}}}""")!;
+        Require(old.PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Natural &&
+            old.Automation.CameraCalibration is { PrecisionTurning: true, YawPixelsPerDegree: 8 });
+        var legacySnap = System.Text.Json.JsonSerializer.Deserialize<MonsterSnapSettings>(
+            """{"Hybrid":true,"MousePercent":75,"Height":0.5,"TolerancePixels":12,"Corrections":0,"EdgePixels":1,"HorizontalFov":70,"MoveMs":24}""")!;
+        Require(legacySnap.Normalize() is { UseLeftClick: true, Hybrid: true, MousePercent: 75, Height: .5m,
+            TolerancePixels: 3, Corrections: 3, EdgePixels: 16, HorizontalFov: 0, MoveMs: 24 });
         VerifyAndSwitch(segmented: true);
         VerifyAndSwitch(segmented: false);
         VerifyAndSwitch(segmented: true);
@@ -134,8 +212,9 @@ internal static partial class Program
             using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
             DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
             {
-                var standard = Find<RadioButton>(dialog, "pointMouseStandard");
-                var planned = Find<RadioButton>(dialog, "pointMouseSegmented");
+                foreach (var name in new[] { "pointMouseStandard", "pointMouseSegmented", "pointMouseNatural",
+                    "turnStandard", "turnPrecision", "pointMouseHelp", "turnModeHelp" })
+                    Require(dialog.Controls.Find(name, true).Length == 0);
                 var mouse = Find<RadioButton>(dialog, "snapMouse");
                 var tab = Find<RadioButton>(dialog, "snapTab");
                 Require(tab.Checked == segmented && mouse.Checked != segmented);
@@ -149,15 +228,12 @@ internal static partial class Program
                 Require(hold.Visible && moving.Visible && hold.Checked == segmented && moving.Checked == !segmented);
                 (segmented ? moving : hold).PerformClick();
                 Require(hold.Checked == !segmented && moving.Checked == segmented);
-                Require(standard.Visible && planned.Visible && standard.Enabled && planned.Enabled && standard.Parent == planned.Parent);
-                Require(standard.Checked == !segmented && planned.Checked == segmented);
-                (segmented ? standard : planned).PerformClick();
-                Require(standard.Checked == segmented && planned.Checked == !segmented);
-                Require(hold.Checked == !segmented && moving.Checked == segmented);
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
                 Require(schemes.Load().Single().Settings.KeepRightMouseDown == !segmented);
+                Require(accounts.Load().Single().PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Natural &&
+                    schemes.Load().Single().Settings.CameraCalibration.PrecisionTurning);
                 var snap = accounts.Load().Single().Automation.MonsterSnap;
                 Require(snap.UseLeftClick == segmented && snap.Height == .75m && schemes.Load().Single().Settings.MonsterSnap == snap);
             });
@@ -277,11 +353,25 @@ internal static partial class Program
                     Require(!window.Checked);
                     Require(dialog.Controls.Find("addRestWindow", true).Length == 0 &&
                         dialog.Controls.Find("restWindowStart", true).Length == 0 && rest.Text.Contains("7"));
+                    Require(Find<NumericUpDown>(dialog, "restLongMax").Value == 270);
+                    Find<NumericUpDown>(dialog, "restLongCountMax").Value = 2;
+                    Find<NumericUpDown>(dialog, "restLongCountMin").Value = 2;
+                    Find<NumericUpDown>(dialog, "restHuntMin").Value = 42;
+                    void Generate() => DriveDialog(() => Find<Button>(dialog, "generateWeeklyRest").PerformClick(),
+                        d => d.Name == "weeklyRestViewer", d =>
+                        {
+                            Require(Find<DataGridView>(d, "weeklyRestDays").RowCount == 7);
+                            Find<Button>(d, "clearWeeklyRestPlan").PerformClick();
+                        });
+                    Generate();
+                    Find<Button>(dialog, "autoWeeklyRest").PerformClick();
+                    Generate();
                     Require(accounts.Load().Single().Schedule is null);
                     Find<Button>(dialog, "saveAccountSettings").PerformClick();
                     PumpUntil(() => form.HasSaved);
                 });
                 var saved = accounts.Load().Single().Schedule;
+                Require(saved?.RestRules is { LongCountMin: 2, LongCountMax: 2, HuntMin: 42, PreviewSeed: not null });
                 Require(saved is { OnlineEnabled: false, OnlineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
                     saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
@@ -356,6 +446,14 @@ internal static partial class Program
                 DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
                 {
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
+                    foreach (var key in new[] { "chaseStartAngle", "combatYawTolerance", "attackDistance", "attackBuffer" })
+                    {
+                        var slider = Find<TrackBar>(dialog, key);
+                        slider.Value = slider.Maximum;
+                        var row = slider.Parent!;
+                        Require(slider.Visible && row.Controls.Cast<Control>().All(control =>
+                            control.Right <= row.ClientSize.Width && control.Top < slider.Bottom && control.Bottom > slider.Top));
+                    }
                     var snapMouse = Find<RadioButton>(dialog, "snapMouse");
                     Require(snapMouse.Text == (language == UiText.English ? "Left click" : "鼠标左键") &&
                         snapMouse.Right <= snapMouse.Parent!.ClientSize.Width);
@@ -368,24 +466,19 @@ internal static partial class Program
                         ratio.Right <= ratio.Parent!.ClientSize.Width && ratio.Parent.Right <= ratio.Parent.Parent!.ClientSize.Width);
                     snapMouse.PerformClick();
                     Require(!ratio.Visible);
-                    foreach (var snapName in new[] { "snapHeight", "snapTolerance", "snapMoveMs", "snapCorrections", "snapEdge", "snapFov" })
-                    {
-                        var field = Find<NumericUpDown>(dialog, snapName);
-                        Require(field.Visible && field.Enabled && field.Parent!.Right <= field.Parent.Parent!.ClientSize.Width);
-                    }
+                    var heightField = Find<NumericUpDown>(dialog, "snapHeight");
+                    Require(heightField.Visible && heightField.Enabled &&
+                        heightField.Parent!.Right <= heightField.Parent.Parent!.ClientSize.Width);
+                    foreach (var removed in new[] { "snapTolerance", "snapMoveMs", "snapCorrections", "snapEdge", "snapFov", "resetMonsterSnap" })
+                        Require(dialog.Controls.Find(removed, true).Length == 0);
                     Find<RadioButton>(dialog, "snapTab").PerformClick();
-                    var standardMouse = Find<RadioButton>(dialog, "pointMouseStandard");
-                    var segmentedMouse = Find<RadioButton>(dialog, "pointMouseSegmented");
+                    Require(!heightField.Visible && !ratio.Visible);
                     var hold = Find<RadioButton>(dialog, "holdRightAlways");
                     var moving = Find<RadioButton>(dialog, "holdRightMoving");
                     Require(hold.Text == (language == UiText.English ? "Always hold" : "始终按住") &&
                         moving.Text == (language == UiText.English ? "Only while moving or turning" : "仅移动或转向时按住") &&
                         hold.Right <= moving.Left && moving.Right <= moving.Parent!.ClientSize.Width &&
                         VisualBounds(Find<TabPage>(dialog, "basicHuntSettingsPage")).Contains(VisualBounds(moving)));
-                    Require(standardMouse.Text == (language == UiText.English ? "Standard" : "现有移动") &&
-                        segmentedMouse.Text == (language == UiText.English ? "Segmented" : "分段移动") &&
-                        standardMouse.Right <= segmentedMouse.Left &&
-                        VisualBounds(Find<TabPage>(dialog, "basicHuntSettingsPage")).Contains(VisualBounds(segmentedMouse)));
                     Aligned("savedAccountSchemes", "loadAccountScheme");
                     Aligned("hangupMode", "targetAcquireDistance");
                     var offline = Find<CheckBox>(dialog, "dailyWindowEnabled");
@@ -393,7 +486,8 @@ internal static partial class Program
                     Require(!offline.Checked && onlineRest.Checked);
                     Require(onlineRest.Text.Contains("7"));
                     var card = Find<Control>(dialog, "accountDailySchedule");
-                    foreach (var key in new[] { "dailyOnlineRest", "weeklyRestPlan" })
+                    foreach (var key in new[] { "dailyOnlineRest", "weeklyRestPlan", "restLongMax", "restOrdinaryCountMax",
+                        "restHuntMin", "generateWeeklyRest", "autoWeeklyRest" })
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(VisualBounds(Find<Control>(dialog, key))));
                     offline.Checked = true;
                     Require(!onlineRest.Checked);

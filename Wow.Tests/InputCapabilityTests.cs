@@ -9,6 +9,8 @@ using Wow.Core.Input;
 using Wow.Desktop.Shared;
 using Wow.Infrastructure.Hardware;
 using Wow.Infrastructure.Input;
+using Wow.Infrastructure.Diagnostics;
+using System.Text.Json;
 
 namespace Wow.Tests;
 
@@ -81,6 +83,238 @@ internal static class InputCapabilityTests
         await mover.MoveAsync(new Point(150, 90));
         Require(Math.Abs(position.X - 150) <= 1 && Math.Abs(position.Y - 90) <= 1,
             "A stable partial move is corrected from actual position.");
+    }
+
+    public static async Task NaturalPointMouseExtendedBudgetAsync()
+    {
+        var motion = new MouseMotionSettings { BudgetMs = 10_001 }.Normalize();
+        Require(motion.BudgetMs == 10_000 && MouseMotionSettings.Default.BudgetMs == 10_000,
+            "Default and maximum budgets must both be ten seconds.");
+        var target = new Point(900, 450);
+        var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+        var mover = new FeedbackMouseMover(input, async token =>
+        {
+            await Task.Delay(3200, token);
+            return new CursorSnapshot(target, new Rectangle(0, 0, 1280, 720));
+        }, confirmationTimeout: TimeSpan.FromSeconds(5), movementMode: PointMouseMovementMode.Natural);
+        await mover.MoveAsync(target);
+        Require(input.Moves.Count == 0, "A late initial read at the target must not cause extra movement.");
+    }
+
+    public static async Task NaturalPointMouseUsesBoundedRelativeInputAsync()
+    {
+        var mode = PointMouseMovementMode.Natural;
+        Require((int)mode == 2, "Keep old account movement values unchanged.");
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        var position = new CursorSnapshot(new Point(120, 300), bounds);
+        var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException("Unexpected firmware curve"));
+        input.Move = (dx, dy) =>
+        {
+            Require(Math.Abs(dx) <= 8 && Math.Abs(dy) <= 8, "Natural movement must limit each axis to eight units.");
+            var p = position.Position;
+            p.Offset(dx, dy);
+            Volatile.Write(ref position, new CursorSnapshot(p, bounds));
+            return OperationResult.Ok();
+        };
+        var log = new InMemoryAppLogger();
+        var mover = new FeedbackMouseMover(input, _ => Task.FromResult(Volatile.Read(ref position)), movementMode: mode, logger: log);
+        await mover.MoveAsync(new Point(350, 300));
+        Require(input.Moves.Any(m => m.Y != 0) && Math.Abs(position.Position.X - 350) <= 1 &&
+            Math.Abs(position.Position.Y - 300) <= 1, "Natural movement bends and settles at the target.");
+        var count = input.Moves.Count;
+        await mover.MoveIntoAsync(new Rectangle(346, 296, 9, 9), TimeSpan.FromSeconds(1));
+        Require(input.Moves.Count == count, "Do not move inside the requested bounds.");
+        using var stop = new CancellationTokenSource();
+        input.Move = (_, _) => { stop.Cancel(); return OperationResult.Ok(); };
+        await ExpectAsync<OperationCanceledException>(() => mover.MoveAsync(new Point(500, 350), stop.Token));
+        Require(input.Moves.Count == count + 1, "Stop cancels the remaining trajectory.");
+        var rows = log.Entries.Where(e => e.EventName == "mouse.move").Select(e => e.Fields!).ToArray();
+        Require(rows.Length == 3 && Equals(rows[0]["sends"], count) && Equals(rows[0]["outcome"], "arrived") &&
+            rows[0].ContainsKey("gapP99Ms") && Equals(rows[1]["sends"], 0) &&
+            Equals(rows[2]["outcome"], "cancelled") && Equals(rows[2]["sends"], 1), "One summary per move, including cancellation.");
+    }
+
+    public static async Task PointMouseFailureFileLogAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("motion-log-");
+        try
+        {
+            using var log = new FileAppLogger(root.FullName);
+            var input = new RecordingInput { Move = (_, _) => OperationResult.Fail("device") };
+            var mover = new FeedbackMouseMover(input, _ => Task.FromResult(new CursorSnapshot(new(1, 2),
+                new(0, 0, 1280, 720))), logger: log, context: "test");
+            await ExpectAsync<InvalidOperationException>(() => mover.MoveAsync(new(40, 50)));
+            using var row = JsonDocument.Parse(FileLogCodec.Decode(File.ReadLines(Path.Combine(root.FullName, "latest.log")).Single()));
+            var fields = row.RootElement.GetProperty("Fields");
+            Require(fields.GetProperty("rejected").GetInt32() == 1 && fields.GetProperty("errorX").GetInt32() == 39 &&
+                fields.GetProperty("stage").GetString() == "relative_send", "Rejected movement must persist to the file log.");
+        }
+        finally { root.Delete(true); }
+    }
+
+    public static Task NaturalPointMouseSpeedDistributionAsync()
+    {
+        var random = new Random(1219);
+        var speeds = Enumerable.Range(0, 10000).Select(_ => 240 / NaturalMotion.PointDurationMs(300, random)).ToArray();
+        var typical = speeds.Count(s => s is >= .8 and <= 1.2);
+        Require(speeds.Average() is > .99 and < 1.01 && typical is > 6600 and < 7200 &&
+            speeds.Min() is >= .5 and < .6 && speeds.Max() is > 1.4 and <= 1.5,
+            "Most moves use typical speeds with occasional slow and fast paths.");
+        var slowShort = Enumerable.Range(0, 500).Max(_ => NaturalMotion.PointDurationMs(150, random));
+        var fastLong = Enumerable.Range(0, 500).Min(_ => NaturalMotion.PointDurationMs(500, random));
+        Require(fastLong < slowShort, "A longer move can occasionally finish sooner.");
+        var bends = Enumerable.Range(0, 10000).Select(_ => NaturalMotion.PointBend(1000, random)).ToArray();
+        Require(bends.Count(b => b > 6) is > 240 and < 360 && bends.Max() <= 30,
+            "Most paths should be nearly straight with only occasional larger bends.");
+        Console.WriteLine($"Typical speed samples {typical}/10000, fast long {fastLong:F0} ms, slow short {slowShort:F0} ms");
+        return Task.CompletedTask;
+    }
+
+    public static Task NaturalPointMouseRequiresConsecutiveArrivalAsync()
+    {
+        var stability = new FeedbackMouseMover.ArrivalStability();
+        Require(!stability.Confirm(10, 0) && !stability.Confirm(10, 0) && !stability.Confirm(37, 0),
+            "A repeated observation or less than 28 ms cannot confirm arrival.");
+        Require(!stability.Confirm(85, 60) && !stability.Confirm(112, 60) && stability.Confirm(113, 60),
+            "Leaving the target between samples restarts the full stability interval.");
+        return Task.CompletedTask;
+    }
+
+    public static async Task NaturalPointMouseAuctionLongPathAsync()
+    {
+        foreach (var scale in new[] { 1.0, .72 })
+            await VerifyAsync(scale);
+
+        static async Task VerifyAsync(double scale)
+        {
+            var bounds = new Rectangle(0, 0, 1280, 720);
+            var current = new CursorSnapshot(new Point(1206, 440), bounds);
+            double x = 1206, y = 440;
+            var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+            input.Move = (dx, dy) =>
+            {
+                var p = new Point((int)Math.Round(x += dx * scale), (int)Math.Round(y += dy * scale));
+                Volatile.Write(ref current, new CursorSnapshot(p, bounds));
+                return OperationResult.Ok();
+            };
+            var log = new InMemoryAppLogger();
+            var mover = new FeedbackMouseMover(input, async ct =>
+            {
+                await Task.Delay(3, ct).ConfigureAwait(false);
+                return Volatile.Read(ref current);
+            }, movementMode: PointMouseMovementMode.Natural, logger: log) { AuctionWindowFeedback = true };
+            await mover.MoveAsync(new Point(208, 428), arrivalTolerance: 3);
+            var count = (int)log.Entries.Single(e => e.EventName == "mouse.move").Fields!["corrections"]!;
+            Require(count <= 8 && (double)log.Entries.Single().Fields!["elapsedMs"]! < 1000,
+                $"Long auction path must finish under one second. Corrections: {count}");
+        }
+    }
+
+    public static async Task NaturalPointMouseAuctionFinalDriftAsync()
+    {
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        var target = new CursorSnapshot(new Point(1206, 442), bounds);
+        var drift = target with { Position = new Point(1200, 440) };
+        foreach (var persistent in new[] { false, true })
+        {
+            var checks = 0;
+            CancellationToken? main = null;
+            var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+            var mover = new FeedbackMouseMover(input, ct =>
+            {
+                main ??= ct;
+                // The observer has its own linked token. Only the final read sees drift.
+                if (ct != main) return Task.FromResult(target);
+                return Task.FromResult(++checks <= 2 || persistent ? drift : target);
+            }, movementMode: PointMouseMovementMode.Natural) { AuctionWindowFeedback = true };
+            if (persistent)
+                await ExpectAsync<MouseMovementTimeoutException>(() => mover.MoveAsync(target.Position, arrivalTolerance: 3));
+            else
+                await mover.MoveAsync(target.Position, arrivalTolerance: 3);
+            Require(checks == 3, "Re-aim once and require another independent final check.");
+        }
+    }
+
+    public static async Task NaturalPointMouseAuctionLongCorrectionAsync()
+    {
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        var current = new CursorSnapshot(new Point(300, 470), bounds);
+        var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+        var log = new InMemoryAppLogger();
+        // Simulate a delayed response to bounded corrections after an overshoot.
+        var corrections = 0;
+        input.Move = (dx, dy) =>
+        {
+            if (dx == 8 && Interlocked.Increment(ref corrections) > 10)
+                Volatile.Write(ref current, current with { Position = new Point(208, 470) });
+            return OperationResult.Ok();
+        };
+        var reads = 0;
+        var mover = new FeedbackMouseMover(input, async ct =>
+        {
+            if (++reads == 1) return current;
+            await Task.Delay(75, ct).ConfigureAwait(false);
+            if (reads == 2) Volatile.Write(ref current, current with { Position = new Point(199, 470) });
+            return Volatile.Read(ref current);
+        }, movementMode: PointMouseMovementMode.Natural, logger: log, context: "auction")
+        { AuctionWindowFeedback = true, Motion = MouseMotionSettings.Default with { BudgetMs = 950 } };
+        await ExpectAsync<MouseMovementTimeoutException>(() => mover.MoveAsync(new Point(208, 470), arrivalTolerance: 3));
+        var fields = log.Entries.Single().Fields!;
+        Require(Equals(fields["outcome"], "deadline") && (double)fields["elapsedMs"]! < 1000,
+            "A saved 950 ms budget still limits slow reads and corrections.");
+    }
+
+    public static async Task NaturalPointMouseSettlesWithSlowAuctionFeedbackAsync()
+    {
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        var target = new Point(208, 470);
+        var origin = new CursorSnapshot(new Point(242, 463), bounds);
+        var near = origin with { Position = new Point(209, 470) };
+        var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+        var log = new InMemoryAppLogger();
+        var reads = 0;
+        var mover = new FeedbackMouseMover(input, async ct =>
+        {
+            if (++reads == 1) return origin;
+            await Task.Delay(75, ct).ConfigureAwait(false);
+            return near;
+        }, movementMode: PointMouseMovementMode.Natural, logger: log, context: "auction")
+        { AuctionWindowFeedback = true };
+        await mover.MoveAsync(target, arrivalTolerance: 3);
+        var fields = log.Entries.Single(e => e.EventName == "mouse.move").Fields!;
+        Console.WriteLine($"Auction feedback 75 ms, movement {fields["elapsedMs"]} ms, paused {fields["pausedMs"]} ms");
+        Require(reads >= 4 && Equals(fields["outcome"], "arrived") && (double)fields["pausedMs"]! > 0,
+            "Slow auction reads must allow stable arrival and a final position check.");
+    }
+
+    public static async Task NaturalPointMousePausesAndRejectsChangedSurfaceAsync()
+    {
+        var bounds = new Rectangle(0, 0, 1280, 720);
+        var position = new CursorSnapshot(new(300, 300), bounds);
+        var input = new RecordingInput();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var log = new InMemoryAppLogger();
+        var reads = 0;
+        var mover = new FeedbackMouseMover(input, async ct =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) return position;
+            entered.TrySetResult();
+            await resume.Task.WaitAsync(ct).ConfigureAwait(false);
+            return position with { Bounds = new Rectangle(0, 0, 1200, 720) };
+        }, movementMode: PointMouseMovementMode.Natural, logger: log);
+        var pending = mover.MoveAsync(new Point(900, 350));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        await Task.Delay(90).ConfigureAwait(false);
+        var count = input.Moves.Count;
+        await Task.Delay(40).ConfigureAwait(false);
+        Require(input.Moves.Count == count, "Do not chase the path while a cursor read is blocked.");
+        resume.SetResult();
+        await ExpectAsync<MouseMovementTimeoutException>(() => pending).ConfigureAwait(false);
+        var fields = log.Entries.Single(e => e.EventName == "mouse.move").Fields!;
+        Require(Equals(fields["stage"], "surface_changed") && (double)fields["readMaxMs"]! >= 90 &&
+            (double)fields["pausedMs"]! > 0, "Blocked read and changed surface remain distinguishable.");
+        Require(input.Moves.Count == count, "A changed viewport stops movement before correction.");
     }
 
     public static async Task PointMouseModePlansBoundedMovementAsync()

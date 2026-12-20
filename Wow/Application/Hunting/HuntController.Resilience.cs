@@ -296,7 +296,7 @@ internal sealed partial class HuntController
     private async Task TryReacquireEngagedTargetAsync(HuntWorld frame, NearbyMonster target, CancellationToken token)
     {
         if (!CanReacquire(frame, target) || target.Position is not { } aim) return;
-        var faced = await game.FaceAsync(frame, aim, (next, _) => Task.FromResult(CanReacquire(next, target)), token)
+        var faced = await FaceMonsterAsync(frame, aim, (next, _) => Task.FromResult(CanReacquire(next, target)), token)
             .ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return;

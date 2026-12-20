@@ -113,11 +113,12 @@ internal interface IWowCarriedArrowObservationSource
 
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null, Action<SkillGameSession, HuntLife>? observePlayerLife = null,
-    Action<CampNpc>? observeMerchant = null, TimeProvider? clock = null)
+    Action<CampNpc>? observeMerchant = null, TimeProvider? clock = null, int petLevelLimit = 0)
     : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
+    internal IAppLogger MotionLogger => logger;
     internal static WowSkillSnapshotProvider Create(WowReadOnlyVmm device, IAppLogger log) =>
-        new(new WowSkillReader(device), log);
+        new(new WowSkillReader(device) { PanelLogger = log }, log);
 
     // Private tokens form the sealed catalog. Each provider owns a single device and account session.
     private static readonly Channel<SkillCatalog> Catalog = new("catalog", (source, session, _, token) => source.ObserveCatalog(session, token), MergeCatalog);
@@ -205,19 +206,37 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         internal HuntWait? Fault;
     }
 
+    private readonly SemaphoreSlim _huntOperations = new(1, 1);
+
     internal async Task RunHuntStepAsync(Func<CancellationToken, Task> step, CancellationToken token,
         Func<Func<CancellationToken, Task<bool>>, CancellationToken, Task<bool>>? dispatch = null,
-        Action? restart = null)
+        Action? restart = null, Func<string, CancellationToken, Task<bool>>? press = null,
+        HuntProgressMonitor? progress = null)
+    {
+        if (_huntStep.Value is not null)
+        {
+            await step(token).ConfigureAwait(false);
+            return;
+        }
+        await _huntOperations.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await RunScopedStepAsync(step, token, dispatch is null ? null : new WaitScope(dispatch, restart, press, progress))
+                .ConfigureAwait(false);
+        }
+        finally { _huntOperations.Release(); }
+    }
+
+    private async Task RunScopedStepAsync(Func<CancellationToken, Task> step, CancellationToken token, WaitScope? scope)
     {
         var previous = _huntStep.Value;
         var outer = _waitScope.Value;
-        var scope = dispatch is null ? null : new WaitScope(dispatch, restart);
         _huntStep.Value = new();
         _waitScope.Value = scope;
         try { await step(token).ConfigureAwait(false); }
         catch (HuntSnapshotTimeoutException)
         {
-            if (scope?.Recover is { } retry && !token.IsCancellationRequested)
+            if ((scope?.Common ?? scope?.Recover) is { } retry && !token.IsCancellationRequested)
                 await retry(token).ConfigureAwait(false);
             throw;
         }
@@ -227,7 +246,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             _waitScope.Value = outer;
         }
         // Exit the operation and release its input locks before attempting recovery.
-        if (scope?.Recover is { } recover && !token.IsCancellationRequested)
+        if ((scope?.Common ?? scope?.Recover) is { } recover && !token.IsCancellationRequested)
             await recover(token).ConfigureAwait(false);
     }
 
@@ -236,7 +255,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     internal async Task ConfigureAutomationAsync(AccountAutomationSettings automation, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
-        try { ((WowSkillReader)reader).ConfigureAutomation(automation); }
+        try
+        {
+            ((WowSkillReader)reader).ConfigureAutomation(automation);
+            petLevelLimit = automation.EffectivePetLevelLimit;
+        }
         finally { _gate.Release(); }
     }
 
@@ -724,6 +747,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 { Session: var scope } when scope != expected.Session => "session_changed",
                 { Life: var life } when life != expected.Life => "life_changed",
                 _ when verifyPetLevel && !fields.PlayerLevel => "pet_level_unverified",
+                _ when verifyPetLevel && observed.PlayerLevel <= petLevelLimit => "pet_level_limited",
                 _ when verifyPetMana && !fields.PlayerMana => "pet_mana_unverified",
                 _ when requireAttacker && (candidate is null || !observed.IsDefenseTarget(candidate)) => "candidate_no_longer_attacking",
                 _ when selectionReach is { } reach && (candidate?.Position is not { } destination ||
@@ -737,7 +761,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             bool dispatched;
             if (aim is not null || action == HuntInput.SelectEnemyTab)
             {
-                var panels = CaptureInputPublication(Panels, token, default, out var panelFields)?.Value;
+                var panels = CaptureInputPublication(Panels, token,
+                    new(PanelAction: aim is null ? "tab_select" : "mouse_select"), out var panelFields)?.Value;
                 if (panels?.Session != expected.Session || !panelFields.Complete) return RejectInput("panels_unavailable");
                 if (panels.Bags) return RejectInput("bags_open");
                 if (panels.Map || panels.OtherOpen || panels.Blocked) return RejectInput("panel_open");
@@ -941,7 +966,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     transactionPartition: ReferenceEquals(channel, TransactionItem) || ReferenceEquals(channel, RepairResult) ? partition : null);
                 stage = "verify_session";
                 token.ThrowIfCancellationRequested();
-                if (ObserveSession(channel.Name, stage, token) == scope) TrackUiReadFailure(channel, error);
+                if (ObserveSession(channel.Name, stage, token) == scope)
+                {
+                    TrackUiReadFailure(channel, error);
+                    if (!ReferenceEquals(channel, Panels) || input?.PanelAction != null)
+                        TrackBlockage(channel, error, scope, input?.PanelAction ?? channel.Name);
+                }
                 return null;
             }
             stage = "verify_session";
@@ -1063,6 +1093,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (observed.Complete && _blockages.Count != 0) CompleteBlockage(channel.Name);
             if (radarSurvey && publication is PublishedWowSnapshot<HuntMonsters> surveyPublication)
             {
                 var markers = Publish(RadarMarkers, Guid.Empty, new RadarUnits(DateTimeOffset.UtcNow,
@@ -1147,6 +1178,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         RoutePosition position => position.MapId == session.Map,
         MapWindow window => window.Session == session,
         HuntPanels panels => panels.Session == session,
+        WakePanel wake => wake.Session == session,
         HuntRecoveryUi recovery => recovery.Session == session,
         HuntReloadSafety safety => safety.Session == session,
         GameUiReloadState ui => ui.Session == session,
@@ -1240,6 +1272,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 fields["taxiReadStep"] = taxiRead.Read.Step;
                 fields["observedTaxiFrame"] = taxiRead.Read.FrameState;
                 fields["observedTaxiBounds"] = taxiRead.Read.FrameState is null ? null : taxiRead.Read.Bounds.ToString();
+                fields["invalidTaxiBounds"] = taxiRead.Read.InvalidBounds;
             }
         }
         if (channel == MerchantShop.Name)
@@ -1359,6 +1392,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _panelCloseBoundary = null;
         _published.Clear();
         _huntWaits.Clear();
+        _blockages.Clear();
+        _lastRemedy.Clear();
         _lastAccountLevelAttempt = null;
         _lastAccountWalletAttempt = null;
         _pending.Clear();

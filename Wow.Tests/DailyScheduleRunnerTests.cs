@@ -157,9 +157,9 @@ internal static class DailyScheduleRunnerTests
             var store = new WeeklyRestPlanStore(root.FullName, clock);
             var plan = (await store.LoadAsync(profile.Id, settings.UtcOffset, default))!;
             var first = plan.Days[0].Date;
-            plan.Days[0] = new RestDay(first, 300, 0, new(1380,180), [new(750,30), new(900,120), new(1100,90)]);
+            plan.Days[0] = new RestDay(first, 480, 0, new(1380,180), [new(750,30), new(830,120), new(985,90), new(1110,90), new(1235,90)]);
             for (int i = 1; i < 7; i++)
-                plan.Days[i] = new RestDay(first.AddDays(i), 300, 120, new(1380,180), [new(750,30), new(900,90)]);
+                plan.Days[i] = new RestDay(first.AddDays(i), 480, 120, new(1380,180), [new(750,30), new(900,90), new(1030,60), new(1130,60), new(1230,60)]);
             Require(plan.Valid(profile.Id), "Valid dated fixture.");
             await File.WriteAllTextAsync(Path.Combine(root.FullName, profile.Id.ToString("N"), "weekly-rest.json"),
                 JsonSerializer.Serialize(plan));
@@ -251,6 +251,55 @@ internal static class DailyScheduleRunnerTests
             Require(runtime.Lifecycle.SequenceEqual(["login", "start", "stop", "exit",
                 "login", "start", "stop", "exit", "login", "start", "stop", "exit"]),
                 "Adjacent windows run continuously and only the afternoon restart is eligible.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    public static async Task DeathStopBlocksScheduleAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-death-stop-");
+        try
+        {
+            var clock = new TestClock("2026-11-29T08:00:00+08:00");
+            var runtime = new Runtime();
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "Hunter", null)
+            {
+                Schedule = new DailyScheduleSettings { OnlineEnabled = true, RestartEnabled = true, RestartTimes = ["10:00"] }
+            };
+            var folder = Directory.CreateDirectory(Path.Combine(root.FullName, profile.Id.ToString("N")));
+            using var stop = new CancellationTokenSource();
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var session = new Wow.Core.Skills.SkillGameSession(1, 2, 3, Guid.NewGuid());
+            void Die()
+            {
+                var counter = WorkerDeathGuard.Create(folder.FullName, profile.Id, NoOpAppLogger.Instance, stop.Cancel);
+                counter.Observe(session, HuntLife.Alive);
+                counter.Observe(session, HuntLife.Dead);
+            }
+            Die();
+            Require(!stop.IsCancellationRequested, "First death must allow recovery.");
+            store.Begin(recovery: true);
+            Die();
+            Require(stop.IsCancellationRequested, "Second death must cancel the worker.");
+            store.Begin(recovery: false, scheduled: true);
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            await schedules.TickAsync([profile], CancellationToken.None);
+            clock.Set("2026-11-29T10:00:00+08:00");
+            await schedules.TickAsync([profile], CancellationToken.None);
+            Require(runtime.Lifecycle.Count == 0, "Death stop must prevent scheduled login and restart.");
+            var manager = new Wow.Infrastructure.WorkerProcesses.WorkerProcessManager(root.FullName,
+                Path.Combine(AppContext.BaseDirectory, "Wow.Tests.exe"), "worker-recovery-test", NoOpAppLogger.Instance);
+            var accounts = new AccountWorkerRuntime(manager, null!, false, NoOpAppLogger.Instance);
+            for (var poll = 0; poll < 2; poll++)
+            {
+                await accounts.RefreshAsync(profile.Id, CancellationToken.None);
+                Require(accounts.Get(profile.Id) is { Active: false, Status: "30分钟内死亡2次，已停止" },
+                    "Repeated refresh must show the death stop reason.");
+            }
+            store.Begin(recovery: false);
+            await accounts.RefreshAsync(profile.Id, CancellationToken.None);
+            Require(accounts.Get(profile.Id).Status == "未运行", "Manual reset must clear the reason.");
+            Require(!WorkerDeathGuard.IsStopped(folder.FullName), "Manual start must clear the stop.");
         }
         finally { root.Delete(recursive: true); }
     }

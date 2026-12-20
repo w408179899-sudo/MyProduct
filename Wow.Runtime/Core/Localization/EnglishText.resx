@@ -617,6 +617,12 @@
   <data name="唤魔师" xml:space="preserve">
     <value>Evoker</value>
   </data>
+  <data name="角色等级 ≤" xml:space="preserve">
+    <value>Player level ≤</value>
+  </data>
+  <data name="级时跳过宠物治疗、复活和召唤" xml:space="preserve">
+    <value>Skip pet healing, revival and summoning</value>
+  </data>
   <data name="召唤宠物" xml:space="preserve">
     <value>Call Pet</value>
   </data>
@@ -1845,6 +1851,9 @@
   <data name="未绑定" xml:space="preserve">
     <value>Unbound</value>
   </data>
+  <data name="30分钟内死亡2次，已停止" xml:space="preserve">
+    <value>Stopped (2 deaths/30m)</value>
+  </data>
   <data name="未运行" xml:space="preserve">
     <value>Stopped</value>
   </data>
@@ -3049,6 +3058,12 @@
   <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>
   <data name="鼠标移动" xml:space="preserve"><value>Pointer movement</value></data>
   <data name="现有移动" xml:space="preserve"><value>Standard</value></data>
+  <data name="转向方式" xml:space="preserve"><value>Turning mode</value></data>
+  <data name="现有转向" xml:space="preserve"><value>Standard</value></data>
+  <data name="精准转向" xml:space="preserve"><value>Precision</value></data>
+  <data name="「精准转向」会按住右键自然加速、减速转动，读回角度后再微调。原地面向目标时争取把水平误差控制在 0.5° 以内，可能多花一点时间。跑动中继续边走边调。" xml:space="preserve"><value>Precision holds the right mouse button, accelerates and slows down smoothly and checks the angle before adjusting. When standing still it aims for a horizontal error within 0.5°. This can take a little longer. While moving, it adjusts without stopping.</value></data>
+  <data name="自然移动" xml:space="preserve"><value>Natural</value></data>
+  <data name="「自然移动」会沿弧线小步移动，起步和靠近目标时放慢。点按钮和用鼠标选怪时都会生效，远距离移动会多花一点时间。" xml:space="preserve"><value>Natural follows a gentle curve in small steps, slowing at the start and near the target. It applies to buttons and mouse targeting. Longer moves take a little more time.</value></data>
   <data name="分段移动" xml:space="preserve"><value>Segmented</value></data>
   <data name="启动失败。 " xml:space="preserve"><value>Failed to start. </value></data>
   <data name="未检测到账号绑定的 DMA 设备（读取编号 {0}）。请接回原设备，在「设备/角色」测试连接。" xml:space="preserve"><value>The DMA device assigned to this account was not detected (read index {0}). Reconnect it and test the connection in Device/Character.</value></data>
@@ -3279,8 +3294,74 @@
   <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
   <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. In mouse-only mode, an off-screen or misaligned target triggers neither a click nor Tab.</value></data>
   <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。容差 3 表示横纵误差都不超过 3 像素才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. A tolerance of 3 allows up to 3 pixels on each axis.</value></data>
-  <data name="移动时间越短越快。修正次数为 0 时只移动一次。边缘留白用于避开屏幕四周的按钮，不能识别遮挡。" xml:space="preserve"><value>Shorter moves are faster. Zero corrections allows one move. Margins avoid screen edges but cannot detect obstructions.</value></data>
-  <data name="视场角建议用 0 自动读取。需要手动校准时可填 30 至 140 度，例如 70。" xml:space="preserve"><value>Use 0 for automatic FOV or enter 30 to 140 degrees, for example 70.</value></data>
+  <data name="鼠标按距离自动调整移动时间。目标移动时最多重新瞄准 3 次。屏幕边缘保留 16 像素，水平视场角自动读取。" xml:space="preserve"><value>Movement duration depends on distance. The mouse can re-aim up to 3 times if the target moves. A 16-pixel margin is kept at the screen edges. Horizontal field of view is detected automatically.</value></data>
   <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>
   <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。直走到 30 码内起手，不绕路。同一目标可续打到 35 码，超过后追回 30 码。短射程技能需要再靠近。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Walk straight to within 30 yards to open. Keep attacking the same target up to 35 yards. Beyond that, close to 30 yards again. Shorter-range skills require a closer position.</value></data>
+  <data name="直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。" xml:space="preserve"><value>On a direct chase, press W as soon as the turn error reaches the start angle and finish turning while moving. Set 0° to use the original precision.</value></data>
+  <data name="攻击距离 30 码、缓冲 5 码时，首次到 30 码就尝试发技能，原目标退到 35 码仍可续打。超过 35 码需重新接近到 30 码。技能本身的射程仍然有效。" xml:space="preserve"><value>With a 30 yd attack distance and 5 yd buffer, try a skill at 30 yd and keep attacking the same target up to 35 yd. Beyond 35 yd, close to 30 yd again. Each skill still has its own range.</value></data>
+  <data name="战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前按 W，近处已在射程内则只转向。" xml:space="preserve"><value>With 5° combat tolerance, turning stops within 5° of the target. A 15° start angle lets you move early on a long chase. In range, just turn to face the target.</value></data>
+  <data name="拍卖模式" xml:space="preserve"><value>Auction mode</value></data>
+  <data name="模拟测试" xml:space="preserve"><value>Simulate</value></data>
+  <data name="实机测试 · KMBox" xml:space="preserve"><value>Test on KMBox</value></data>
+  <data name="叠加 100 条" xml:space="preserve"><value>100 paths</value></data>
+  <data name="恢复默认" xml:space="preserve"><value>Reset</value></data>
+  <data name="自然均衡" xml:space="preserve"><value>Balanced</value></data>
+  <data name="快速精准" xml:space="preserve"><value>Fast</value></data>
+  <data name="自然缓慢" xml:space="preserve"><value>Relaxed</value></data>
+  <data name="自定义" xml:space="preserve"><value>Custom</value></data>
+  <data name="标准差越大，快慢变化越明显。单次总时限包含回读、纠偏和到位确认。" xml:space="preserve"><value>Higher spread varies speed more. The budget includes feedback, corrections and confirmation.</value></data>
+  <data name="弧度控制偏离直线的幅度。起步和收尾越平滑，中段速度越快。" xml:space="preserve"><value>Bend sets how far the path curves. Smoother starts and stops increase speed in the middle.</value></data>
+  <data name="容差只能收紧原有要求。拍卖重试只重移光标，不重复提交。" xml:space="preserve"><value>Tolerance can only tighten checks. Auction retries move the pointer without resubmitting.</value></data>
+  <data name="步长过小或周期过长可能无法按时到达。建议先模拟，再实机测试。" xml:space="preserve"><value>Small steps or long ticks can cause timeouts. Simulate before testing on hardware.</value></data>
+  <data name="轨迹预览   ·   左键设置终点，右键设置模拟起点" xml:space="preserve"><value>Preview   ·   Left-click for target, right-click for simulation start</value></data>
+  <data name="模拟回读 (ms)" xml:space="preserve"><value>Read delay (ms)</value></data>
+  <data name="实机从当前光标移向终点，只移动，不点击。" xml:space="preserve"><value>KMBox moves from the current cursor to the target without clicking.</value></data>
+  <data name="调整参数后点击模拟测试，或叠加查看计划轨迹。" xml:space="preserve"><value>Adjust the settings, then simulate or compare 100 planned paths.</value></data>
+  <data name="正在连接绑定设备…" xml:space="preserve"><value>Connecting to the assigned device…</value></data>
+  <data name="模拟中…" xml:space="preserve"><value>Simulating…</value></data>
+  <data name="已到位   {0:0} ms    ·    {1} 次移动    ·    偏差 {2}, {3} px" xml:space="preserve"><value>Arrived   {0:0} ms    ·    Attempts {1}    ·    Error {2}, {3} px</value></data>
+  <data name="测试已取消或超时" xml:space="preserve"><value>Test cancelled or timed out</value></data>
+  <data name="100 条计划轨迹    {0:0}–{1:0} ms    ·    平均 {2:0} ms" xml:space="preserve"><value>100 planned paths    {0:0}–{1:0} ms    ·    Mean {2:0} ms</value></data>
+  <data name="速度分布" xml:space="preserve"><value>Speed distribution</value></data>
+  <data name="游戏会话已变化。" xml:space="preserve"><value>The game session changed.</value></data>
+  <data name="请核对绑定角色与当前游戏角色。" xml:space="preserve"><value>Check that the active character matches this account.</value></data>
+  <data name="速度与时长" xml:space="preserve"><value>Timing</value></data>
+  <data name="平均速度" xml:space="preserve"><value>Mean speed</value></data>
+  <data name="标准差" xml:space="preserve"><value>Speed spread</value></data>
+  <data name="最低速度" xml:space="preserve"><value>Min speed</value></data>
+  <data name="最高速度" xml:space="preserve"><value>Max speed</value></data>
+  <data name="基础时长" xml:space="preserve"><value>Base time</value></data>
+  <data name="距离系数" xml:space="preserve"><value>Time per pixel</value></data>
+  <data name="最短轨迹" xml:space="preserve"><value>Min duration</value></data>
+  <data name="最长轨迹" xml:space="preserve"><value>Max duration</value></data>
+  <data name="单次总时限" xml:space="preserve"><value>Total budget</value></data>
+  <data name="拍卖超时重试" xml:space="preserve"><value>Auction retries</value></data>
+  <data name="移动轨迹" xml:space="preserve"><value>Path</value></data>
+  <data name="普通最小弧度" xml:space="preserve"><value>Min bend</value></data>
+  <data name="普通最大弧度" xml:space="preserve"><value>Max bend</value></data>
+  <data name="普通距离比例" xml:space="preserve"><value>Bend ratio</value></data>
+  <data name="大弧度概率" xml:space="preserve"><value>Large bend odds</value></data>
+  <data name="大弧度上限" xml:space="preserve"><value>Large bend cap</value></data>
+  <data name="大弧度比例" xml:space="preserve"><value>Large bend ratio</value></data>
+  <data name="起步平滑度" xml:space="preserve"><value>Ease in</value></data>
+  <data name="收尾平滑度" xml:space="preserve"><value>Ease out</value></data>
+  <data name="纠偏与确认" xml:space="preserve"><value>Accuracy</value></data>
+  <data name="最大点位容差" xml:space="preserve"><value>Max tolerance</value></data>
+  <data name="到位稳定时间" xml:space="preserve"><value>Stable time</value></data>
+  <data name="轨迹结束等待" xml:space="preserve"><value>Settle delay</value></data>
+  <data name="补移后等待" xml:space="preserve"><value>Correction delay</value></data>
+  <data name="途中纠偏间隔" xml:space="preserve"><value>Adjust interval</value></data>
+  <data name="途中纠偏强度" xml:space="preserve"><value>Adjust strength</value></data>
+  <data name="单次纠偏上限" xml:space="preserve"><value>Adjust cap</value></data>
+  <data name="拍卖大偏差阈值" xml:space="preserve"><value>Auction gap</value></data>
+  <data name="大偏差纠正比例" xml:space="preserve"><value>Gap correction</value></data>
+  <data name="高级参数" xml:space="preserve"><value>Advanced</value></data>
+  <data name="发送周期" xml:space="preserve"><value>Tick interval</value></data>
+  <data name="单轴最大步长" xml:space="preserve"><value>Axis step limit</value></data>
+  <data name="普通回读阈值" xml:space="preserve"><value>Feedback pause</value></data>
+  <data name="拍卖回读阈值" xml:space="preserve"><value>Auction pause</value></data>
+  <data name="回读等待上限" xml:space="preserve"><value>Read timeout</value></data>
+  <data name="延迟补偿" xml:space="preserve"><value>Lag offset</value></data>
+  <data name="普通移动增益" xml:space="preserve"><value>Normal gain</value></data>
+  <data name="拍卖移动增益" xml:space="preserve"><value>Auction gain</value></data>
 </root>

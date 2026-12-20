@@ -184,7 +184,7 @@ internal sealed partial class DmaHuntSession
             var now = await snapshots.ReadEquipmentPointerAsync(cancellation).ConfigureAwait(false);
             if (now.Session != session) throw new MouseMovementTimeoutException("移动到装备格期间角色会话已变化。");
             return now.Cursor;
-        }, movementMode: pointMouseMovement);
+        }, movementMode: pointMouseMovement, logger: logger, context: "equipment");
         await mover.MoveAsync(new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2), token,
                 arrivalTolerance: 3, targetSize: bounds.Size)
             .ConfigureAwait(false);

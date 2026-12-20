@@ -277,7 +277,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _maintenanceTrip?.Progress?.Pause(_clock.GetTimestamp());
             return;
         }
-        var missingPet = settings.HunterEnabled && !frame.HasActivePet;
+        var missingPet = settings.HunterEnabled && settings.AllowsPetCare(frame.PlayerLevel) && !frame.HasActivePet;
         if (missingPet) TrackStartup("pet_recovery");
         var defendBeforePetRecovery = missingPet && frame.MeetsPetLevelRequirement &&
             await ShouldDefendAsync(frame, Guid.Empty, token).ConfigureAwait(false);
@@ -443,7 +443,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (!settings.HunterEnabled) return false;
         var now = _clock.GetUtcNow();
-        if (!frame.MeetsPetLevelRequirement)
+        if (!frame.MeetsPetLevelRequirement || !settings.AllowsPetCare(frame.PlayerLevel))
         {
             if (_petAttempt != PetAttempt.None || State == HuntState.SummonPet) FinishPetWait(now);
             return false;
@@ -543,7 +543,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         bool clearingAggressor = false, bool deferCombat = false)
     {
         _selectingTarget = Guid.Empty;
-        _reachedRangedStopDistance = frame.TargetDistance is <= HuntWorld.RangedStopDistance;
+        _reachedRangedStopDistance = frame.TargetDistance <= settings.AttackDistance;
         _engaged = _nominated = frame.Target.Id;
         _engagedClearingAggressor = clearingAggressor;
         StartEngagementProgress(frame);
@@ -590,7 +590,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             SetState(HuntState.Approach);
             var guard = GuardMovementAgainstMonsterGroups(frame, MaintainCandidateAsync,
                 (next, observed) => !observed.BlocksDanger(next.Position.Point, position));
-            var moved = await MoveAsync(frame, SinglePoint(frame, position, settings.TargetAcquireDistance), guard, token).ConfigureAwait(false);
+            var moved = await MoveAsync(frame, ChasePoint(frame, position, settings.TargetAcquireDistance), guard, token).ConfigureAwait(false);
             if (moved == HuntMove.Arrived) _lastProgress = _clock.GetUtcNow();
             if (moved == HuntMove.Blocked) Exclude(candidate);
             return;
@@ -598,7 +598,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         SetState(HuntState.Acquire);
         BeginSelection(candidate);
-        var faced = await game.FaceAsync(frame, position, MaintainCandidateAsync, token).ConfigureAwait(false);
+        var faced = await FaceMonsterAsync(frame, position, MaintainCandidateAsync, token).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return;
 
@@ -696,7 +696,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (!frame.Target.Eligible ||
             !_engagedDefense && !_engagedClearingAggressor && IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, frame.Target.Level)) return true;
 
-        if (frame.TargetWithinSkillReach && frame.Target.Position is { } aimed && !_engagedDefense)
+        if (frame.TargetDistance <= settings.AttackLimit && frame.Target.Position is { } aimed && !_engagedDefense)
         {
             var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
             if (obstacles is null) return true;
@@ -727,7 +727,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 SetState(HuntState.Fight);
             else
                 await FollowLockedTargetAsync(frame, position,
-                        inRange && frame.TargetDistance > HuntWorld.RangedStopDistance ? HuntWorld.SkillReach : HuntWorld.RangedStopDistance, token)
+                        inRange && frame.TargetDistance > settings.AttackDistance ? settings.AttackLimit : settings.AttackDistance, token)
                     .ConfigureAwait(false);
             return true;
         }
@@ -749,7 +749,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             SetState(HuntState.Fight);
             if (_hunterRangedSpells is null && !combat.Busy && !_skills.HasPendingAction)
             {
-                var faced = await game.FaceAsync(frame, position,
+                var faced = await FaceMonsterAsync(frame, position,
                     (current, _) => Task.FromResult(TryGetCombatTarget(current, combat, out var aim) &&
                         WithinAttackDistance(current) && RouteFollower.Distance(aim, position) < 3),
                     token).ConfigureAwait(false);
@@ -779,7 +779,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         // Stop just inside the usable range to allow for position changes between reads.
-        var reach = Math.Min(HuntWorld.RangedStopDistance, (decimal)(range - Math.Min(.5f, range * .1f)));
+        var reach = Math.Min(settings.AttackDistance, (decimal)(range - Math.Min(.5f, range * .1f)));
         var horizontal = RouteFollower.Distance(frame.Position.Point, position);
         var height = (double)(frame.Position.Point.Z - position.Z);
         if (horizontal * horizontal + height * height <= (double)(reach * reach)) return true;
@@ -792,7 +792,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 EnteredHunterMeleeRange(next)) return false;
             return await CheckRangedApproachAsync(next, frame.Session, cancellation).ConfigureAwait(false) is null;
         }, (next, observed) => !observed.BlocksDanger(next.Position.Point, position));
-        var moved = await MoveAsync(frame, SinglePoint(frame, position, reach), straightGuard, token).ConfigureAwait(false);
+        var moved = await MoveAsync(frame, ChasePoint(frame, position, reach), straightGuard, token).ConfigureAwait(false);
         logger.Info("hunt.combat.approach", new Dictionary<string, object?>
         {
             ["targetId"] = frame.Target.Id, ["distance"] = Math.Sqrt(horizontal * horizontal + height * height),
@@ -955,6 +955,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                  !await ShouldPauseMovementForCareAsync(next, cancellation, onlyMendPet: !IsCombatMovement()).ConfigureAwait(false));
         }
     }
+
+    private RouteExecutionRequest ChasePoint(HuntWorld frame, HuntRoutePoint target, decimal reach) =>
+        SinglePoint(frame, target, reach) with
+        {
+            ChaseStartAngle = () => settings.ChaseStartAngle,
+            CombatYawTolerance = (double)settings.CombatYawTolerance
+        };
 
     private static RouteExecutionRequest SinglePoint(HuntWorld frame, HuntRoutePoint point, decimal distance) =>
         new(new() { MapId = frame.Position.MapId, Points = [point], Loop = false }, distance, FromStart: true);

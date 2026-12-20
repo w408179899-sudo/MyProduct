@@ -2,8 +2,13 @@ using Wow.Core.Skills;
 
 namespace Wow.Core.Hunting;
 
-internal sealed class HuntDeathCounter
+internal sealed record DeathWindow(Guid Player, DateTimeOffset LastDeath, bool Stopped);
+
+internal sealed class HuntDeathCounter(TimeProvider? clock = null, DeathWindow? previous = null)
 {
+    private DeathWindow? _window = previous;
+    internal bool Stopped => _window?.Stopped == true;
+    internal Action<DeathWindow>? Changed { get; init; }
     private (uint Process, ulong Module, Guid Character)? _actor;
     private bool _wasAlive;
     private long _count;
@@ -21,7 +26,16 @@ internal sealed class HuntDeathCounter
         }
 
         var alive = life == HuntLife.Alive;
-        if (_wasAlive && !alive) Interlocked.Increment(ref _count);
+        var died = _wasAlive && !alive;
         _wasAlive = alive;
+        if (!died) return;
+
+        Interlocked.Increment(ref _count);
+        if (Stopped) return;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var stop = _window is { } last && last.Player == session.Player &&
+            now >= last.LastDeath && now - last.LastDeath <= TimeSpan.FromMinutes(30);
+        _window = new(session.Player, now, stop);
+        Changed?.Invoke(_window);
     }
 }

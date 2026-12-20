@@ -4,7 +4,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed class WeeklyRestPlanForm : Form
 {
-    internal WeeklyRestPlanForm(string account, WeeklyRestPlan plan, bool en, bool pending = false)
+    internal WeeklyRestPlanForm(string account, WeeklyRestPlan plan, bool en, bool pending = false, bool draft = false)
     {
         Name = "weeklyRestViewer";
         Text = (en ? "7-day rest plan · " : "7 天休息计划 · ") + account;
@@ -25,6 +25,9 @@ internal sealed class WeeklyRestPlanForm : Form
         if (pending)
             header.Text = zone + (en ? "    New plan preview. Restart this account’s script to apply it."
                 : "    以下为新计划，重启该账号脚本后生效。当前脚本继续执行原计划。");
+        if (draft)
+            header.Text = zone + (en ? "    Preview only. Choose this plan, then save account settings."
+                : "    手动生成预览。点击「使用此计划」后，保存账号设置才会生效。");
         var days = new DataGridView
         {
             Name = "weeklyRestDays", Dock = DockStyle.Top, Height = 244,
@@ -44,13 +47,13 @@ internal sealed class WeeklyRestPlanForm : Form
         Column("total", en ? "Daily total" : "当日累计", 17);
         Column("carry", en ? "Carry-in" : "昨日延续", 16);
         Column("long", en ? "Long rest" : "长休息时段", 30);
-        Column("ordinary", en ? "Ordinary rests" : "普通休息次数", 19);
+        Column("count", en ? "Total rests" : "休息总次数", 19);
         static string Time(int minutes) => $"{minutes / 60:00}:{minutes % 60:00}";
         string Range(RestSlot slot) => Time(slot.Start) + " – " +
             (slot.End >= 1440 ? (en ? "+1d " : "次日 ") : "") + Time(slot.End % 1440);
         foreach (var day in plan.Days)
             days.Rows.Add(day.Date.ToString("yyyy-MM-dd"), Time(day.TargetMinutes), Time(day.CarryMinutes),
-                Range(day.LongRest), day.Ordinary.Length);
+                day.ExtraLong.Length == 0 ? Range(day.LongRest) : day.LongRests.Count() + (en ? " · See details" : " 次 · 见明细"), day.RestCount);
         var detail = new TextBox
         {
             Name = "weeklyRestDetail", Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
@@ -62,9 +65,9 @@ internal sealed class WeeklyRestPlanForm : Form
             var lines = new List<string> { day.Date.ToString("yyyy-MM-dd") + (en ? "    Planned intervals" : "    计划明细") };
             if (day.CarryMinutes > 0)
                 lines.Add("00:00 – " + Time(day.CarryMinutes) + (en ? "    From yesterday" : "    昨日长休息延续"));
-            foreach (var slot in day.Ordinary.Append(day.LongRest).OrderBy(s => s.Start))
+            foreach (var slot in day.Slots)
             {
-                var kind = slot == day.LongRest ? (en ? "Long rest" : "长休息") : (en ? "Ordinary rest" : "普通休息");
+                var kind = day.LongRests.Contains(slot) ? (en ? "Long rest" : "长休息") : (en ? "Ordinary rest" : "普通休息");
                 lines.Add($"{Range(slot)}    {kind}    {Time(slot.Minutes)}");
             }
             detail.Lines = lines.ToArray();
@@ -73,7 +76,7 @@ internal sealed class WeeklyRestPlanForm : Form
         var clear = new Button
         {
             Name = "clearWeeklyRestPlan", AutoSize = true,
-            Text = en ? "Reset plan. Restart script to apply" : "重置计划. 重启脚本生效"
+            Text = draft ? (en ? "Use this plan" : "使用此计划") : en ? "Reset plan. Restart script to apply" : "重置计划. 重启脚本生效"
         };
         clear.Click += (_, _) => DialogResult = DialogResult.Yes;
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };

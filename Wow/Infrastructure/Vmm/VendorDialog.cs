@@ -1,4 +1,4 @@
-﻿using Wow.Application.Input;
+using Wow.Application.Input;
 using Wow.Core.Paths;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
@@ -75,7 +75,7 @@ internal sealed partial class DmaHuntSession
         {
             var ui = await snapshots.ReadVendorDialogAsync(cancel).ConfigureAwait(false);
             return ui.Session == expected.Session && ui.Goods == goods ? ui.Cursor : throw new IOException("商人对话已改变。");
-        }, confirmationTimeout: timeout, movementMode: pointMouseMovement);
+        }, confirmationTimeout: timeout, movementMode: pointMouseMovement, logger: logger, context: "vendor");
         await mover.MoveIntoAsync(goods.Bounds, timeout, token).ConfigureAwait(false);
         if (!await snapshots.TryChooseGoodsAsync(expected, npc, merchant, goods, ct => ClickServiceAsync(ct), token)
             .ConfigureAwait(false)) return false;

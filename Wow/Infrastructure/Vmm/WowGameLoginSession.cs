@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using Wow.Application.Accounts;
 using Wow.Application.Input;
 using Wow.Core.Input;
@@ -6,7 +6,8 @@ using Wow.Core.Input;
 namespace Wow.Infrastructure.Vmm;
 
 internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
-    IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement) : IGameLoginSession
+    IKeyboardInput input, Func<bool> authorized, PointMouseMovementMode pointMouseMovement,
+    Wow.Core.Diagnostics.IAppLogger? logger = null) : IGameLoginSession
 {
     private bool _shortcutSent;
 
@@ -35,7 +36,7 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
         if (expected.Bounds.IsEmpty) return false;
         var bounds = expected.Bounds;
         var point = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-        var mover = new FeedbackMouseMover(input, ct => snapshots.ReadCursorAsync(expected, ct), movementMode: pointMouseMovement);
+        var mover = new FeedbackMouseMover(input, ct => snapshots.ReadCursorAsync(expected, ct), movementMode: pointMouseMovement, logger: logger, context: "login");
         try { await mover.MoveAsync(point, token, arrivalTolerance: 3, targetSize: bounds.Size).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or MouseMovementTimeoutException) { return false; }
         if (!await snapshots.VerifyPointerAsync(expected, token).ConfigureAwait(false))

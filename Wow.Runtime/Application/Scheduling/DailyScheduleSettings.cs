@@ -10,6 +10,8 @@ public sealed class DailyScheduleSettings
     public bool OnlineEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool OnlineRest { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RestRules? RestRules { get; set; }
     // Account-local execution data. Rolling the calendar must not reset the runner's persisted pause.
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<DailyScheduleDecision> RestTransitions { get; set; } = [];
@@ -26,7 +28,7 @@ public sealed class DailyScheduleSettings
 
     public DailyScheduleSettings Clone() => new()
     {
-        OnlineEnabled = OnlineEnabled, OnlineRest = OnlineRest, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
+        OnlineEnabled = OnlineEnabled, OnlineRest = OnlineRest, RestRules = RestRules, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
         AdditionalWindows = AdditionalWindows?.ToList(), RestTransitions = RestTransitions,
         RestartEnabled = RestartEnabled, RestartTimes = RestartTimes?.ToList() ?? [], UtcOffset = UtcOffset
     };
@@ -34,6 +36,7 @@ public sealed class DailyScheduleSettings
     public DailyScheduleSettings Normalize()
     {
         var copy = Clone();
+        RestRules?.Validate();
         if (UtcOffset < TimeSpan.FromHours(-14) || UtcOffset > TimeSpan.FromHours(14) ||
             UtcOffset.Ticks % TimeSpan.TicksPerMinute != 0)
             throw new FormatException("UTC 偏移量必须介于 −14:00 和 +14:00 之间，精确到分钟。");

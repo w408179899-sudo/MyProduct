@@ -179,7 +179,7 @@ internal static partial class HuntTests
                 game.Combat = Frame(candidate.Id) with { Keys = Frame(candidate.Id).Keys.Clear(), ApproachRange = 28 };
                 if (!await AtDistance(30, 100) || game.Spells.Count != 0) return HuntMove.Interrupted;
                 game.Combat = Frame(candidate.Id);
-                reachedSkillRange = !await AtDistance(28, 100) && game.Spells.Count == 0;
+                reachedSkillRange = !await AtDistance(28, 100) && game.Spells.Count == 1;
                 return HuntMove.Interrupted;
             }
             finally
@@ -197,10 +197,9 @@ internal static partial class HuntTests
         };
 
         await bot.TickAsync(default);
-        if (reachedSkillRange && game.Spells.Count == 0) await bot.TickAsync(default);
         Check(reachedSkillRange && game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]) &&
-            inputs.SequenceEqual(["w_down", "walking_tab", "walking_tab", "w_up", "standing_cast"]),
-            "进入三维锁距时边走边按 Tab，继续接近原怪到技能射程，松 W 后才出手。");
+            inputs.SequenceEqual(["w_down", "walking_tab", "walking_tab", "walking_cast", "w_up"]),
+            "进入三维锁距时边走边按 Tab，继续接近原怪到技能射程，先出手再松 W。");
     }
 
     internal static async Task FreeHuntMovingTabUsesTheSameForwardPressAsync()
@@ -239,7 +238,7 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         Check(forwardDowns == 1 && releasesAtTab == 0 && input.ForwardUps == 1 &&
             input.Keys.SequenceEqual([HuntWorld.SelectEnemyKey, "D1"]) && confirmedReads >= 3,
-            "正式移动入口保持同一次 W 发 Tab，接近到技能距离后松开并按技能键。");
+            "正式移动入口保持同一次 W 发 Tab，接近到技能距离后出手并松开 W。");
 
         void ObservePosition(decimal x)
         {

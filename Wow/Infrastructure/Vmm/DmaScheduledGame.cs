@@ -33,10 +33,10 @@ internal sealed class DmaScheduledGame(IAccountProfileStore accounts, IHardwareP
                 using var vmm = new WowReadOnlyVmm(DmaReadEndpoint.Parse(binding.DmaReadEndpoint).ToString(), logger);
                 var address = binding.KmBox;
                 using var input = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
-                    { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
+                    { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac }) { Motion = account.Automation.MouseMotion };
                 if (!(await input.ConnectAsync(exclusive).ConfigureAwait(false)).Success)
                     throw new InvalidOperationException("定时计划无法连接账号绑定的 KMBox。");
-                var reader = new WowSkillReader(vmm);
+                var reader = new WowSkillReader(vmm) { PanelLogger = logger };
                 using var snapshots = new WowSkillSnapshotProvider(reader, logger);
                 using var automationScope = snapshots.BeginAutomation();
                 try
@@ -44,13 +44,13 @@ internal sealed class DmaScheduledGame(IAccountProfileStore accounts, IHardwareP
                     if (login)
                     {
                         using var loginSnapshots = new WowLoginSnapshotProvider(vmm, reader, snapshots, character, logger);
-                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized, account.PointMouseMovement), logger)
+                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized, account.PointMouseMovement, logger), logger)
                             .RunAsync(character, exclusive).ConfigureAwait(false);
                     }
                     else
                     {
                         using var exitSnapshots = new WowExitSnapshotProvider(vmm, reader, snapshots, character, logger);
-                        await new GameAutoExit(new WowGameExitSession(exitSnapshots, input, authorized, account.PointMouseMovement), logger)
+                        await new GameAutoExit(new WowGameExitSession(exitSnapshots, input, authorized, account.PointMouseMovement, logger), logger)
                             .RunAsync(exclusive).ConfigureAwait(false);
                     }
                     return true;

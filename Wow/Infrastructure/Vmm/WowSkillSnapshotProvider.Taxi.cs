@@ -81,7 +81,8 @@ internal sealed partial class WowSkillSnapshotProvider
                 ["processId"] = window.Session.ProcessId, ["sessionGeneration"] = publication.Stamp.Generation,
                 ["snapshotVersion"] = publication.Stamp.Version, ["mapOpen"] = window.MapOpen,
                 ["gossipOpen"] = window.GossipOpen, ["blocked"] = window.Blocked, ["taxiButtonCount"] = window.Buttons.Length,
-                ["taxiFrameState"] = frame?.FrameState, ["mapBounds"] = frame?.Bounds.ToString()
+                ["taxiFrameState"] = frame?.FrameState, ["mapBounds"] = frame?.Bounds.ToString(),
+                ["invalidTaxiBounds"] = frame?.InvalidBounds
             });
         }
         if (!window.GossipOpen || window.Blocked)

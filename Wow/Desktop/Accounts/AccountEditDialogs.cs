@@ -58,6 +58,7 @@ internal static class AccountEditDialogs
             {
                 OnlineEnabled = window.Checked,
                 OnlineRest = rest.Checked,
+                RestRules = settings.RestRules,
                 OnlineStart = windows.First.Start,
                 OnlineEnd = windows.First.End,
                 AdditionalWindows = windows.Additional,

@@ -247,6 +247,7 @@ internal static class Program
                 validateRadarDoor: (directory, mapId, door, token) =>
                     Task.Run(() => ClientGroundNavigation.ValidateDoor(directory, mapId, door, token, workspace.NavigationCache), token),
                 readCharacter: snapshots.ReadCharacterAsync, watchRadarPosition: snapshots.WatchRadarPositionAsync,
+                testMouse: (account, trial, token) => Task.Run(() => snapshots.TestMouseAsync(account, trial, token), token),
                 scanCampNpcs: (account, token) => Task.Run(async () =>
                 {
                     var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -286,10 +287,23 @@ internal static class Program
             var recoveryRequested = 0;
             var worldRestarts = 0;
             var requestedWorldRestart = 0;
-            var deaths = new Core.Hunting.HuntDeathCounter();
+            using var deathStop = new CancellationTokenSource();
+            Core.Hunting.HuntDeathCounter deaths = null!;
             var workflows = new WorkerWorkflowStore(folder);
+
+            void Begin(bool recovery, bool scheduled)
+            {
+                workflows.Begin(recovery, scheduled);
+                deaths = WorkerDeathGuard.Create(folder, workerId, logger, deathStop.Cancel);
+            }
+
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
+                if (deaths.Stopped)
+                {
+                    deathStop.Cancel();
+                    return;
+                }
                 if (!Authorized())
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
                 var initialStamp = WorkerLiveSettings.Stamp(paths);
@@ -356,12 +370,12 @@ internal static class Program
                 }
                 await Task.Delay(100, token);
             }, logger,
-                TimeSpan.FromSeconds(2), expectedProduct: product.PackageId, expectedPipe: expectedPipe,
+                TimeSpan.FromSeconds(2), token: deathStop.Token, expectedProduct: product.PackageId, expectedPipe: expectedPipe,
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
                 readActivity: () => activity.Current,
                 readKillCount: () => Interlocked.Read(ref killCount), readDeathCount: () => deaths.Count,
-                recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0, onLaunch: workflows.Begin,
+                recoveryRequested: () => Volatile.Read(ref recoveryRequested) != 0, onLaunch: Begin,
                 onWorldRestarts: count => worldRestarts = count,
                 requestedWorldRestart: () => Volatile.Read(ref requestedWorldRestart)).GetAwaiter().GetResult();
 

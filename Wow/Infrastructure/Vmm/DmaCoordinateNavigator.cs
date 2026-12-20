@@ -95,7 +95,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             using var provider = WowSkillSnapshotProvider.Create(vmm, log);
             using var automationScope = provider.BeginAutomation();
             var address = binding.KmBox;
-            using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac });
+            using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac }) { Motion = account.Automation.MouseMotion };
             var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,
                 logger: log, movementProgress: movementProgress, pointMouseMovement: account.PointMouseMovement);
             var start = await ReadPointWorldAsync(game, exclusive).ConfigureAwait(false);

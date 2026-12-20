@@ -41,7 +41,7 @@ internal sealed partial class WowRecoveryUi
             step = "MailFrame.lookup";
             var frame = Get(globals, "MailFrame");
             step = "MailFrame.visible";
-            var bounds = VisibleFrame(viewport, frame);
+            var bounds = VisibleFrame(viewport, frame, "MailFrame");
             visible = !bounds.IsEmpty;
             var blocked = ReadBlocked();
             var details = ReadDetails();
@@ -52,7 +52,7 @@ internal sealed partial class WowRecoveryUi
             step = "MailFrame.lookup";
             Require(Get(globals, "MailFrame") == frame, changed);
             step = "MailFrame.visible";
-            Require(VisibleFrame(viewport, frame) == bounds, changed);
+            Require(VisibleFrame(viewport, frame, "MailFrame") == bounds, changed);
             var checkedBlocked = ReadBlocked();
             step = "blocked.compare";
             Require(checkedBlocked == blocked, changed);
@@ -80,9 +80,9 @@ internal sealed partial class WowRecoveryUi
                 step = "InboxFrame.lookup";
                 var inbox = Get(globals, "InboxFrame");
                 step = "CloseButton";
-                var close = Rectangle.Intersect(bounds, EnabledAuctionButton(viewport, Get(container, "CloseButton")));
+                var close = Rectangle.Intersect(bounds, EnabledAuctionButton(viewport, Get(container, "CloseButton"), "MailFrame.CloseButton", child: true));
                 step = "InboxFrame.visible";
-                if (inbox.Kind != TableType || VisibleFrame(viewport, inbox).IsEmpty)
+                if (inbox.Kind != TableType || VisibleFrame(viewport, inbox, "InboxFrame").IsEmpty)
                     return (false, false, default, close);
                 step = "InboxFrame.table";
                 var table = Table(inbox);
@@ -100,7 +100,7 @@ internal sealed partial class WowRecoveryUi
 
             Rectangle Hit((byte Kind, ulong Address) value)
             {
-                var button = EnabledAuctionButton(viewport, value);
+                var button = EnabledAuctionButton(viewport, value, "InboxFrame.OpenAllMail", child: true);
                 return bounds.Contains(button) ? button : Rectangle.Empty;
             }
         }

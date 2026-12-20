@@ -603,3 +603,7 @@ MapVADEx 按返回的 va 核对，0x1CC7B67D000 页 tp=5（[MemProcFS 头文件]
 启动及后续单次核对默认最多等 2 秒，包括等锁。即使没有持久化存档也核对内存中的原单。读取超时打断连续 5 秒原格未变的判断。补箭已有原单但库存未能核实时，明确返回未确认。交易确认要求同会话、同通道和目标分区的新版本。待办与当前执行分开，不覆盖或重发原交易。
 
 日志可查 `maintenance.sale.confirmation_deferred`、`maintenance.repair.confirmation_deferred`、`maintenance.arrows.confirmation_deferred`、`maintenance.trade.recheck_timeout`、`hunt.maintenance.trade_reconciled`。隔离模拟连续缺失出售反馈时，从进入出售流程算起约 8.23 秒返回，恢复后确认原单，提交一次。未实机验证。
+
+## 2026-12-19 23:40 金索拉原地整备
+
+当前源码隔离 Release，71542 布局，1280×720，53 级猎人「路」在地图 1 (1915.367, -4775.652, 36.2488)。单独调用商人流程，金索拉 3410 出售 14 格共 27 件逐笔确认，6 件受损装备修理确认。箭袋复查 2678/2800，14 格均占用，未购箭。Natural 模式 15 次 mouse.move 全部 arrived，平均 375 ms，最长 1005 ms。关窗后位置未变，无待确认交易。未走邮箱或拍卖流程。

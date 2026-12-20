@@ -34,7 +34,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             using var input = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
             {
                 IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac
-            });
+            }) { Motion = account.Automation.MouseMotion };
             try
             {
                 var connected = await input.ConnectAsync(exclusive).ConfigureAwait(false);

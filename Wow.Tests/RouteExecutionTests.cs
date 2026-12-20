@@ -1,4 +1,5 @@
 using Wow.Application.Hardware;
+using Wow.Application.Input;
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Common;
@@ -233,6 +234,59 @@ internal static class RouteExecutionTests
             _ => Task.FromResult(Pose(near with { Z = 6 }, wrongFloor)), wrongFloor, clock: new FastClock())
             .ExecuteAsync(request, CancellationToken.None));
         Check(wrongFloor.Events.Count == 0, "Same XY on a different floor does not complete or send movement");
+    }
+
+    internal static async Task CombatYawAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        foreach (var (error, tolerance, turn) in new (double, double?, bool)[]
+            { (5, 5, false), (-4, 5, false), (5.1, 5, true), (4, 3.5, true), (3.5, 3.5, false), (4, null, true) })
+        {
+            var device = new SimulatedInput(90 - error, turn ? 10 : 40) { YawDegreesPerCount = 1 / 4.6 };
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], device)), device, dragOptions: options);
+            Check(await follower.FaceAsync(Points[1], stop.Token, combatYawTolerance: tolerance) &&
+                (device.Moves.Count > 0) == turn && !device.Walking && !device.Right,
+                $"战斗朝向误差 {error}° 容差 {tolerance}° 修正={turn}");
+        }
+        var input = new SimulatedInput(50, 10) { YawDegreesPerCount = .2 };
+        var log = new InMemoryAppLogger();
+        var face = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input, dragOptions: options, logger: log);
+        Check(await face.FaceAsync(Points[1], stop.Token, combatYawTolerance: 5) &&
+            Math.Abs(input.Yaw - 90) is > .5 and <= 5 && log.Entries.Count(e => e.EventName == "route.camera.turn") == 1,
+            "一次转向进入容差后不再精调");
+    }
+
+    internal static async Task ChaseStartAngleAsync()
+    {
+        foreach (var (angle, error) in new[] { (1, 1), (1, 10), (15, 4), (15, 15), (30, 25), (15, 20), (15, 120), (0, 10) })
+        {
+            var input = new SimulatedInput(90 - error, 10) { YawDegreesPerCount = 1 / 4.6 };
+            var start = new HuntRoutePoint(0, 0, 6);
+            var goal = new HuntRoutePoint(0, 40, 6);
+            var request = new RouteExecutionRequest(new() { MapId = 1, Points = [goal] }, .85m,
+                FromStart: true, PreciseNavigation: true) { ChaseStartAngle = () => angle };
+            double? atStart = null;
+            double? withinTolerance = null;
+            var alignedReads = 0;
+            input.Walked += () => atStart ??= Math.Abs(input.Yaw - 90);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Walking && Math.Abs(input.Yaw - 90) <= request.CombatYawTolerance)
+                {
+                    withinTolerance ??= input.Yaw;
+                    alignedReads++;
+                }
+                var arrived = alignedReads >= 3;
+                return Task.FromResult(Pose(arrived ? goal : start, input));
+            }, input, dragOptions: RouteDragOptions.ForCamera(new() { PrecisionTurning = true }));
+            await follower.ExecuteAsync(request, stop.Token);
+            Check(input.Starts == 1 && !input.Walking && input.Yaw == withinTolerance &&
+                Math.Abs(input.Yaw - 90) <= request.CombatYawTolerance &&
+                (error <= angle ? atStart == error : angle == 0 ? atStart <= .5 : atStart > .5 && atStart <= angle),
+                $"吸附 {angle}°，初始误差 {error}°，起步误差 {atStart}°，行走期间继续修正");
+        }
     }
 
     public static async Task MovingTargetRetainsStopGuardsAsync()
@@ -752,6 +806,75 @@ internal static class RouteExecutionTests
                 input.Pitch >= minimum && input.Pitch <= maximum,
                 "Nearby uphill waypoints cannot pull the view upward, and downhill waypoints keep a usable pitch.");
         }
+    }
+
+    internal static async Task PrecisionTurningAsync()
+    {
+        for (var distance = 0; distance <= 1024; distance++)
+        {
+            var steps = NaturalMotion.MovingSteps(distance, 3).ToArray();
+            Check(steps.Sum() == distance && steps.All(n => n is > 0 and <= 3), "跑动自然微调要保持累计位移和单步上限");
+        }
+        var profile = NaturalMotion.MovingSteps(30, 3).ToArray();
+        Check(profile[0] == 1 && profile[^1] == 1 && profile.Max() == 3, "跑动微调首尾减速");
+        var calibration = new CameraTurnCalibration { PrecisionTurning = true };
+        var options = RouteDragOptions.ForCamera(calibration.Normalize());
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        foreach (var delta in new[] { 2d, 12, -45, 90, 180, -125 })
+        {
+            var device = new SimulatedInput((450 - delta) % 360, 10) { YawDegreesPerCount = 1 / 4.6 };
+            var log = new InMemoryAppLogger();
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], device)), device, dragOptions: options, logger: log);
+            Check(await follower.FaceAsync(Points[1], limit.Token, precise: delta < 0) &&
+                Math.Abs(RouteFollower.ShortestYaw(device.Yaw - 90)) <= .5 &&
+                !device.Right && device.Moves.Count > 0 && device.Moves.All(m => Math.Abs(m.X) <= 8 && m.Y == 0),
+                $"精准转向 {delta} 度必须小步修正、松键并落在目标附近");
+            var firstPass = log.Entries.First(e => e.EventName == "route.camera.turn").Fields!;
+            var planned = (int)firstPass["dx"]!;
+            var sent = 0;
+            var steps = new List<int>();
+            foreach (var move in device.Moves)
+            {
+                Check(move.X * Math.Sign(planned) > 0 && move.Y == 0, "水平转向不应反向或发送空步");
+                steps.Add(Math.Abs(move.X));
+                sent += move.X;
+                if (sent == planned) break;
+            }
+            Check(sent == planned && (delta == 2 || (steps[0] < steps.Max() && steps[^1] < steps.Max() &&
+                steps[steps.Count / 2] >= steps.Max() - 1)), "自然转向应慢起、加速、减速且准确发送计划位移");
+            var result = log.Entries.Single(e => e.EventName == "route.camera.result").Fields!;
+            Check(Equals(result["sends"], device.Moves.Count) && Equals(result["outcome"], "aligned") &&
+                log.Entries.Where(e => e.EventName == "route.camera.turn").All(e => Equals(e.Fields!["turnId"], result["turnId"])),
+                "每次转向汇总实际发送次数并关联各轮修正");
+        }
+        var stale = new SimulatedInput(0, 10);
+        var staleLog = new InMemoryAppLogger();
+        var frozen = Pose(Points[0], stale);
+        var blocked = new RouteFollower(_ => Task.FromResult(frozen), stale,
+            logger: staleLog, dragOptions: options with { AngleChangeTimeoutMs = 60 });
+        await ThrowsAsync<CameraFeedbackTimeoutException>(() => blocked.FaceAsync(Points[1], limit.Token));
+        Check(!stale.Right && stale.CursorMoves.Count == 0, "旧镜头不能确认转向，也不能触发复位");
+        var failure = staleLog.Entries.Single(e => e.EventName == "route.camera.result").Fields!;
+        Check((int)failure["staleReads"]! > 0 && Equals(failure["outcome"], "feedback_timeout"), "旧快照超时应可定位");
+
+        var manual = RouteDragOptions.ForCamera(new(5, 7) { PrecisionTurning = true });
+        Check(manual.YawPixelsPerDegree == 5 && manual.CorrectionCountsPerDegree == 5 &&
+            manual.PitchPixelsPerDegree == 7 && !RouteDragOptions.ForCamera(default).PrecisionTurning,
+            "手填比例覆盖精准转向初转和补转，旧配置沿用原模式");
+        var walk = new SimulatedInput(82, -10) { YawDegreesPerCount = .2, PitchDegreesPerCount = 1d / 7 };
+        var path = new RouteFollower(_ => Task.FromResult(Pose(walk.Walking ? Points[1] : Points[0], walk)),
+            walk, dragOptions: manual);
+        await path.ExecuteAsync(Request() with { Route = new() { MapId = 1, Points = [Points[1]] } }, limit.Token);
+        Check(walk.Starts == 1 && !walk.Right && !walk.Walking && Math.Abs(walk.Yaw - 90) <= .5 &&
+            Math.Abs(walk.Pitch - 10) <= 5 && walk.Moves.All(m => Math.Max(Math.Abs(m.X), Math.Abs(m.Y)) <= 8),
+            "精准跑图应先校准双轴再起步，结束释放 W 和右键");
+
+        using var cancel = new CancellationTokenSource();
+        var interrupted = new SimulatedInput(0, 10);
+        var turn = new RouteFollower(_ => Task.FromResult(Pose(Points[0], interrupted)), interrupted,
+            dragOptions: options, onCameraInput: cancel.Cancel);
+        await ThrowsAsync<OperationCanceledException>(() => turn.FaceAsync(Points[1], cancel.Token));
+        Check(!interrupted.Right && interrupted.Moves.Count == 1, "取消时松开右键，不补发余下位移");
     }
 
     public static async Task ManualCameraCalibrationControlsDragAsync()
