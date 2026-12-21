@@ -23,6 +23,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private const int ActionBytes = SlotCount * 8;
     private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
         .RequireObserved("WorldPointerRva").Value;
+    private bool _hunterAttack;
     private uint[] _configured = [];
     private WowCombatBindings _combatBindings = new();
     private HashSet<uint> _hunterMelee = [];
@@ -40,9 +41,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     internal void ConfigureAutomation(AccountAutomationSettings automation)
     {
         var hunt = automation.AutoHuntEnabled;
-        var free = hunt && automation.Mode == HuntMode.Free;
-        if (freeHunt != free) _huntMonsters = new(vmm, hunting: true, free);
-        freeHunt = free;
+        if (freeHunt != hunt) _huntMonsters = new(vmm, hunting: true, freeHunt: hunt);
+        freeHunt = hunt;
         contest = !hunt || automation.ContestMonster;
         checkPetSummon = hunt && automation.HunterEnabled;
         limitHuntSkillReach = hunt;
@@ -64,6 +64,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         _hunterRanged = automation.UsesHunterMelee ? settings.HunterRangedSpellIds().ToHashSet() : [];
         var ids = automation.UsesHunterMelee ? _hunterRanged.Concat(_hunterMelee) :
             settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
+        _hunterAttack = automation.AutoHuntEnabled && automation.HunterEnabled;
+        if (_hunterAttack) ids = ids.Append(MeleeStart.Spell);
         _configured = ids.Distinct().ToArray();
         _combatBindings.Configure(_configured);
     }
@@ -264,6 +266,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var cooldowns = ReadCooldowns(token);
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
+        MeleeStartReadings? attack = null;
+        var attackMissed = false;
         var actions = ImmutableArray.CreateBuilder<CombatSpellReadings>();
         var failures = new List<(uint SpellId, Exception Error)>();
         ushort? difficulty = null;
@@ -279,6 +283,23 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             {
                 token.ThrowIfCancellationRequested();
                 var slots = _combatBindings.Slots(id);
+                if (_hunterAttack && id == MeleeStart.Spell)
+                {
+                    if (units.Distance <= MeleeStart.Reach && requirements.Length != 0 && slots is { Length: > 0 } bound)
+                    {
+                        try
+                        {
+                            var verified = inputSpellId == id ? VerifyAttackSlots(bound, page.Page, token) : bound;
+                            attack = new(_units.ReadAttackMode(session), verified);
+                        }
+                        catch (Exception error) when (IsReadIssue(error))
+                        {
+                            attackMissed = true;
+                            failures.Add((id, error));
+                        }
+                    }
+                    continue;
+                }
                 var melee = _hunterMelee.Contains(id);
                 var opening = _huntOpening.Contains(id);
                 var alsoRanged = melee && _hunterRanged.Contains(id);
@@ -319,12 +340,29 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         };
         return new(frame, true)
         {
+            AttackMissed = attackMissed,
             TargetReadings = units.Target,
             RangedSkillReadFailures = failures,
             CombatActions = new(now, cooldowns, units.Distance, units.Reach, _hunterMelee.Count != 0,
                 limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources,
-                actions.ToImmutable(), difficulty, hawkSummons, attackLimit)
+                actions.ToImmutable(), difficulty, hawkSummons, attackLimit, attack)
         };
+    }
+
+    private ImmutableArray<SkillBarEntry> VerifyAttackSlots(ImmutableArray<SkillBarEntry> slots, int page, CancellationToken token)
+    {
+        _bindings.RefreshReverseHints(token, force: true);
+        var commands = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var verified = ImmutableArray.CreateBuilder<SkillBarEntry>();
+        foreach (var slot in slots)
+        {
+            if (slot.Keys.IsDefaultOrEmpty) continue;
+            var raw = _memory.Relative(_memory.Layout.ActionSlots + (uint)((slot.Slot - 1) * 8), 8);
+            if (DecodeAction(ReadUInt64LittleEndian(raw)) != (SkillBarActionKind.Spell, MeleeStart.Spell)) continue;
+            var (keys, complete) = _bindings.ObserveKeys(slot.Slot, page, false, token, commands);
+            if (complete && keys.Contains(slot.Keys[0])) verified.Add(slot);
+        }
+        return verified.ToImmutable();
     }
 
     private HuntLife? ReadCombatLife(SkillGameSession session, CancellationToken token)

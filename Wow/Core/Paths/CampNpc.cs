@@ -6,7 +6,7 @@ namespace Wow.Core.Paths;
 
 [Flags]
 [JsonConverter(typeof(JsonStringEnumConverter<CampNpcServices>))]
-internal enum CampNpcServices { None = 0, Vendor = 1, Repair = 2, Auction = 4, Flight = 8 }
+internal enum CampNpcServices { None = 0, Vendor = 1, Repair = 2, Auction = 4, Flight = 8, Skinning = 16 }
 
 internal sealed record CampNpc(Guid ObjectId, uint EntryId, string Name, uint MapId, HuntRoutePoint Position,
     CampNpcServices Services)

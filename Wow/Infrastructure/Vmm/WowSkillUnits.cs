@@ -11,6 +11,15 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 {
     private static readonly WowOffsetSection Entities = WowClientOffsets.Current.FindSection("entities")!;
     private UnitRef? _player;
+    // 71542, docs/game-data/client-71542.md. Only the full observed zero permits a start.
+    internal uint ReadAttackMode(SkillGameSession session)
+    {
+        var player = _player ?? throw new InvalidDataException("Missing attack owner");
+        var mode = ReadUInt32LittleEndian(memory.Read(player.Object + 0x250C, 4));
+        Require(player.Guid == session.Player && Valid(player), "Attack owner changed");
+        return mode;
+    }
+
     private UnitRef? _target;
     private UnitRef? _lootCorpse;
     private WowMonsterFactionTemplates? _summonFactions;

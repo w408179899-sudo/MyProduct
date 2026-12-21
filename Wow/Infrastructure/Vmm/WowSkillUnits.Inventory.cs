@@ -173,6 +173,12 @@ internal sealed partial class WowSkillUnits
 
     private WowInventoryLayout? _lootInventoryLayout;
 
+    internal bool CarriesEntry(SkillGameSession session, uint entry, CancellationToken token)
+    {
+        var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, lootCountOnly: true);
+        return ReadCarriedItems(session, layout, InventoryRead.LootCount, token, lootEntry: entry).Inventory.Items.Length > 0;
+    }
+
     private LootPossessionLimit? ReadLootLimit(SkillGameSession session, uint entry, CancellationToken token)
     {
         var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, lootCountOnly: true);

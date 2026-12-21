@@ -12,6 +12,7 @@ internal sealed partial class DmaHuntSession
     private (BagExpansionAttempt Attempt, WowSnapshotStamp Stamp)? _pendingBagExpansion;
 
     private readonly HashSet<Guid> _unconfirmedOpenItems = [];
+    private readonly HashSet<(Guid Player, uint EntryId)> _lockedLootKinds = [];
     private (BagExpansionCandidate Item, WowSnapshotStamp Stamp, long SentAt)? _pendingOpenItem;
 
     public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
@@ -56,6 +57,9 @@ internal sealed partial class DmaHuntSession
             var incomplete = false;
             foreach (var candidate in bags.Concat(loot))
             {
+                var isLoot = loot.Contains(candidate);
+                var kind = (world.Session.Player, candidate.EntryId);
+                if (isLoot && _lockedLootKinds.Contains(kind)) continue;
                 if (ui.Find(candidate.Bag, candidate.Slot) is not { } slot)
                 {
                     incomplete = true;
@@ -68,9 +72,14 @@ internal sealed partial class DmaHuntSession
                     AutoEquipRules.CleanTooltipText(view.Tooltip[0].Left) == candidate.Name, scan).ConfigureAwait(false);
                 if (hovered is null) return BagExpansionResult.Deferred;
                 ui = hovered;
-                if (loot.Contains(candidate))
+                if (isLoot)
                 {
-                    if (!BagExpansionRules.CanOpen(candidate.Name, ui.Tooltip)) continue;
+                    if (!BagExpansionRules.CanOpen(candidate.Name, ui.Tooltip, out var locked))
+                    {
+                        if (locked && _lockedLootKinds.Add(kind))
+                            ReportOpen("hunt.item_open.locked_kind", candidate);
+                        continue;
+                    }
                     if (!await snapshots.TryOpenLootItemAsync(world.Session, candidate, slot.Bounds, async (stamp, cancellation) =>
                         {
                             _pendingOpenItem = (candidate, stamp, Stopwatch.GetTimestamp());
@@ -146,7 +155,8 @@ internal sealed partial class DmaHuntSession
                 ? inventory.Candidates.Where(item => !_attemptedBagKinds.Contains((world.Session.Player, item.EntryId))).ToArray()
                 : [];
             var loot = inventory.CanOpenItems
-                ? inventory.OpenableItems.Where(item => !_unconfirmedOpenItems.Contains(item.Id)).ToArray()
+                ? inventory.OpenableItems.Where(item => !_unconfirmedOpenItems.Contains(item.Id) &&
+                    !_lockedLootKinds.Contains((world.Session.Player, item.EntryId))).ToArray()
                 : [];
             return (bags, loot);
         }

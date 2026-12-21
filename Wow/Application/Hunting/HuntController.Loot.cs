@@ -54,6 +54,14 @@ internal sealed partial class HuntController
 
     private async Task<bool> TryPendingLootAsync(HuntWorld frame, LootQueue queue, bool bestEffort, CancellationToken token)
     {
+        // Pet assistance can end between selecting a live enemy and engaging it.
+        // Leave fresh corpses queued for distance ordering after combat.
+        if (!bestEffort && frame.Target is { Eligible: true, Health: > 0 } && frame.Target.Id != Guid.Empty &&
+            queue.Active is null or { Phase: LootPhase.Find, WasSubmitted: false })
+        {
+            queue.Active?.Pause(_clock.GetUtcNow());
+            return false;
+        }
         if (queue.Active is null)
         {
             if (queue.InterruptedTargets.Count != 0)

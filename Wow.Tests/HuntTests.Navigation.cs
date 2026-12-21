@@ -25,28 +25,28 @@ internal static partial class HuntTests
         };
         var bot = FreeBot(game, clock, nav, Settings with
         {
-            Mode = HuntMode.Path, HuntRoute = new() { MapId = Scope.Map, Points = [Point2, Point3] }
+            Mode = HuntMode.Path, HuntAreas = [new(new(1, Point2), 5), new(new(1, Point3), 5)]
         });
         var enemy = FreeMonster("巡逻中出现的怪", 15, 7);
         game.OnMove = () => game.Monsters = new(Scope, [enemy]);
         await bot.TickAsync(default);
         Check(planDestinations.SequenceEqual([Point2]) && game.Moves.Single() is { PreciseNavigation: true } interrupted &&
-            interrupted.Route.Points.SequenceEqual([corner, Point2]) && game.World.Position.Point == Start,
-            "先算巡逻航点，途中遇怪中断，保留当前巡逻路点。");
+            interrupted.Route.Points.SequenceEqual([corner, Point2]) && game.World.Position.Point == Point2 && game.Inputs.Count == 0,
+            "途中遇怪不中断。");
 
         game.OnMove = null;
         game.Monsters = new(Scope, []);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(planDestinations.SequenceEqual([Point2, Point2, Point3]) &&
+        Check(planDestinations.SequenceEqual([Point2, Point3]) &&
             game.Moves.All(move => move.PreciseNavigation) && game.World.Position.Point == Point3,
-            "中断后从当前位置重算同一个点，到达后按顺序规划下一点。");
+            "到达后按顺序规划下一点。");
 
         game = new Fake();
         nav = new FakeHuntNavigation { Start = (_, _) => null };
         bot = FreeBot(game, new Clock(), nav, Settings with
         {
-            Mode = HuntMode.Path, HuntRoute = new() { MapId = Scope.Map, Points = [Point2] }
+            Mode = HuntMode.Path, HuntAreas = [new(new(1, Point2), 5)]
         });
         await bot.TickAsync(default);
         Check(nav.StartCalls == 1 && nav.RecoveryCalls == 1 && game.Moves.Count == 0,
@@ -117,8 +117,8 @@ internal static partial class HuntTests
                     return GroundRoute(position, goal) with { Waypoints = goal == next ? [goal] : [corner, goal] };
                 }
             };
-            var from = useRecordedRoute ? Start : first;
-            var goal = useRecordedRoute ? first : Start;
+            var from = first;
+            var goal = Start;
             var bot = FreeBot(game, clock, nav, Settings with
             {
                 Mode = HuntMode.Stationary,
@@ -131,8 +131,8 @@ internal static partial class HuntTests
             Check(plans.SequenceEqual([(from, goal)]) && game.Moves.Single() is { PreciseNavigation: true } walk &&
                 walk.Route.Points.SequenceEqual([corner, goal]), "复活后从实际位置先规划绕墙，移动按全部 A* 航点执行。");
             await bot.TickAsync(default);
-            Check(plans.SequenceEqual(useRecordedRoute ? [(from, goal), (goal, next)] : new[] { (from, goal) }) &&
-                bot.State == HuntState.Acquire, "到达原路点后按配置顺序前进，到最后一点后恢复挂机。");
+            Check(plans.SequenceEqual(new[] { (from, goal) }) &&
+                bot.State == HuntState.Acquire, "到达中心后恢复挂机，不走复活路线。");
         }
     }
 
@@ -152,7 +152,7 @@ internal static partial class HuntTests
         };
         var bot = FreeBot(game, clock, nav, Settings with
         {
-            Mode = HuntMode.Stationary,
+            Mode = HuntMode.Stationary, StationaryCenter = new(Scope.Map, first),
             ReviveRoute = new() { MapId = Scope.Map, Points = [first, next] }
         });
         await ObserveRevivalAsync(bot, game, Start);
@@ -167,11 +167,11 @@ internal static partial class HuntTests
 
         Check(nav.StartCalls == 1 && game.Moves.Count == 1 && game.Moves[0].PreciseNavigation &&
             game.Moves[0].Route.Points.SequenceEqual([corner, farCorner, first]) &&
-            game.World.Position.Point == first && bot.State == HuntState.ReviveReturn,
+            game.World.Position.Point == first && bot.State == HuntState.Acquire,
             "超过三千码的回程首点只规划一次，完整走过全部绕墙航点。");
         await bot.TickAsync(default);
-        Check(nav.StartCalls == 2 && game.World.Position.Point == next && bot.State == HuntState.Acquire,
-            "确认首点到达后才计算下一路点。");
+        Check(nav.StartCalls == 1 && game.World.Position.Point == first && bot.State == HuntState.Acquire,
+            "到达打怪点后不再跟随录制路径。");
     }
 
     internal static async Task ReviveReturnRecoversOrSkipsBlockedWaypointAsync()
@@ -182,7 +182,7 @@ internal static partial class HuntTests
         var landing = first with { X = 39.5m };
         var settings = Settings with
         {
-            Mode = HuntMode.Stationary,
+            Mode = HuntMode.Path, HuntAreas = [new(new(1, first), 10), new(new(1, second), 12)],
             ReviveRoute = new() { MapId = Scope.Map, Points = [first, second] }
         };
         var game = new Fake { MoveOutcome = HuntMove.Blocked };
@@ -203,6 +203,7 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         Check(game.World.Position.Point == landing && game.Moves[^1].ReachDistance <= .5m,
             "脱困后重算原路点，并验证同层落脚点在原路点的到达范围内。");
+        await bot.TickAsync(default);
         await bot.TickAsync(default);
         Check(game.World.Position.Point == second && bot.State == HuntState.Acquire, "到达后继续剩余路线。");
 
@@ -445,6 +446,72 @@ internal static partial class HuntTests
         Check(game.World.Position.Point == goal, "临时避让到期后原路应重新可走。");
     }
 
+    internal static async Task StationaryEscapeAsync()
+    {
+        var goal = new HuntRoutePoint(980, 0, 0);
+        var settings = Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, goal) } };
+        foreach (var (offset, outside, expected) in new[] { (1m, false, 0), (1m, true, 1), (.99m, false, 1), (0m, false, 1) })
+        {
+            var game = FreeGame();
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation { Start = (_, _) => null, OutsideWalkableGround = outside };
+            var bot = FreeBot(game, clock, nav, settings);
+            var origin = game.World.Position.Point;
+            for (var i = 0; i < 3; i++)
+            {
+                await bot.TickAsync(default);
+                clock.Advance(3100);
+            }
+            Check(nav.RecoveryCalls == 3 && nav.EscapeCalls == 0, "先尝试三次短步恢复。");
+            game.World = game.World with { Position = Position(origin with { Y = origin.Y + offset }) };
+            await bot.TickAsync(default);
+            Check(nav.EscapeCalls == expected, $"完整脱困次数错误，位移 {offset}，脱网 {outside}，次数 {nav.EscapeCalls}");
+        }
+
+        var interrupted = FreeGame();
+        interrupted.MoveOutcome = HuntMove.Interrupted;
+        var interruptedClock = new Clock();
+        var interruptedNav = new FakeHuntNavigation
+        {
+            Start = (_, _) => null,
+            Recover = (p, _, _) => GroundRoute(p, p.Point with { Y = p.Point.Y + 3 })
+        };
+        var interruptedBot = FreeBot(interrupted, interruptedClock, interruptedNav, settings);
+        for (var i = 0; i < 4; i++)
+        {
+            await interruptedBot.TickAsync(default);
+            interruptedNav.Recover = null;
+            interruptedClock.Advance(3100);
+        }
+        Check(interrupted.Moves.Count == 1 && interruptedNav.EscapeCalls == 0, "动作中断不能算作原地恢复失败。");
+
+        var walker = FreeGame();
+        var time = new Clock();
+        var planner = new FakeHuntNavigation { Start = (_, _) => null };
+        var controller = FreeBot(walker, time, planner, settings);
+        var first = walker.World.Position.Point;
+        var middle = first with { Y = first.Y + 4 };
+        var stuck = first with { Y = first.Y + 8 };
+        await controller.TickAsync(default);
+        walker.World = walker.World with { Position = Position(middle) };
+        time.Advance(1000);
+        await controller.TickAsync(default);
+        walker.World = walker.World with { Position = Position(stuck) };
+        time.Advance(61000);
+        for (var i = 0; i < 4; i++)
+        {
+            await controller.TickAsync(default);
+            time.Advance(3100);
+        }
+        Check(walker.World.Position.Point == middle, "原地三次失败后应先退回上一个轨迹点。");
+        await controller.TickAsync(default);
+        Check(walker.World.Position.Point == first && planner.EscapeCalls == 2, "仍无路时继续沿来路返回。");
+        planner.Start = (position, target) => GroundRoute(position, target);
+        time.Advance(3100);
+        await controller.TickAsync(default);
+        Check(walker.World.Position.Point == goal && planner.EscapeCalls == 2, "路线恢复后立即结束回退。");
+    }
+
     internal static async Task FreeStartBoundsRecoveryAsync()
     {
         var goal = new HuntRoutePoint(980, 0, 0);
@@ -462,7 +529,7 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             clock.Advance(3100);
         }
-        Check(nav.RecoveryCalls <= 3 && game.Moves.Count <= 3 && nav.StartCalls > 3 &&
+        Check(nav.RecoveryCalls <= 3 && game.Moves.Count <= 3 && nav.StartCalls > 3 && nav.EscapeCalls == 0 &&
             bot.State == HuntState.TravelToStart, "无路时限制脱困次数，保留目的地并继续重算。");
         nav.Start = (position, target) => GroundRoute(position, target);
         clock.Advance(15000);
@@ -562,15 +629,20 @@ internal static partial class HuntTests
         var patrolBot = FreeBot(patrol, clock, navigation, Settings with
         {
             Mode = HuntMode.Path,
-            HuntRoute = new() { MapId = Scope.Map, Points = [Point2, Point3] }
+            HuntAreas = [new(new(1, Point2), 10), new(new(1, Point3), 10)]
         });
         patrol.FollowMovement = (_, _, _) => throw new RouteWalkBlockedException("模拟行进受阻");
         await patrolBot.TickAsync(default);
         Check(patrol.Moves.Single().Route.Points.Single() == Point2 && navigation.RecoveryCalls == 1,
             "巡逻步实际被卡时尝试短步脱困。");
+        for (var i = 0; i < 2; i++)
+        {
+            clock.Advance(3100);
+            await patrolBot.TickAsync(default);
+        }
         patrol.FollowMovement = null;
         await patrolBot.TickAsync(default);
-        Check(patrol.World.Position.Point == Point3 && patrol.Moves.Count == 2, "没有安全退路时改试下一巡逻点。");
+        Check(patrol.World.Position.Point == Point3 && patrol.Moves.Count == 4, "没有安全退路时改试下一巡逻点。");
 
         clock = new Clock();
         var game = MaintenanceGame();

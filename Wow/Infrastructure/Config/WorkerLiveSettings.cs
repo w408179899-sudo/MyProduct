@@ -87,7 +87,9 @@ internal sealed class WorkerLiveSettings(AccountProfile initial, AccountRunConfi
     internal static bool RouteChanged(AccountAutomationSettings current, AccountAutomationSettings next) =>
         current.Mode != next.Mode || (next.Mode == HuntMode.Free
             ? !Same(current.FreeHunt.Start, next.FreeHunt.Start)
-            : !Same(current.HuntRoute, next.HuntRoute) || !Same(current.ReviveRoute, next.ReviveRoute));
+            : next.Mode == HuntMode.Stationary
+                ? current.StationaryCenter != next.StationaryCenter || current.StationaryRadius != next.StationaryRadius
+                : !current.HuntAreas.SequenceEqual(next.HuntAreas) || current.PathRadius != next.PathRadius);
 
     internal static bool Same<T>(T a, T b) => JsonSerializer.Serialize(a) == JsonSerializer.Serialize(b);
 

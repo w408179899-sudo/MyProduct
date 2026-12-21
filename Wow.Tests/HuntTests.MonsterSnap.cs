@@ -317,6 +317,15 @@ internal static partial class HuntTests
         input.OnMouseMove = (_, _) => moves++;
         moves = 0;
         Check(!await Select() && moves == 1 && input.LeftButtons.Count == 0, "光标没有反馈时不得重复推送相同位移");
+        foreach (var limit in new[] { 1, 4, 8, 20 })
+        {
+            var limited = new DmaHuntSession(provider, input, input, monsterSnap: settings with { MaxMoves = limit });
+            reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
+            moves = 0;
+            input.OnMouseMove = (_, _) => reader.RecoveryUi = new(Scope, new(new(480 + ++moves, 300), bounds));
+            Check(!await limited.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+                moves == limit && input.LeftButtons.Count == 0, $"未对准时最多吸附 {limit} 次且不点击");
+        }
         foreach (var gain in new[] { 2, 1 })
         {
             moves = 0;
@@ -354,6 +363,15 @@ internal static partial class HuntTests
         Check(Equals(motionLog.Entries.Last(e => e.EventName == "mouse.move").Fields!["context"], $"selection/{unit.Id:D}/1") &&
             motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["aimTrace"]?.ToString()?.Contains("mode=Natural") == true,
             "自然移动和选怪结果可按目标关联");
+        foreach (var (x, y, correct) in new[] { (5, -5, false), (-5, 5, false), (6, 0, true), (0, -6, true) })
+        {
+            input.LeftButtons.Clear();
+            steps.Clear();
+            reader.RecoveryUi = new(Scope, new(new(640 + x, 360 + y), bounds));
+            Check(await natural.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+                (steps.Count > 0) == correct && input.LeftButtons.SequenceEqual(["down", "up"]),
+                $"每轴偏差不超过 5 像素直接点击，超出先修正 ({x},{y})");
+        }
         input.LeftButtons.Clear();
         reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
         var updateCursor = input.OnMouseMove;

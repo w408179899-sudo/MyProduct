@@ -11,6 +11,25 @@ internal sealed partial class HuntController
     private readonly HashSet<uint>? _hunterRangedSpells = settings.UsesHunterMelee
         ? settings.Skills.HunterRangedSpellIds().ToHashSet() : null;
     private bool _hunterMeleeCombat;
+    private (SkillGameSession Session, Guid Target)? _startedAttack;
+
+    private async Task<bool> TryStartMeleeAsync(SkillCombatFrame combat, CancellationToken token)
+    {
+        if (!settings.HunterEnabled || combat.MeleeStartKey is null ||
+            _startedAttack == (combat.Session, combat.Target)) return false;
+        if (!await ConfirmHunterFacingAsync(combat, true, token, startAttack: true).ConfigureAwait(false)) return false;
+        var sent = await game.TryCastAsync(combat, MeleeStart.Spell, token, melee: true).ConfigureAwait(false);
+        if (sent is null) return false;
+        // The key toggles. A delayed or lost acknowledgement must not cause a second press.
+        _startedAttack = (sent.Session, sent.Target);
+        logger.Info("hunt.melee.start", new Dictionary<string, object?>
+        {
+            ["targetId"] = sent.Target, ["gameTick"] = sent.GameTick, ["distance"] = sent.Attack?.Distance
+        });
+        SetState(HuntState.Fight);
+        return true;
+    }
+
     private (EquippedRangedWeapon Weapon, bool OutOfArrows)? _lastLoggedAmmo;
     private (SkillGameSession Session, Guid Target, HuntMove Result, string Movement, string Reason, bool OutOfArrows)? _lastMeleeApproach;
     private long _lastMeleeApproachAt;
@@ -136,7 +155,7 @@ internal sealed partial class HuntController
         });
     }
 
-    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool opening = false)
+    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool opening = false, bool startAttack = false)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
@@ -156,7 +175,8 @@ internal sealed partial class HuntController
             (!melee || BearingStillValid(next.Position.Point, aim, target));
 
         bool AllowsRange(HuntWorld current, HuntRoutePoint target) => opening ||
-            HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(current.Position.Point, target));
+            (startAttack ? PathRecordingBuffer.Distance(current.Position.Point, target) <= MeleeStart.Reach :
+                HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(current.Position.Point, target)));
     }
 
     private static bool BearingStillValid(HuntRoutePoint player, HuntRoutePoint aim, HuntRoutePoint target)
@@ -166,9 +186,9 @@ internal sealed partial class HuntController
         return Math.Abs(RouteFollower.ShortestYaw((actual - aimed) * 180 / Math.PI)) <= 15;
     }
 
-    private static bool TryGetCombatTarget(HuntWorld frame, SkillCombatFrame combat, out HuntRoutePoint point)
+    private bool TryGetCombatTarget(HuntWorld frame, SkillCombatFrame combat, out HuntRoutePoint point)
     {
-        if (frame.Session == combat.Session && frame.Life == HuntLife.Alive && frame.Target.Id == combat.Target &&
+        if ((_engagedDefense || !OutsideArea(frame)) && frame.Session == combat.Session && frame.Life == HuntLife.Alive && frame.Target.Id == combat.Target &&
             frame.Target is { Eligible: true, Health: > 0, Position: { } position })
         {
             point = position;

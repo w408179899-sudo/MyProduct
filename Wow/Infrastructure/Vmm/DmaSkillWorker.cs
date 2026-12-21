@@ -66,7 +66,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     keyboard.Motion = automation.MouseMotion;
                     var reader = new WowSkillReader(vmm,
                         contest: !automation.AutoHuntEnabled || automation.ContestMonster,
-                        freeHunt: automation.AutoHuntEnabled && automation.Mode == HuntMode.Free,
+                        freeHunt: automation.AutoHuntEnabled,
                         checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
                         limitHuntSkillReach: automation.AutoHuntEnabled, attackLimit: automation.AttackLimit, care: automation.Care,
                         observeCombatLife: !automation.AutoHuntEnabled,
@@ -284,6 +284,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     actions: actions, reportActivity: reportActivity,
                                     monsterSnap: runAutomation.MonsterSnap)
                                 {
+                                    CampDirectoryFile = npcFile,
                                     DiscardRules = runAutomation.Maintenance.BagFilter.Normalize()
                                 };
                                 if (!runAutomation.AutoHuntEnabled)

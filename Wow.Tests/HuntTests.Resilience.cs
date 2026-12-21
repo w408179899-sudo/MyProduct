@@ -165,7 +165,7 @@ internal static partial class HuntTests
 
     internal static async Task FailedInputReleaseDefersHuntAsync()
     {
-        var game = new Fake { Monsters = new(Scope, [FreeMonster("近怪", 15, 8)]) };
+        var game = FreeGame(FreeMonster("近怪", 15, 8));
         var reads = 0;
         game.WorldRead = _ => ++reads == 1
             ? Task.FromException<HuntWorld>(new TimeoutException("模拟暂时读取超时"))
@@ -237,8 +237,8 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         var nextMap = Scope with { Map = 2 };
         var entry = new HuntRoutePoint(100, 100, 0);
-        var monster = new NearbyMonster(Guid.NewGuid(), 111, "新图近怪", entry with { X = 105 });
-        game.World = game.World with { Session = nextMap, Position = new(2, entry, Now) };
+        var monster = new NearbyMonster(Guid.NewGuid(), 111, "新图近怪", entry with { X = 105 }, Level: 15);
+        game.World = game.World with { Session = nextMap, PlayerLevel = 15, Position = new(2, entry, Now) };
         game.Monsters = new(nextMap, [monster]);
         await bot.TickAsync(default);
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "同一角色换图后，以新图当前位置为中心继续选怪。");

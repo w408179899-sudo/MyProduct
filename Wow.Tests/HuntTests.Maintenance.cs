@@ -226,18 +226,31 @@ internal static partial class HuntTests
         {
             var store = new WorkerWorkflowStore(folder.FullName);
             var config = Settings with { Mode = HuntMode.Path,
-                HuntRoute = new() { MapId = 1, Points = [Start, Point2, Point3], ReverseAtEnd = true } };
+                HuntAreas = [new(new(1, Start), 5), new(new(1, Point2), 10), new(new(1, Point3), 20)] };
             var game = new Fake();
             var log = new InMemoryAppLogger();
             HuntController Launch() => new(config, game, log, [], [], new Clock(), new FakeHuntNavigation(), workflows: store);
             await Launch().TickAsync(default);
-            Check(store.Read<HuntController.Checkpoint>("hunt")?.PathPoint == 1, "保存巡逻下一点");
+            Check(store.Read<HuntController.Checkpoint>("hunt")?.AreaIndex == 1, "保存巡逻下一点");
             await Launch().TickAsync(default);
-            Check(game.World.Position.Point == Point2 && store.Read<HuntController.Checkpoint>("hunt")?.PathPoint == 2,
+            Check(game.World.Position.Point == Point2 && store.Read<HuntController.Checkpoint>("hunt")?.AreaIndex == 1,
                 "新后台应接着去下一点，不能重新选最近点");
-            store.Save("hunt", new HuntController.Checkpoint(Guid.NewGuid(), 1, HuntMode.Path, null, PathPoint: 0));
+            var saved = store.Read<HuntController.Checkpoint>("hunt")!;
+            HuntController.ResumeAfterOnlineRest(store, Scope, log);
+            Check(store.Read<HuntController.Checkpoint>("hunt") == (saved with { FreeStarted = false }),
+                "休息结束只重置到达状态，不重置第二点");
+            game.World = game.World with { Position = Position(Start) };
             await Launch().TickAsync(default);
-            Check(game.World.Position.Point == Point2 && log.Entries.Any(e => e.EventName == "hunt.workflow.discarded"),
+            Check(game.World.Position.Point == Point2, "休息续接仍返回第二点");
+            var cleared = new HuntController(config with { HuntAreas = [] }, game, log, [], [], new Clock(),
+                new FakeHuntNavigation(), workflows: store);
+            game.World = game.World with { Position = Position(Point3) };
+            await cleared.TickAsync(default);
+            Check(store.Read<HuntController.Checkpoint>("hunt")?.Area?.Center.Point == Point3,
+                "离线清空全部打怪点后使用启动位置，不沿用之前配置的点");
+            store.Save("hunt", new HuntController.Checkpoint(Guid.NewGuid(), 1, HuntMode.Path, null, AreaIndex: 0));
+            await Launch().TickAsync(default);
+            Check(game.World.Position.Point == Start && log.Entries.Any(e => e.EventName == "hunt.workflow.discarded"),
                 "角色变化不得执行其他人的巡逻进度");
         }
         finally { folder.Delete(true); }
@@ -594,7 +607,7 @@ internal static partial class HuntTests
             game, log, [], [], clock, navigation, service);
         await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_deferred"));
         if (onlyRecoverySteps)
-            Check(navigation.RecoveryCalls == 3, "反复挪动短步也要在有限次数内结束脱困。");
+            Check(navigation.RecoveryCalls == 3, $"反复挪动短步也要在有限次数内结束脱困，实际 {navigation.RecoveryCalls} 次。");
         else
             Check(log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_stalled" &&
                 Equals(entry.Fields["reason"], "no_progress")), "反复走路无进展时记录原因。");
@@ -1191,6 +1204,34 @@ internal static partial class HuntTests
             catch (InvalidOperationException) { return; }
             throw new InvalidOperationException("未确认抵达时应停止整备。");
         }
+    }
+
+    internal static async Task LevelThreeSkinningAsync()
+    {
+        foreach (var hunter in new[] { true, false })
+        foreach (var knife in new[] { true, false })
+        {
+            var clock = new Clock();
+            var game = MaintenanceGame();
+            game.World = game.World with { PlayerLevel = 3 };
+            var service = new MaintenanceFake(game) { Training = new(knife, false) };
+            var bot = new HuntController(Settings with
+            {
+                HunterEnabled = hunter, Maintenance = new() { CleanupNpc = Merchant(100, 40), ArrowNpc = Merchant(200, 60) }
+            }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), service);
+            await TickUntilAsync(bot, clock, () => service.Events.Contains("learn"));
+            Check(service.Events.SequenceEqual(knife ? ["learn"] :
+                new[] { "open:100", "service:100", "close:100", "open:200", "service:200", "knife", "close:200", "learn" }),
+                "不满包也整备，买刀后学习，已有刀继续学习");
+            Check(!service.Work.Any(s => s.HasFlag(MerchantServices.Arrows)), "满箭或非猎人不补箭");
+        }
+        CampNpc Site(uint entry, uint map, decimal x, CampNpcServices service = CampNpcServices.Skinning) =>
+            new(Guid.NewGuid(), entry, "训练师", map, new(x, 0, 0), service);
+        var sites = new[] { Site(1, 0, 1), Site(2, 1, 2, CampNpcServices.Vendor), Site(3, 1, 5), Site(4, 1, 9) };
+        Check(SkinningTraining.Nearest(sites, 1, new(0, 0, 0))?.EntryId == 3 &&
+            SkinningTraining.Nearest(sites, 0, new(0, 0, 0))?.EntryId == 1 &&
+            SkinningTraining.Nearest(sites, 530, new(0, 0, 0)) == null &&
+            !SkinningTraining.MatchesTitle("初级制皮训练师"), "同地图最近的剥皮师，排除制皮与普通商人");
     }
 
     internal static async Task MaintenanceWaitsForLevelThreeAsync()
@@ -2233,8 +2274,28 @@ internal static partial class HuntTests
     private static HuntMaintenanceSupplies Supplies(int free, long arrows, int? quiverFreeSlots = null) =>
         new(Scope, 20, free, new(arrows, 10, quiverFreeSlots ?? (int)((2000 - arrows) / QuiverArrowStock.StackSize)));
 
-    private sealed class MaintenanceFake(Fake game) : IHuntMaintenanceSession
+    private sealed class MaintenanceFake(Fake game) : IHuntMaintenanceSession, ISkinningSession
     {
+        internal SkinningTraining? Training;
+        public Task<SkinningTraining?> CheckSkinningAsync(HuntWorld frame, CancellationToken token) => Task.FromResult(Training);
+        public Task<CleanupNpcBinding?> FindTrainerAsync(HuntWorld frame, CancellationToken token) =>
+            Task.FromResult<CleanupNpcBinding?>(Merchant(900, 90));
+        public Task<bool> BuyKnifeAsync(HuntWorld frame, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token)
+        {
+            Check(WindowOpen && Training is { HasKnife: false }, "只购买缺少的小刀");
+            Training = Training! with { HasKnife = true };
+            Events.Add("knife");
+            return Task.FromResult(true);
+        }
+        public Task<bool> TrainAsync(HuntWorld frame, CleanupNpcBinding trainer, CancellationToken token)
+        {
+            Check(!WindowOpen && Training is { HasKnife: true, Learned: false } &&
+                trainer.EntryId == 900 && frame.Position.Point == trainer.Position, "携刀到训练师处学习");
+            Training = null;
+            Events.Add("learn");
+            return Task.FromResult(true);
+        }
+
         internal HuntMaintenanceSupplies Supplies = HuntTests.Supplies(free: 4, arrows: 2000);
         internal List<string> Events { get; } = [];
         internal List<MerchantServices> Work { get; } = [];

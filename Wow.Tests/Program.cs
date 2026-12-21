@@ -94,6 +94,9 @@ internal static partial class Program
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         (string Name, Action Test)[] tests =
         [
+            ("三级剥皮 满箭和非猎人跨地图自动选师", () => HuntTests.LevelThreeSkinningAsync().GetAwaiter().GetResult()),
+            ("三级剥皮 下坡卡点与专业确认", SkinningTests.RouteAndPrompt),
+            ("三级剥皮 单把小刀与箭束分开", SkinningTests.Knife),
             ("按需补齐 整备字段逐轮累计和取消", () => InventoryTests.SupplyActionRoundAsync().GetAwaiter().GetResult()),
             ("按需补齐 整备按缺项补读与时效隔离", () => InventoryTests.SupplyRoundBoundariesAsync().GetAwaiter().GetResult()),
             ("按需补齐 出售清单物品字段", () => InventoryTests.SaleInventoryRoundAsync().GetAwaiter().GetResult()),
@@ -154,7 +157,7 @@ internal static partial class Program
             ("流程续接 补箭提交后中断只核对箭袋", () => MerchantSaleTests.RestartServiceAsync(false).GetAwaiter().GetResult()),
             ("流程续接 出售点击后进程中断只核对结果", () => MerchantSaleTests.SaleConfirmationResumesAfterCancellationAsync(true).GetAwaiter().GetResult()),
             ("流程续接 损坏挂机存档不影响交易", () => HuntTests.InvalidWorkflowAsync().GetAwaiter().GetResult()),
-            ("流程续接 巡逻下一点及换角隔离", () => HuntTests.PatrolWorkflowAsync().GetAwaiter().GetResult()),
+            ("流程续接 多点打怪、休息、清空和换角隔离", () => HuntTests.PatrolWorkflowAsync().GetAwaiter().GetResult()),
             ("流程续接 楼梯中途接回同层固定路径", NavigationBundleTests.ResumeDescent),
             ("流程续接 居中复位", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("流程续接 转向有新姿态不重载", () => HuntTests.MovementWithoutReloadAsync(false, true).GetAwaiter().GetResult()),
@@ -168,6 +171,7 @@ internal static partial class Program
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
             ("账号默认隐藏寻路页签，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
+            ("范围打怪中英文坐标增删排序和独立半径保存", AreaSettingsRoundTrip),
             ("自由打怪挂机点独立按名称保存地图和坐标", FreeHuntPointPresetPersistence),
             ("自由打怪显示当前挂机点名称并恢复选中项", AccountFreeHuntPointSelectionRestores),
             ("配置保存、按 ID 修改和删除", RoundTrip),
@@ -400,7 +404,7 @@ internal static partial class Program
             ("非战斗点对点飞行 自由打怪启动去挂机点", () => HuntTests.FreeHuntStartupUsesTaxiAsync().GetAwaiter().GetResult()),
             ("非战斗点对点飞行排除 自由打怪空闲回中心", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Free).GetAwaiter().GetResult()),
             ("非战斗点对点飞行排除 定点挂机回位", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
-            ("非战斗点对点飞行排除 路径挂机接入巡逻点", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Path).GetAwaiter().GetResult()),
+            ("非战斗点对点飞行排除 多点挂机切换打怪点", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Path).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 短程保留地面移动", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: true).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 启动航线不可用走地面", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 手动整备去商人", () => HuntTests.ManualMerchantTravelComparesTaxiAsync().GetAwaiter().GetResult()),
@@ -773,10 +777,10 @@ internal static partial class Program
             ("击杀统计 只累计确认死亡且不依赖拾取", () => HuntTests.CountsConfirmedKillsWithoutLootAsync().GetAwaiter().GetResult()),
             ("连续死亡 滚动半小时与角色隔离", HuntTests.RepeatedDeathStops),
             ("死亡统计 只累计本轮已核实的生死转换", () => HuntTests.CountsPlayerDeathsFromPublishedSnapshotsAsync().GetAwaiter().GetResult()),
-            ("挂机绑定路径半径优先、接近转向后锁定", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
+            ("挂机范围打怪独立半径、越界放弃与转向复核", () => HuntTests.ApproachWithinBoundPathRadiusAsync().GetAwaiter().GetResult()),
             ("挂机死亡抢占、鬼魂跑尸、确认复活和返回", () => HuntTests.DeathAndGhostAsync().GetAwaiter().GetResult()),
             ("跑尸无路时短步脱困，重算尸体周边落脚点再复活", () => HuntTests.GhostReachesCorpseFromProjectedGoalAsync().GetAwaiter().GetResult()),
-            ("路径打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Path).GetAwaiter().GetResult()),
+            ("多点打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Path).GetAwaiter().GetResult()),
             ("原地打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
             ("自由打怪主循环跑尸并在复活处恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Free).GetAwaiter().GetResult()),
             ("鬼魂跨图等待尸体，同坐标不同高度走 A* 跑尸", () => HuntTests.CorpseRouteRespectsMapAndHeightAsync().GetAwaiter().GetResult()),
@@ -803,9 +807,9 @@ internal static partial class Program
             ("复活弹窗快照短读、关闭及角色切换隔离", () => HuntTests.RecoveryUiSnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("复活点击前复查角色、尸体、光标与弹窗位置", () => HuntTests.RecoveryClickChecksCurrentWorldAndUiAsync().GetAwaiter().GetResult()),
             ("复活点击取消及松键失败时释放输入", () => HuntTests.RecoveryClickReleasesInputAsync().GetAwaiter().GetResult()),
-            ("挂机复活回程再次死亡且立即自动复活时重走首点", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
+            ("挂机复活回程再次死亡且立即自动复活时回原中心", () => HuntTests.AutomaticRevivalRestartsFromFirstPointAsync().GetAwaiter().GetResult()),
             ("挂机在复活路线两个点之间再次死亡时重走首点", () => HuntTests.DeathBetweenWaypointsAsync().GetAwaiter().GetResult()),
-            ("复活回程使用 A* 绕墙并按原顺序走", () => HuntTests.ReviveReturnUsesAStarForRouteAndHomeAsync().GetAwaiter().GetResult()),
+            ("复活回程使用 A* 绕墙回中心", () => HuntTests.ReviveReturnUsesAStarForRouteAndHomeAsync().GetAwaiter().GetResult()),
             ("复活回程三千码沿一次规划走完全部航点", () => HuntTests.ReviveReturnWalksEntirePlannedRouteAsync().GetAwaiter().GetResult()),
             ("点对点 A* 走路跨过挂机单轮超时仍继续", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(false).GetAwaiter().GetResult()),
             ("点对点 A* 走路跨过挂机单轮超时仍可主动停止", () => HuntTests.PointTravelSurvivesStepDeadlineAsync(true).GetAwaiter().GetResult()),
@@ -928,7 +932,7 @@ internal static partial class Program
             ("自动登录 界面变化时复核及取消", () => GameAutoLoginTests.RechecksChangedTargetAndRespectsCancellationAsync().GetAwaiter().GetResult()),
             ("DMA 短读诊断保留现场并按通道记录", () => HuntTests.SnapshotReadDiagnosticIdentifiesShortReadAsync().GetAwaiter().GetResult()),
             ("挂机启动诊断 定位首份状态技能快照并记录进入选怪", () => HuntTests.StartupDiagnosticsLocateStatusWaitAsync().GetAwaiter().GetResult()),
-            ("挂机启动诊断 记录路线地图不符并限制重复日志", () => HuntTests.StartupDiagnosticsThrottleRouteWaitAsync().GetAwaiter().GetResult()),
+            ("挂机启动诊断 记录打怪点地图不符并限制重复日志", () => HuntTests.StartupDiagnosticsThrottleRouteWaitAsync().GetAwaiter().GetResult()),
             ("挂机启动诊断 区分正常原地等怪和等待快照时主动关闭", () => HuntTests.StartupDiagnosticsRecordStopAndIdleAsync().GetAwaiter().GetResult()),
             ("挂机恢复 战斗快照超时后恢复同一目标", () => HuntTests.CombatSnapshotTimeoutKeepsWorkerAsync().GetAwaiter().GetResult()),
             ("挂机恢复 行走中快照丢失释放 W 和右键", () => HuntTests.MovementReleasesOnLostSnapshotAsync().GetAwaiter().GetResult()),
@@ -944,8 +948,8 @@ internal static partial class Program
             ("挂机整备短读 断箭时仍关窗返程", () => HuntTests.MaintenanceDefersUnreadableMerchantServicesAsync(true).GetAwaiter().GetResult()),
             ("挂机恢复 商人点击松键失败释放输入", () => MerchantSaleTests.RecoversFailedMouseUpAsync().GetAwaiter().GetResult()),
             ("复活回程先短步脱困并有界跳过不可达点", () => HuntTests.ReviveReturnRecoversOrSkipsBlockedWaypointAsync().GetAwaiter().GetResult()),
-            ("挂机巡逻折返、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
-            ("挂机巡逻用 A* 航点，遇怪停步并保留原路点", () => HuntTests.PatrolUsesPlannedWaypointsAsync().GetAwaiter().GetResult()),
+            ("挂机多点顺序、卡怪排除和角色隔离", () => HuntTests.PatrolAndStalledTargetAsync().GetAwaiter().GetResult()),
+            ("挂机多点用 A* 航点，途中不主动打怪", () => HuntTests.PatrolUsesPlannedWaypointsAsync().GetAwaiter().GetResult()),
             ("挂机空闲和战后回原位沿 A* 航点行走", () => HuntTests.ReturnHomeUsesPlannedWaypointsAsync().GetAwaiter().GetResult()),
             ("挂机巡逻卡点与商人无路时继续下一步", () => HuntTests.HuntingContinuesAfterBlockedPatrolAndMerchantAsync().GetAwaiter().GetResult()),
             ("挂机快照部分合并、失败保持、会话切换和输入屏障", () => HuntTests.SnapshotFaultsAsync().GetAwaiter().GetResult()),
@@ -983,6 +987,8 @@ internal static partial class Program
             ("WOWwow 正式快照约束 选角滚动进度只随正式快照前进", () => GameAutoLoginTests.CharacterListProgressRequiresPublishedWindowAsync().GetAwaiter().GetResult()),
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("选怪发键日志 分开记录复核拦截和键鼠盒回执", () => HuntTests.SelectionInputDiagnosticsAsync().GetAwaiter().GetResult()),
+            ("范围打怪第二点清包复活和越界锁定", () => HuntTests.AreaResumeAsync().GetAwaiter().GetResult()),
+            ("范围打怪按当前点过滤并循环", () => HuntTests.AreaLoopAsync().GetAwaiter().GetResult()),
             ("自由打怪等级区间边界、非对称区间与升级", () => HuntTests.FreeHuntLevelRangeAsync().GetAwaiter().GetResult()),
             ("旧怪物名称限制不再筛选挂机目标", () => HuntTests.LegacyTargetNamesDoNotRestrictHuntingAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径边界，先过滤再算路", () => HuntTests.FreeHuntDangerRadiusFiltersBeforeNavigationAsync().GetAwaiter().GetResult()),
@@ -1001,7 +1007,7 @@ internal static partial class Program
             ("卡怪排除期间反击已经锁定的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: true).GetAwaiter().GetResult()),
             ("卡怪排除期间反击宝宝的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: false, attacksPet: true).GetAwaiter().GetResult()),
             ("卡怪排除期间定点打怪仍自卫", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Stationary, alreadySelected: false).GetAwaiter().GetResult()),
-            ("卡怪排除期间路径打怪仍自卫", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Path, alreadySelected: false).GetAwaiter().GetResult()),
+            ("卡怪排除期间多点打怪仍自卫", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Path, alreadySelected: false).GetAwaiter().GetResult()),
             ("卡怪排除期间遇袭抢占普通交战", () => HuntTests.ExcludedAttackerInterruptsOrdinaryCombatAsync(duringApproach: false).GetAwaiter().GetResult()),
             ("卡怪排除期间遇袭中止接近已锁定的普通目标", () => HuntTests.ExcludedAttackerInterruptsOrdinaryCombatAsync(duringApproach: true).GetAwaiter().GetResult()),
             ("卡怪排除期间遇袭打断召唤等待", () => HuntTests.ExcludedAttackerInterruptsPetWaitAsync().GetAwaiter().GetResult()),
@@ -1082,7 +1088,7 @@ internal static partial class Program
             ("自由打怪自卫网格外直行接近并锁怪", () => HuntTests.FreeDefenseApproachesOutsideWalkableGroundAsync().GetAwaiter().GetResult()),
             ("自由打怪自卫网格外保留障碍和目标复核", () => HuntTests.FreeDefenseOutsideWalkableGroundKeepsSelectionGuardsAsync().GetAwaiter().GetResult()),
             ("自由打怪自卫网格外发 Tab 前复核攻击关系和距离", () => HuntTests.OffMeshDefenseTabVerifiesAttackerAndRangeAsync().GetAwaiter().GetResult()),
-            ("复活回程前和途中先打合格怪，打完继续原路点", () => HuntTests.ReviveReturnSearchesBeforeAndDuringTravelAsync().GetAwaiter().GetResult()),
+            ("复活回程前和途中只自卫，到达后按范围打怪", () => HuntTests.ReviveReturnSearchesBeforeAndDuringTravelAsync().GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无怪则回配置中心", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: true).GetAwaiter().GetResult()),
             ("自由挂机复活后跳过录制路径，无中心则就地探索", () => HuntTests.FreeHuntSkipsRecordedRoutesAfterRevivalAsync(hasCenter: false).GetAwaiter().GetResult()),
             ("自由打怪走出去探索、遇怪中止与战后续扫", () => HuntTests.FreeHuntExplorationAsync().GetAwaiter().GetResult()),
@@ -1142,6 +1148,7 @@ internal static partial class Program
             ("宝宝协战暂停剥皮并恢复同一尸体", () => HuntTests.PetCombatPausesSkinningAsync().GetAwaiter().GetResult()),
             ("宝宝协战防守、切换目标、离战及筛选规则", () => HuntTests.PetDefenseRevalidatesCombatAndFiltersAsync().GetAwaiter().GetResult()),
             ("拾取无需 Esc 清完攻击本人与宝宝的怪再恢复同一尸体拾取", () => HuntTests.ClearsLocalThreatsBeforeReturningToLootAsync().GetAwaiter().GetResult()),
+            ("拾取 宝宝换目标后两具尸体按距离各拾取一次", () => HuntTests.LootAfterPetSwitchAsync().GetAwaiter().GetResult()),
             ("防守抢占雷达起点和未确认拾取并保留原请求", () => HuntTests.DefenseInterruptsTravelAndPendingLootAsync().GetAwaiter().GetResult()),
             ("宝宝协战快照短读、合法空目标及换角色隔离", () => HuntTests.PetCombatSnapshotFaultsAsync().GetAwaiter().GetResult()),
             ("宝宝协战 71542 特征、归属、战斗状态及发技能守卫", HuntTests.PetCombatLayoutAndOwnership),
@@ -1163,6 +1170,8 @@ internal static partial class Program
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),
             ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
+            ("猎人贴身起手发键复核", () => SkillTests.MeleeStartGuardAsync().GetAwaiter().GetResult()),
+            ("猎人贴身起手只补一次攻击", () => HuntTests.MeleeStartAsync().GetAwaiter().GetResult()),
             ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
             ("猎人各模式按实际技能射程接近和停步", () => HuntTests.HunterApproachesToActualSkillRangeAsync().GetAwaiter().GetResult()),
             ("猎人弹药 短读保留库存且换会话清理", () => MerchantSaleTests.CombatAmmoKeepsPublishedStockAsync().GetAwaiter().GetResult()),
@@ -1227,6 +1236,7 @@ internal static partial class Program
             ("自动穿装已发出但未确认时不重放或点弹窗", () => AutoEquipTests.DoesNotReplayUnconfirmedInput().GetAwaiter().GetResult()),
             ("背包丢弃 单件核验、任务物品确认和新版本确认", () => BagExpansionTests.DiscardGuardsAsync().GetAwaiter().GetResult()),
             ("自动扩容 拾取后按实例打开蚌壳并确认", () => BagExpansionTests.OpensLootByInstanceAsync().GetAwaiter().GetResult()),
+            ("自动扩容 上锁宝箱按类型只悬停一次", () => BagExpansionTests.SkipsLockedKindsAsync().GetAwaiter().GetResult()),
             ("自动扩容 打开超时不重放也不阻塞其他实例", () => BagExpansionTests.SkipsUnconfirmedLootAsync().GetAwaiter().GetResult()),
             ("自动扩容 开物品前复核会话、实例和提示", () => BagExpansionTests.GuardsLootClicksAsync().GetAwaiter().GetResult()),
             ("自动扩容 识别普通背包中英文容量行", BagExpansionTests.RecognizesOrdinaryBagCapacity),
@@ -1249,6 +1259,8 @@ internal static partial class Program
             ("卡点记忆 飞行点纯 A* 路段", () => HuntTests.StationBlockMemoryAsync(false, 0, true).GetAwaiter().GetResult()),
             ("卡点记忆 飞行点混合路线 A* 接近段", () => HuntTests.StationBlockMemoryAsync(true, 0, true).GetAwaiter().GetResult()),
             ("卡点记忆 飞行点混合路线固定段", () => HuntTests.StationBlockMemoryAsync(true, 1, false).GetAwaiter().GetResult()),
+            ("分层寻路 原地三次恢复失败后脱困", () => HuntTests.StationaryEscapeAsync().GetAwaiter().GetResult()),
+            ("分层寻路 回挂机点同层断路脱困回放", HuntTests.DisconnectedCenterReplay),
             ("分层寻路 连续无路限制短步并恢复", () => HuntTests.FreeStartBoundsRecoveryAsync().GetAwaiter().GetResult()),
             ("寻路回归 近程整备跨层绕行扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: true)),
             ("寻路回归 近程整备同层窄桥扩搜细网格", () => NavigationBundleTests.ShortTravelDetour(stairs: false)),
@@ -2044,6 +2056,12 @@ internal static partial class Program
         Require(!JsonSerializer.SerializeToElement(saved.Automation, json).TryGetProperty("jumpAssist", out _));
     }
 
+    private static void SelectRecordedRoute(Form dialog, string page)
+    {
+        Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("pathSettingsPage");
+        Find<TabControl>(dialog, "pathSettingsTabs").SelectTab(page);
+    }
+
     private static void AccountSettingsFlow()
     {
         // The preceding modeless window tests can tear down the UI context. Keep it alive for pending form callbacks.
@@ -2059,7 +2077,7 @@ internal static partial class Program
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage"]));
+                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"]));
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             tabs.SelectTab("specialSettingsPage");
@@ -2074,15 +2092,13 @@ internal static partial class Program
             Require(mode.SelectedIndex == (int)HuntMode.Free && Find<NumericUpDown>(dialog, "targetAcquireDistance").Value == 40);
             mode.SelectedIndex = (int)HuntMode.Stationary;
             Require(tabs.TabPages.ContainsKey("pathSettingsPage"));
-            var routeLink = Find<Button>(dialog, "openReviveRoute");
             var basePage = Find<TabPage>(dialog, "basicHuntSettingsPage");
             Require(basePage.PointToClient(savedSchemes.PointToScreen(Point.Empty)).X >= basePage.ClientSize.Width / 2 &&
                 savedSchemes.PointToScreen(Point.Empty).X > mode.PointToScreen(Point.Empty).X + mode.Width);
-            Require(routeLink.PointToScreen(new Point(0, routeLink.Height)).Y <
-                basePage.PointToScreen(new Point(0, basePage.ClientSize.Height)).Y);
+            Require(dialog.Controls.Find("openReviveRoute", true).Length == 0);
             var stationaryRadius = Find<NumericUpDown>(dialog, "stationaryRadius");
             var pathRadius = Find<NumericUpDown>(dialog, "pathRadius");
-            Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "路径打怪", "自由打怪"])
+            Require(mode.Items.Cast<string>().SequenceEqual(["原地打怪", "多点打怪", "自由打怪"])
                 && stationaryRadius.Visible && !pathRadius.Visible);
             Require(!Find<CheckBox>(dialog, "autoHuntEnabled").Checked);
             Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
@@ -2139,7 +2155,7 @@ internal static partial class Program
                 reviveKey is { Visible: true, Text: "C+9" });
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
-            Require(!stationaryRadius.Visible && pathRadius.Visible && Find<NumericUpDown>(dialog, "pathReachDistance").Visible);
+            Require(!stationaryRadius.Visible && pathRadius.Visible && dialog.Controls.Find("pathReachDistance", true).Length == 0 && Find<Button>(dialog, "addHuntArea").Visible);
             pathRadius.Value = 61;
             mode.SelectedIndex = (int)HuntMode.Free;
             Require(!stationaryRadius.Visible && !pathRadius.Visible &&
@@ -2151,7 +2167,7 @@ internal static partial class Program
             Require(pathRadius.Value == 61);
             Find<TextBox>(dialog, "accountSchemeName").Text = "离线样例";
 
-            Find<Button>(dialog, "openReviveRoute").PerformClick();
+            SelectRecordedRoute(dialog, "reviveRoutePage");
             var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
             Require(pathTabs.SelectedTab?.Name == "reviveRoutePage");
             pathTabs.SelectTab("pathDiagnosticsPage");
@@ -2228,7 +2244,7 @@ internal static partial class Program
                 Find<Button>(dialog, "petReviveKey") is { Visible: true, Text: "C+9" });
             Require(Find<CheckBox>(dialog, "autoEquipEnabled").Checked &&
                 Find<NumericUpDown>(dialog, "autoEquipLevelLimit") is { Enabled: true, Value: 23 });
-            Find<Button>(dialog, "openHuntRoute").PerformClick();
+            SelectRecordedRoute(dialog, "huntRoutePage");
             Require(Find<TextBox>(dialog, "huntRouteName").Text == "巡逻样例"
                 && Find<DataGridView>(dialog, "huntRoutePoints").Rows.Count == 1);
             Find<Button>(dialog, "openObstacleSettings").PerformClick();
@@ -2415,11 +2431,9 @@ internal static partial class Program
         Require(Find<CheckBox>(settings, "obstacleEnabled").Checked);
         tabs.SelectTab("huntSettingsPage");
         var mode = Find<ComboBox>(settings, "hangupMode");
-        var routeLink = Find<Button>(settings, "openReviveRoute");
-        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && routeLink.Visible);
+        Require(tabs.TabPages.ContainsKey("pathSettingsPage"));
         mode.SelectedIndex = (int)HuntMode.Free;
-        Require(!tabs.TabPages.ContainsKey("pathSettingsPage") && !routeLink.Visible &&
-            !Find<Button>(settings, "openHuntRoute").Visible && !Find<Button>(settings, "openCleanupRoute").Visible);
+        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && settings.Controls.Find("openHuntRoute", true).Length == 0);
         var presetChoices = Find<ComboBox>(settings, "freeHuntPresetChoices");
         PumpUntil(() => presetChoices.Items.Count == 2 && presetChoices.Enabled);
         var pointCard = Find<Control>(settings, "freeHuntPresetCard");
@@ -2487,8 +2501,22 @@ internal static partial class Program
             start.MapId == location.MapId && start.Point == selectedPoint && revive.Name == retainedRoute.Name &&
             revive.Points.SequenceEqual(retainedRoute.Points));
         mode.SelectedIndex = (int)HuntMode.Path;
-        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && routeLink.Visible && !presetChoices.Visible);
-        routeLink.PerformClick();
+        Require(tabs.TabPages.ContainsKey("pathSettingsPage") && !presetChoices.Visible);
+        Find<Button>(settings, "addHuntArea").PerformClick();
+        Find<Button>(settings, "addHuntArea").PerformClick();
+        UseRadar(Find<Button>(settings, "huntArea0Map"), dialog =>
+        {
+            var canvas = Find<NavigationRadarCanvas>(dialog, "navigationRadarCanvas");
+            PumpUntil(() => canvas.Enabled);
+            Find<Button>(settings, "huntArea1Map").PerformClick();
+            NavigationRadarTests.Click(canvas, new(canvas.Width / 2 + 20, canvas.Height / 2));
+            var apply = Find<Button>(dialog, "radarApplyGoal");
+            PumpUntil(() => apply.Enabled);
+            apply.PerformClick();
+            Require(Find<ComboBox>(settings, "huntArea0Point").Text == "选择坐标点" &&
+                Find<ComboBox>(settings, "huntArea1Point").Text != "选择坐标点");
+        });
+        SelectRecordedRoute(settings, "reviveRoutePage");
         Require(tabs.SelectedTab?.Name == "pathSettingsPage" &&
             Find<TabControl>(settings, "pathSettingsTabs").SelectedTab?.Name == "reviveRoutePage");
         settings.Close();
@@ -2926,7 +2954,7 @@ internal static partial class Program
             });
         DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
         {
-            Find<Button>(dialog, "openReviveRoute").PerformClick();
+            SelectRecordedRoute(dialog, "reviveRoutePage");
             Find<TextBox>(dialog, "reviveRouteName").Text = "录制样例";
             var append = Find<Button>(dialog, "reviveRouteAppendCurrent");
             var grid = Find<DataGridView>(dialog, "reviveRoutePoints");
@@ -2997,7 +3025,7 @@ internal static partial class Program
             {
                 Find<TextBox>(dialog, "accountSchemeName").Text = "带清包路线";
                 Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Path;
-                Find<Button>(dialog, "openCleanupRoute").PerformClick();
+                SelectRecordedRoute(dialog, "cleanupRoutePage");
                 Require(Find<TabControl>(dialog, "pathSettingsTabs").SelectedTab?.Name == "cleanupRoutePage");
                 Require(Find<ComboBox>(dialog, "cleanupRouteSharedRoutes").Items.Count == 0);
                 Find<TextBox>(dialog, "cleanupRouteName").Text = "去十字路口";
@@ -3034,7 +3062,7 @@ internal static partial class Program
         using var reopened = new AccountSettingsForm(profile, accounts, schemes, cleanupRoutes: library);
         DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>
         {
-            Find<Button>(dialog, "openCleanupRoute").PerformClick();
+            SelectRecordedRoute(dialog, "cleanupRoutePage");
             Require(Find<TextBox>(dialog, "cleanupRouteNpc").Text == merchant.Name &&
                 Find<TextBox>(dialog, "cleanupRouteName").Text == "去十字路口");
         });
@@ -3804,8 +3832,8 @@ internal static partial class Program
             {
                 try
                 {
+                    SelectRecordedRoute(dialog, "reviveRoutePage");
                     Find<NumericUpDown>(dialog, "pathReachDistance").Value = 3.5m;
-                    Find<Button>(dialog, "openReviveRoute").PerformClick();
                     var revive = CheckPlacement(dialog, "reviveRoute");
                     var pathTabs = Find<TabControl>(dialog, "pathSettingsTabs");
                     pathTabs.SelectTab("pathDiagnosticsPage");
@@ -4603,7 +4631,19 @@ internal static partial class Program
         public AccountSetup NewAccounts() => new(new JsonAccountProfileStore(AccountsPath), Setup, Passwords);
         public void Dispose()
         {
-            Directory.Delete(_directory, recursive: true);
+            // A background schedule refresh may still hold weekly-rest.json.lock as the form closes.
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    Directory.Delete(_directory, recursive: true);
+                    return;
+                }
+                catch (IOException error) when (error.HResult == unchecked((int)0x80070020) && attempt < 20)
+                {
+                    Thread.Sleep(25);
+                }
+            }
         }
     }
 

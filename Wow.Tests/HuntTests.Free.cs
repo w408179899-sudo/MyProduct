@@ -679,10 +679,11 @@ internal static partial class HuntTests
 
     internal static void FreeHuntReturnsFromNarrowGround()
     {
-        NavigationBundleTests.WithHuntPlatforms([(2, 40, 0, 40, 7), (0, 2, 19.5f, 20.5f, 7)], (directory, cache) =>
+        // Keep the destination beyond the local collision grid, which can walk this strip directly.
+        NavigationBundleTests.WithHuntPlatforms([(2, 350, 0, 40, 7), (0, 2, 19.5f, 20.5f, 7)], (directory, cache) =>
         {
             var scope = Scope with { Map = 34 };
-            var center = new HuntRoutePoint(-20, -20, 7);
+            var center = new HuntRoutePoint(-330, -20, 7);
             var stopped = new HuntRoutePoint(-.95m, -20, 7);
             var game = FreeGame();
             game.World = game.World with { Session = scope, Position = new(scope.Map, center, DateTimeOffset.UnixEpoch) };
@@ -697,6 +698,8 @@ internal static partial class HuntTests
 
             var position = game.World.Position with { Point = stopped };
             game.World = game.World with { Position = position };
+            Check(navigation.PlanStart(position, new(-20, -20, 7), default) is not null,
+                "局部碰撞网格应能从窄地直接规划到附近的目标。");
             Check(navigation.PlanStart(position, center, default) is null, "窄地上的角色起点必须超出默认起点容差。");
             clock.Advance(3500);
             bot.TickAsync(default).GetAwaiter().GetResult();
@@ -1440,6 +1443,13 @@ internal static partial class HuntTests
         public bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
             CancellationToken token) => height == HuntLoot.CorpseRayHeight ? ClearLoot(origin, target) : ClearShot;
         internal bool OutsideWalkableGround;
+        internal int EscapeCalls;
+        public EscapeStep? PlanEscape(RoutePosition start, HuntRoutePoint? goal, HuntEscape memory,
+            HuntMonsterObstacles obstacles, CancellationToken token)
+        {
+            EscapeCalls++;
+            return memory.Previous(start.Point) is { } previous ? new(previous, EscapeKind.Trail) : null;
+        }
         public bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token) => OutsideWalkableGround;
         internal Func<RoutePosition, HuntRoutePoint, bool, CoordinateRoute?> Local =
             (position, target, _) => GroundRoute(position, target);

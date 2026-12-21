@@ -12,6 +12,38 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static void DisconnectedCenterReplay()
+    {
+        if (Environment.GetEnvironmentVariable("WOW_ESCAPE_MAP") is not { } directory) return;
+        var scope = Scope with { Map = 1 };
+        var start = new HuntRoutePoint(4482.669m, -5955.902m, 100.5299m);
+        var goal = new HuntRoutePoint(4701.036m, -6071.874m, 102.63m);
+        var game = FreeGame();
+        game.World = game.World with { Session = scope, Position = new(1, start, DateTimeOffset.UnixEpoch) };
+        game.Monsters = new(scope, []);
+        var clock = new Clock();
+        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "escape-mesh"));
+        var root = Path.Combine(AppContext.BaseDirectory, "escape-logs", Guid.NewGuid().ToString("N"));
+        using var log = new FileAppLogger(root);
+        using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, log);
+        Check(!nav.IsOutsideWalkableGround(game.World.Position, default), "应复现未判定脱网的起点。");
+        var bot = new HuntController(Settings with
+        {
+            Mode = HuntMode.Free, FreeHunt = new() { Start = new(1, goal) }
+        }, game, log, [], [], clock, nav);
+        for (var i = 0; i < 15; i++)
+        {
+            clock.Advance(3500);
+            bot.TickAsync(default).GetAwaiter().GetResult();
+            Console.WriteLine($"tick {i} {game.World.Position.Point} moves={game.Moves.Count} {bot.State}");
+            if (PathRecordingBuffer.Distance(game.World.Position.Point, goal) < 7) break;
+        }
+        var events = File.ReadLines(Path.Combine(root, "latest.log")).Select(FileLogCodec.Parse).Select(e => e.EventName).ToArray();
+        Check(events.Contains("hunt.free.stationary_escape") && events.Contains("hunt.escape.step") &&
+            events.Contains("hunt.escape.route") && PathRecordingBuffer.Distance(game.World.Position.Point, goal) < 7,
+            $"应触发原地脱困并恢复回中心路线，日志 {root}");
+    }
+
     internal static void EscapeMemory()
     {
         HuntRoutePoint a = new(0, 0, 1), b = new(5, 0, 1), c = new(5, 5, 1);

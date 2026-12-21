@@ -72,10 +72,6 @@ internal sealed partial class AccountSettingsForm
         LargeChange = 10, Width = 180, AutoSize = false, Height = 30, TickStyle = TickStyle.None
     };
     private readonly NumericUpDown _reachDistance = Number("pathReachDistance", 0.5m, 50, 1);
-    private readonly Button _reviveLink = Button(UiText.Get("复活路径 · 未选"), "openReviveRoute");
-    private readonly Button _huntLink = Button(UiText.Get("打怪路径 · 未选"), "openHuntRoute");
-    private readonly Button _cleanupLink = Button(UiText.Get("清包路径 · 未选"), "openCleanupRoute");
-
     private TabPage CreateBasicPage()
     {
         var page = Page(UiText.Get("基本设置"), "basicHuntSettingsPage");
@@ -87,7 +83,7 @@ internal sealed partial class AccountSettingsForm
         _deleteScheme.Click += async (_, _) => await EditSettingsAsync(DeleteSchemeAsync);
         var scheme = CreateSchemeSection();
 
-        _mode.Items.AddRange([UiText.Get("原地打怪"), UiText.Get("路径打怪"), UiText.Get("自由打怪")]);
+        _mode.Items.AddRange([UiText.Get("原地打怪"), UiText.Get("多点打怪"), UiText.Get("自由打怪")]);
         var stationaryRadius = SettingsLayout.Field(_stationaryRadius);
         var pathRadius = SettingsLayout.Field(_pathRadius);
         var radius = Row(Caption(UiText.Get("打怪半径")), stationaryRadius, pathRadius, Caption(UiText.Get("米")));
@@ -106,16 +102,15 @@ internal sealed partial class AccountSettingsForm
         var modeRow = Row(Caption(UiText.Get("打怪模式")), _mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米")));
         var hunt = SectionWithHelp("挂机方式", "huntModeHelp",
             [
-                "原地打怪围着中心找怪，中心取同地图复活路线的最后一点。没有这条路线时，从启动位置算。",
-                "路径打怪沿录好的路线走，边走边找怪。自由打怪会自己找路。",
+                "原地打怪只找指定半径内的怪。未选坐标点时，以启动位置为中心。",
+                "多点打怪按顺序循环。当前点没怪时自动寻路去下一点，途中只自卫。",
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
-            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, radius, levelRange, start, coordinates, hunter);
+            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, radius, _areaRows, levelRange, start, coordinates, hunter);
 
         var stationary = Row(_idleReturn, _idleSit);
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
-        var reach = Row(Caption(UiText.Get("到点判定距离")), _reachDistance, Caption(UiText.Get("米")));
         var en = UiText.Language == UiText.English;
         _navigationReach.AccessibleName = en ? "Navigation tolerance" : "寻路精度";
         var distance = Caption("");
@@ -150,11 +145,11 @@ internal sealed partial class AccountSettingsForm
                 "主动怪是靠近后可能先打你的怪。自由打怪时，勾选优先攻击，同一优先级里会先考虑它们。",
                 "卡怪排除时长填 30 秒，卡住的怪被跳过后，要等 30 秒才会再考虑它。",
                 "原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。",
-                "路径打怪的到点距离填 2 米，走到离路线点约 2 米就可以接着走下一点。"
+                "打怪半径只限制主动攻击，受到攻击时仍会自卫。"
             ], Row(_loot, _preferAggressive, _counter),
             Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving),
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
-            Row(_contest), stationary, returnAfterCombat, stalled, reach, precision,
+            Row(_contest), stationary, returnAfterCombat, stalled, precision,
             ChaseRow(_chaseAngle, en ? "Chase start angle" : "转向吸附角度", "°"),
             ChaseRow(_combatYaw, en ? "Combat tolerance" : "战斗朝向容差", "°"),
             ChaseRow(_attackDistance, en ? "Attack distance" : "攻击距离", en ? " yd" : " 码"),
@@ -166,40 +161,19 @@ internal sealed partial class AccountSettingsForm
         {
             var path = _mode.SelectedIndex == (int)HuntMode.Path;
             var free = _mode.SelectedIndex == (int)HuntMode.Free;
-            radius.Visible = !free;
+            _refreshRadius = () => radius.Visible = !free && (!path || _areas.Count == 0);
+            ShowAreas();
             stationaryRadius.Visible = stationary.Visible = returnAfterCombat.Visible = !path && !free;
-            stalled.Visible = !path;
-            pathRadius.Visible = reach.Visible = path;
-            levelRange.Visible = free;
+            stalled.Visible = true;
+            pathRadius.Visible = path;
+            levelRange.Visible = true;
             start.Visible = free;
             coordinates.Visible = free;
         };
         AttachFreeHuntPointCard(hunt, modeRow, hunter, levelRange, start, coordinates);
-        _mode.SelectedIndex = (int)HuntMode.Stationary;
         _clearFreeStart.Click += (_, _) => { ApplyFreeHuntStart(null); MarkDirty(); };
 
-        _reviveLink.Click += (_, _) => OpenRoute("reviveRoutePage");
-        _huntLink.Click += (_, _) => OpenRoute("huntRoutePage");
-        _cleanupLink.Click += (_, _) => OpenRoute("cleanupRoutePage");
-        var routeLinks = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, Height = 76, Margin = Padding.Empty };
-        routeLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        routeLinks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        routeLinks.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        routeLinks.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        foreach (var link in new[] { _reviveLink, _huntLink, _cleanupLink })
-        {
-            link.AutoSize = false;
-            link.Dock = DockStyle.Fill;
-        }
-        routeLinks.Controls.Add(_reviveLink, 0, 0);
-        routeLinks.SetColumnSpan(_reviveLink, 2);
-        routeLinks.Controls.Add(_huntLink, 0, 1);
-        routeLinks.Controls.Add(_cleanupLink, 1, 1);
         var snap = CreateMonsterSnapCard();
-        var routes = SettingsLayout.Section(UiText.Get("当前路线"), routeLinks);
-        routes.Visible = (_cloudDraft?.Automation ?? _account.Automation)?.Mode != HuntMode.Free;
-        _mode.SelectedIndexChanged += (_, _) => routes.Visible = _mode.SelectedIndex != (int)HuntMode.Free;
-
         if (_cloudDraft is null)
         {
             _loginCharacter.Text = _account.CharacterName;
@@ -207,7 +181,7 @@ internal sealed partial class AccountSettingsForm
             TrackChanges(_loginCharacter);
             var login = SettingsLayout.Section(UiText.Get("游戏登录"), Row(Caption(UiText.Get("角色名")), _loginCharacter));
             var timing = CreateAccountScheduleSection();
-            _localSections = [hunt, combat, routes, snap];
+            _localSections = [hunt, combat, snap];
             var columns = new TableLayoutPanel
             {
                 ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoScroll = true,
@@ -218,14 +192,14 @@ internal sealed partial class AccountSettingsForm
             columns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             columns.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             columns.Controls.Add(SettingsLayout.Column(new Padding(0, 0, 7, 0), login, hunt, combat), 0, 0);
-            columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), routes, snap, scheme, timing), 1, 0);
+            columns.Controls.Add(SettingsLayout.Column(new Padding(7, 0, 0, 0), snap, scheme, timing), 1, 0);
             page.Controls.Add(columns);
             columns.ResumeLayout(false);
         }
         else
         {
             var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(12, 8, 12, 8) };
-            body.Controls.Add(SettingsLayout.Column(Padding.Empty, hunt, combat, snap, routes, scheme));
+            body.Controls.Add(SettingsLayout.Column(Padding.Empty, hunt, combat, snap, scheme));
             page.Controls.Add(body);
         }
 
@@ -249,36 +223,6 @@ internal sealed partial class AccountSettingsForm
         _updateFreeHuntPointActions?.Invoke();
     }
 
-    private void UpdatePathTabVisibility()
-    {
-        var visible = _tabs.TabPages.Contains(_pathPage);
-        if (_mode.SelectedIndex == (int)HuntMode.Free)
-        {
-            if (visible) _tabs.TabPages.Remove(_pathPage);
-        }
-        else if (!visible) _tabs.TabPages.Add(_pathPage);
-    }
-
-    private void OpenRoute(string tabName)
-    {
-        if (!_tabs.TabPages.Contains(_pathPage)) return;
-        _tabs.SelectedTab = _pathPage;
-        _pathTabs.SelectTab(tabName);
-    }
-
-    private void UpdateRouteLinks()
-    {
-        _reviveLink.Text = RouteCaption(UiText.Get("复活路径"), CurrentReviveRoute);
-        _huntLink.Text = RouteCaption(UiText.Get("打怪路径"), CurrentHuntRoute);
-        _cleanupLink.Text = RouteCaption(UiText.Get("清包路径"), CurrentCleanupRoute);
-
-        static string RouteCaption(string label, HuntRouteSettings route)
-        {
-            if (route.Points.Count == 0 && route.Name.Length == 0) return UiText.Format("{0} · 未选", label);
-            return UiText.Format("{0} · {1}（{2} 点）", label, (route.Name.Length == 0 ? UiText.Get("未命名") : route.Name), route.Points.Count);
-        }
-    }
-
     private void UpdateSchemeActions()
     {
         _loadScheme.Enabled = _deleteScheme.Enabled = _savedSchemes.SelectedIndex >= 0;
@@ -294,7 +238,7 @@ internal sealed partial class AccountSettingsForm
         ApplyPetSummonKey(settings.PetSummonKey);
         ApplyPetAttackKey(settings.PetAttackKey);
         ApplyPetReviveKey(settings.PetReviveKey);
-        _mode.SelectedIndex = (int)settings.Mode;
+        LoadAreas(settings);
         _stationaryRadius.Value = settings.StationaryRadius;
         _pathRadius.Value = settings.PathRadius;
         _lockDistance.Value = settings.TargetAcquireDistance;
@@ -371,6 +315,8 @@ internal sealed partial class AccountSettingsForm
         PetAttackKey = _petAttackKey,
         PetReviveKey = _petReviveKey,
         Mode = (HuntMode)_mode.SelectedIndex,
+        StationaryCenter = _single.Center,
+        HuntAreas = ReadAreas(),
         StationaryRadius = _stationaryRadius.Value,
         PathRadius = _pathRadius.Value,
         TargetAcquireDistance = _lockDistance.Value,

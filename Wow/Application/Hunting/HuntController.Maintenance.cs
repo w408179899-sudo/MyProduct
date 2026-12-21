@@ -43,6 +43,7 @@ internal sealed partial class HuntController
         _nextSupplyReadLog = default;
     }
 
+    private DateTimeOffset _nextSkinningCheck;
     private async Task<bool> TickMaintenanceAsync(HuntWorld frame, CancellationToken token)
     {
         if (maintenance is null) return false;
@@ -77,16 +78,17 @@ internal sealed partial class HuntController
             var cleanup = effective.City is not null ? effective.CleanupNpc : CleanupMerchant(frame.Position.MapId);
             var configuredRepair = effective.RepairNpc is { IsValid: true, CanRepair: true, Position: not null } npc &&
                 npc.MapId == frame.Position.MapId ? npc : null;
-            var arrow = settings.HunterEnabled
-                ? SameMapVendor(effective.ArrowNpc, frame.Position.MapId) ?? cleanup ??
-                  SameMapVendor(configuredRepair, frame.Position.MapId) : null;
+            var supplier = SameMapVendor(effective.ArrowNpc, frame.Position.MapId) ?? cleanup ??
+                SameMapVendor(configuredRepair, frame.Position.MapId);
+            var arrow = settings.HunterEnabled ? supplier : null;
             var repair = configuredRepair ?? ((cleanup, arrow) switch
             {
                 ({ CanRepair: true }, _) => cleanup,
                 (_, { CanRepair: true }) => arrow,
                 _ => null
             });
-            var hasLocalMerchant = cleanup is not null || arrow is not null || repair is not null;
+            var hasLocalMerchant = cleanup is not null || arrow is not null || repair is not null ||
+                supplier is not null && frame.PlayerLevel >= MinimumMerchantMaintenanceLevel && maintenance is ISkinningSession;
             if (!hasLocalMerchant && (_hearthstoneTried || !HasConfiguredRepairVendor()))
             {
                 if (_hearthstoneResume is not null)
@@ -123,13 +125,25 @@ internal sealed partial class HuntController
                 return true;
             }
             if (!hasLocalMerchant) return false;
+            SkinningTraining? training = null;
+            if (!repairOnly && now >= _nextSkinningCheck && maintenance is ISkinningSession learner)
+            {
+                training = await learner.CheckSkinningAsync(frame, token).ConfigureAwait(false);
+                _nextSkinningCheck = now.AddMinutes(2);
+                if (training is { HasKnife: false } && supplier is null)
+                {
+                    logger.Warn("hunt.skinning.no_supplier");
+                    training = null;
+                }
+            }
             var bagsFull = !repairOnly && cleanup is not null && stock.BagsFull;
             var lowDurability = stock.NeedsRepair;
-            if (!bagsFull && !lowDurability) return false;
+            if (!bagsFull && !lowDurability && training is null) return false;
 
             QuiverArrowStock? quiver = null;
             var refillArrows = false;
-            if (!repairOnly && arrow is not null)
+            var lessonOnly = training is { HasKnife: true, Learned: false } && !bagsFull && !lowDurability;
+            if (!repairOnly && !lessonOnly && arrow is not null)
             {
                 try
                 {
@@ -151,18 +165,39 @@ internal sealed partial class HuntController
             }
 
             if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
-            var sell = !repairOnly && cleanup is not null && (bagsFull || lowDurability);
+            var sell = !repairOnly && cleanup is not null && (bagsFull || lowDurability || training is not null);
             var repairStop = (sell && refillArrows && SameMerchantLocation(cleanup, arrow) ? configuredRepair : null) ??
                 (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
                 (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
             var fromInn = effective.City is { } city && city.DirectFromHearthstone(
                 _hearthstoneResume is not null, frame.Position);
-            _maintenanceTrip = new(resume, BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null, fromInn),
+            var stops = BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null, fromInn).ToList();
+            if (lessonOnly && maintenance is ISkinningSession resumeLesson)
+            {
+                var trainer = await resumeLesson.FindTrainerAsync(frame, token).ConfigureAwait(false);
+                if (trainer is null)
+                {
+                    logger.Warn("hunt.skinning.no_trainer");
+                    return false;
+                }
+                stops = [new(trainer, [], MerchantServices.TrainSkinning)];
+            }
+            if (training is { HasKnife: false })
+            {
+                var index = stops.FindIndex(s => SameMerchantLocation(s.Npc, supplier));
+                if (index == stops.Count - 1 && index >= 0)
+                    stops[index] = stops[index] with { Services = stops[index].Services | MerchantServices.Knife };
+                else stops.Add(new(supplier!, [], MerchantServices.Knife));
+            }
+            if (training is { Learned: false } && stops.Count > 0)
+                stops[^1] = stops[^1] with { Services = stops[^1].Services | MerchantServices.TrainSkinning };
+            if (stops.Count == 0) return false;
+            _maintenanceTrip = new(resume, stops.ToArray(),
                 bagsFull, lowDurability, refillArrows)
             {
-                City = effective.City,
-                Auctioneer = !repairOnly && effective.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
+                City = lessonOnly ? null : effective.City,
+                Auctioneer = !lessonOnly && !repairOnly && effective.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
                     auctioneer.MapId == frame.Position.MapId ? auctioneer : null
             };
             SaveWorkflow();
@@ -208,6 +243,16 @@ internal sealed partial class HuntController
                 {
                     trip.Phase = MaintenancePhase.Travel;
                     trip.FacedMerchant = false;
+                    break;
+                }
+                if (trip.CurrentStop.Services == MerchantServices.TrainSkinning && maintenance is ISkinningSession lesson)
+                {
+                    _stepDeadline?.CancelAfter(MerchantTradeTimeout);
+                    var learned = await lesson.TrainAsync(frame, trip.CurrentStop.Npc, token).ConfigureAwait(false);
+                    logger.Info("hunt.skinning.training", new Dictionary<string, object?>
+                        { ["entryId"] = trip.CurrentStop.Npc.EntryId, ["confirmed"] = learned });
+                    _nextSkinningCheck = _clock.GetUtcNow().AddMinutes(2);
+                    trip.Phase = MaintenancePhase.Verify;
                     break;
                 }
                 if (await maintenance.TryOpenMerchantAsync(frame, trip.CurrentStop.Npc, token).ConfigureAwait(false))
@@ -261,6 +306,13 @@ internal sealed partial class HuntController
                     trip.StoppedEarly = result.Unconfirmed is not null ||
                         result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed ||
                         result.Arrows is ArrowSupplyOutcome.Interrupted or ArrowSupplyOutcome.Unconfirmed;
+                    if (!trip.StoppedEarly && merchantStop.Services.HasFlag(MerchantServices.Knife) &&
+                        result.Arrows != ArrowSupplyOutcome.Unavailable && maintenance is ISkinningSession buyer)
+                    {
+                        var bought = await buyer.BuyKnifeAsync(frame, KeepTradingAsync, token).ConfigureAwait(false);
+                        logger.Info("hunt.skinning.knife", new Dictionary<string, object?> { ["confirmed"] = bought });
+                        if (!bought) trip.StoppedEarly = true;
+                    }
                     if (result.Arrows == ArrowSupplyOutcome.Unavailable)
                     {
                         if (trip.RetryingArrows || trip.StoppedEarly) trip.DeferSupplies = true;
@@ -300,7 +352,16 @@ internal sealed partial class HuntController
                 break;
             case MaintenancePhase.Close:
                 if (await ConfirmMerchantClosedAsync(frame, trip, token).ConfigureAwait(false))
+                {
+                    if (!trip.StoppedEarly && !trip.ReopenAfterClose && trip.CurrentStop.Services.HasFlag(MerchantServices.TrainSkinning)
+                        && trip.StopIndex == trip.Stops.Length - 1 && maintenance is ISkinningSession finder)
+                    {
+                        var trainer = await finder.FindTrainerAsync(frame, token).ConfigureAwait(false);
+                        if (trainer is null) logger.Warn("hunt.skinning.no_trainer");
+                        else trip.Stops = [.. trip.Stops, new(trainer, [], MerchantServices.TrainSkinning)];
+                    }
                     AdvanceMerchantStop(trip);
+                }
                 break;
             case MaintenancePhase.Verify:
                 var verifyArrows = trip.RefillArrows && !trip.ArrowStockLimitReached;
@@ -464,7 +525,8 @@ internal sealed partial class HuntController
                     if (!maintenance.HasPendingTrade)
                         _nextSupplyCheck = _clock.GetUtcNow() + (trip.DeferSupplies ? UnreachableMerchantRetry : SupplyCheckInterval);
                     _returnAfterFight = false;
-                    if (IsFreeHunt) _freeStarted = true;
+                    if (IsFreeHunt) _freeStarted = !Limited || CurrentCenter is { } center &&
+                        center.MapId == frame.Position.MapId && center.Point == trip.Resume;
                     SetState(HuntState.Acquire);
                     logger.Info("hunt.maintenance.resumed");
                 }
@@ -504,8 +566,8 @@ internal sealed partial class HuntController
     {
         var resume = settings.Mode == HuntMode.Stationary && _homeMap == frame.Position.MapId && _home is { } home
             ? home : frame.Position.Point;
-        if (IsFreeHunt && !_freeStarted &&
-            settings.FreeHunt.Start is { } start && start.MapId == frame.Position.MapId)
+        if (IsFreeHunt && (Limited || !_freeStarted) &&
+            CurrentCenter is { } start && start.MapId == frame.Position.MapId)
             resume = start.Point;
         return resume;
     }
@@ -742,7 +804,7 @@ internal sealed partial class HuntController
         var searchReach = merchant ? RouteArrival.MerchantInteractionReach : reach;
         // The checkpoint preserves the flight anchor only for arrivals via the flight master.
         var fromInn = trip.City is not null && merchant && trip.CurrentStop.Anchors.Count == 0;
-        var fixedLeg = trip.City is not null && (merchant || trip.Phase == MaintenancePhase.AuctionTravel ||
+        var fixedLeg = trip.City is not null && (merchant && trip.CurrentStop.Services != MerchantServices.TrainSkinning || trip.Phase == MaintenancePhase.AuctionTravel ||
             returning && !trip.AtReturnStation);
         var cityIn = trip.City is not null && !returning && !fixedLeg && !trip.City.InCity(frame.Position.Point);
         var cityOut = trip.City is not null && returning && trip.AtReturnStation && !trip.City.InCity(destination) &&
@@ -812,6 +874,10 @@ internal sealed partial class HuntController
         // Check for group movement close enough to affect the next steps.
         var guard = GuardMovementAgainstMonsterGroups(plannedFrom, keepWalking,
             (next, observed) => !progress.BlocksWithin(next, observed, MaintenanceMonsterLookAhead), observedAt, ignoreDanger: true);
+        if (merchant && trip.CurrentStop.Services == MerchantServices.TrainSkinning)
+        {
+            request = SkinningTraining.TrainerWalk(walkRoute, request);
+        }
         var walk = progress.Track(request);
         ObserveRouteDistance();
         HuntRoutePoint? blockedWaypoint = null;
@@ -1034,7 +1100,7 @@ internal sealed partial class HuntController
         internal MaintenanceRouteProgress? Progress;
         internal LootQueue Loot { get; } = new();
         internal HuntRoutePoint Resume { get; } = resume;
-        internal MerchantStop[] Stops { get; } = stops;
+        internal MerchantStop[] Stops { get; set; } = stops;
         internal CleanupNpcBinding? Auctioneer { get; init; }
         internal bool MailboxVisited;
         internal bool BagsFull { get; } = bagsFull;

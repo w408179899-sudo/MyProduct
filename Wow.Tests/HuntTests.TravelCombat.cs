@@ -221,7 +221,7 @@ internal static partial class HuntTests
             var bot = new HuntController(Settings with
             {
                 Mode = mode, ReviveRoute = route, HuntRoute = route, EnableLoot = false, PathRadius = 40,
-                StationaryRadius = 40
+                StationaryRadius = 40, StationaryCenter = new(1, first), HuntAreas = [new(new(1, first), 40)]
             }, game, NoOpAppLogger.Instance, [], [], clock, navigation);
             game.World = game.World with { Life = HuntLife.Dead };
             await bot.TickAsync(default);
@@ -237,27 +237,25 @@ internal static partial class HuntTests
                     game.World = game.World with { Position = Position(new(3, 0, 0)) };
                     game.Monsters = new(Scope, [foreign, target]);
                     clock.Advance(750);
-                    Check(!await keepMoving(game.World, token), $"{mode} 回程途中发现普通合格怪时停步。");
+                    Check(await keepMoving(game.World, token), $"{mode} 回程途中忽略普通怪。");
                     return HuntMove.Interrupted;
                 };
                 await bot.TickAsync(default);
-                Check(game.Inputs.Count == 0 && bot.State == HuntState.ReviveReturn, "移动结束后再执行选怪。");
+                Check(game.Inputs.Count == 0 && bot.State == HuntState.TravelToStart, "移动结束后再执行选怪。");
                 game.FollowMovement = null;
             }
 
             await bot.TickAsync(default);
-            var travelAttempts = appearsWhileMoving ? 1 : 0;
-            Check(game.Moves.Count == travelAttempts && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
-                game.FacedPoints.Single() == target.Position, $"{mode} 优先选怪，复活路线索引尚未推进。");
-            ConfirmTarget(game, target);
+            Check(game.Inputs.Count == 0 && game.World.Position.Point == first && plannedStarts.Last() ==
+                (appearsWhileMoving ? new HuntRoutePoint(3, 0, 0) : Start), $"{mode} 途中不选怪，中断后继续返回当前点。");
+            var local = FreeMonster("区域内怪", 15, 75);
+            game.Monsters = new(Scope, [foreign, target, local]);
             await bot.TickAsync(default);
-            Check(bot.State == HuntState.Fight && game.Spells.Count == 1, $"{mode} 在回程恢复前接管普通目标的战斗。");
-            ClearTarget(game);
-            var gamePositionBeforeResume = game.World.Position.Point;
+            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.FacedPoints.Single() == local.Position,
+                $"{mode} 到达后只选区域内怪物。");
+            ConfirmTarget(game, local);
             await bot.TickAsync(default);
-            Check(game.Moves.Count == travelAttempts + 1 && game.Moves[^1] is { PreciseNavigation: true } move &&
-                move.Route.Points.Single() == first && plannedStarts.Last() == gamePositionBeforeResume,
-                $"{mode} 战斗结束后继续走尚未完成的复活路线首点。");
+            Check(bot.State == HuntState.Fight && game.Spells.Count == 1, $"{mode} 到达后开始战斗。");
         }
     }
 

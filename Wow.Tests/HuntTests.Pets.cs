@@ -615,6 +615,69 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task LootAfterPetSwitchAsync()
+    {
+        var first = FreeMonster("第一只", 15, 2);
+        var second = FreeMonster("第二只", 15, 1);
+        var pet = Guid.NewGuid();
+        var game = FreeGame(first);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        Select(first);
+        await bot.TickAsync(default);
+        Kill(first);
+        game.Monsters = new(Scope, [second]);
+        game.World = game.World with { LocalPets = [new(pet, second.Id)] };
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Last() == second.Position && game.LootActions.Count == 0, "优先协助宝宝。");
+        Select(second);
+        game.World = game.World with { LocalPets = [new(pet, Guid.Empty, false)] };
+        for (var i = 0; i < 5 && bot.State != HuntState.Fight; i++)
+            await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight && game.LootActions.Count == 0, "宝宝停止攻击后仍能正常接战。");
+        clock.Advance(22000);
+        Kill(second);
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = NoTarget };
+        foreach (var unit in new[] { second, first })
+        {
+            for (var i = 0; i < 5 && !game.LootTargets.Contains(unit.Id); i++)
+            {
+                clock.Advance(300);
+                await bot.TickAsync(default);
+            }
+            Check(game.LootTargets.LastOrDefault() == unit.Id, $"未补拾{unit.Name}");
+            var point = unit.Position!.Value;
+            game.Corpses[unit.Id] = new(point, false, true);
+            await bot.TickAsync(default);
+            clock.Advance(700);
+            await bot.TickAsync(default);
+            Check(game.LootActions.Last() == HuntLootAction.Skin, $"未剥皮{unit.Name}");
+            game.Loot = LootFrame(unit.Id, Start, new(point, true, false)) with { WindowOpen = true, OwnWindow = true };
+            await bot.TickAsync(default);
+            game.Loot = null;
+            game.Corpses[unit.Id] = new(point, false, false);
+            await bot.TickAsync(default);
+        }
+        Check(game.LootTargets.SequenceEqual([second.Id, second.Id, first.Id, first.Id]) &&
+            game.LootActions.SequenceEqual([HuntLootAction.Loot, HuntLootAction.Skin, HuntLootAction.Loot, HuntLootAction.Skin]),
+            "先近后远且每具只拾取和剥皮一次。");
+
+        void Select(NearbyMonster unit)
+        {
+            game.World = game.World with { Target = new(unit.Id, 80, true, false, unit.Position, unit.Level) };
+            game.Combat = Frame(unit.Id);
+        }
+
+        void Kill(NearbyMonster unit)
+        {
+            game.World = game.World with { Target = new(unit.Id, 0, false, true, unit.Position) };
+            game.Corpses[unit.Id] = new(unit.Position!.Value, true, false);
+        }
+    }
+
     internal static async Task DefenseInterruptsTravelAndPendingLootAsync()
     {
         var clock = new Clock();

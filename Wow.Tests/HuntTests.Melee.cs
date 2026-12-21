@@ -11,6 +11,19 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task MeleeStartAsync()
+    {
+        var game = FreeGame();
+        var settings = HunterMeleeSettings(HuntMode.Free);
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], new Clock(), new FakeHuntNavigation());
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(2, 0, 0), openingInRange: false);
+        game.Combat = game.Combat with { Attack = new(0, 2, "D7") };
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([6603u]), "贴身时优先激活普通攻击");
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([6603u, RaptorStrike]), "不重复开关，下一轮继续猛禽一击");
+    }
+
     private const uint RaptorStrike = 2973;
 
     internal static async Task HunterAmmoControlsCombatAsync(long quiver, long backpack, bool direct, decimal targetDistance)

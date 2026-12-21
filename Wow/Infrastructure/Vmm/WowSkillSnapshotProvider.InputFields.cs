@@ -43,7 +43,8 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             SkillCombatFrame combat => fields with
             {
-                SkillKey = subject.OpeningSkill ? combat.OpeningSkills?.ContainsKey(subject.SpellId) == true :
+                SkillKey = subject.SpellId == MeleeStart.Spell && (combat.Attack is not null || sample.AttackMissed)
+                    ? combat.MeleeStartKey is not null : subject.OpeningSkill ? combat.OpeningSkills?.ContainsKey(subject.SpellId) == true :
                     combat.Keys.ContainsKey(subject.SpellId)
             },
             HuntWorld world => fields with { PlayerLevel = world.PlayerLevel.HasValue, PlayerMana = world.PlayerMana.HasValue },

@@ -186,7 +186,7 @@ internal static partial class HuntTests
             ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.cs"] = ["var radarPosition = value switch", "if (value is HuntWorld publishedWorld)"],
             ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
             ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<", "HawkSummonReadings", "ReadHawkSummons("],
-            ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
+            ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["MeleeStartReadings", "ReadAttackMode(", "AttackMissed", "CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.cs"] = ["ConfirmDefenseLock(", "contest ||", "HuntPetCombat.Priority(", "PetMinimumLevel"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Pets.cs"] = ["_defenseLock"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Hawks.cs"] = ["SummonLimitReached", "PlayerOutOfCombat"],

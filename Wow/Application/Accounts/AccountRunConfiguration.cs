@@ -42,15 +42,6 @@ internal sealed record AccountRunConfiguration(AccountAutomationSettings Automat
 
         var routes = routeStore?.Load() ?? [];
         var revive = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.ReviveRoute.Name));
-        if (automation.AutoHuntEnabled && automation.Mode == HuntMode.Stationary)
-        {
-            var hunt = routes.FirstOrDefault(route => MonsterSelection.Names.Equals(route.Name, automation.HuntRoute.Name));
-            automation = automation with
-            {
-                ReviveRoute = automation.ReviveRoute.WithSharedStationaryRadius(revive?.BoundStationaryRadius),
-                HuntRoute = automation.HuntRoute.WithSharedStationaryRadius(hunt?.BoundStationaryRadius)
-            };
-        }
         return new(automation, (filters?.Load() ?? []).ToArray(),
             revive?.MonsterKillPriorities ?? automation.UnboundMonsterPriorities ?? [], null);
     }

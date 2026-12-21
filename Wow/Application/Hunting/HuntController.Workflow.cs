@@ -18,9 +18,9 @@ internal sealed partial class HuntController
 
     internal sealed record Checkpoint(Guid Player, uint Map, HuntMode Mode, TripCheckpoint? Trip,
         TaxiTravel.Flight? Flight = null, HuntRoutePoint? Home = null, uint HomeMap = 0, bool ReturnAfterFight = false,
-        bool FreeStarted = false, int? PathPoint = null, int Direction = 1, bool PatrolFinished = false,
-        HuntState? Recovery = null, int RevivePoint = 0, bool HearthstoneTried = false,
-        RoutePosition? HearthstoneResume = null, HearthstoneAttempt? Hearthstone = null);
+        bool FreeStarted = false,
+        HuntState? Recovery = null, bool HearthstoneTried = false,
+        RoutePosition? HearthstoneResume = null, HearthstoneAttempt? Hearthstone = null, int AreaIndex = 0, HuntArea? Area = null, bool FromStartingPosition = false);
 
     private Checkpoint? _saved;
     private bool _restored;
@@ -32,7 +32,7 @@ internal sealed partial class HuntController
         Checkpoint? saved;
         try { saved = store.Read<Checkpoint>("hunt"); }
         catch (InvalidDataException) { return; } // RestoreWorkflow handles invalid checkpoints.
-        if (saved is not { Mode: HuntMode.Free, FreeStarted: true } ||
+        if (saved is not { FreeStarted: true } || saved.Mode != HuntMode.Free && saved.Area is null ||
             saved.Player != session.Player || saved.Map != session.Map) return;
         store.Save("hunt", saved with { FreeStarted = false });
         logger.Info("hunt.free.restart_after_rest");
@@ -48,8 +48,8 @@ internal sealed partial class HuntController
             trip.ReopenAfterClose, trip.DeferSupplies, trip.RetryAuction, trip.CanCloseAuction, trip.OpenAbandoned,
             trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key, trip.ReturnStation);
         var state = new Checkpoint(scope.Player, scope.Map, settings.Mode, snapshot, _pointTaxi?.Snapshot, _home,
-            _homeMap, _returnAfterFight, _freeStarted, _pathPoint, _direction, _patrolFinished, _recoveryState,
-            _revivePoint, _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt);
+            _homeMap, _returnAfterFight, _freeStarted, _recoveryState,
+            _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt, _areaIndex, _area, UseStartingPosition);
         if (_saved == state) return;
         workflows.Save("hunt", state);
         _saved = state;
@@ -80,11 +80,21 @@ internal sealed partial class HuntController
         _home = saved.Home;
         _homeMap = saved.HomeMap;
         _returnAfterFight = saved.ReturnAfterFight;
-        _freeStarted = saved.FreeStarted;
-        _pathPoint = saved.PathPoint is { } point && point >= 0 && point < settings.HuntRoute.Points.Count ? point : null;
-        _direction = saved.Direction;
-        _patrolFinished = saved.PatrolFinished;
-        _revivePoint = saved.RevivePoint < settings.ReviveRoute.Points.Count ? saved.RevivePoint : 0;
+        if (Limited && saved.Area is { } area)
+        {
+            if (settings.Mode == HuntMode.Path && saved.AreaIndex >= 0 && saved.AreaIndex < settings.HuntAreas.Count &&
+                settings.HuntAreas[saved.AreaIndex] == area)
+                SetArea(frame, saved.AreaIndex);
+            else if (settings.Mode == HuntMode.Stationary && settings.StationaryCenter == area.Center)
+                SetArea(frame, 0);
+            else if (UseStartingPosition && saved.FromStartingPosition)
+            {
+                _area = area with { Radius = settings.Mode == HuntMode.Path ? settings.PathRadius : settings.StationaryRadius };
+                _home = area.Center.Point;
+                _homeMap = area.Center.MapId;
+            }
+        }
+        _freeStarted = saved.FreeStarted && (!Limited || _area == saved.Area && _area is not null);
         // A ghost must reacquire its current corpse. Only the return leg survives resurrection.
         _recoveryState = frame.Life == HuntLife.Alive ? saved.Recovery : null;
         _hearthstoneTried = saved.HearthstoneTried;
@@ -121,7 +131,7 @@ internal sealed partial class HuntController
         logger.Info("hunt.workflow.restored", new Dictionary<string, object?>
         {
             ["phase"] = _maintenanceTrip?.Phase.ToString(), ["flight"] = saved.Flight?.Station,
-            ["freeStarted"] = _freeStarted, ["pathPoint"] = _pathPoint, ["mapId"] = saved.Map
+            ["freeStarted"] = _freeStarted, ["areaIndex"] = _areaIndex, ["mapId"] = saved.Map
         });
     }
 }

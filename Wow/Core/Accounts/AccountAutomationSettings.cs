@@ -73,6 +73,8 @@ internal sealed record AccountAutomationSettings
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
     public bool PreferAggressiveMonster { get; init; }
+    public FreeHuntStart? StationaryCenter { get; init; }
+    public IReadOnlyList<HuntArea> HuntAreas { get; init; } = [];
     public FreeHuntSettings FreeHunt { get; init; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MonsterAvoidanceSettings? MonsterAvoidance { get; init; }
@@ -114,8 +116,6 @@ internal sealed record AccountAutomationSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string[]? UnboundMonsterPriorities { get; init; }
 
-    internal decimal EffectiveStationaryRadius => ReviveRoute.BindStationaryRadius ? ReviveRoute.StationaryRadius
-        : HuntRoute.BindStationaryRadius ? HuntRoute.StationaryRadius : StationaryRadius;
     internal bool UsesHunterMelee => AutoHuntEnabled && HunterEnabled && Skills.Enabled && Skills.Melee.Count != 0;
     internal bool HasSkillWork => Skills.HasWork || UsesHunterMelee;
     internal MonsterAvoidanceSettings EffectiveMonsterAvoidance => MonsterAvoidance ?? MonsterAvoidanceSettings.Default;
@@ -127,6 +127,8 @@ internal sealed record AccountAutomationSettings
         PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
         PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
         PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
+        HuntAreas = (HuntAreas ?? []).Where(a => a?.Center is not null)
+            .Select(a => a with { Radius = Math.Clamp(a.Radius, 1, 500) }).ToArray(),
         FreeHunt = (FreeHunt ?? new()).Normalize(),
         MouseMotion = (MouseMotion ?? new()).Normalize(),
         MonsterSnap = (MonsterSnap ?? new()).Normalize(),
@@ -182,6 +184,17 @@ internal readonly record struct CameraTurnCalibration(decimal? YawPixelsPerDegre
     };
 
     private static decimal? Normalize(decimal? value) => value is > 0 ? Math.Clamp(value.Value, Minimum, Maximum) : null;
+}
+
+internal sealed record HuntArea(FreeHuntStart Center, decimal Radius, string? Name = null)
+{
+    internal bool Contains(uint map, HuntRoutePoint point)
+    {
+        if (map != Center.MapId) return false;
+        var x = point.X - Center.Point.X;
+        var y = point.Y - Center.Point.Y;
+        return x * x + y * y <= Radius * Radius;
+    }
 }
 
 internal sealed record FreeHuntStart(uint MapId, HuntRoutePoint Point);

@@ -121,8 +121,12 @@ internal sealed partial class HuntController
             selectionReach = AcquisitionLimit(candidate);
         var mixed = settings.MonsterSnap.Hybrid && candidate != Guid.Empty && candidate == _selectingTarget;
         var action = mixed && _hybridTab ? HuntInput.SelectEnemyTab : HuntInput.SelectEnemy;
+        var checkArea = Limited && !_nominatedDefense && candidate != Guid.Empty;
+        bool CheckSelection(HuntWorld current, MonsterView? view, HuntRoutePoint point, CancellationToken cancellation) =>
+            (!checkArea || InsideHuntArea(current, point)) &&
+            (!directShot || CanShootDirectly(current, view, point, cancellation));
         var sent = await game.TryInputAsync(frame, action, token, travelPetEnemy, candidate,
-            selectionReach, requireAttacker, directShot ? CanShootDirectly : null,
+            selectionReach, requireAttacker, directShot || checkArea ? CheckSelection : null,
             onSelectionOutOfRange: _selectingTarget != Guid.Empty && candidate == _selectingTarget
                 ? () => _selectingTarget = Guid.Empty : null,
             onMouseMiss: mixed ? () => _hybridTab = true : null).ConfigureAwait(false);
@@ -229,6 +233,7 @@ internal sealed partial class HuntController
             var verified = survey.Units;
             if (HasPriorityCombatTarget(frame, verified, monsterObstacles)) return Stop("priority_target");
             if (routeClear?.Invoke(frame, monsterObstacles) == false) return Stop("route_blocked");
+            if (Limited) return true;
             var clear = IsFreeHunt ? await FindFreeTravelTargetAsync(frame, verified, monsterObstacles, token).ConfigureAwait(false) is null
                 : Nominate(frame, verified, monsterObstacles) is null;
             return clear || Stop("target_found");

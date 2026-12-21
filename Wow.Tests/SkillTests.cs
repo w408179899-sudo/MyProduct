@@ -1027,6 +1027,42 @@ internal static class SkillTests
         }
     }
 
+    internal static async Task MeleeStartGuardAsync()
+    {
+        var reader = new FakeReader();
+        var keyboard = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, keyboard);
+        SkillObservation<SkillCombatFrame> Sample(uint mode, float distance = 3.7f, string key = "D7",
+            bool missed = false, bool special = false, Guid? target = null)
+        {
+            var frame = Frame(100) with { Target = target ?? Monster };
+            var slot = new SkillBarEntry(1, false, SkillBarActionKind.Spell, 6603, [key]);
+            return new(frame, true)
+            {
+                TargetReadings = new(frame.Target, true, false, false, Guid.Empty, []),
+                AttackMissed = missed,
+                CombatActions = new(100, [], distance, 3, true, true, 1, special, 1, [1], [0], [],
+                    Attack: missed ? null : new(mode, [slot]))
+            };
+        }
+        reader.Combat = Sample(0);
+        var ready = await provider.ReadAsync(default);
+        Check(ready.MeleeStartKey == "D7" && !ready.HasReadySkill);
+        Check((ready with { CastingSpell = 123 }).MeleeStartKey is null);
+        Check((ready with { BlockedByClaim = true }).MeleeStartKey is null);
+        reader.Combat = Sample(0, missed: true);
+        Check((await provider.ReadAsync(default)).Attack == ready.Attack);
+        foreach (var blocked in new[] { reader.Combat, Sample(2), Sample(6), Sample(8), Sample(0, 5.1f),
+            Sample(0, key: "D8"), Sample(0, special: true), Sample(0, target: Guid.NewGuid()) })
+        {
+            reader.Combat = blocked;
+            Check(await provider.TryCastAsync(ready, 6603, default, melee: true) is null);
+        }
+        reader.Combat = Sample(0);
+        Check(await provider.TryCastAsync(ready, 6603, default, melee: true) is not null);
+        Check(keyboard.Keys.SequenceEqual(["D7"]));
+    }
+
     private sealed class FakeReader : IWowSkillObservationSource
     {
         public SkillGameSession? Scope = Game;

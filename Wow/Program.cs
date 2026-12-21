@@ -330,7 +330,7 @@ internal static class Program
                         {
                             var updated = accounts.ReadPublished().Single(profile => profile.Id == id);
                             var run = await AccountRunConfiguration.ResolveAsync(updated, cloud, routes, filters, logger, ct, maintenanceSchemes);
-                            if (run.Automation is { AutoHuntEnabled: true, Mode: HuntMode.Free } && automation.Mode != HuntMode.Free)
+                            if (run.Automation.AutoHuntEnabled && !automation.AutoHuntEnabled)
                                 ValidateFreeNavigation(new NavigationClientSettings(paths));
                             return (updated, run);
                         }, logger, token, activity.Settings);
@@ -356,7 +356,7 @@ internal static class Program
                     {
                         var cache = new NavigationMeshCache(paths.NavigationCache, Path.Combine(AppContext.BaseDirectory, "navigation-mesh"));
                         var clientSettings = new NavigationClientSettings(paths);
-                        if (automation.Mode == HuntMode.Free) ValidateFreeNavigation(clientSettings);
+                        if (automation.AutoHuntEnabled) ValidateFreeNavigation(clientSettings);
                         return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger, npcFile: paths.CampNpcs);
                     }
 

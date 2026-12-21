@@ -62,6 +62,7 @@ internal sealed partial class HuntController
 
     private async Task<string?> CheckRangedApproachAsync(HuntWorld frame, SkillGameSession session, CancellationToken token)
     {
+        if (!_engagedDefense && OutsideArea(frame)) return "outside_hunt_area";
         if (frame.Session != session || frame.Life != HuntLife.Alive || frame.Target.Id != _engaged ||
             frame.Target is not { Eligible: true, Health: > 0, Position: not null }) return "target_invalid";
         var combat = RangedCombatFrame(await game.ReadAsync(token).ConfigureAwait(false));

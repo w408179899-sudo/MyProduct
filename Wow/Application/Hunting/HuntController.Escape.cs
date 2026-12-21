@@ -8,6 +8,8 @@ internal sealed partial class HuntController
 {
     private readonly Queue<HuntRoutePoint> _approachTrail = new();
     private HuntEscape? _escape;
+    private (HuntRoutePoint Origin, int Failures)? _stationaryRecovery;
+    private bool _escapingStationaryBlock;
 
     private void RecordTrail(HuntWorld frame)
     {
@@ -17,6 +19,8 @@ internal sealed partial class HuntController
             return;
         }
         var at = frame.Position.Point;
+        if (_stationaryRecovery is { } recovery && PathRecordingBuffer.Distance(recovery.Origin, at) >= 1)
+            _stationaryRecovery = null;
         if (_approachTrail.Count > 0)
         {
             var distance = PathRecordingBuffer.Distance(_approachTrail.Last(), at);
@@ -46,6 +50,8 @@ internal sealed partial class HuntController
                 ["actual"] = actual, ["visited"] = memory.Count, ["failedDirections"] = memory.FailedDirections
             });
         _escape = null;
+        _escapingStationaryBlock = false;
+        _stationaryRecovery = null;
         _approachTrail.Clear();
     }
 

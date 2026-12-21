@@ -10,6 +10,78 @@ namespace Wow.Tests;
 
 internal static partial class Program
 {
+    private static void AreaSettingsRoundTrip()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "", fixture.Online);
+        var paths = new WowDataPaths(fixture.Root);
+        var schemes = new JsonAccountSchemeStore(paths.AccountSchemes);
+        var library = new JsonFreeHuntPointStore(paths.FreeHuntPoints);
+        library.Save("A", new(1, new(10, 20, 30)));
+        library.Save("B", new(1, new(40, 50, 60)));
+        var language = UiText.Language;
+        try
+        {
+            foreach (var lang in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = lang;
+                accounts.SaveConfiguration(id, "", new() { Mode = HuntMode.Stationary }, schemes);
+                using (var dialog = Open())
+                {
+                    Choose(dialog, "stationaryAreaPoint", "A");
+                    var mode = Find<ComboBox>(dialog, "hangupMode");
+                    mode.SelectedIndex = (int)HuntMode.Path;
+                    var add = Find<Button>(dialog, "addHuntArea");
+                    add.PerformClick();
+                    Choose(dialog, "huntArea0Point", "A");
+                    Find<NumericUpDown>(dialog, "huntArea0Radius").Value = 12;
+                    Find<Button>(dialog, "addHuntArea").PerformClick();
+                    Choose(dialog, "huntArea1Point", "B");
+                    Find<NumericUpDown>(dialog, "huntArea1Radius").Value = 24;
+                    Find<Button>(dialog, "huntArea1Up").PerformClick();
+                    Find<Button>(dialog, "addHuntArea").PerformClick();
+                    Find<Button>(dialog, "huntArea2Remove").PerformClick();
+                    mode.SelectedIndex = (int)HuntMode.Free;
+                    Require(Find<TabControl>(dialog, "accountSettingsTabs").TabPages.ContainsKey("pathSettingsPage"));
+                    mode.SelectedIndex = (int)HuntMode.Path;
+                    var save = Find<Button>(dialog, "saveAccountSettings");
+                    save.PerformClick();
+                    PumpUntil(() => dialog.HasSaved && save.Enabled);
+                }
+                using var reopened = Open();
+                var saved = accounts.Load().Single(x => x.Id == id).Automation;
+                Require(saved.StationaryCenter?.Point.X == 10 && saved.HuntAreas.Count == 2 &&
+                    saved.HuntAreas[0].Center.Point.X == 40 && saved.HuntAreas[1].Center.Point.X == 10);
+                Require(Find<NumericUpDown>(reopened, "huntArea0Radius").Value == 24 &&
+                    Find<NumericUpDown>(reopened, "huntArea1Radius").Value == 12);
+                var remove = Find<Button>(reopened, "huntArea1Remove");
+                Require(remove.Visible && remove.Right <= remove.Parent!.ClientSize.Width);
+            }
+        }
+        finally { UiText.Language = language; }
+
+        AccountSettingsForm Open()
+        {
+            var form = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+                freeHuntPoints: library) { ShowInTaskbar = false, Opacity = 0 };
+            form.Show();
+            System.Windows.Forms.Application.DoEvents();
+            return form;
+        }
+
+        static void Choose(Form form, string key, string name)
+        {
+            var combo = Find<ComboBox>(form, key);
+            typeof(ComboBox).GetMethod("OnDropDown", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(combo, [EventArgs.Empty]);
+            combo.SelectedIndex = combo.Items.IndexOf(name);
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(combo, [EventArgs.Empty]);
+            Require(combo.Text == name);
+        }
+    }
+
     private static void FreeHuntPointPresetPersistence()
     {
         using var fixture = new Fixture();

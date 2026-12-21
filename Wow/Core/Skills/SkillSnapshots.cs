@@ -44,6 +44,12 @@ internal readonly record struct RangedSkillStatus(SkillReadiness Reason, float D
     SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null);
 internal readonly record struct OpeningSkillStatus(string? Key, SkillReadiness Reason, float? ApproachRange = null);
 
+internal sealed record MeleeStart(uint Mode, float Distance, string? Key)
+{
+    internal const uint Spell = 6603;
+    internal const float Reach = 5;
+}
+
 internal sealed record SkillCombatFrame(
     SkillGameSession Session,
     Guid Target,
@@ -60,6 +66,9 @@ internal sealed record SkillCombatFrame(
     ImmutableDictionary<uint, string?> Keys,
     float? ApproachRange = null)
 {
+    internal MeleeStart? Attack { get; init; }
+    internal string? MeleeStartKey => CanFight && !BlockedByClaim && CastingSpell == 0 && ChannelSpell == 0 &&
+        Attack is { Mode: 0, Distance: >= 0 and <= MeleeStart.Reach } start ? start.Key : null;
     internal bool BlockedByClaim { get; init; }
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
         ImmutableDictionary<uint, SkillReadiness>.Empty;

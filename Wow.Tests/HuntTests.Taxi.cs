@@ -1502,7 +1502,7 @@ internal static partial class HuntTests
         {
             Mode = mode, EnableLoot = false, ReturnHomeWhenIdle = true,
             FreeHunt = new() { Start = new(Scope.Map, home) },
-            HuntRoute = new() { MapId = Scope.Map, Points = [away, home], Loop = false }
+            HuntAreas = [new(new(Scope.Map, away), 10), new(new(Scope.Map, home), 20)]
         };
         var controller = new HuntController(options, game, NoOpAppLogger.Instance, [], [], clock, planner, taxi: taxi);
         await controller.TickAsync(default);

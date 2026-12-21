@@ -172,7 +172,7 @@ internal sealed partial class HuntController
     {
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         return current.Session == expected.Session && current.Life == HuntLife.Alive && current.Target.Id == expected.Target.Id &&
-            current.Target is { Eligible: true, Health: > 0, Position: not null } ? current : null;
+            (_engagedDefense || !OutsideArea(current)) && current.Target is { Eligible: true, Health: > 0, Position: not null } ? current : null;
     }
 
     private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,

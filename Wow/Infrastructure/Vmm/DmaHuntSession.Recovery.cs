@@ -142,8 +142,11 @@ internal sealed partial class DmaHuntSession
             return;
         }
         if (!publication.Stamp.IsAfter(attempt.Baseline.Stamp)) return;
-        if (frame.Busy || frame.Cooldowns.Any(cooldown => cooldown.SpellId == attempt.Spell &&
-            cooldown.ItemId == 0 && !baseline.Cooldowns.Contains(cooldown)))
+        var confirmed = attempt.Spell == MeleeStart.Spell && baseline.Attack is not null
+            ? frame.Attack is { Mode: 2 or 6 }
+            : frame.Busy || frame.Cooldowns.Any(cooldown => cooldown.SpellId == attempt.Spell &&
+                cooldown.ItemId == 0 && !baseline.Cooldowns.Contains(cooldown));
+        if (confirmed)
         {
             _skillFeedback = null;
             ObserveStall(TimeSpan.Zero, progressed: true);

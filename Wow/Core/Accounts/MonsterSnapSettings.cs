@@ -10,9 +10,11 @@ internal sealed record MonsterSnapSettings
     internal const decimal DefaultHeight = 1.15m;
     public decimal Height { get; init; } = DefaultHeight;
     // Keep the serialized keys for older clients, but ignore obsolete overrides on load.
-    public int TolerancePixels => 3;
+    public int TolerancePixels => 5;
     public int MoveMs { get; init; } = 8;
-    public int Corrections => 3;
+    public const int MaxMovesLimit = 20;
+    public int MaxMoves { get; init; } = 20;
+    public int Corrections => MaxMoves - 1;
     public int EdgePixels => 16;
     public int HorizontalFov => 0;
 
@@ -20,6 +22,7 @@ internal sealed record MonsterSnapSettings
     {
         UseLeftClick = Hybrid || UseLeftClick,
         MousePercent = Math.Clamp(MousePercent, 0, 100),
+        MaxMoves = Math.Clamp(MaxMoves, 1, MaxMovesLimit),
         Height = Math.Clamp(Height, 0, 8),
         MoveMs = Math.Clamp(MoveMs, 4, 200)
     };

@@ -30,6 +30,7 @@ internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot C
     MerchantBagSlot[] Slots)
 {
     internal uint EntryId => (uint)((ReadUInt64LittleEndian(Merchant.ToByteArray().AsSpan(8)) >> 6) & 0x7FFFFF);
+    internal bool KnifeOnly { get; init; }
     internal MerchantControls? Controls { get; init; }
     internal MerchantCursorItem Held { get; init; }
 }
@@ -44,15 +45,15 @@ internal sealed partial class WowRecoveryUi
     private (uint Offset, byte Mask)? _merchantButtonEnabled;
 
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
-        WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
+        WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false)
     {
-        var ui = ReadMerchant(session, readSlots, token, out var sample, inventoryLayout, readRepair);
+        var ui = ReadMerchant(session, readSlots, token, out var sample, inventoryLayout, readRepair, knifeOnly);
         Require(sample is null, "商人格位采集尚未完成。");
         return ui;
     }
 
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
-        out MerchantSlotSample? sample, WowInventoryLayout? inventoryLayout = null, bool readRepair = false)
+        out MerchantSlotSample? sample, WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false)
     {
         sample = null;
         _merchantGuid ??= ResolveMerchantGuid();
@@ -78,7 +79,7 @@ internal sealed partial class WowRecoveryUi
                 if (buttons.Any(button => !button.Observed))
                     sample = new(state, vendor.Address, vendorHit, buttons.ToArray());
             }
-            if ((readRepair || inventoryLayout is not null) && shown.Length == 0)
+            if ((readRepair || knifeOnly || inventoryLayout is not null) && shown.Length == 0)
                 controls = ReadControls(inventoryLayout, (uint)((high >> 6) & 0x7FFFFF));
         }
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
@@ -88,7 +89,7 @@ internal sealed partial class WowRecoveryUi
             shown.AsSpan().SequenceEqual(ShownDialogs(globals)), "读取期间商人窗口发生变化。");
         return new(session, viewport.Cursor, merchant, shown.Length != 0, slots.ToArray())
         {
-            Controls = controls,
+            KnifeOnly = knifeOnly, Controls = controls,
             Held = mode switch { 0 => MerchantCursorItem.Empty, 1 or 8 => MerchantCursorItem.Item, _ => MerchantCursorItem.Other }
         };
 
@@ -102,7 +103,7 @@ internal sealed partial class WowRecoveryUi
             int? buttonSlot = null;
             try
             {
-                var merchantLayout = layout is null ? null : _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
+                var merchantLayout = !knifeOnly && layout is null ? null : _merchantLayout ??= WowMerchantLayout.Resolve(memory.Relative);
                 var (enabledOffset, enabledMask) = merchantLayout is { } shop
                     ? (shop.EnabledOffset, shop.EnabledMask)
                     : _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
@@ -111,11 +112,11 @@ internal sealed partial class WowRecoveryUi
                 page = Integer(Get(frame, "page"), 1, 100);
                 Require(tab.HasValue && page.HasValue, "商人窗口页码或标签无效。");
                 var repair = readRepair ? Button("MerchantRepairAllButton") : Rectangle.Empty;
-                var shopTab = layout is not null && tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
-                var previous = layout is not null && tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
-                var next = layout is not null && tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
+                var shopTab = (knifeOnly || layout is not null) && tab == 2 ? Button("MerchantFrameTab1", insideWindow: false) : Rectangle.Empty;
+                var previous = (knifeOnly || layout is not null) && tab == 1 && page > 1 ? Button("MerchantPrevPageButton") : Rectangle.Empty;
+                var next = (knifeOnly || layout is not null) && tab == 1 ? Button("MerchantNextPageButton") : Rectangle.Empty;
                 step = "goods_table";
-                var offers = layout is not null && tab == 1 ? merchantLayout!.ReadArrowOffers(memory, new(memory, layout)) : [];
+                var offers = (knifeOnly || layout is not null) && tab == 1 ? merchantLayout!.ReadArrowOffers(memory, layout is null ? null : new(memory, layout)) : [];
                 step = "item_buttons";
                 List<MerchantArrowButton> productButtons = [];
                 if (offers.Length != 0)
@@ -131,14 +132,14 @@ internal sealed partial class WowRecoveryUi
                         if (hit.IsEmpty) continue;
                         var identity = Get(field.Address, "link");
                         var id = ItemLinkEntry(identity.Kind == String ? Text(identity) : "");
-                        if (id == 0 || Integer(Get(field.Address, "count"), 1, int.MaxValue) != QuiverArrowStock.StackSize) continue;
+                        if (id == 0 || knifeOnly != (id == 7005) || Integer(Get(field.Address, "count"), 1, int.MaxValue) != (id == 7005 ? 1 : QuiverArrowStock.StackSize)) continue;
                         var price = Integer(Get(field.Address, "price"), 0, int.MaxValue);
                         var stock = Integer(Get(field.Address, "numInStock"), -1, int.MaxValue);
                         var offer = offers.FirstOrDefault(offer => offer.EntryId == id && offer.Copper == price && offer.Stock == stock);
                         if (offer is null) continue;
                         Require(Get(globals, key) == field && Get(field.Address, "link") == identity &&
                             Integer(Get(field.Address, "price"), 0, int.MaxValue) == price &&
-                            Integer(Get(field.Address, "count"), 1, int.MaxValue) == QuiverArrowStock.StackSize &&
+                            Integer(Get(field.Address, "count"), 1, int.MaxValue) == (id == 7005 ? 1 : QuiverArrowStock.StackSize) &&
                             Integer(Get(field.Address, "numInStock"), -1, int.MaxValue) == stock &&
                             HasItem(Get(field.Address, "hasItem")) && Button(key) == hit, "商人商品格在读取期间变化。");
                         productButtons.Add(new(offer, hit));

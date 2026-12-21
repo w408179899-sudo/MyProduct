@@ -43,7 +43,9 @@ internal static class CloudPlanTests
 
             using var cloud = Client(paths, "https://wow.example.test/", "local-does-not-use-the-network", new NoNetwork());
             var before = await AccountRunConfiguration.ResolveAsync(initial, cloud, routes, filters, NoOpAppLogger.Instance, default);
-            Check(before.Automation.ReviveRoute.StationaryRadius == 44 && before.RevivePriorities.SequenceEqual(["本地优先"]),
+            Check(before.Automation.StationaryRadius == initial.Automation.StationaryRadius &&
+                before.Automation.ReviveRoute.StationaryRadius == initial.Automation.ReviveRoute.StationaryRadius &&
+                before.RevivePriorities.SequenceEqual(["本地优先"]),
                 "Legacy local rules did not reach runtime.");
             var binding = cloud.Bind(Guid.NewGuid());
             setup.SaveCloudPlan(id, binding, null);

@@ -27,6 +27,16 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
         string Name(uint id) => names.TryGetValue(id, out var name) ? name : $"技能 #{id}";
     }
 
+    internal bool HasSkinning(CancellationToken token)
+    {
+        var book = memory.Relative(memory.Layout.Book, 0x70);
+        var (spells, complete) = ReadPlayerBook(book, token);
+        var learned = spells.Contains(8613) || spells.Contains(1240952);
+        Require((complete || learned) && memory.Relative(memory.Layout.Book + 0x58, 0x18).AsSpan()
+            .SequenceEqual(book.AsSpan(0x58, 0x18)), "剥皮技能未核实");
+        return learned;
+    }
+
     internal void Accept(PublishedWowSnapshot<SkillNamesSnapshot> publication) => _publishedNames = publication.Value.Names;
 
     internal ImmutableDictionary<uint, string> ObserveNames(IEnumerable<uint> ids, CancellationToken token)

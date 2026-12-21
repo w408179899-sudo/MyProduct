@@ -69,14 +69,14 @@ internal static partial class HuntTests
         var clock = new Clock();
         var logger = new InMemoryAppLogger();
         var route = new HuntRouteSettings { MapId = Scope.Map + 1, Points = [Start] };
-        var hunt = new HuntController(Settings with { Mode = HuntMode.Path, HuntRoute = route }, game, logger, [], [], clock);
+        var hunt = new HuntController(Settings with { Mode = HuntMode.Path, HuntAreas = [new(new(Scope.Map + 1, Start), 30)] }, game, logger, [], [], clock);
         await hunt.TickAsync(default);
         clock.Advance(80);
         await hunt.TickAsync(default);
         var pending = logger.Entries.Single(entry => entry.EventName == "hunt.startup.pending");
-        Check(Equals(pending.Fields["stage"], "route_map_mismatch") && Equals(pending.Fields["mapId"], Scope.Map) &&
+        Check(Equals(pending.Fields["stage"], "area_map_mismatch") && Equals(pending.Fields["mapId"], Scope.Map) &&
               Equals(pending.Fields["routeMapId"], route.MapId) && game.Inputs.Count == 0,
-            "路径地图不对时记录当前和配置的地图，每轮重复检查不刷日志。");
+            "打怪点地图不对时记录当前和配置的地图，每轮重复检查不刷日志。");
         clock.Advance(10000);
         await hunt.TickAsync(default);
         Check(logger.Entries.Count(entry => entry.EventName == "hunt.startup.pending") == 2,
@@ -86,7 +86,7 @@ internal static partial class HuntTests
         await hunt.TickAsync(default);
         await hunt.TickAsync(default);
         var heartbeat = logger.Entries.Single(e => e.EventName == "hunt.step.completed");
-        Check(heartbeat.Fields["stepId"] is 4L && heartbeat.Fields["stage"] is "route_map_mismatch" &&
+        Check(heartbeat.Fields["stepId"] is 4L && heartbeat.Fields["stage"] is "area_map_mismatch" &&
             Equals(heartbeat.Fields["mapId"], Scope.Map), "持续等待时每三十秒记录一次轮次和阶段。");
         game.WorldRead = _ => { clock.Advance(3100); return Task.FromResult(game.World); };
         await hunt.TickAsync(default);

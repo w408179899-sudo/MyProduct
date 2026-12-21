@@ -125,7 +125,9 @@ internal sealed partial class RouteSettingsEditor : UserControl
         var edits = AtHeight(Toolbar(_replacePoint, _insertBefore, _insertPoint, _deletePoint, _undo), 36);
         _loop.Visible = _reverseAtEnd.Visible = !cleanup;
         var options = AtHeight(Toolbar(_loop, _reverseAtEnd, _stopOnDeath), 27);
-        var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius, FieldLabel(UiText.Get("米")));
+        // Keep legacy shared-route values on round trips without offering a hunt-radius binding.
+        var radiusOptions = Toolbar(_bindStationaryRadius, _stationaryRadius);
+        foreach (Control legacy in radiusOptions.Controls) legacy.Visible = false;
         if (revive)
         {
             SettingsLayout.AddRowFields(radiusOptions, FieldLabel(UiText.Get("主动怪清除半径")), _clearThreatRadius, FieldLabel(UiText.Get("米")));
@@ -137,7 +139,7 @@ internal sealed partial class RouteSettingsEditor : UserControl
             clearThreat.Visible = false;
             radiusOptions.Controls.Add(clearThreat);
         }
-        radiusOptions.Visible = !cleanup;
+        radiusOptions.Visible = revive;
         AddSection(UiText.Get("编辑路线点与运行选项"), coordinates, edits, options, AtHeight(radiusOptions, 36));
         layout.ResumeLayout(false);
         Controls.Add(layout);

@@ -100,6 +100,17 @@ internal sealed partial class AccountSettingsForm : Form
                 readInventory: readInventory, showManualNavigation: showManualNavigation,
                 watchRadarPosition: watchRadarPosition, freeHuntPoints: _freeHuntPoints, testMouse: testMouse);
         }
+        var radarPosition = readNavigationPosition ?? readRoutePosition;
+        NavigateToCoordinate? navigateWithCalibration = navigate is null ? null : (request, progress, token) =>
+            navigate(request.Walk ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token);
+        var canOpenRadar = radarPosition is not null && radarMaps is not null;
+        Action<FreeHuntStart>? pointReceiver = null;
+        if (canOpenRadar)
+            _pickArea = apply =>
+            {
+                pointReceiver = apply;
+                OpenRadar(RadarPreviewKind.ClientMesh, setFreeStart: point => pointReceiver?.Invoke(point));
+            };
         _accountName = account.Name;
         Name = _cloudDocument is null ? "accountConfigurationDialog" : "cloudSchemeEditor";
         Text = _cloudDocument is { } document ? UiText.Format("云端方案 - {0}", document.Info.Name) :
@@ -136,8 +147,7 @@ internal sealed partial class AccountSettingsForm : Form
         var motionPage = Page(UiText.Get("鼠标移动"), "mouseMotionPage");
         var specialPage = Page(UiText.Get("特殊设置"), "specialSettingsPage");
         _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage, specialPage]);
-        if ((_cloudDraft?.Automation ?? account.Automation)?.Mode != HuntMode.Free) _tabs.TabPages.Add(_pathPage);
-        _mode.SelectedIndexChanged += (_, _) => UpdatePathTabVisibility();
+        _tabs.TabPages.Add(_pathPage);
         Disposed += (_, _) =>
         {
             _manualMaintenanceRequest?.Cancel();
@@ -202,14 +212,10 @@ internal sealed partial class AccountSettingsForm : Form
             _motion = new MouseMotionEditor(_settings.MouseMotion, MarkDirty, testMouse);
             motionPage.Controls.Add(_motion);
         });
-        var radarPosition = readNavigationPosition ?? readRoutePosition;
-        NavigateToCoordinate? navigateWithCalibration = navigate is null ? null : (request, progress, token) =>
-            navigate(request.Walk ? request with { CameraCalibration = ReadCameraCalibration() } : request, progress, token);
-        var canOpenRadar = radarPosition is not null && radarMaps is not null;
         _pickFreeStart.Enabled = canOpenRadar;
         _pickFreeStart.Click += (_, _) =>
         {
-            OpenRadar(RadarPreviewKind.ClientMesh, setFreeStart: start =>
+            _pickArea?.Invoke(start =>
             {
                 ApplyFreeHuntStart(start);
                 MarkDirty();
@@ -401,7 +407,7 @@ internal sealed partial class AccountSettingsForm : Form
         _obstacle.LoadSettings(_settings.Obstacle);
         foreach (var editor in _routeEditors)
         {
-            editor.SettingsChanged += (_, _) => { UpdateRouteLinks(); MarkDirty(); };
+            editor.SettingsChanged += (_, _) => MarkDirty();
             editor.RoutesChanged += (_, _) => RefreshRouteLibraries();
             editor.ExecutionFinished += CloseAfterRouteExecution;
             editor.LibraryEditFinished += CloseAfterRouteExecution;
@@ -417,7 +423,8 @@ internal sealed partial class AccountSettingsForm : Form
         var obstacle = Button(UiText.Get("绕障设置"), "openObstacleSettings");
         obstacle.Click += (_, _) => _pathTabs.SelectTab("obstaclePage");
         var layout = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 0) };
-        var toolbar = Row(Caption(UiText.Get("末尾加点间距")), _pointSpacing, Caption(UiText.Get("米")), obstacle);
+        var toolbar = Row(Caption(UiText.Get("末尾加点间距")), _pointSpacing, Caption(UiText.Get("米")),
+            Caption(UiText.Get("到点判定距离")), _reachDistance, Caption(UiText.Get("米")), obstacle);
         toolbar.AutoSize = false;
         toolbar.Height = 38;
         layout.Controls.Add(_pathTabs);
@@ -483,7 +490,6 @@ internal sealed partial class AccountSettingsForm : Form
         _cleanupRoute?.LoadSettings(normalized.CleanupRoute);
         _obstacle?.LoadSettings(normalized.Obstacle);
         if (_skillPage.HasChildren) ApplySkillSettings(normalized.Skills);
-        UpdateRouteLinks();
     }
 
     private AccountAutomationSettings ReadAutomationSettings() => ReadHuntSettings() with

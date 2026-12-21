@@ -204,7 +204,10 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
                 cmd.CommandText = "INSERT INTO sites VALUES($map,$guid,$entry,$x,$y,$z,$payload)";
                 added++;
             }
-            cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(site with { ObservedAt = time }));
+            // Passive merchant observations do not sample profession titles.
+            var services = old?.EntryId == site.EntryId && old.Name == site.Name
+                ? site.Services | (old.Services & CampNpcServices.Skinning) : site.Services;
+            cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(site with { ObservedAt = time, Services = services }));
             cmd.ExecuteNonQuery();
             if (site.Services.HasFlag(CampNpcServices.Flight))
                 changes?.Add((site, old is null ? "added" : "updated"));

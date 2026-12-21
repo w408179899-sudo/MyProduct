@@ -30,19 +30,55 @@ internal sealed partial class HuntController
     private int _freeSelectAttempts;
     private DateTimeOffset _freeTargetStartedAt;
     private (Guid Target, string Result)? _reportedPetCandidate;
-    private bool IsFreeHunt => settings.Mode == HuntMode.Free;
+    // The worker supplies navigation for all three modes.
+    private bool IsFreeHunt => navigation is not null || settings.Mode == HuntMode.Free;
+    private bool Limited => settings.Mode != HuntMode.Free;
+    private bool UseStartingPosition => settings.Mode switch
+    {
+        HuntMode.Stationary => settings.StationaryCenter is null,
+        HuntMode.Path => settings.HuntAreas.Count == 0,
+        _ => false
+    };
+    private int _areaIndex;
+    private HuntArea? _area;
+    private FreeHuntStart? CurrentCenter => Limited ? _area?.Center : settings.FreeHunt.Start;
+
+    private void SetArea(HuntWorld frame, int index)
+    {
+        ResetAreaRetry();
+        _areaIndex = index;
+        _area = settings.Mode == HuntMode.Path && settings.HuntAreas.Count > 0
+            ? settings.HuntAreas[index]
+            : new(settings.Mode == HuntMode.Stationary && settings.StationaryCenter is { } center
+                ? center : new(frame.Position.MapId, frame.Position.Point),
+                settings.Mode == HuntMode.Path ? settings.PathRadius : settings.StationaryRadius);
+        _home = _area.Center.Point;
+        _homeMap = _area.Center.MapId;
+        _freeStarted = false;
+        _freeCenterLanding = null;
+        _nextFreeCenterRetry = default;
+        _stationaryRecovery = null;
+        logger.Info("hunt.area.selected", new Dictionary<string, object?>
+        {
+            ["index"] = index, ["center"] = _area.Center, ["radius"] = _area.Radius
+        });
+    }
+
+    private bool OutsideArea(HuntWorld frame) => Limited && !frame.Target.Defending &&
+        (frame.Target.Position is not { } point || !InsideHuntArea(frame, point));
     private IHuntNavigation FreeNavigation => navigation ?? throw new InvalidOperationException("自由打怪缺少地面寻路服务。");
 
     private async Task<bool> ReachFreeStartAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles, CancellationToken token)
     {
         if (_freeStarted) return true;
-        if (settings.FreeHunt.Start is not { } start)
+        if (CurrentCenter is not { } start)
         {
             _freeStarted = true;
             return true;
         }
 
+        if (Limited) return await ReachAreaAsync(frame, start, token).ConfigureAwait(false);
         var started = _clock.GetTimestamp();
         if (await FindFreeTravelTargetAsync(frame, nearby, monsterObstacles, token).ConfigureAwait(false) is { } target)
         {
@@ -59,6 +95,54 @@ internal sealed partial class HuntController
         return false;
     }
 
+    private async Task<bool> ReachAreaAsync(HuntWorld frame, FreeHuntStart center, CancellationToken token)
+    {
+        SetState(HuntState.TravelToStart);
+        if (center.MapId != frame.Position.MapId)
+        {
+            TrackStartup("area_map_mismatch", center.MapId);
+            if (_clock.GetUtcNow() < _nextFreeCenterRetry) return false;
+            logger.Warn("hunt.area.map_mismatch", new Dictionary<string, object?>
+                { ["mapId"] = frame.Position.MapId, ["areaMap"] = center.MapId });
+            if (settings.Mode == HuntMode.Path && settings.HuntAreas.Count > 1)
+            {
+                var next = Enumerable.Range(1, settings.HuntAreas.Count - 1)
+                    .Select(offset => (_areaIndex + offset) % settings.HuntAreas.Count)
+                    .FirstOrDefault(i => settings.HuntAreas[i].Center.MapId == frame.Position.MapId, -1);
+                if (next >= 0) { SetArea(frame, next); return false; }
+            }
+            _nextFreeCenterRetry = _clock.GetUtcNow() + ExplorationRetry;
+            return false;
+        }
+        if (IsAtNavigationPoint(frame.Position.Point, center.Point, AreaReach))
+        {
+            FinishTaxiLeg("area");
+            WaitAtFreeCenter();
+            return true;
+        }
+        var moved = await MoveAreaPointAsync(frame, center.Point, token).ConfigureAwait(false);
+        if (moved == HuntMove.Arrived)
+        {
+            FinishTaxiLeg("area");
+            ResetAreaRetry();
+            WaitAtFreeCenter();
+        }
+        else if (moved == HuntMove.Blocked)
+        {
+            FinishTaxiLeg("area");
+            if (settings.Mode == HuntMode.Path && settings.HuntAreas.Count > 1)
+                SetArea(frame, (_areaIndex + 1) % settings.HuntAreas.Count);
+            else
+            {
+                ResetAreaRetry();
+                _nextAreaAttempt = _clock.GetUtcNow() + ExplorationRetry;
+            }
+        }
+        return false;
+    }
+
+    private const decimal AreaReach = 1m;
+
     private async Task ReturnToFreeCenterAsync(HuntWorld frame, FreeHuntStart center,
         HuntMonsterObstacles monsterObstacles, CancellationToken token, bool allowFlight = false)
     {
@@ -67,6 +151,7 @@ internal sealed partial class HuntController
             _freeCenterLanding is { } landing && IsAtNavigationPoint(point, landing, FreeCenterReach)))
         {
             _blocks.Arrived(center.Point);
+            _stationaryRecovery = null;
             if (_escape is not null) ResetEscape("center_reached", point);
             WaitAtFreeCenter();
             if (!allowFlight && observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
@@ -114,10 +199,20 @@ internal sealed partial class HuntController
                 dynamicObstacles.Circles.Count > 0 && PlanGround(WithBlocks(HuntMonsterObstacles.Empty)) is not null;
             var attempt = waiting || _clock.GetUtcNow() < _nextNavigationRecovery || frame.PlayerCastingOrChanneling ||
                 frame.Target.Defending ? 0 : _blocks.Record(point, center.Point, null, _clock.GetUtcNow());
+            // A block site spans ten yards. Only escalate short recoveries that actually stayed within one.
+            var stationary = attempt > HuntBlockMemory.Limit && _stationaryRecovery is { Failures: HuntBlockMemory.Limit } recovery &&
+                PathRecordingBuffer.Distance(recovery.Origin, point) < 1;
             if (attempt > 0 && (_escape is not null || attempt > HuntBlockMemory.Limit) &&
-                FreeNavigation.IsOutsideWalkableGround(frame.Position, token))
+                (stationary || _escapingStationaryBlock || FreeNavigation.IsOutsideWalkableGround(frame.Position, token)))
             {
+                if (stationary && _escape is null)
+                    logger.Warn("hunt.free.stationary_escape", new Dictionary<string, object?>
+                    {
+                        ["mapId"] = center.MapId, ["start"] = point, ["goal"] = center.Point,
+                        ["recoveryAttempts"] = HuntBlockMemory.Limit, ["origin"] = _stationaryRecovery?.Origin
+                    });
                 await EscapeGroundAsync(frame, center.Point, monsterObstacles, token).ConfigureAwait(false);
+                if (stationary) _escapingStationaryBlock = _escape is not null;
                 return;
             }
             var canRecover = attempt is > 0 and <= HuntBlockMemory.Limit;
@@ -134,13 +229,18 @@ internal sealed partial class HuntController
             // A short step can get us back onto the mesh. It does not prove the destination is connected.
             if (canRecover)
             {
-                await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token,
+                if (attempt == 1) _stationaryRecovery = null;
+                var result = await TryRecoverNavigationAsync(frame, center.Point, HuntTravelMovementGuard(), token,
                     recoverStart: !allowFlight).ConfigureAwait(false);
+                _stationaryRecovery = result == HuntMove.Blocked
+                    ? (_stationaryRecovery?.Origin ?? point, (_stationaryRecovery?.Failures ?? 0) + 1)
+                    : null;
             }
             _nextFreeCenterRetry = _clock.GetUtcNow() + ExplorationRetry;
             return;
         }
 
+        _stationaryRecovery = null;
         LogEscapeRoute(route);
         var moved = await FollowFreeRouteAsync(frame, route, keepMoving, token, routeProgress: routeProgress, navigationReach: Math.Min(settings.NavigationReach, FreeCenterReach)).ConfigureAwait(false);
         if (routeChanged) _nextFreeCenterRetry = default;
@@ -227,7 +327,10 @@ internal sealed partial class HuntController
             FindFreeTargetWithLowAggressor(frame, units, allUnits, token, obstacles, view);
         if (!defense)
             ReportStartupReady(allUnits?.Count ?? units.Count,
-                choice is not null ? "target_candidate" : settings.FreeHunt.Start is not null ? "free_center" : "explore",
+                choice is not null ? "target_candidate" :
+                    settings.Mode == HuntMode.Path && settings.HuntAreas.Count > 1 ? "next_area" :
+                    Limited && !settings.ReturnHomeWhenIdle ? "wait_for_target" :
+                    CurrentCenter is not null ? "free_center" : "explore",
                 choice?.Monster.Id, units.Count);
         if (choice is { } target)
         {
@@ -244,7 +347,30 @@ internal sealed partial class HuntController
             SetState(HuntState.Acquire);
             return;
         }
-        if (settings.FreeHunt.Start is { } center)
+        if (settings.Mode == HuntMode.Path && settings.HuntAreas.Count > 1)
+        {
+            ResetEngagement();
+            SetArea(frame, (_areaIndex + 1) % settings.HuntAreas.Count);
+            SetState(HuntState.TravelToStart);
+            return;
+        }
+        if (settings.Mode == HuntMode.Stationary && settings.ReturnHomeWhenIdle)
+        {
+            if (!await ReturnHomeAsync(frame, AreaReach, token, searchWhileMoving: true).ConfigureAwait(false))
+            {
+                SetState(HuntState.Acquire);
+                if (observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
+            }
+            return;
+        }
+        if (Limited && !settings.ReturnHomeWhenIdle && InsideHuntArea(frame, frame.Position.Point))
+        {
+            progressMonitor?.WaitingForTargets();
+            SetState(HuntState.Acquire);
+            if (observeIdle is not null) await observeIdle(frame, token).ConfigureAwait(false);
+            return;
+        }
+        if (CurrentCenter is { } center)
             await ReturnToFreeCenterAsync(frame, center, obstacles, token).ConfigureAwait(false);
         else
             await ExploreAsync(frame, obstacles, token).ConfigureAwait(false);
@@ -603,7 +729,7 @@ internal sealed partial class HuntController
                     }
                 }
                 if (_engaged != id) return true;
-                if (!IsSelectedFreeCandidate(current, id))
+                if (!IsSelectedFreeCandidate(current, id) || !_engagedDefense && OutsideArea(current))
                 {
                     stopReason = "target_invalid";
                     return false;
@@ -702,6 +828,13 @@ internal sealed partial class HuntController
     private async Task TryRequestFreeSelectionAsync(HuntWorld frame, Guid target, long started, CancellationToken token,
         bool requireAttacker = false, bool directShot = false)
     {
+        if (Limited && !_nominatedDefense)
+        {
+            var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+            if (survey?.Session != frame.Session ||
+                survey.Units.FirstOrDefault(unit => unit.Id == target)?.Position is not { } position ||
+                !InsideHuntArea(frame, position) || frame.Target.Id == target && OutsideArea(frame)) return;
+        }
         _straightShotTarget = Guid.Empty;
         if (IsSelectedFreeCandidate(frame, target))
         {
@@ -925,7 +1058,7 @@ internal sealed partial class HuntController
         string? reason = null;
         var replans = 0;
         var straightShot = StraightShot;
-        var direct = straightShot || IsFreeHunt
+        var direct = (straightShot || IsFreeHunt) && (!Limited || _lastAttackSight != AttackSight.Blocked)
             ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: !straightShot, trackTarget: true).ConfigureAwait(false)
             : null;
         if (direct is not (null or HuntMove.Blocked) || reason is not null)

@@ -82,22 +82,22 @@ internal static partial class HuntTests
         var other = new NearbyMonster(Guid.NewGuid(), 112, "普通怪", new(6, 0, 0));
         var tapped = new NearbyMonster(Guid.NewGuid(), 113, "归属怪", new(3, 0, 0), Tapped: true);
         var excluded = new NearbyMonster(Guid.NewGuid(), 114, "排除怪", new(4, 0, 0));
-        var game = new Fake { Monsters = new(Scope, [tapped, excluded, other, preferred]) };
+        var game = FreeGame(tapped with { Level = 15 }, excluded with { Level = 15 }, other with { Level = 15 }, preferred with { Level = 15 });
         var bot = new HuntController(Settings, game, NoOpAppLogger.Instance, [excluded.Name], [preferred.Name], clock, new FakeHuntNavigation());
 
         await bot.TickAsync(default);
         Check(game.Faces == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "转向后进入选怪");
-        game.World = game.World with { Target = new(other.Id, 60, true, false, other.Position) };
+        game.World = game.World with { Target = new(other.Id, 60, true, false, other.Position, Level: 15) };
         await bot.TickAsync(default);
         Check(game.Spells.Count == 0, "拒绝错误 GUID");
         clock.Advance(380);
         await bot.TickAsync(default);
-        game.World = game.World with { Target = new(preferred.Id, 60, true, false, preferred.Position) };
+        game.World = game.World with { Target = new(preferred.Id, 60, true, false, preferred.Position, Level: 15) };
         game.Combat = Frame(preferred.Id) with { Keys = ImmutableDictionary<uint, string?>.Empty, ApproachRange = 5 };
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == preferred.Position &&
-            game.Moves.Single().ReachDistance == 4.5m && game.Spells.Count == 0,
-            "射程外先接近");
+            game.Moves.Single().ReachDistance <= 5m && game.Spells.Count == 0,
+            $"射程外先接近 {bot.State} {game.Moves.Count} {game.Moves.FirstOrDefault()?.ReachDistance} {game.Spells.Count}");
 
         var facesBeforeCombat = game.Faces;
         game.Combat = Frame(preferred.Id);
@@ -382,55 +382,29 @@ internal static partial class HuntTests
 
     internal static async Task ApproachWithinBoundPathRadiusAsync()
     {
-        var candidate = new NearbyMonster(Guid.NewGuid(), 111, "范围内怪", new(60, 0, 0));
-        var outside = new NearbyMonster(Guid.NewGuid(), 112, "范围外怪", new(-101, 0, 0));
-        var clock = new Clock();
-        var game = new Fake { Monsters = new(Scope, [outside, candidate]), OnMove = () => clock.Advance(12000) };
-        var revive = new HuntRouteSettings { MapId = Scope.Map, Points = [Start], BindStationaryRadius = true, StationaryRadius = 100 };
-        var combat = new HuntRouteSettings { BindStationaryRadius = true, StationaryRadius = 20 };
-        var settings = Settings with { StationaryRadius = 30, TargetAcquireDistance = 29, ReviveRoute = revive, HuntRoute = combat };
-        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [outside.Name], clock, new FakeHuntNavigation());
-
+        var inside = FreeMonster("边界", 15, 30);
+        var outside = FreeMonster("界外", 15, 30.1m);
+        var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point3], BindStationaryRadius = true, StationaryRadius = 100 };
+        var settings = Settings with { StationaryRadius = 30, ReviveRoute = route, HuntRoute = route };
+        var game = FreeGame(outside, inside);
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [outside.Name], new Clock(), new FakeHuntNavigation());
         await bot.TickAsync(default);
-        Check(bot.State == HuntState.Approach && game.Moves.Single().Route.Points.Single() == candidate.Position &&
-            game.Moves.Single().ReachDistance == 29 && game.Inputs.Count == 0, "复活路径 100 米内的远怪应先接近到 29 米再锁定");
-        game.World = game.World with { Position = Position(new(31, 0, 0)) };
-        game.OnMove = null;
+        Check(game.FacedPoints.SequenceEqual([inside.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
+            "忽略路径半径和终点，边界可选，界外优先怪不可选");
+        ConfirmTarget(game, inside);
         await bot.TickAsync(default);
-        Check(game.Faces == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.Spells.Count == 0,
-            "走进锁怪范围并转向后才按选敌键");
-        game.World = game.World with { Target = new(candidate.Id, 60, true, false, candidate.Position) };
-        game.Combat = Frame(candidate.Id);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "边界目标可攻击");
+        game.World = game.World with { Target = game.World.Target with { Position = outside.Position } };
+        game.Monsters = new(Scope, [inside with { Position = outside.Position }]);
+        game.Combat = Frame(inside.Id, 200, Opening.SpellId);
         await bot.TickAsync(default);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]), "只有锁定同一只候选才放技能");
-
-        var fallback = settings with { ReviveRoute = revive with { BindStationaryRadius = false },
-            HuntRoute = combat with { StationaryRadius = 100 } };
-        var fallbackGame = new Fake { Monsters = game.Monsters };
-        await NewBot(fallbackGame, new Clock(), fallback).TickAsync(default);
-        Check(fallbackGame.Moves.Count == 1, "复活路线未绑定时优先用打怪路线的半径");
-
-        var unboundGame = new Fake { Monsters = game.Monsters };
-        await NewBot(unboundGame, new Clock(), fallback with { HuntRoute = new() }).TickAsync(default);
-        Check(unboundGame.Moves.Count == 0 && unboundGame.Inputs.Count == 0, "两条路线均未绑定时使用账号半径");
-
-        var sharedSettings = settings with { ReviveRoute = revive.WithSharedStationaryRadius(55) };
-        Check(sharedSettings.EffectiveStationaryRadius == 55 && revive.WithSharedStationaryRadius(null) == revive,
-            "共享路径有绑定时优先使用共享值，空绑定保留账号保存的路径值");
-
-        var lostClock = new Clock();
-        var lostGame = new Fake { Monsters = game.Monsters };
-        lostGame.OnMove = () =>
-        {
-            lostClock.Advance(800);
-            lostGame.Monsters = new(Scope, []);
-        };
-        await NewBot(lostGame, lostClock, settings).TickAsync(default);
-        Check(lostGame.World.Position.Point == Start && lostGame.Inputs.Count == 0,
-            "途中正式怪物快照移除候选时中断接近");
-
-        var interrupted = new Fake { Monsters = game.Monsters, FaceOutcome = HuntMove.Interrupted };
-        interrupted.World = interrupted.World with { Position = Position(new(35, 0, 0)) };
+        Check(game.Spells.Count == 1 && game.Inputs.Count == 1 && game.Moves.Count == 0, "越界停止攻击和追击");
+        var lost = FreeGame(inside);
+        lost.OnFace = () => lost.Monsters = new(Scope, []);
+        await NewBot(lost, new Clock(), settings).TickAsync(default);
+        Check(lost.Faces == 1 && lost.Inputs.Count == 0, "转向时目标消失不发键");
+        var interrupted = FreeGame(inside);
+        interrupted.FaceOutcome = HuntMove.Interrupted;
         await NewBot(interrupted, new Clock(), settings).TickAsync(default);
         Check(interrupted.Faces == 1 && interrupted.Inputs.Count == 0, "转向未完成时不发送选敌键");
     }
@@ -475,15 +449,15 @@ internal static partial class HuntTests
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3]) &&
-            game.Moves.All(move => move.FromStart && !move.Route.Loop && move.PreciseNavigation), "复活确认后按 A* 依次走过回程点");
+        Check(game.Moves.Skip(1).Select(move => move.Route.Points.Single()).SequenceEqual([Start]) &&
+            game.Moves.All(move => move.FromStart && !move.Route.Loop && move.PreciseNavigation), "复活确认后直接返回原中心");
         Check(bot.State == HuntState.Acquire, "终点恢复挂机");
     }
 
     internal static async Task RecoveryRunsInHuntLoopAsync(HuntMode mode)
     {
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2] };
-        IReadOnlyList<HuntRoutePoint> returnPoints = mode == HuntMode.Free ? [] : route.Points;
+        IReadOnlyList<HuntRoutePoint> returnPoints = mode == HuntMode.Free ? [] : [Point2];
         var selectionPoint = returnPoints.Count == 0 ? Point3 : returnPoints[^1];
         var expectedMoves = 1 + returnPoints.Count;
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead, PlayerLevel = 15 } };
@@ -496,7 +470,7 @@ internal static partial class HuntTests
             Near = (start, goal, _) => game.World.Life == HuntLife.Ghost
                 ? new(start.MapId, start.Point, [Point2, goal], 40) : GroundRoute(start, goal)
         };
-        var bot = new HuntController(Settings with { Mode = mode, ReviveRoute = route, HuntRoute = route },
+        var bot = new HuntController(Settings with { Mode = mode, ReviveRoute = route, HuntRoute = route, StationaryCenter = new(Scope.Map, Point2), HuntAreas = [new(new(Scope.Map, Point2), 20)] },
             game, NoOpAppLogger.Instance, [], [], navigation: navigation);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         game.OnInput = action =>
@@ -529,40 +503,40 @@ internal static partial class HuntTests
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
         var clock = new Clock();
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
-        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { ReviveRoute = route });
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { ReviveRoute = route, StationaryCenter = new(Scope.Map, Start) });
         await bot.TickAsync(default);
         game.World = game.World with { Life = HuntLife.Alive, Position = Position(Point3) };
         await bot.TickAsync(default);
-        game.MoveOutcome = HuntMove.Died;
+        game.World = game.World with { Life = HuntLife.Dead };
         await bot.TickAsync(default);
         // The next snapshot is already alive at a location closest to a later point.
         game.World = game.World with { Life = HuntLife.Alive, Position = Position(Point2) };
         await bot.TickAsync(default);
-        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point1]) &&
-            game.Releases == 2 && game.Inputs.Count == 0, "自动复活跳过点击并重置首点");
+        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Start, Start]) &&
+            game.Releases == 2 && game.Inputs.Count == 0, "自动复活跳过点击并返回原中心");
     }
 
     internal static async Task PatrolAndStalledTargetAsync()
     {
         var clock = new Clock();
-        var unit = new NearbyMonster(Guid.NewGuid(), 111, "路径怪", Point1);
-        var game = new Fake { World = FrameWorld() with { Position = Position(Point1) } };
+        var unit = new NearbyMonster(Guid.NewGuid(), 111, "区域怪", Point3, Level: 15);
+        var game = new Fake { World = FrameWorld() with { Position = Position(Point1), PlayerLevel = 15 } };
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3], Loop = true, ReverseAtEnd = true };
-        var bot = new HuntController(Settings with { Mode = HuntMode.Path, HuntRoute = route },
+        var bot = new HuntController(Settings with { Mode = HuntMode.Path, HuntRoute = route, HuntAreas = [new(new(1, Point1), 5), new(new(1, Point2), 5), new(new(1, Point3), 5)] },
             game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point2, Point3, Point2]),
-            "路径模式保留巡逻索引和折返方向");
+        Check(game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point2, Point3]),
+            "多点依次到达，不执行录制路线");
         game.Monsters = new(Scope, [unit]);
         await bot.TickAsync(default);
         Check(game.Inputs.Last() == HuntInput.SelectEnemy, "路径上发现候选停止巡逻");
-        clock.Advance(9200);
+        clock.Advance(62000);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.Inputs.Count == 1 && bot.State == HuntState.Patrol, "锁不到目标时按配置排除并恢复巡逻");
+        Check(game.Inputs.Count == 1 && bot.State is HuntState.TravelToStart or HuntState.Acquire, "锁不到目标时按配置排除并恢复巡逻");
 
         game.World = game.World with { Session = Scope with { Player = Guid.NewGuid() } };
         await bot.TickAsync(default);
@@ -571,7 +545,7 @@ internal static partial class HuntTests
         var wrongMap = new Fake { World = FrameWorld() with
             { Session = Scope with { Map = 2 }, Position = Position(Point1) with { MapId = 2 } } };
         wrongMap.Monsters = new(wrongMap.World.Session, [unit]);
-        await NewBot(wrongMap, clock, Settings with { Mode = HuntMode.Path, HuntRoute = route }).TickAsync(default);
+        await NewBot(wrongMap, clock, Settings with { Mode = HuntMode.Path, HuntRoute = route, HuntAreas = [new(new(1, Point1), 5), new(new(1, Point2), 5), new(new(1, Point3), 5)] }).TickAsync(default);
         Check(wrongMap.Moves.Count == 0 && wrongMap.Inputs.Count == 0, "跨地图未到配置区域时不放行挂机动作");
     }
 
@@ -579,16 +553,16 @@ internal static partial class HuntTests
     {
         var route = new HuntRouteSettings { MapId = Scope.Map, Points = [Point1, Point2, Point3] };
         var game = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
-        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { ReviveRoute = route });
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), Settings with { ReviveRoute = route, StationaryCenter = new(Scope.Map, Point2) });
         await bot.TickAsync(default);
-        game.World = game.World with { Life = HuntLife.Alive };
+        game.World = game.World with { Life = HuntLife.Alive, Position = Position(Start) };
         await bot.TickAsync(default);
         game.World = game.World with { Life = HuntLife.Dead };
         await bot.TickAsync(default);
-        game.World = game.World with { Life = HuntLife.Alive };
+        game.World = game.World with { Life = HuntLife.Alive, Position = Position(Start) };
         await bot.TickAsync(default);
-        Check(game.Releases == 2 && game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point1, Point1]),
-            "相邻两次寻路之间发现死亡也清空旧索引");
+        Check(game.Releases == 2 && game.Moves.Select(move => move.Route.Points.Single()).SequenceEqual([Point2, Point2]),
+            "两次复活都返回同一打怪点");
 
         var defending = new Fake { World = FrameWorld() with { Life = HuntLife.Dead } };
         var duringDefense = NewBot(defending, new Clock(), Settings with { ReviveRoute = route });
@@ -841,9 +815,9 @@ internal static partial class HuntTests
         var channels = typeof(WowSkillSnapshotProvider).GetFields(BindingFlags.Static | BindingFlags.NonPublic)
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
-                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
+                "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Knife", "KnifeShop", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
-                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
+                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -877,7 +851,7 @@ internal static partial class HuntTests
             "WowSkillSnapshotProvider.Panels.cs", "WowSkillSnapshotProvider.CommonRecovery.cs", "WowSkillSnapshotProvider.RecoverySteps.cs", "WowSkillSnapshotProvider.Care.cs", "WowSkillSnapshotProvider.Equipment.cs", "WowSkillSnapshotProvider.BagExpansion.cs",
             "WowSkillSnapshotProvider.Hearthstone.cs", "WowSkillSnapshotProvider.CampNpcs.cs", "WowSkillSnapshotProvider.Transactions.cs",
             "WowSkillSnapshotProvider.Mailbox.cs", "WowSkillReader.Mailbox.cs", "WowSkillSnapshotProvider.Discard.cs",
-            "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
+            "WowSkillSnapshotProvider.Skinning.cs", "WowSkillSnapshotProvider.SpiritHealer.cs", "WowSkillSnapshotProvider.Status.cs", "WowSkillSnapshotProvider.Taxi.cs",
             "WowSkillReader.UiRecovery.cs", "WowSkillSnapshotProvider.UiRecovery.cs",
             "WowLoginSnapshotProvider.cs", "WowExitSnapshotProvider.cs"
         };

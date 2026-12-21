@@ -45,6 +45,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal bool TraversalVerified { get; init; }
     internal bool RevivalCoverageVerified { get; init; }
     internal TargetReadings? TargetReadings { get; init; }
+    internal bool AttackMissed { get; init; }
     internal CombatActionReadings? CombatActions { get; init; }
     internal CareActionReadings? CareActions { get; init; }
     internal StatusActionReadings? StatusActions { get; init; }
@@ -651,6 +652,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private static string? CastKey(SkillCombatFrame frame, uint spellId, bool opening, bool melee)
     {
+        if (spellId == MeleeStart.Spell && frame.Attack is not null) return frame.MeleeStartKey;
         if (opening) return frame.OpeningKey(spellId);
         return frame.IsMeleeReady(spellId) == melee ? frame.ReadyKey(spellId) : null;
     }
@@ -1201,6 +1203,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         HearthstoneBinding binding => binding.Session == session,
         MaintenanceSupplyFields supplies => supplies.Session == session,
         SelectedCleanupNpc cleanup => cleanup.Npc is null || cleanup.Npc.MapId == session.Map,
+        TrainerUi trainer => trainer.Session == session,
         CampNpcSurvey camp => camp.Session == session && camp.Npcs.All(npc => npc.IsValid && npc.MapId == session.Map),
         _ => true // Inventory and durability lack embedded session fields; capture validates their live session before and after the read.
     };
@@ -1446,6 +1449,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return current.Target == prior.Target
             ? current with
             {
+                Attack = observation.AttackMissed ? prior.Attack : current.Attack,
                 Keys = prior.Keys.SetItems(current.Keys),
                 RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness),
                 MeleeReadiness = current.MeleeDistance is { } distance && HunterCombatDistance.AllowsInput(melee: true, distance)

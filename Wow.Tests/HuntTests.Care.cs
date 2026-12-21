@@ -192,7 +192,7 @@ internal static partial class HuntTests
         var game = new Fake { Care = ready with { Pet = ready.Pet! with { Health = new(95, 100) } } };
         var controller = new HuntController(Settings with
         {
-            Mode = HuntMode.Path, HuntRoute = new() { MapId = Scope.Map, Points = [Point2, Point3] },
+            Mode = HuntMode.Path, HuntAreas = [new(new(Scope.Map, Point2), 10), new(new(Scope.Map, Point3), 10)],
             Care = new() { Rules = [heal] }
         }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
         game.FollowMovement = async (_, keepMoving, token) =>
@@ -280,7 +280,7 @@ internal static partial class HuntTests
     {
         var enemy = new NearbyMonster(Guid.NewGuid(), 111, "普通怪", new(6, 0, 0));
         var initial = CareFrame(false);
-        var game = new Fake { Care = initial, Monsters = new(Scope, [enemy]), AcceptCarePosture = false };
+        var game = new Fake { World = FrameWorld() with { PlayerLevel = 15 }, Care = initial, Monsters = new(Scope, [enemy with { Level = 15 }]), AcceptCarePosture = false };
         var bot = NewBot(game, new Clock(), Settings with
         {
             Care = new() { Rest = new() { Enabled = true, BelowHealth = 80, BelowPetHealth = 80, BelowMana = 0 } }
@@ -307,13 +307,14 @@ internal static partial class HuntTests
             Care = new() { Rest = new() { Enabled = true } }
         });
         await bot.TickAsync(default);
-        game.World = FrameWorld();
-        game.Monsters = new(Scope, [new NearbyMonster(Guid.NewGuid(), 111, "回程怪", new(6, 0, 0))]);
+        game.World = FrameWorld() with { PlayerLevel = 15 };
+        game.Monsters = new(Scope, [FreeMonster("回程怪", 15, 6)]);
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Care && !game.Inputs.Contains(HuntInput.SelectEnemy), "复活回程不能绕过低血等待");
         game.Care = game.Care with { Player = game.Care.Player with { Health = new(90, 100) } };
         await bot.TickAsync(default);
-        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "恢复后允许回程选怪");
+        await bot.TickAsync(default);
+        Check(game.Inputs.Contains(HuntInput.SelectEnemy), "恢复后允许区域选怪");
     }
 
     internal static async Task HealthBeforePullAsync()

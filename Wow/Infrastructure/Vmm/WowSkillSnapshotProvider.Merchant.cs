@@ -403,6 +403,7 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            if (button.Offer.EntryId == 7005) return null;
             var carried = limitStarterStock ? CaptureComplete(CarriedArrows, token) : null;
             if (limitStarterStock && (carried is not { CanBuyStarterBundle: true } || carried.Session != expected.Session))
                 return Reject("starter_stock");
@@ -457,8 +458,9 @@ internal sealed partial class WowSkillSnapshotProvider
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (!CanClick(MerchantShop, expected, target, controls => PageButton(controls, action), token)) return null;
-            var submitted = PublicationBoundary(MerchantShop);
+            var channel = expected.KnifeOnly ? KnifeShop : MerchantShop;
+            if (!CanClick(channel, expected, target, controls => PageButton(controls, action), token)) return null;
+            var submitted = PublicationBoundary(channel);
             await dispatch(token).ConfigureAwait(false);
             return submitted;
         }
@@ -474,7 +476,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<MerchantSellUi?> ConfirmMerchantPageAsync(MerchantSellUi expected, MerchantPageAction action,
         WowSnapshotStamp submitted, CancellationToken token) =>
-        ConfirmMerchantChangeAsync(expected, MerchantShop, submitted, ui => SameMerchant(expected, ui) && !ui.BlockingPopup &&
+        ConfirmMerchantChangeAsync(expected, expected.KnifeOnly ? KnifeShop : MerchantShop, submitted, ui => SameMerchant(expected, ui) && !ui.BlockingPopup &&
             ui.Controls is { Tab: 1 } controls &&
             (action == MerchantPageAction.Shop || controls.Page ==
                 expected.Controls!.Page + (action == MerchantPageAction.Previous ? -1 : 1)), token);

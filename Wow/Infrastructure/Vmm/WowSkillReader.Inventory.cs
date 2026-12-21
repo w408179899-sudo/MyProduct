@@ -157,7 +157,8 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
             var layout = readArrows ? _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative) : null;
             step = "merchant_window";
             return new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
-                inventoryLayout: layout, readRepair: services.HasFlag(MerchantServices.Repair)), true);
+                inventoryLayout: layout, readRepair: services.HasFlag(MerchantServices.Repair),
+                knifeOnly: services.HasFlag(MerchantServices.Knife)), true);
         }
         catch (Exception error) when (readArrows && error is not MerchantShopReadException && WowSkillMemory.IsReadIssue(error))
         {

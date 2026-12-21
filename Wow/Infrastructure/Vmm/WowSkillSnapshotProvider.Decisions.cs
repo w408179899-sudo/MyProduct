@@ -17,10 +17,12 @@ internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableAr
     internal bool Ranged => !Melee || AlsoRanged;
 }
 
+internal sealed record MeleeStartReadings(uint Mode, ImmutableArray<SkillBarEntry> Slots);
+
 internal sealed record CombatActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, float Distance, float Reach,
     bool Hunter, bool LimitReach, int Page, bool Special, int? BoundPage, byte[] Requirements, byte[] Resources,
     ImmutableArray<CombatSpellReadings> Spells, ushort? Difficulty = null, HawkSummonReadings? HawkSummons = null,
-    int AttackLimit = HuntWorld.SkillReach);
+    int AttackLimit = HuntWorld.SkillReach, MeleeStartReadings? Attack = null);
 
 internal sealed record SkillNamesSnapshot(ImmutableDictionary<uint, string> Names);
 
@@ -106,7 +108,7 @@ internal sealed partial class WowSkillSnapshotProvider
             var hawks = PublishHawkActivity(facts);
             var value = EvaluateCombat(combat.Value with { CanFight = eligible, BlockedByClaim = blockedByClaim },
                 facts, categories, hawks, out var complete);
-            return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete });
+            return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete && !combat.AttackMissed });
         }
         if (observation is SkillObservation<HuntCareSnapshot> care)
         {
@@ -207,12 +209,18 @@ internal sealed partial class WowSkillSnapshotProvider
         var melee = ImmutableDictionary.CreateBuilder<uint, SkillReadiness>();
         var ranged = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
         var opening = ImmutableDictionary.CreateBuilder<uint, OpeningSkillStatus>();
+        MeleeStart? attack = null;
         var approach = 0f;
         complete = true;
         if (frame.CanFight)
         {
             var pageBlock = facts.Special ? SkillReadiness.SpecialActionBar :
                 facts.BoundPage is { } page && page != facts.Page ? SkillReadiness.ActionBarPageChanged : (SkillReadiness?)null;
+            if (pageBlock is null && facts.Distance <= facts.AttackLimit && facts.Attack is { } start)
+            {
+                var binding = WowCombatBindings.Resolve(start.Slots, facts.Requirements, facts.Resources);
+                attack = new(start.Mode, facts.Distance, binding.Key);
+            }
             foreach (var spell in facts.Spells)
             {
                 var id = spell.SpellId;
@@ -297,6 +305,7 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         return frame with
         {
+            Attack = attack,
             GlobalCooldown = HasGlobalCooldown(facts.Tick, facts.Cooldowns),
             Keys = keys.ToImmutable(), MeleeReadiness = melee.ToImmutable(), RangedReadiness = ranged.ToImmutable(),
             OpeningSkills = opening.ToImmutable(),

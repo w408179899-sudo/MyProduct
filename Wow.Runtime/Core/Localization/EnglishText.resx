@@ -3293,8 +3293,9 @@
   <data name="水平视场角（0 自动）" xml:space="preserve"><value>Horizontal FOV (0 auto)</value></data>
   <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
   <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. In mouse-only mode, an off-screen or misaligned target triggers neither a click nor Tab.</value></data>
-  <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。容差 3 表示横纵误差都不超过 3 像素才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. A tolerance of 3 allows up to 3 pixels on each axis.</value></data>
-  <data name="鼠标按距离自动调整移动时间。目标移动时最多重新瞄准 3 次。屏幕边缘保留 16 像素，水平视场角自动读取。" xml:space="preserve"><value>Movement duration depends on distance. The mouse can re-aim up to 3 times if the target moves. A 16-pixel margin is kept at the screen edges. Horizontal field of view is detected automatically.</value></data>
+  <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。横向和纵向误差都不超过 5 像素时才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. The mouse clicks only when the error on each axis is at most 5 pixels.</value></data>
+  <data name="最多吸附次数" xml:space="preserve"><value>Max aim moves</value></data>
+  <data name="最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。" xml:space="preserve"><value>The limit includes the first move. The default of 20 allows up to 19 corrections after that move. The mouse clicks once as soon as it aligns. If it misses after the last move, hybrid mode switches to Tab.</value></data>
   <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>
   <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。直走到 30 码内起手，不绕路。同一目标可续打到 35 码，超过后追回 30 码。短射程技能需要再靠近。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Walk straight to within 30 yards to open. Keep attacking the same target up to 35 yards. Beyond that, close to 30 yards again. Shorter-range skills require a closer position.</value></data>
   <data name="直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。" xml:space="preserve"><value>On a direct chase, press W as soon as the turn error reaches the start angle and finish turning while moving. Set 0° to use the original precision.</value></data>
@@ -3371,4 +3372,18 @@
   <data name="例如，设为 30 分钟、2 次，同一角色在任意 30 分钟内第 2 次死亡时停止挂机。" xml:space="preserve"><value>Example: With 30 minutes and 2 deaths, automation stops after two deaths in any 30-minute period.</value></data>
   <data name="停挂后定时计划暂停，手动启动账号可清除记录。" xml:space="preserve"><value>Schedules pause until you start the account manually, which clears the history.</value></data>
   <data name="{0}分钟内死亡{1}次，已停止" xml:space="preserve"><value>Stopped (deaths: {1} in {0}m)</value></data>
+  <data name="多点打怪" xml:space="preserve"><value>Multi-point</value></data>
+  <data name="原地打怪只找指定半径内的怪。未选坐标点时，以启动位置为中心。" xml:space="preserve"><value>Stationary hunts within the chosen radius. Without a point, the starting position is the center.</value></data>
+  <data name="多点打怪按顺序循环。当前点没怪时自动寻路去下一点，途中只自卫。" xml:space="preserve"><value>Multi-point cycles through the list. When an area is empty, travel to the next one and only defend on the way.</value></data>
+  <data name="打怪半径只限制主动攻击，受到攻击时仍会自卫。" xml:space="preserve"><value>The radius limits proactive attacks. Self-defense remains active.</value></data>
+  <data name="请为每一行选择坐标点，或删除空行。" xml:space="preserve"><value>Choose a point for each row or delete empty rows.</value></data>
+  <data name="＋ 添加坐标点" xml:space="preserve"><value>+ Add point</value></data>
+  <data name="未添加时以启动位置为中心" xml:space="preserve"><value>Without points, use the starting position</value></data>
+  <data name="按顺序循环，每个点单独设置半径" xml:space="preserve"><value>Cycle in order, with a radius for each point</value></data>
+  <data name="选择坐标点" xml:space="preserve"><value>Choose a point</value></data>
+  <data name="地图选点" xml:space="preserve"><value>Pick on map</value></data>
+  <data name="半径" xml:space="preserve"><value>Radius</value></data>
+  <data name="设为打怪点" xml:space="preserve"><value>Set hunt point</value></data>
+  <data name="已设为打怪点。" xml:space="preserve"><value>Hunt point set.</value></data>
+  <data name="清除" xml:space="preserve"><value>Clear</value></data>
 </root>

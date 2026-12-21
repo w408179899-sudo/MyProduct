@@ -182,7 +182,11 @@ internal static partial class Program
         var legacySnap = System.Text.Json.JsonSerializer.Deserialize<MonsterSnapSettings>(
             """{"Hybrid":true,"MousePercent":75,"Height":0.5,"TolerancePixels":12,"Corrections":0,"EdgePixels":1,"HorizontalFov":70,"MoveMs":24}""")!;
         Require(legacySnap.Normalize() is { UseLeftClick: true, Hybrid: true, MousePercent: 75, Height: .5m,
-            TolerancePixels: 3, Corrections: 3, EdgePixels: 16, HorizontalFov: 0, MoveMs: 24 });
+            TolerancePixels: 5, Corrections: 19, EdgePixels: 16, HorizontalFov: 0, MoveMs: 24 });
+        Require(legacySnap.Normalize().MaxMoves == 20 &&
+            (legacySnap with { MaxMoves = 4 }).Normalize().MaxMoves == 4 &&
+            (legacySnap with { MaxMoves = 0 }).Normalize().MaxMoves == 1 &&
+            (legacySnap with { MaxMoves = 99 }).Normalize().MaxMoves == 20);
         VerifyAndSwitch(segmented: true);
         VerifyAndSwitch(segmented: false);
         VerifyAndSwitch(segmented: true);
@@ -196,13 +200,17 @@ internal static partial class Program
                 Require(mixed.Checked == restore && slider.Visible == restore && slider.Value == (restore ? 72 : 65));
                 mixed.PerformClick();
                 slider.Value = 72;
+                var attempts = Find<NumericUpDown>(dialog, "snapMaxMoves");
+                Require(attempts.Visible && attempts.Minimum == 1 && attempts.Maximum == 20 &&
+                    attempts.Value == (restore ? 8 : 20));
+                attempts.Value = 8;
                 Require(Find<Label>(dialog, "snapRatioLabel").Text.Contains("28%") && slider.Visible);
                 if (restore) { dialog.Close(); return; }
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
                 var snap = accounts.Load().Single().Automation.MonsterSnap;
-                Require(snap is { Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m } &&
+                Require(snap is { Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m, MaxMoves: 8 } &&
                     schemes.Load().Single().Settings.MonsterSnap == snap);
             });
         }
@@ -478,12 +486,15 @@ internal static partial class Program
                     snapMouse.PerformClick();
                     Require(!ratio.Visible);
                     var heightField = Find<NumericUpDown>(dialog, "snapHeight");
+                    var movesField = Find<NumericUpDown>(dialog, "snapMaxMoves");
+                    Require(movesField.Visible && movesField.Enabled &&
+                        movesField.Right <= movesField.Parent!.ClientSize.Width);
                     Require(heightField.Visible && heightField.Enabled &&
                         heightField.Parent!.Right <= heightField.Parent.Parent!.ClientSize.Width);
                     foreach (var removed in new[] { "snapTolerance", "snapMoveMs", "snapCorrections", "snapEdge", "snapFov", "resetMonsterSnap" })
                         Require(dialog.Controls.Find(removed, true).Length == 0);
                     Find<RadioButton>(dialog, "snapTab").PerformClick();
-                    Require(!heightField.Visible && !ratio.Visible);
+                    Require(!heightField.Visible && !movesField.Visible && !ratio.Visible);
                     var hold = Find<RadioButton>(dialog, "holdRightAlways");
                     var moving = Find<RadioButton>(dialog, "holdRightMoving");
                     Require(hold.Text == (language == UiText.English ? "Always hold" : "始终按住") &&

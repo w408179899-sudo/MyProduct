@@ -50,7 +50,7 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
         return (ReadUInt32LittleEndian(code.AsSpan(6)), code[10]);
     }
 
-    internal MerchantArrowOffer[] ReadArrowOffers(WowSkillMemory memory, WowInventoryCatalog catalog)
+    internal MerchantArrowOffer[] ReadArrowOffers(WowSkillMemory memory, WowInventoryCatalog? catalog)
     {
         var header = memory.Relative(Goods, 0x20);
         var count = BoundedCount(ReadUInt64LittleEndian(header.AsSpan(8)), 1000);
@@ -58,25 +58,34 @@ internal sealed record WowMerchantLayout(uint Goods, uint EnabledOffset, byte En
             ReadUInt32LittleEndian(header.AsSpan(24)) <= (uint)count, "商人货物表计数无效。");
         var pointer = count == 0 ? 0 : Pointer(header);
         var rows = memory.Read(pointer, count * RowSize);
-        var offers = DecodeArrowOffers(rows, catalog.Kind);
+        var offers = DecodeArrowOffers(rows, catalog is null ? null : catalog.Kind);
         Require(memory.Relative(Goods, header.Length).AsSpan().SequenceEqual(header) &&
             memory.Read(pointer, rows.Length).AsSpan().SequenceEqual(rows), "商人货物表在读取期间变化。");
-        catalog.Validate();
+        catalog?.Validate();
         return offers;
     }
 
-    internal static MerchantArrowOffer[] DecodeArrowOffers(ReadOnlySpan<byte> rows, Func<uint, (uint Class, uint Subclass)> itemKind)
+    internal static MerchantArrowOffer[] DecodeArrowOffers(ReadOnlySpan<byte> rows, Func<uint, (uint Class, uint Subclass)>? itemKind)
     {
         Require(rows.Length % RowSize == 0, "商人货物表行不完整。");
         List<MerchantArrowOffer> offers = [];
         for (var offset = 0; offset < rows.Length; offset += RowSize)
         {
             var row = rows.Slice(offset, RowSize);
-            if (ReadUInt32LittleEndian(row[0x0C..]) != 1 || ReadUInt32LittleEndian(row[0x10..]) != QuiverArrowStock.StackSize ||
+            if (ReadUInt32LittleEndian(row[0x0C..]) != 1 ||
                 ReadUInt32LittleEndian(row[0x18..]) != 0) continue;
             var id = ReadUInt32LittleEndian(row[0x28..]);
             var price = ReadUInt64LittleEndian(row);
             var stock = ReadInt32LittleEndian(row[0x14..]);
+            var quantity = ReadUInt32LittleEndian(row[0x10..]);
+            if (itemKind is null)
+            {
+                if (id != 7005) continue;
+                if (quantity == 1 && price <= int.MaxValue && (stock == -1 || stock > 0))
+                    offers.Add(new(id, (int)price, stock));
+                continue;
+            }
+            if (quantity != QuiverArrowStock.StackSize) continue;
             if (id == 0 || price > int.MaxValue || stock != -1 && stock < QuiverArrowStock.StackSize) continue;
             try
             {

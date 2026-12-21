@@ -1,4 +1,5 @@
 using Wow.Core.Paths;
+using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
@@ -55,6 +56,12 @@ internal sealed partial class WowSkillUnits
                     entry == ReadUInt32LittleEndian(memory.Read(template + 0x2B0, 4)), "营地 NPC 模板与对象身份不一致。");
                 var name = memory.String(Pointer(memory.Read(template + 0x170, 8)), 128).Trim();
                 var services = CampNpcServices.None;
+                if ((flags & 0x40) != 0)
+                {
+                    var title = memory.UInt64(template);
+                    if (IsPointer(title) && SkinningTraining.MatchesTitle(memory.String(title, 128).Trim()))
+                        services |= CampNpcServices.Skinning;
+                }
                 if ((flags & 0x80) != 0) services |= CampNpcServices.Vendor;
                 if ((flags & 0x1000) != 0) services |= CampNpcServices.Repair;
                 if ((flags & 0x200000) != 0) services |= CampNpcServices.Auction;

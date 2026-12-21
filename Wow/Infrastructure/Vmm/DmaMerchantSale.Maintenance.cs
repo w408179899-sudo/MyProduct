@@ -56,7 +56,7 @@ internal sealed partial class DmaMerchantSale
         HashSet<MerchantArrowOffer> unaffordableOffers = [];
         while (CurrentMerchant(merchant, ui) && ui.Controls is { Tab: 1 } controls)
         {
-            lowestPriceCopper = controls.ArrowOffers.Select(offer => (int?)offer.Copper).Min();
+            lowestPriceCopper = controls.ArrowOffers.Where(o => o.EntryId != 7005).Select(offer => (int?)offer.Copper).Min();
             if (limitStarterStock)
             {
                 var carried = await snapshots.ReadPurchaseCarriedAsync(token).ConfigureAwait(false);
@@ -66,7 +66,7 @@ internal sealed partial class DmaMerchantSale
                 if (!carried.CanBuyStarterBundle) return Finish(ArrowSupplyOutcome.StockLimitReached);
                 if (stock.FreeSlots == 0) return FinishStocked(stock);
             }
-            var offer = controls.ArrowOffers.Where(offer => !hiddenOffers.Contains(offer) && !unaffordableOffers.Contains(offer))
+            var offer = controls.ArrowOffers.Where(offer => offer.EntryId != 7005 && !hiddenOffers.Contains(offer) && !unaffordableOffers.Contains(offer))
                 .OrderByDescending(offer => stock.QuantityOf(offer.EntryId))
                 .ThenByDescending(offer => stock.SpaceFor(offer.EntryId))
                 .ThenBy(offer => offer.Copper)

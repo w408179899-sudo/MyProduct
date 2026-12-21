@@ -93,7 +93,7 @@ internal sealed partial class DmaHuntSession
             var dy = point.Y - cursor.Position.Y;
             if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > settings.TolerancePixels)
             {
-                if (moves > settings.Corrections) return Block("cursor_outside");
+                if (moves >= settings.MaxMoves) return Block("cursor_outside");
                 if (pointMouseMovement == PointMouseMovementMode.Natural)
                 {
                     naturalTarget = point;

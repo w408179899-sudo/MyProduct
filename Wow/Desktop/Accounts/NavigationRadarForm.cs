@@ -135,7 +135,7 @@ internal sealed partial class NavigationRadarForm : Form
         _previewMode.Items.AddRange([UiText.Get("手绘绕障预览"), UiText.Get("客户端路线预览")]);
         _previewMode.SelectedIndex = (int)kind;
         _applyGoal.Visible = setDestination is not null || setFreeStart is not null;
-        if (setFreeStart is not null) _applyGoal.Text = UiText.Get("设为自由打怪起点");
+        if (setFreeStart is not null) _applyGoal.Text = UiText.Get("设为打怪点");
         _monsters.Visible = readMonsters is not null;
         _fullTerrain.Visible = readTerrain is not null;
         var walkDistance = new FlowLayoutPanel
@@ -307,7 +307,7 @@ internal sealed partial class NavigationRadarForm : Form
             if (setFreeStart is not null && _map is { } map)
             {
                 setFreeStart(new(map.MapId, point));
-                _status.Text = UiText.Get("已设为自由打怪起点。");
+                _status.Text = UiText.Get("已设为打怪点。");
                 return;
             }
             _setDestination?.Invoke(point);

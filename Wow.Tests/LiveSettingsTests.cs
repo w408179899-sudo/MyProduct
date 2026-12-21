@@ -92,6 +92,9 @@ internal static partial class Program
         stamp++;
         live.Poll();
         Require(live.Pending is null && !live.Filter(sale).CanSell(item));
+        var multi = initial.Automation with { Mode = HuntMode.Path, HuntAreas = [new(new(1, new(10, 5, 1)), 15)] };
+        Require(!WorkerLiveSettings.RouteChanged(multi, multi with { HuntRoute = new() { Points = [new(3, 0, 0)] } }));
+        Require(WorkerLiveSettings.RouteChanged(multi, multi with { HuntAreas = [multi.HuntAreas[0] with { Radius = 30 }] }));
         var free = initial.Automation with { Mode = HuntMode.Free };
         Require(!WorkerLiveSettings.RouteChanged(free, free with { FreeHunt = free.FreeHunt with { LevelsAbove = 4 } }));
         Require(WorkerLiveSettings.RouteChanged(free, free with { FreeHunt = free.FreeHunt with { Start = new(0, new(1, 2, 3)) } }));

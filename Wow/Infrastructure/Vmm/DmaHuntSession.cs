@@ -22,7 +22,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
     MonsterSnapSettings? monsterSnap = null) :
-    IHuntSession, IHuntMaintenanceSession, IHuntCareSession,
+    IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();

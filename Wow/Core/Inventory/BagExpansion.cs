@@ -35,17 +35,23 @@ internal interface IHuntBagExpansionSession
 internal static partial class BagExpansionRules
 {
     internal static bool CanOpen(string name, IReadOnlyList<GearTooltipLine> lines)
+        => CanOpen(name, lines, out _);
+
+    internal static bool CanOpen(string name, IReadOnlyList<GearTooltipLine> lines, out bool locked)
     {
+        locked = false;
         if (lines.Count < 2 || AutoEquipRules.CleanTooltipText(lines[0].Left) != name) return false;
         var canOpen = false;
         for (var i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
-            if (!string.IsNullOrEmpty(line.Right) && LockHint().IsMatch(AutoEquipRules.CleanTooltipText(line.Right)))
+            var text = i == 0 ? "" : AutoEquipRules.CleanTooltipText(line.Left);
+            if (LockHint().IsMatch(text) ||
+                (!string.IsNullOrEmpty(line.Right) && LockHint().IsMatch(AutoEquipRules.CleanTooltipText(line.Right))))
+            {
+                locked = true;
                 return false;
-            if (i == 0) continue;
-            var text = AutoEquipRules.CleanTooltipText(line.Left);
-            if (LockHint().IsMatch(text)) return false;
+            }
             canOpen |= text is "<右键点击打开>" or "<Right Click to Open>" or "右键点击打开" or "Right Click to Open";
         }
         return canOpen;

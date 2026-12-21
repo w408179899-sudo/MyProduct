@@ -234,6 +234,29 @@ internal static class BagExpansionTests
         Check(await Tick() == BagExpansionResult.Finished, "已打开所有实例。");
     }
 
+    internal static async Task SkipsLockedKindsAsync()
+    {
+        var first = Bag(5758, "秘银宝箱", 0, 1, 0);
+        var source = new Source([first, Bag(5758, "秘银宝箱", 0, 2, 0)])
+            { Open = false, LockHint = "已锁定", ApplyClick = false };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input);
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+        Task<BagExpansionResult> Tick() => game.TryExpandBagsAsync(source.World, budget.Token);
+        Check(await Tick() == BagExpansionResult.Finished && Source.Bounds(first.Item).Contains(source.Cursor)
+            && !source.Open && input.Clicked.Count == 0, "同批同类型只悬停第一件。");
+        input.Keys.Clear();
+        source.Bags = [Bag(5758, "秘银宝箱", 0, 3, 0)];
+        source.LockHint = "";
+        Check(await Tick() == BagExpansionResult.Finished && input.Keys.Count == 0,
+            "新拾取同类型宝箱也不再开背包。");
+        var clam = Bag(7973, "巨型蚌壳", 0, 2, 0);
+        source.Bags = [.. source.Bags, clam];
+        Check(await Tick() == BagExpansionResult.Sent && input.Clicked.SequenceEqual([clam.Item]),
+            "跳过锁箱不影响其他类型。");
+    }
+
     internal static async Task SkipsUnconfirmedLootAsync()
     {
         var box = Bag(7973, "巨型蚌壳", 0, 1, 0);
