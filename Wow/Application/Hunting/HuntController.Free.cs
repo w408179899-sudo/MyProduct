@@ -410,6 +410,12 @@ internal sealed partial class HuntController
             .ThenByDescending(group => group.Key.Aggressive);
         foreach (var group in groups)
         {
+            if (SmartEnabled && !defense && group.Key.Priority == 0)
+            {
+                if (FindSmartTarget(frame, group, monsterObstacles, view, token, excludeUnreachable) is { } smart)
+                    return smart;
+                continue;
+            }
             var retained = group.FirstOrDefault(unit => unit.Id == _nominated);
             var choice = (retained is null ? null : FindFreeCandidate(frame, [retained], token, monsterObstacles, excludeUnreachable, defense, view)) ??
                 FindFreeCandidate(frame, group.Where(unit => unit.Id != _nominated).ToArray(), token, monsterObstacles, excludeUnreachable, defense, view);
@@ -460,6 +466,7 @@ internal sealed partial class HuntController
                 ["distance"] = Math.Round(PathRecordingBuffer.Distance(frame.Position.Point, position), 1),
                 ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
             };
+            if (choice.AttackWalk is { } walk) fields["attackWalk"] = Math.Round(walk, 1);
             if (choice.OffMeshDefense) fields["groundFallback"] = "start_outside";
             logger.Info("hunt.free.target", fields);
         }
@@ -551,7 +558,29 @@ internal sealed partial class HuntController
     {
         var id = choice.Monster.Id;
         var position = choice.Monster.Position!.Value;
-        var nextScan = _clock.GetUtcNow() + (choice.OffMeshDefense ? TimeSpan.Zero : MovingScanInterval);
+        var smart = choice.AttackWalk.HasValue && !_nominatedDefense && choice.ClearsFor == Guid.Empty;
+        TimeSpan ScanInterval() => smart && _engaged == Guid.Empty && _selectedAt is null
+            ? SmartScanInterval : MovingScanInterval;
+        var nextScan = _clock.GetUtcNow() + (choice.OffMeshDefense ? TimeSpan.Zero : ScanInterval());
+        var nextPlan = _clock.GetUtcNow() + SmartPlanInterval;
+        HuntMonsters? published = null;
+        HuntMonsters? compared = null;
+        var comparedAt = frame.Position.Point;
+        var plannedComparison = false;
+        (HuntRoutePoint From, HuntRoutePoint To)? sightLine = null;
+        var visible = false;
+        bool Ready(HuntWorld world, HuntRoutePoint point)
+        {
+            if (!InAcquireRange(world, point, id)) return false;
+            if (!smart || _engaged == id) return true;
+            if (PathRecordingBuffer.Distance(world.Position.Point, point) > SmartRange) return false;
+            if (sightLine != (world.Position.Point, point))
+            {
+                visible = FreeNavigation.CheckAttackSight(world.Position, point, token) == AttackSight.Clear;
+                sightLine = (world.Position.Point, point);
+            }
+            return visible;
+        }
         var latest = position;
         IReadOnlyList<NearbyMonster> nearby = [];
         var started = _clock.GetTimestamp();
@@ -566,7 +595,7 @@ internal sealed partial class HuntController
             return;
         }
         var walkingDirect = choice.Route is null;
-        if (choice.Route is not null || !InAcquireRange(frame, position, id))
+        if (choice.Route is not null || !Ready(frame, position))
         {
             if (State == HuntState.Acquire && _freeSelectAttempts > 0) _lastProgress = _clock.GetUtcNow();
             SetState(HuntState.Approach);
@@ -578,7 +607,7 @@ internal sealed partial class HuntController
                 if (current.Session == frame.Session && current.Life == HuntLife.Alive &&
                     await RefreshTargetAsync(current, token).ConfigureAwait(false))
                 {
-                    if (_engaged != id && InAcquireRange(current, latest, id) &&
+                    if (_engaged != id && Ready(current, latest) &&
                         CanReachFreeTargetDirectly(current, latest, monsterObstacles, token))
                         return;
                     var detour = FreeNavigation.PlanLocal(current.Position, [latest], projectGround: false, token, monsterObstacles)[0];
@@ -617,7 +646,7 @@ internal sealed partial class HuntController
             _ when nowFacing.Session != frame.Session => "session_changed",
             { Life: not HuntLife.Alive } => "player_not_alive",
             _ when !await RefreshTargetAsync(nowFacing, token).ConfigureAwait(false) => stopReason ?? "target_unavailable",
-            _ when !InAcquireRange(nowFacing, latest, id) => "outside_acquire_range",
+            _ when !Ready(nowFacing, latest) => "outside_acquire_range",
             _ when !CheckTargetDrift(position, straight: true) => "target_moved",
             _ when monsterObstacles.Blocks(nowFacing.Position.Point, latest) => "route_blocked",
             _ when choice.OffMeshDefense && !CanContinueOffMeshDefense(nowFacing, latest, token) => "direct_path_unavailable",
@@ -663,12 +692,12 @@ internal sealed partial class HuntController
                 var selectionReadyToCheck = continuous && _selectedAt is { } pressed &&
                     (IsSelectedFreeCandidate(current, id) || now - pressed >= InputWait);
                 var canTryTab = continuous && _engaged != id && _selectedAt is null && now >= nextTab &&
-                    InAcquireRange(current, latest, id) && (current.ForwardYaw is null || FacingFreeCandidate(current, latest));
+                    Ready(current, latest) && (current.ForwardYaw is null || FacingFreeCandidate(current, latest));
                 if (now >= nextScan || selectionReadyToCheck || canTryTab)
                 {
                     if (!await RefreshTargetAsync(current, cancellation).ConfigureAwait(false)) return false;
                     if (_engaged != id && _selectedAt is null &&
-                        InAcquireRange(current, latest, id) && !monsterObstacles.Blocks(current.Position.Point, latest) &&
+                        Ready(current, latest) && !monsterObstacles.Blocks(current.Position.Point, latest) &&
                         CanPlanShot(current, await SelectionViewAsync(current, cancellation).ConfigureAwait(false),
                             latest, cancellation, out _))
                     {
@@ -677,7 +706,25 @@ internal sealed partial class HuntController
                         stopReason = "shot_available";
                         return false;
                     }
-                    var inRange = InAcquireRange(current, latest, id);
+                    if (smart && _engaged == Guid.Empty && _selectedAt is null && _selectingTarget == Guid.Empty &&
+                        (!ReferenceEquals(compared, published) || comparedAt != current.Position.Point ||
+                            !plannedComparison && now >= nextPlan) &&
+                        nearby.FirstOrDefault(unit => unit.Id == id) is { } original && current.CombatPriority(original) == 0)
+                    {
+                        compared = published;
+                        comparedAt = current.Position.Point;
+                        var plan = now >= nextPlan;
+                        plannedComparison = plan;
+                        if (plan) nextPlan = now + SmartPlanInterval;
+                        if (await BetterTargetAsync(current, original, nearby, monsterObstacles,
+                            straight ? [latest] : routeProgress.Points, straight ? 0 : routeProgress.NextPoint,
+                            plan, cancellation).ConfigureAwait(false))
+                        {
+                            stopReason = "faster_attack";
+                            return false;
+                        }
+                    }
+                    var inRange = Ready(current, latest);
                     if (choice.OffMeshDefense)
                     {
                         if (inRange) return false;
@@ -775,7 +822,7 @@ internal sealed partial class HuntController
 
         async Task<bool> RefreshTargetAsync(HuntWorld current, CancellationToken cancellation)
         {
-            nextScan = _clock.GetUtcNow() + MovingScanInterval;
+            nextScan = _clock.GetUtcNow() + ScanInterval();
             if (current.Session != frame.Session || current.Position.MapId != frame.Position.MapId)
             {
                 stopReason = "session_changed";
@@ -801,6 +848,7 @@ internal sealed partial class HuntController
                         return false;
                     }
                 }
+                published = snapshot;
                 nearby = snapshot.Units;
                 if (!_nominatedDefense && !MatchesLowAggressorPriority(current, target, choice.ClearsFor, nearby, monsterObstacles))
                 {
@@ -1218,5 +1266,5 @@ internal sealed partial class HuntController
     }
 
     private sealed record FreeCandidate(NearbyMonster Monster, CoordinateRoute? Route, Guid ClearsFor = default,
-        bool OffMeshDefense = false, bool DirectShot = false, bool MouseAvailable = false);
+        bool OffMeshDefense = false, bool DirectShot = false, bool MouseAvailable = false, double? AttackWalk = null);
 }

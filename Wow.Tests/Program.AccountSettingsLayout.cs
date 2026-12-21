@@ -231,6 +231,12 @@ internal static partial class Program
                 var height = Find<NumericUpDown>(dialog, "snapHeight");
                 Require(mouse.Checked == segmented && height.Enabled == segmented && height.Visible == segmented);
                 if (segmented) height.Value = .75m;
+                Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+                var smart = Find<RadioButton>(dialog, "smartTargeting");
+                var classic = Find<RadioButton>(dialog, "classicTargeting");
+                Require(classic.Checked == segmented && smart.Checked != segmented);
+                (segmented ? smart : classic).PerformClick();
+                Require(smart.Checked == segmented && classic.Checked != segmented);
                 var hold = Find<RadioButton>(dialog, "holdRightAlways");
                 var moving = Find<RadioButton>(dialog, "holdRightMoving");
                 Require(hold.Visible && moving.Visible && hold.Checked == segmented && moving.Checked == !segmented);
@@ -239,6 +245,8 @@ internal static partial class Program
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
+                Require(accounts.Load().Single().Automation.SmartTargeting == segmented &&
+                    schemes.Load().Single().Settings.SmartTargeting == segmented);
                 Require(schemes.Load().Single().Settings.KeepRightMouseDown == !segmented);
                 Require(accounts.Load().Single().PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Natural &&
                     schemes.Load().Single().Settings.CameraCalibration.PrecisionTurning);
@@ -533,6 +541,8 @@ internal static partial class Program
                     var mode = Find<ComboBox>(dialog, "hangupMode");
                     mode.SelectedIndex = (int)HuntMode.Free;
                     mode.Select();
+                    var smart = Find<RadioButton>(dialog, "smartTargeting");
+                    Require(smart.Visible && smart.Text == (language == UiText.English ? "Smart targeting" : "智能选怪"));
                     var name = Find<TextBox>(dialog, "freeHuntPresetName");
                     VerifyTextRendering(name, "placeholder");
                     name.Select();

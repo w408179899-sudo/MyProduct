@@ -72,6 +72,7 @@ internal sealed record AccountAutomationSettings
     public AutoEquipSettings AutoEquip { get; init; } = new();
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
+    public bool SmartTargeting { get; init; }
     public bool PreferAggressiveMonster { get; init; }
     public FreeHuntStart? StationaryCenter { get; init; }
     public IReadOnlyList<HuntArea> HuntAreas { get; init; } = [];

@@ -1,0 +1,148 @@
+using Wow.Core.Accounts;
+using Wow.Core.Hunting;
+using Wow.Core.Paths;
+
+namespace Wow.Tests;
+
+internal static partial class HuntTests
+{
+    private static AccountAutomationSettings SmartSettings => Settings with
+    {
+        Mode = HuntMode.Free, SmartTargeting = true, AttackDistance = 30, TargetAcquireDistance = 45
+    };
+
+    internal static async Task SmartCornerAsync()
+    {
+        var near = FreeMonster("墙后", 15, 29);
+        var far = FreeMonster("直达", 15, 39);
+        var corner = new HuntRoutePoint(0, 12, 0);
+        foreach (var smart in new[] { false, true })
+        {
+            var game = FreeGame(near, far);
+            var nav = new FakeHuntNavigation
+            {
+                Direct = (_, goal) => goal != near.Position,
+                Local = (start, goal, _) => GroundRoute(start, goal, 44) with { Waypoints = [corner, goal] },
+                VisibleFrom = origin => origin.Point.Y >= 3 || origin.Point.X >= 9
+            };
+            await FreeBot(game, new Clock(), nav, SmartSettings with { SmartTargeting = smart }).TickAsync(default);
+            if (smart)
+                Check(game.Moves.Single().Route.Points[0] == corner, "走到第一段中间就能打墙后怪，应优先于直走九码。");
+            else Check(game.FacedPoints.Contains(far.Position!.Value), "原模式在选怪距离内保留原有直达目标。");
+        }
+    }
+
+    internal static async Task SmartSwitchAsync()
+    {
+        foreach (var (x, delay, change) in new[] { (58, 550, false), (50, 550, true), (26, 210, true), (50, 210, false) })
+        {
+            var original = FreeMonster("原目标", 15, 60);
+            var other = FreeMonster("后来者", 15, x);
+            var game = FreeGame(original);
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation { ClearShot = true };
+            var bot = FreeBot(game, clock, nav, SmartSettings);
+            bool? continued = null;
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                game.Monsters = new(Scope, [original, other]);
+                clock.Advance(delay);
+                continued = await keepMoving(game.World, token);
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(continued == !change, $"距离 {x}，经过 {delay}ms 的切换判断");
+            if (change && x == 50)
+            {
+                game.FollowMovement = null;
+                await bot.TickAsync(default);
+                Check(game.Moves.Last().Route.Points.Last() == other.Position, "停止旧路线后追更快的目标");
+            }
+        }
+    }
+
+    internal static async Task SmartSlopeAsync()
+    {
+        var enemy = FreeMonster("坡后", 15, 25);
+        var game = FreeGame(enemy);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation { VisibleFrom = from => from.Point.X >= 4 };
+        var bot = FreeBot(game, clock, nav, SmartSettings);
+        bool? continued = null;
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(4, 0, 0)) };
+            nav.ClearShot = true;
+            clock.Advance(210);
+            continued = await keepMoving(game.World, token);
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(continued == false && game.Inputs.Count == 0, "已在射程但山坡遮挡时先走，获得视线再停下来选怪。");
+        await bot.TickAsync(default);
+        Check(game.FacedPoints.Contains(enemy.Position!.Value), "越过坡顶后选中原目标。");
+    }
+
+    internal static async Task SmartElevationAsync()
+    {
+        var high = FreeMonster("高台", 15, 5) with { Position = new(5, 0, 60) };
+        var close = FreeMonster("平地", 15, 34);
+        var game = FreeGame(high, close);
+        var nav = new FakeHuntNavigation { ClearShot = true };
+        await FreeBot(game, new Clock(), nav, SmartSettings).TickAsync(default);
+        Check(game.Moves.Single().Route.Points.Last() == close.Position && game.Inputs.Count == 0,
+            "三维距离超过攻击距离时不能因已到锁怪距离提前选中。");
+
+        var attacker = FreeMonster("自卫", 15, 39) with { Target = Scope.Player };
+        var attackers = FreeGame(FreeMonster("可立即攻击", 15, 10), attacker);
+        await FreeBot(attackers, new Clock(), nav, SmartSettings).TickAsync(default);
+        Check(attackers.FacedPoints.Contains(attacker.Position!.Value), "自卫不参加智能比选。");
+    }
+
+    internal static async Task SmartReplanAsync()
+    {
+        var original = FreeMonster("原目标", 15, 60);
+        var other = FreeMonster("绕路", 15, 50);
+        var game = FreeGame(original);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation
+        {
+            Direct = (_, goal) => goal != other.Position,
+            Local = (start, goal, _) => GroundRoute(start, goal) with { Waypoints = [new(0, 50, 0), goal] }
+        };
+        var bot = FreeBot(game, clock, nav, SmartSettings);
+        var results = new List<bool>();
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.Monsters = new(Scope, [original, other]);
+            foreach (var delay in new[] { 210, 310, 550 })
+            {
+                clock.Advance(delay);
+                results.Add(await keepMoving(game.World, token));
+            }
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(results.SequenceEqual([true, true, true]) && nav.LocalCalls.Count == 1,
+            "轻量评估不能吞掉首次精算，同一快照原地再等一轮不重复算绕路。");
+    }
+
+    internal static async Task SmartBlockedBatchAsync()
+    {
+        var game = FreeGame(Enumerable.Range(41, 4).Select(x => FreeMonster("候选", 15, x)).ToArray());
+        var nav = new FakeHuntNavigation { Direct = (_, goal) => goal.X == 44, Local = (_, _, _) => null };
+        var bot = FreeBot(game, new Clock(), nav, SmartSettings);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 0, "首批全被挡住时还有待评估的怪，不应先去探索。");
+        await bot.TickAsync(default);
+        Check(game.Moves.Single().Route.Points.Last().X == 44, "下一轮应找到第四只可达怪。");
+    }
+
+    internal static async Task SmartBudgetAsync()
+    {
+        var game = FreeGame(Enumerable.Range(40, 100).Select(x => FreeMonster("候选", 15, x)).ToArray());
+        var nav = new FakeHuntNavigation { Direct = (_, _) => false };
+        await FreeBot(game, new Clock(), nav, SmartSettings).TickAsync(default);
+        Check(nav.LocalCalls.Sum(c => c.Destinations.Count) is > 0 and <= 3, "百只候选最多精算三只");
+    }
+}

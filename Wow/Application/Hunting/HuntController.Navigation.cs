@@ -356,6 +356,7 @@ internal sealed partial class HuntController
 
         internal bool PassedFirstWaypoint => _nextPoint > 0;
         internal int NextPoint => _nextPoint;
+        internal IReadOnlyList<HuntRoutePoint> Points => _points;
 
         internal (int Along, int AtExit) ExitRisk(HuntWorld frame, HuntMonsterObstacles obstacles) =>
             DangerExit.Risk(frame.Position.Point, _points, _nextPoint, obstacles);

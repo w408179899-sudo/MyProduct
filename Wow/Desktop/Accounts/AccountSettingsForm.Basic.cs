@@ -46,6 +46,8 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
     private readonly CheckBox _counter = Check(UiText.Get("反击敌对种族"), "counterEnemyRace");
+    private readonly RadioButton _classicTargeting = new() { Name = "classicTargeting", Text = UiText.Get("常规选怪"), AutoSize = true };
+    private readonly RadioButton _smartTargeting = new() { Name = "smartTargeting", Text = UiText.Get("智能选怪"), AutoSize = true };
     private readonly CheckBox _preferAggressive = Check(UiText.Get("优先攻击主动怪"), "preferAggressiveMonster");
     private readonly CheckBox _idleReturn = Check(UiText.Get("没怪回中心"), "returnHomeWhenIdle");
     private readonly CheckBox _idleSit = Check(UiText.Get("没怪坐地板"), "sitWhenIdle");
@@ -100,13 +102,16 @@ internal sealed partial class AccountSettingsForm
         var petReviveLabel = ConfigurePetKey(_pickPetReviveKey, UiText.Get("宠物复活"), () => _petReviveKey, ApplyPetReviveKey);
         var hunter = Row(_hunter, petSummonLabel, _pickPetSummonKey, petAttackLabel, _pickPetAttackKey, petReviveLabel, _pickPetReviveKey);
         var modeRow = Row(Caption(UiText.Get("打怪模式")), _mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米")));
+        var targeting = Row(_classicTargeting, _smartTargeting);
+        _smartTargeting.CheckedChanged += (_, _) => MarkDirty();
         var hunt = SectionWithHelp("挂机方式", "huntModeHelp",
             [
                 "原地打怪只找指定半径内的怪。未选坐标点时，以启动位置为中心。",
                 "多点打怪按顺序循环。当前点没怪时自动寻路去下一点，途中只自卫。",
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
+                "智能选怪只用于自由打怪。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
-            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, radius, _areaRows, levelRange, start, coordinates, hunter);
+            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, targeting, radius, _areaRows, levelRange, start, coordinates, hunter);
 
         var stationary = Row(_idleReturn, _idleSit);
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
@@ -167,6 +172,7 @@ internal sealed partial class AccountSettingsForm
             stalled.Visible = true;
             pathRadius.Visible = path;
             levelRange.Visible = true;
+            targeting.Visible = free;
             start.Visible = free;
             coordinates.Visible = free;
         };
@@ -250,6 +256,8 @@ internal sealed partial class AccountSettingsForm
         _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
         _contest.Checked = settings.ContestMonster;
         _counter.Checked = settings.CounterEnemyRace;
+        _classicTargeting.Checked = !settings.SmartTargeting;
+        _smartTargeting.Checked = settings.SmartTargeting;
         _preferAggressive.Checked = settings.PreferAggressiveMonster;
         _freeLevelsBelow.Value = settings.FreeHunt.LevelsBelow;
         _freeLevelsAbove.Value = settings.FreeHunt.LevelsAbove;
@@ -326,6 +334,7 @@ internal sealed partial class AccountSettingsForm
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
         ContestMonster = _contest.Checked,
         CounterEnemyRace = _counter.Checked,
+        SmartTargeting = _smartTargeting.Checked,
         PreferAggressiveMonster = _preferAggressive.Checked,
         FreeHunt = new()
         {
