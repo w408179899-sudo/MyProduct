@@ -25,10 +25,8 @@ internal static partial class HuntTests
             [new(2, false, SkillBarActionKind.Spell, First.SpellId, ["D2"])], new(0, 30, 0), true, Opening: true);
         reader.CombatRead = () => Combat(10, first, second);
         var ready = await provider.ReadAsync(token);
-        Check(ready.OpeningKey(first.SpellId) == "D1" && ready.ReadyKey(first.SpellId) is null,
-            "起手可以在 11 码内按真实射程就绪，同 ID 的普通远程仍走近战切换线。");
-        Check(await provider.TryCastAsync(ready, first.SpellId, token) is null && input.Keys.Count == 0,
-            "普通远程入口不能沿用起手许可。");
+        Check(ready.OpeningKey(first.SpellId) == "D1" && ready.ReadyKey(first.SpellId) == "D1",
+            "普通和起手技能不再受固定 11 码限制。");
 
         reader.CombatRead = () => Combat(2, first, second);
         Check(await provider.TryCastAsync(ready, first.SpellId, token, opening: true) is null && input.Keys.Count == 0,
@@ -47,6 +45,59 @@ internal static partial class HuntTests
         Check(await provider.TryCastAsync(ready, second.SpellId, token, opening: true) is not null && input.Keys.SequenceEqual(["D2"]),
             "第一项射程未核实时，第二项自身字段通过复核即可发键。");
 
+        var code = Convert.FromHexString("488B7D40F68777010000027409C74538FFFFFFFFEB1E8B87480100008945380FB6877401000088453B");
+        Check(WowRecoveryUi.ResolveFontColorOffset(code) == 0x148, "从 GetTextColor 指令解析颜色偏移。");
+        code[22] ^= 1;
+        try
+        {
+            WowRecoveryUi.ResolveFontColorOffset(code);
+            throw new InvalidOperationException("不能接受颜色指令变化。");
+        }
+        catch (InvalidDataException) { }
+        var gray = first with { HotkeyInRange = true };
+        var red = first with { HotkeyInRange = false };
+        reader.CombatRead = () => Combat(9, gray, second);
+        var inside = await provider.ReadAsync(token);
+        Check(inside.HunterRange == HunterRange.InRange && inside.ReadyKey(first.SpellId) == "D1",
+            "快捷键射程内允许在旧切换线内射击。");
+        reader.CombatRead = () => Combat(15, first, second);
+        Check(await provider.TryCastAsync(inside, first.SpellId, token) is null && input.Keys.Count == 1,
+            "已按颜色选定的技能不能在发键前丢失颜色后改用距离放行。");
+        reader.CombatRead = () => Combat(9, red, second);
+        Check(await provider.TryCastAsync(inside, first.SpellId, token) is null &&
+            await provider.TryCastAsync(inside, first.SpellId, token, opening: true) is null && input.Keys.Count == 1,
+            "发键前变红必须同时拦住普通和起手技能。");
+        Check((await provider.ReadAsync(token)).HunterRange == HunterRange.TooClose, "近端红色切换近战。");
+        reader.CombatRead = () => Combat(6, first with { CheckShot = true }, second);
+        var waiting = await provider.ReadAsync(token);
+        Check(waiting.HunterRange == HunterRange.Pending && waiting.OpeningKey(first.SpellId) is null &&
+            waiting.ReadyKey(first.SpellId) is null, "射程颜色缺失不能按距离猜测。");
+        reader.CombatRead = () => Combat(6, red, second with { CheckShot = true });
+        Check((await provider.ReadAsync(token)).HunterRange == HunterRange.Pending, "部分远程射程缺失时不能判定全部过近。");
+        reader.CombatRead = () => Combat(6, gray, second, [new(first.SpellId, 50, 500, 0, 0, 0, 0, 0, 0)]);
+        var cooling = await provider.ReadAsync(token);
+        Check(cooling.HunterRange == HunterRange.InRange && cooling.ReadyKey(first.SpellId) is null &&
+            cooling.RangedStatus(first.SpellId)?.Reason == SkillReadiness.Cooldown, "技能冷却不触发近战。");
+        reader.CombatRead = () => Combat(6, gray, second) with
+        {
+            CombatActions = Combat(6, gray, second).CombatActions! with { Resources = [1, 0] }
+        };
+        var noMana = await provider.ReadAsync(token);
+        Check(noMana.HunterRange == HunterRange.InRange && noMana.ReadyKey(first.SpellId) is null &&
+            noMana.RangedStatus(first.SpellId)?.Reason == SkillReadiness.InsufficientResources, "缺蓝不触发近战。");
+        reader.CombatRead = () => Combat(35, red, second);
+        Check((await provider.ReadAsync(token)).HunterRange == HunterRange.TooClose, "35 码红色走近战。");
+        reader.CombatRead = () => Combat(25, red, second);
+        Check((await provider.ReadAsync(token)).HunterRange == HunterRange.TooClose, "超过技能射程中点仍按 35 码划分。");
+        reader.CombatRead = () => Combat(25, red, second with { HotkeyInRange = true });
+        Check((await provider.ReadAsync(token)).HunterRange == HunterRange.InRange, "有一项可射击就保持远程。");
+        reader.CombatRead = () => Combat(35.01f, red, second);
+        var far = await provider.ReadAsync(token);
+        Check(far.HunterRange == HunterRange.TooFar && far.OpeningKey(first.SpellId) is null,
+            "远端红色需要接近。");
+        reader.CombatRead = () => Combat(31, gray, second);
+        Check((await provider.ReadAsync(token)).ReadyKey(first.SpellId) == "D1", "实测灰色优先于静态最大射程。");
+        reader.CombatRead = () => Combat(10, first with { Range = null, RangeVerified = false }, second);
         var previous = target;
         target = Guid.NewGuid();
         var changed = await provider.ReadAsync(token);
@@ -54,11 +105,11 @@ internal static partial class HuntTests
             await provider.TryCastAsync(ready, second.SpellId, token, opening: true) is null && input.Keys.Count == 1,
             "换目标后旧起手键位和发键许可作废。");
 
-        SkillObservation<SkillCombatFrame> Combat(float distance, CombatSpellReadings a, CombatSpellReadings b) =>
+        SkillObservation<SkillCombatFrame> Combat(float distance, CombatSpellReadings a, CombatSpellReadings b, ImmutableArray<SkillCooldown> cooldowns = default) =>
             new(Frame(target, 100), true)
             {
                 TargetReadings = new(target, true, false, true, Guid.Empty, []),
-                CombatActions = new(100, [], distance, 0, true, true, 1, false, 1, [1, 1], [0, 0], [a, b])
+                CombatActions = new(100, cooldowns.IsDefault ? [] : cooldowns, distance, 0, true, true, 1, false, 1, [1, 1], [0, 0], [a, b])
             };
     }
 
@@ -186,7 +237,9 @@ internal static partial class HuntTests
             ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.cs"] = ["var radarPosition = value switch", "if (value is HuntWorld publishedWorld)"],
             ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
             ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<", "HawkSummonReadings", "ReadHawkSummons("],
-            ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["MeleeStartReadings", "ReadAttackMode(", "AttackMissed", "CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
+            ["Wow/Application/Hunting/HuntController.cs"] = ["ReadHunterRange(", "HotkeyInRange", "CombatSpellReadings", "MeleeStartReadings"],
+            ["Wow/Application/Hunting/HuntController.RangedChase.cs"] = ["ReadHunterRange(", "HotkeyInRange", "CombatSpellReadings"],
+            ["Wow/Application/Hunting/HuntController.Melee.cs"] = ["ReadHunterRange(", "HotkeyInRange", "MeleeStartReadings", "ReadAttackMode(", "AttackMissed", "CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.cs"] = ["ConfirmDefenseLock(", "contest ||", "HuntPetCombat.Priority(", "PetMinimumLevel"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Pets.cs"] = ["_defenseLock"],
             ["Wow/Infrastructure/Vmm/WowSkillUnits.Hawks.cs"] = ["SummonLimitReached", "PlayerOutOfCombat"],

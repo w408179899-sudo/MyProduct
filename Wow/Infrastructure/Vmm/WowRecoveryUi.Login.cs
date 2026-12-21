@@ -6,27 +6,57 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal enum LoginButtonKind { DisconnectOkay, Reconnect }
+internal sealed record LoginButton(LoginButtonKind Kind, ulong Frame, Rectangle Bounds);
 internal sealed record CharacterRow(string Name, ulong Frame, Rectangle Bounds);
 internal sealed record CharacterSelectionView(string Screen, IReadOnlyList<CharacterRow>? Rows = null,
-    Rectangle ScrollArea = default, double? ScrollPosition = null, CursorSnapshot? Cursor = null);
+    Rectangle ScrollArea = default, double? ScrollPosition = null, CursorSnapshot? Cursor = null, LoginButton? Button = null);
 
 internal sealed partial class WowRecoveryUi
 {
-    internal LoginStage ReadLoginScreen(CancellationToken token)
+    internal (LoginStage Stage, LoginButtonKind? Button) ReadLoginScreen(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var (state, globals) = ReadFrameScript();
         var root = Table(Get(globals, "GlueParent"));
         var screen = Get(root, "currentScreen");
+        var button = screen.Kind == String && Text(screen) == "login" ? ReadLoginButton(globals, root).Button : null;
         var stage = screen.Kind == String ? Text(screen) switch
         {
             "charselect" => LoginStage.CharacterSelection,
-            "login" when HasDisconnectDialog(globals) => LoginStage.Disconnected,
+            "login" when button != null || HasDisconnectDialog(globals) => LoginStage.Disconnected,
             _ => LoginStage.Waiting
         } : LoginStage.Waiting;
         Require(ReadFrameScript() == (state, globals) && Get(root, "currentScreen") == screen &&
-            (stage != LoginStage.Disconnected || HasDisconnectDialog(globals)), "游戏登录界面在读取期间发生变化。");
-        return stage;
+            (stage != LoginStage.Disconnected || (button is null ? HasDisconnectDialog(globals) : ReadLoginButton(globals, root).Button == button)), "游戏登录界面在读取期间发生变化。");
+        return (stage, button?.Kind);
+    }
+
+    private CharacterSelectionView ReadLoginButton(ulong globals, ulong root)
+    {
+        var waiting = new CharacterSelectionView("login");
+        if (Get(globals, "GlueDialog") is not (TableType, var dialog)) return waiting;
+        VerifyFrameVisibility();
+        var modal = ExitFrameVisible(dialog, "GlueDialog");
+        var viewport = ReadViewport(root);
+        if (modal)
+        {
+            if (!HasDisconnectDialog(globals) || Get(dialog, "Container") is not (TableType, var panel) ||
+                Get(panel, "Button1") is not (TableType, var ok)) return waiting;
+            var bounds = ExitBounds(viewport, ok, "Button1", child: true);
+            if (bounds.IsEmpty || !ExitBounds(viewport, panel, "Container", child: true).Contains(bounds) ||
+                !ExitButtonMatches(ok, "确定") && !ExitButtonMatches(ok, "Okay")) return waiting;
+            return waiting with { Cursor = viewport.Cursor, Button = new(LoginButtonKind.DisconnectOkay, ok, bounds) };
+        }
+
+        if (Get(globals, "AccountLoginUI") is not (TableType, var ui) || !ExitFrameVisible(ui, "AccountLoginUI") ||
+            Get(ui, "ReconnectLoginButton") is not (TableType, var reconnect)) return waiting;
+        foreach (var key in new[] { "TokenEntryDialog", "CaptchaEntryDialog", "WoWAccountSelectDialog" })
+            if (Get(ui, key) is not (TableType, var popup) || ExitFrameVisible(popup, key, child: true)) return waiting;
+        var target = ExitBounds(viewport, reconnect, "ReconnectLoginButton", child: true);
+        if (target.IsEmpty || !viewport.Cursor.Bounds.Contains(target) ||
+            !ExitButtonMatches(reconnect, "重新连接") && !ExitButtonMatches(reconnect, "Reconnect")) return waiting;
+        return waiting with { Cursor = viewport.Cursor, Button = new(LoginButtonKind.Reconnect, reconnect, target) };
     }
 
     private bool HasDisconnectDialog(ulong globals)
@@ -62,6 +92,13 @@ internal sealed partial class WowRecoveryUi
         var screen = Get(root, "currentScreen");
         if (screen.Kind != String) return new("");
         var name = Text(screen);
+        if (name == "login")
+        {
+            var login = ReadLoginButton(globals, root);
+            Require(ReadFrameScript() == (state, globals) && Get(root, "currentScreen") == screen &&
+                (login.Button is null || ReadLoginButton(globals, root).Button == login.Button), "登录按钮在读取期间发生变化。");
+            return login;
+        }
         if (name != "charselect") return new(name);
         var viewport = ReadViewport(root);
         var panel = Table(Get(globals, "CharacterSelectCharacterFrame"));

@@ -7,6 +7,27 @@ namespace Wow.Tests;
 
 internal static class GameAutoLoginTests
 {
+    internal static async Task ReconnectAsync()
+    {
+        var bounds = new Rectangle(528, 360, 224, 39);
+        var view = new CharacterSelectionView("login", Cursor: new(new(640, 379), new(0, 0, 1280, 720)),
+            Button: new(LoginButtonKind.DisconnectOkay, 11, bounds));
+        var frame = new WowLoginSnapshotProvider.LoginFrame(Guid.NewGuid(), new(10, 20, 30), Selection: view);
+        var ok = frame.Decision("路");
+        Require(ok.Stage == LoginStage.Disconnected && frame.MatchesPointer(ok, "路"));
+        Require(!(frame with { Generation = Guid.NewGuid() }).MatchesPointer(ok, "路"));
+        var blocked = frame with { Selection = view with { Button = null } };
+        Require(blocked.Decision("路").Action == LoginAction.None && !blocked.MatchesPointer(ok, "路"));
+        var next = frame with { Selection = view with { Button = new(LoginButtonKind.Reconnect, 12, bounds) } };
+        Require(!next.MatchesPointer(ok, "路"));
+        var reconnect = next.Decision("路");
+        var loading = new GameLoginSnapshot(LoginStage.CharacterSelection, LoginAction.ScrollCharacterList);
+        var game = new Session(ok, ok, reconnect, reconnect, loading, loading, new(LoginStage.CharacterSelection, LoginAction.EnterCharacter),
+            new(LoginStage.InWorld, CharacterName: "路"));
+        await Runner(game, new()).RunAsync("路", default);
+        Require(game.Inputs.SequenceEqual([LoginAction.DismissDisconnect, LoginAction.Reconnect, LoginAction.EnterCharacter]));
+    }
+
     internal static void ProcessLogin()
     {
         var frame = new WowLoginSnapshotProvider.LoginFrame(Guid.NewGuid(), new(10, 20, 30), Desktop: true);

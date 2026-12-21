@@ -1058,8 +1058,26 @@ internal static class SkillTests
             reader.Combat = blocked;
             Check(await provider.TryCastAsync(ready, 6603, default, melee: true) is null);
         }
-        reader.Combat = Sample(0);
-        Check(await provider.TryCastAsync(ready, 6603, default, melee: true) is not null);
+        SkillObservation<SkillCombatFrame> WithShot(bool? inRange)
+        {
+            var sample = Sample(0);
+            return sample with
+            {
+                CombatActions = sample.CombatActions! with
+                {
+                    Spells = [new(3044, false, [], new(8, 35, 0), true, HotkeyInRange: inRange, CheckShot: true)]
+                }
+            };
+        }
+        reader.Combat = WithShot(false);
+        var close = await provider.ReadAsync(default);
+        Check(close.HunterRange == HunterRange.TooClose && close.MeleeStartKey == "D7");
+        reader.Combat = WithShot(true);
+        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is null);
+        reader.Combat = WithShot(null);
+        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is null && keyboard.Keys.Count == 0);
+        reader.Combat = WithShot(false);
+        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is not null);
         Check(keyboard.Keys.SequenceEqual(["D7"]));
     }
 

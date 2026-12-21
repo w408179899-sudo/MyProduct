@@ -41,7 +41,7 @@ internal sealed partial class WowSkillReader
             catch (Exception error) when (IsReadIssue(error)) { }
         }
         var observation = _units.ReadHunt(session, layout, contest, token, _huntLevels, _petCombat,
-            checkPetSummon, readTargetLevel: freeHunt, taxi: TaxiLayout());
+            checkPetSummon, readTargetLevel: freeHunt, taxi: TaxiLayout(), readPlayerCombat: ReadPlayerCombat);
         var world = observation.Value;
         var complete = observation.Complete && (!freeHunt || world.Life != HuntLife.Alive ||
             world.PlayerLevel is not null && world.Target is not { Eligible: true, Health: > 0, Level: null });

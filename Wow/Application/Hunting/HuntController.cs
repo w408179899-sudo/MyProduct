@@ -706,9 +706,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (!combat.CanFight || frame.Target.Position is not { } position) return true;
         var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
-        if ((!inRange && !outOfArrows) || sight is AttackSight.Blocked or AttackSight.Unavailable)
+        if ((!inRange && !outOfArrows && combat.HunterRange != HunterRange.TooClose) ||
+            (!outOfArrows && combat.HunterRange == HunterRange.TooFar) || sight is AttackSight.Blocked or AttackSight.Unavailable)
         {
-            _hunterMeleeCombat = false;
             if (_skills.HasPendingAction)
                 await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
 
@@ -716,24 +716,21 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 SetState(HuntState.Fight);
             else
                 await FollowLockedTargetAsync(frame, position,
-                        inRange && frame.TargetDistance > settings.AttackDistance ? settings.AttackLimit : settings.AttackDistance, token)
+                        inRange && combat.HunterRange != HunterRange.TooFar && frame.TargetDistance > settings.AttackDistance
+                        ? settings.AttackLimit : settings.AttackDistance, token)
                     .ConfigureAwait(false);
             return true;
         }
 
-        if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
-        if (_hunterRangedSpells is not null)
+        if (!outOfArrows && combat.HunterRange == HunterRange.Pending) return true;
+        if (outOfArrows || EnteredHunterMeleeRange(combat))
         {
-            var distance = PathRecordingBuffer.Distance(frame.Position.Point, position);
-            _hunterMeleeCombat = outOfArrows || distance < HunterCombatDistance.EnterMelee ||
-                _hunterMeleeCombat && distance <= HunterCombatDistance.ReturnToRanged;
-            if (_hunterMeleeCombat)
-            {
-                await ContinueHunterMeleeAsync(frame, combat, position, distance, outOfArrows, token).ConfigureAwait(false);
-                return true;
-            }
-            combat = RangedCombatFrame(combat);
+            if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
+            await ContinueHunterMeleeAsync(frame, combat, position,
+                PathRecordingBuffer.Distance(frame.Position.Point, position), outOfArrows, token).ConfigureAwait(false);
+            return true;
         }
+        combat = RangedCombatFrame(combat);
         if (combat.Busy || combat.HasReadySkill || _skills.HasPendingAction || _skills.HasReadyOpening(combat))
         {
             SetState(HuntState.Fight);
@@ -751,7 +748,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 ? ConfirmCastDistanceAsync(combat, cancellation)
                 : ConfirmHunterFacingAsync(combat, melee: false, cancellation), beforeOpeningInput: cancellation =>
                 _hunterRangedSpells is null ? ConfirmCastDistanceAsync(combat, cancellation) :
-                    ConfirmHunterFacingAsync(combat, melee: false, cancellation, opening: true)).ConfigureAwait(false);
+                    ConfirmHunterFacingAsync(combat, melee: false, cancellation)).ConfigureAwait(false);
             if (handled) return true;
         }
 
@@ -778,8 +775,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var straightGuard = GuardMovementAgainstMonsterGroups(frame, async (next, cancellation) =>
         {
             if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
-                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3 ||
-                EnteredHunterMeleeRange(next)) return false;
+                next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3) return false;
             return await CheckRangedApproachAsync(next, frame.Session, cancellation).ConfigureAwait(false) is null;
         }, (next, observed) => !observed.BlocksDanger(next.Position.Point, position));
         var moved = await MoveAsync(frame, ChasePoint(frame, position, reach), straightGuard, token).ConfigureAwait(false);
@@ -952,7 +948,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _reachedRangedStopDistance = false;
         _nominatedClearsFor = Guid.Empty;
         _engagedClearingAggressor = false;
-        _hunterMeleeCombat = false;
         _nominatedDefense = _engagedDefense = false;
         _nextUrgentDefenseScan = default;
         _selectedAt = null;

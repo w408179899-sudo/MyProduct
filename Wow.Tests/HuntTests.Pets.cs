@@ -1510,6 +1510,7 @@ internal static partial class HuntTests
         private Func<ulong, int, byte[]>? _factionMemory;
         internal bool InvalidManaSignature { get; set; }
         internal bool ShortMana { get; set; }
+        internal bool ShortPlayerCombat { get; set; }
         internal bool ShortChannelTiming { get; set; }
         internal bool ShortBindingTable { get; set; }
         internal int BindingTableReads { get; private set; }
@@ -1714,9 +1715,9 @@ internal static partial class HuntTests
             return _published.ReadWorldAsync(deadline.Token).GetAwaiter().GetResult();
         }
 
-        internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false) =>
+        internal SkillObservation<HuntWorld> ObserveWorld(bool contest = false, bool checkPetSummon = false, bool readPlayerCombat = false) =>
             _units.ReadHunt(Scope, Hunt, contest, default, checkPetSummon ? Levels : null, _petLayout,
-                checkPetSummon, readTargetLevel: false);
+                checkPetSummon, readTargetLevel: false, readPlayerCombat: readPlayerCombat);
 
         internal SkillObservation<HuntLoot> ObserveLoot(Guid id, CancellationToken token) =>
             _units.ReadLoot(Scope, id, Hunt, new(0x400, 0x500, 0x510, 0x600, 0x610, 0x1E58, 0x1E60, 0x94,
@@ -1918,6 +1919,7 @@ internal static partial class HuntTests
                 WriteUInt64LittleEndian(pointer, ManaIndexTable);
                 return pointer;
             }
+            if (ShortPlayerCombat && address == PlayerObject + _petLayout.CombatFlagsOffset) return [];
             if (ShortMana && address == ManaSlot) return [];
             return _factionMemory is not null && rva >= _bytes.Length
                 ? _factionMemory(address, count) : At(address, count).ToArray();

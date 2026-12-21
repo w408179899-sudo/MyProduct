@@ -64,6 +64,7 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     public CareResource? PlayerMana { get; init; }
+    public bool? PlayerInCombat { get; init; }
     internal double? ForwardYaw { get; init; }
     internal bool? OnTaxi { get; init; }
     internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;

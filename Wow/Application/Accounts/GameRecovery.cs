@@ -183,7 +183,7 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
 
     private static bool NeedsExit(GameLoginSnapshot online, GameLoginSnapshot current) =>
         current.ProcessId == online.ProcessId && current.ProcessIdentity == online.ProcessIdentity &&
-        current.Stage == LoginStage.Disconnected;
+        current.Stage == LoginStage.Disconnected && current.Action == LoginAction.None;
 
     private static bool MatchesActor(GameLoginSnapshot expected, GameLoginSnapshot current) =>
         GameAutoLogin.Matches(current.CharacterName ?? "", expected.CharacterName ?? "") &&

@@ -21,13 +21,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
-    MonsterSnapSettings? monsterSnap = null) :
+    MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false) :
     IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
     private readonly RouteCameraInputState _cameraInput = new() { KeepRightDown = keepRightMouseDown };
+    private readonly bool _combatRightMode = keepRightMouseDown && releaseRightInCombat;
+    private int _movementDepth;
     private SkillGameSession? _cameraSession;
     private CameraFeedbackBoundary? _cameraRetryAfter;
     private WowSnapshotStamp? _lootSubmitted;
@@ -45,6 +47,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
             _cameraSession = world.Session;
+        }
+        if (_combatRightMode)
+        {
+            _cameraInput.KeepRightDown = world.Life == HuntLife.Alive && world.PlayerInCombat == false;
+            // A running turn or chase owns the button until RouteFollower exits, including nested skill checks.
+            if (_movementDepth == 0 && !_cameraInput.KeepRightDown && _cameraInput.RightDown)
+                await ReleaseCameraAsync().ConfigureAwait(false);
         }
         stall?.Progress.ObservePublication(false, publication.Stamp.Generation, publication.Stamp.Version);
         if (stall is not null) ObserveActionFeedback(publication, moving);
@@ -284,6 +293,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         RouteFollower? follower = null;
         CameraFeedbackBoundary? lastPose = null;
         ResetMovementFeedback();
+        _movementDepth++;
         try
         {
             follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
@@ -316,7 +326,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 ObserveStall(_movementEvidence, progressed: false);
             throw;
         }
-        finally { stall?.Progress.EndRoute(); ResetMovementFeedback(); }
+        finally { _movementDepth--; stall?.Progress.EndRoute(); ResetMovementFeedback(); }
 
         async Task JumpAsync(HuntRoutePoint target, double reach, CancellationToken cancellation)
         {

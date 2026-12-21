@@ -44,6 +44,8 @@ internal readonly record struct RangedSkillStatus(SkillReadiness Reason, float D
     SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null);
 internal readonly record struct OpeningSkillStatus(string? Key, SkillReadiness Reason, float? ApproachRange = null);
 
+internal enum HunterRange { InRange, TooClose, TooFar, Pending }
+
 internal sealed record MeleeStart(uint Mode, float Distance, string? Key)
 {
     internal const uint Spell = 6603;
@@ -72,6 +74,8 @@ internal sealed record SkillCombatFrame(
     internal bool BlockedByClaim { get; init; }
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =
         ImmutableDictionary<uint, SkillReadiness>.Empty;
+    internal HunterRange? HunterRange { get; init; }
+    internal ImmutableDictionary<uint, HunterRange> ShotRanges { get; init; } = ImmutableDictionary<uint, HunterRange>.Empty;
     internal float? MeleeDistance { get; init; }
     internal ImmutableDictionary<uint, RangedSkillStatus> RangedReadiness { get; init; } =
         ImmutableDictionary<uint, RangedSkillStatus>.Empty;

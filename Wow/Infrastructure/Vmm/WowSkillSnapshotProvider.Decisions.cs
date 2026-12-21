@@ -12,9 +12,17 @@ internal sealed record TargetReadings(Guid Id, bool Attackable, bool Claimed, bo
 }
 
 internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableArray<SkillBarEntry>? Slots,
-    WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false)
+    WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false, bool? HotkeyInRange = null, bool CheckShot = false)
 {
     internal bool Ranged => !Melee || AlsoRanged;
+
+    internal HunterRange? ShotRange(float distance)
+    {
+        if (!RangeVerified || HotkeyInRange is null || Range is null)
+            return CheckShot ? HunterRange.Pending : null;
+        if (HotkeyInRange.Value) return HunterRange.InRange;
+        return distance <= HuntWorld.SkillReach ? HunterRange.TooClose : HunterRange.TooFar;
+    }
 }
 
 internal sealed record MeleeStartReadings(uint Mode, ImmutableArray<SkillBarEntry> Slots);
@@ -209,6 +217,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var melee = ImmutableDictionary.CreateBuilder<uint, SkillReadiness>();
         var ranged = ImmutableDictionary.CreateBuilder<uint, RangedSkillStatus>();
         var opening = ImmutableDictionary.CreateBuilder<uint, OpeningSkillStatus>();
+        var shots = ImmutableDictionary.CreateBuilder<uint, HunterRange>();
         MeleeStart? attack = null;
         var approach = 0f;
         complete = true;
@@ -224,6 +233,8 @@ internal sealed partial class WowSkillSnapshotProvider
             foreach (var spell in facts.Spells)
             {
                 var id = spell.SpellId;
+                var shot = pageBlock is null ? spell.ShotRange(facts.Distance) : null;
+                if (shot.HasValue) shots[id] = shot.Value;
                 if (facts.LimitReach && facts.Distance > facts.AttackLimit)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
@@ -236,10 +247,9 @@ internal sealed partial class WowSkillSnapshotProvider
                     if (spell.Opening) opening[id] = new(null, blocked);
                     continue;
                 }
-                var rangedAllowed = spell.Ranged && (!facts.Hunter || HunterCombatDistance.AllowsInput(melee: false, facts.Distance));
-                var meleeAllowed = spell.Melee && HunterCombatDistance.AllowsInput(melee: true, facts.Distance);
-                if (spell.Ranged && !rangedAllowed) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
-                if (spell.Melee && !meleeAllowed && facts.Distance <= HunterCombatDistance.ReturnToRanged)
+                var rangedAllowed = spell.Ranged;
+                var meleeAllowed = spell.Melee && facts.Distance <= HunterCombatDistance.MeleeReach;
+                if (spell.Melee && !meleeAllowed)
                     melee[id] = SkillReadiness.OutsideMeleeReach;
                 var priorityAllowed = rangedAllowed || meleeAllowed;
                 if (!priorityAllowed)
@@ -282,9 +292,15 @@ internal sealed partial class WowSkillSnapshotProvider
                     continue;
                 }
                 var range = spell.Range;
-                var withinRange = range?.Contains(facts.Distance, facts.Reach) == true;
-                var approachRange = range?.ApproachRange(facts.Distance, facts.Reach);
-                var reason = key is null ? readiness : range is null ? SkillReadiness.RangeUnavailable :
+                var withinRange = shot.HasValue ? shot == HunterRange.InRange : range?.Contains(facts.Distance, facts.Reach) == true;
+                var approachRange = shot switch
+                {
+                    HunterRange.TooFar => Math.Min(range!.Value.Maximum, facts.Distance - .5f),
+                    null => range?.ApproachRange(facts.Distance, facts.Reach),
+                    _ => null
+                };
+                var reason = shot == HunterRange.Pending ? SkillReadiness.ReadIncomplete :
+                    key is null ? readiness : range is null ? SkillReadiness.RangeUnavailable :
                     withinRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange;
                 if (spell.Opening)
                 {
@@ -309,14 +325,18 @@ internal sealed partial class WowSkillSnapshotProvider
             GlobalCooldown = HasGlobalCooldown(facts.Tick, facts.Cooldowns),
             Keys = keys.ToImmutable(), MeleeReadiness = melee.ToImmutable(), RangedReadiness = ranged.ToImmutable(),
             OpeningSkills = opening.ToImmutable(),
-            MeleeDistance = facts.Hunter && frame.CanFight ? facts.Distance : null,
+            ShotRanges = shots.ToImmutable(),
+            HunterRange = shots.Count == 0 ? null : shots.Values.Contains(HunterRange.InRange) ? HunterRange.InRange :
+                shots.Values.Contains(HunterRange.TooFar) ? HunterRange.TooFar :
+                shots.Values.Contains(HunterRange.Pending) ? HunterRange.Pending : HunterRange.TooClose,
+            MeleeDistance = (facts.Hunter || attack is not null) && frame.CanFight ? facts.Distance : null,
             ApproachRange = approach > 0 ? approach : null
         };
 
         void Record(CombatSpellReadings spell, SkillReadiness readiness)
         {
             if (spell.Ranged) ranged[spell.SpellId] = new(readiness, facts.Distance);
-            if (spell.Melee && facts.Distance <= HunterCombatDistance.ReturnToRanged)
+            if (spell.Melee)
                 melee[spell.SpellId] = readiness;
         }
     }

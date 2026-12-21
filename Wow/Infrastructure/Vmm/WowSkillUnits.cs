@@ -75,7 +75,8 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout,
         bool contest, CancellationToken token, WowUnitLevelLayout? levels = null, WowPetCombatLayout? petCombat = null,
-        bool checkPetSummon = false, bool readTargetLevel = true, WowTaxiLayout? taxi = null)
+        bool checkPetSummon = false, bool readTargetLevel = true, WowTaxiLayout? taxi = null,
+        bool readPlayerCombat = false)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
@@ -122,17 +123,33 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             Require(Valid(unit), "挂机目标对象已变化。");
         }
         var now = DateTimeOffset.UtcNow;
+        bool? inCombat = null;
+        var needCombat = readPlayerCombat && life == HuntLife.Alive;
+        if (needCombat && petCombat is not null)
+        {
+            try
+            {
+                var flags = ReadUInt32LittleEndian(memory.ReadUncached(player.Object + petCombat.CombatFlagsOffset, 4));
+                inCombat = (flags & petCombat.InCombatMask) != 0;
+            }
+            catch (Exception error) when (IsReadIssue(error)) { }
+        }
         var result = new HuntWorld(session, new(session.Map, ToPoint(Position(player)), now),
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
             playerLevel)
         {
             LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
             PlayerMana = readPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
-            OnTaxi = ReadTaxiFlag(player, taxi)
+            OnTaxi = ReadTaxiFlag(player, taxi), PlayerInCombat = inCombat
         };
         Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
-        return new(result, nameObserved) { TargetReadings = targetReadings };
+        var combatObserved = !needCombat || inCombat.HasValue;
+        return new(result, nameObserved && combatObserved)
+        {
+            TargetReadings = targetReadings, PlayerCombatObserved = combatObserved,
+            Issue = combatObserved ? null : "未能核实人物战斗标记。"
+        };
     }
 
     internal SkillObservation<HuntLoot> ReadLoot(SkillGameSession session, Guid id, WowHuntLayout hunt, WowLootLayout loot,

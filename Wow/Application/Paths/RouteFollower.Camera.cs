@@ -10,7 +10,7 @@ internal sealed class CameraFeedbackTimeoutException() : TimeoutException("æ²¡æœ
 
 internal sealed class RouteCameraInputState
 {
-    internal bool KeepRightDown { get; init; }
+    internal bool KeepRightDown { get; set; }
     internal bool RightDown { get; set; }
     internal int TurnsWithoutChange { get; set; }
 

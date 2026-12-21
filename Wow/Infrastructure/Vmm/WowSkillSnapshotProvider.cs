@@ -24,6 +24,7 @@ internal readonly record struct CameraFeedbackBoundary(WowSnapshotStamp Stamp, D
 internal sealed record SkillObservation<T>(T Value, bool Complete) where T : class
 {
     internal HuntRoutePoint[]? RadarEnemies { get; init; }
+    internal bool PlayerCombatObserved { get; init; } = true;
     public ImmutableArray<Guid> Removed { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterFactions { get; init; } = [];
     internal ImmutableHashSet<Guid> UnobservedMonsterTargets { get; init; } = [];
@@ -631,10 +632,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         {
             var publication = CaptureInputPublication(Combat, token, new(SpellId: spellId, OpeningSkill: opening), out var fields);
             var observed = publication?.Value;
-            if (!fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
+            var lostRange = expected.ShotRanges.ContainsKey(spellId) &&
+                observed?.ShotRanges.GetValueOrDefault(spellId, HunterRange.Pending) is null or HunterRange.Pending;
+            var attackRangeChanged = spellId == MeleeStart.Spell && expected.HunterRange == HunterRange.TooClose &&
+                observed?.HunterRange != HunterRange.TooClose;
+            if (attackRangeChanged || lostRange || !fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
                 CastKey(observed, spellId, opening, melee) is not { } key || key != CastKey(expected, spellId, opening, melee))
             {
-                LogSkillInputBlock(expected, observed, spellId, observed is not null && !fields.Complete && !fields.SkillKey, opening, melee);
+                LogSkillInputBlock(expected, observed, spellId, lostRange || observed is not null && !fields.Complete && !fields.SkillKey, opening, melee);
                 return null;
             }
             token.ThrowIfCancellationRequested();
@@ -666,6 +671,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             _ when fresh.Session != expected.Session => SkillReadiness.SessionChanged,
             _ when fresh.Target != expected.Target => SkillReadiness.TargetChanged,
             { BusyReason: { } busy } => busy,
+            _ when spellId == MeleeStart.Spell && expected.HunterRange == HunterRange.TooClose &&
+                fresh.HunterRange != HunterRange.TooClose => fresh.HunterRange is null or HunterRange.Pending
+                    ? SkillReadiness.ReadIncomplete : SkillReadiness.OutsideMeleeReach,
             _ when !melee && incompleteKey => SkillReadiness.ReadIncomplete,
             _ when opening && fresh.OpeningKey(spellId) is null => fresh.OpeningSkills?.GetValueOrDefault(spellId).Reason ??
                 SkillReadiness.NotReady,
@@ -685,12 +693,23 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             ["targetId"] = expected.Target, ["spellId"] = spellId, ["reason"] = reason.ToString(),
             ["distance"] = melee || opening ? fresh?.MeleeDistance ?? status?.Distance : status?.Distance
         };
+        if (spellId == MeleeStart.Spell)
+        {
+            fields["attackMode"] = fresh?.Attack?.Mode;
+            fields["expectedHunterRange"] = expected.HunterRange?.ToString();
+            fields["expectedKey"] = expected.MeleeStartKey;
+            fields["currentKey"] = fresh?.Attack?.Key;
+            fields["canFight"] = fresh?.CanFight;
+            fields["blockedByClaim"] = fresh?.BlockedByClaim;
+            fields["hunterRange"] = fresh?.HunterRange?.ToString();
+        }
         if (!melee)
         {
             fields["expectedKey"] = opening ? expected.OpeningKey(spellId) : expected.ReadyKey(spellId);
             fields["observedKey"] = opening ? fresh?.OpeningKey(spellId) : fresh?.Keys.GetValueOrDefault(spellId);
             if (opening) fields["opening"] = true;
             fields["observedTargetId"] = fresh?.Target;
+            if (fresh?.ShotRanges.TryGetValue(spellId, out var shot) == true) fields["shotRange"] = shot.ToString();
             fields["gameTick"] = fresh?.GameTick;
             if (reason == SkillReadiness.Cooldown && status?.BlockingCooldown is { } cooldown)
                 fields["blockingCooldown"] = cooldown;
@@ -1037,6 +1056,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                         LogReadIssue(channel.Name, "observe", error.Message, error,
                             combatSkill: (spellId, combat.Target, combat.GameTick));
                 if (channel.Merge is not { } merge) return null;
+                if (!observed.PlayerCombatObserved && previous is not HuntWorld { PlayerInCombat: not null }) return null;
                 if (previous is not null && observed is SkillObservation<HuntMonsters> empty &&
                     empty.Value.Units.Count == 0 && empty.Removed.IsEmpty) return null;
                 if (previous is not null)
@@ -1452,7 +1472,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 Attack = observation.AttackMissed ? prior.Attack : current.Attack,
                 Keys = prior.Keys.SetItems(current.Keys),
                 RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness),
-                MeleeReadiness = current.MeleeDistance is { } distance && HunterCombatDistance.AllowsInput(melee: true, distance)
+                MeleeReadiness = current.MeleeDistance is { } distance && distance <= HunterCombatDistance.MeleeReach
                     ? current.MeleeReadiness.SetItems(prior.MeleeReadiness.Where(entry =>
                         HunterHawkSummon.IsSpell(entry.Key) && !current.MeleeReadiness.ContainsKey(entry.Key)))
                     : current.MeleeReadiness,
@@ -1498,7 +1518,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         var target = world.Target;
         if (target.Id == prior.Target.Id && target is { Eligible: true, Health: > 0 })
             target = target with { Level = target.Level ?? prior.Target.Level, Name = target.Name ?? prior.Target.Name };
-        return world with { PlayerLevel = world.PlayerLevel ?? prior.PlayerLevel, Target = target };
+        return world with
+        {
+            PlayerLevel = world.PlayerLevel ?? prior.PlayerLevel, Target = target,
+            PlayerInCombat = observation.PlayerCombatObserved ? world.PlayerInCombat : prior.PlayerInCombat
+        };
     }
 
     private static BagInventory MergeInventory(SkillObservation<BagInventory> observation, BagInventory prior)

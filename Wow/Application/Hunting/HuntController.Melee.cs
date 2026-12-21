@@ -10,7 +10,6 @@ internal sealed partial class HuntController
 {
     private readonly HashSet<uint>? _hunterRangedSpells = settings.UsesHunterMelee
         ? settings.Skills.HunterRangedSpellIds().ToHashSet() : null;
-    private bool _hunterMeleeCombat;
     private (SkillGameSession Session, Guid Target)? _startedAttack;
 
     private async Task<bool> TryStartMeleeAsync(SkillCombatFrame combat, CancellationToken token)
@@ -38,8 +37,8 @@ internal sealed partial class HuntController
         ? combat with { Keys = combat.Keys.RemoveRange(combat.Keys.Keys.Where(id => !ranged.Contains(id) || combat.IsMeleeReady(id))) }
         : combat;
 
-    private bool EnteredHunterMeleeRange(HuntWorld frame) => _hunterRangedSpells is not null &&
-        frame.Target.Position is { } point && PathRecordingBuffer.Distance(frame.Position.Point, point) < HunterCombatDistance.EnterMelee;
+    private bool EnteredHunterMeleeRange(SkillCombatFrame combat) =>
+        combat.HunterRange == HunterRange.TooClose || _hunterRangedSpells is { Count: 0 };
 
     private async Task<bool> HunterHasNoArrowsAsync(HuntWorld frame, CancellationToken token)
     {
@@ -65,15 +64,13 @@ internal sealed partial class HuntController
     private async Task ContinueHunterMeleeAsync(HuntWorld frame, SkillCombatFrame combat, HuntRoutePoint position,
         double distance, bool outOfArrows, CancellationToken token)
     {
-        var meleeReach = HunterCombatDistance.AllowsInput(melee: true, distance);
+        var meleeReach = distance <= HunterCombatDistance.MeleeReach;
         var casting = combat.CastingSpell != 0 || combat.ChannelSpell != 0;
         Task<bool>? facing = null;
         var handled = await _skills.TickAsync(combat, token, melee: true,
             beforeInput: cancellation => facing ??= ConfirmHunterFacingAsync(combat, melee: true, cancellation),
-            beforeOpeningInput: cancellation => ConfirmHunterFacingAsync(combat, melee: true, cancellation, opening: true),
-            allowPriority: meleeReach || casting, allowOpening: !outOfArrows).ConfigureAwait(false);
-        var openingRange = outOfArrows ? null : _skills.OpeningApproachRange(combat);
-        if (handled || casting || meleeReach && openingRange is null)
+            allowPriority: meleeReach || casting, allowOpening: false).ConfigureAwait(false);
+        if (handled || casting || meleeReach)
         {
             SetState(HuntState.Fight);
             return;
@@ -82,7 +79,7 @@ internal sealed partial class HuntController
         if (!_engagedDefense && !InsideHuntArea(frame, position)) return;
         SetState(HuntState.Approach);
         var lastObserved = frame;
-        var stopDistance = openingRange ?? HunterCombatDistance.MeleeReach;
+        const double stopDistance = HunterCombatDistance.MeleeReach;
         if (StraightShot)
         {
             var result = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
@@ -128,8 +125,11 @@ internal sealed partial class HuntController
                 PathRecordingBuffer.Distance(position, moving) >= 1) return false;
             var remaining = PathRecordingBuffer.Distance(next.Position.Point, moving);
             if (remaining <= stopDistance) return AttackLine(next, cancellation) == AttackSight.Blocked;
-            return remaining <= HunterCombatDistance.ReturnToRanged ||
-                outOfArrows && await HunterHasNoArrowsAsync(next, cancellation).ConfigureAwait(false);
+            if (outOfArrows) return await HunterHasNoArrowsAsync(next, cancellation).ConfigureAwait(false);
+            if (remaining > HuntWorld.SkillReach) return false;
+            var updated = await game.ReadAsync(cancellation).ConfigureAwait(false);
+            return updated.Session == combat.Session && updated.Target == combat.Target && updated.CanFight &&
+                !updated.BlockedByClaim && EnteredHunterMeleeRange(updated);
         }
     }
 
@@ -138,7 +138,7 @@ internal sealed partial class HuntController
     {
         var sameTarget = TryGetCombatTarget(observed, combat, out var target);
         double? distance = sameTarget ? PathRecordingBuffer.Distance(observed.Position.Point, target) : null;
-        var reason = !sameTarget ? "target_unavailable" : stopDistance != HunterCombatDistance.MeleeReach ? "opening_approach" :
+        var reason = !sameTarget ? "target_unavailable" :
             distance <= HunterCombatDistance.MeleeReach ? "inside_melee_range" :
                 result == HuntMove.Arrived ? "arrival_outside_melee_range" : "outside_melee_range";
         var approach = (combat.Session, combat.Target, result, movement, reason, outOfArrows);
@@ -155,7 +155,7 @@ internal sealed partial class HuntController
         });
     }
 
-    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool opening = false, bool startAttack = false)
+    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool startAttack = false)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
@@ -174,9 +174,9 @@ internal sealed partial class HuntController
             PathRecordingBuffer.Distance(aim, target) < (melee ? .5 : 3) &&
             (!melee || BearingStillValid(next.Position.Point, aim, target));
 
-        bool AllowsRange(HuntWorld current, HuntRoutePoint target) => opening ||
-            (startAttack ? PathRecordingBuffer.Distance(current.Position.Point, target) <= MeleeStart.Reach :
-                HunterCombatDistance.AllowsInput(melee, PathRecordingBuffer.Distance(current.Position.Point, target)));
+        bool AllowsRange(HuntWorld current, HuntRoutePoint target) => !melee ||
+            PathRecordingBuffer.Distance(current.Position.Point, target) <=
+                (startAttack ? MeleeStart.Reach : HunterCombatDistance.MeleeReach);
     }
 
     private static bool BearingStillValid(HuntRoutePoint player, HuntRoutePoint aim, HuntRoutePoint target)

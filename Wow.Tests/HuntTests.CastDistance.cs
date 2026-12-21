@@ -283,7 +283,60 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight)
+    internal static async Task CombatRightButtonAsync()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.SetPetCombat(true);
+        memory.SetPlayerCombat(false);
+        Check(memory.ObserveWorld(readPlayerCombat: true).Value.PlayerInCombat == false, "宠物战斗不代表人物进战");
+        memory.SetPlayerCombat(true);
+        Check(memory.ObserveWorld(readPlayerCombat: true).Value.PlayerInCombat == true &&
+            memory.ObserveWorld().Value.PlayerInCombat is null, "只在需要时读取人物战斗标记");
+        memory.ShortPlayerCombat = true;
+        var partial = memory.ObserveWorld(readPlayerCombat: true);
+        Check(!partial.Complete && !partial.PlayerCombatObserved && memory.ObserveWorld().PlayerCombatObserved,
+            "人物战斗字段短读只影响战斗右键模式");
+        var reader = new FakeReader
+        {
+            World = FrameWorld() with { PlayerInCombat = false },
+            Pose = new(new(Scope, new(Position(Start), new(0, 10, Now), false)), true)
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input, keepRightMouseDown: true, releaseRightInCombat: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var attempts = 0;
+        reader.WorldRead = () => ++attempts == 1 ? partial : new(reader.World, true);
+        Check((await game.ReadWorldAsync(token)).PlayerInCombat == false && attempts >= 2, "首次短读等到战斗标记发布");
+        reader.WorldRead = null;
+        async Task Face()
+        {
+            var world = await game.ReadWorldAsync(token);
+            Check(await game.FaceAsync(world, new(20, 0, 0), (_, _) => Task.FromResult(true), token) == HuntMove.Arrived, "朝向确认");
+        }
+        await Face();
+        Check(input.CameraButtons.SequenceEqual(["down"]), "非战斗保持右键");
+        reader.World = reader.World with { PlayerInCombat = true };
+        await game.ReadWorldAsync(token);
+        Check(input.CameraButtons.SequenceEqual(["down", "up"]), "站定进战立即释放");
+        reader.WorldRead = () => partial with { Value = reader.World with { PlayerInCombat = null, Position = Position(new(1, 0, 0)) } };
+        var merged = await game.ReadWorldAsync(token);
+        Check(merged.PlayerInCombat == true && merged.Position.Point.X == 1, "短读沿用同会话战斗状态并更新位置");
+        reader.WorldRead = null;
+        for (var i = 0; i < 3; i++) await Face();
+        Check(input.CameraButtons.Count == 2, "连续检查朝向不重复按右键");
+        reader.PoseRead = () => new(new(Scope, new(Position(Start),
+            new(input.CameraButtons.Last() == "down" ? 0 : 90, 10, Now), false)), true);
+        await Face();
+        Check(input.CameraButtons.SequenceEqual(["down", "up", "down", "up"]), "转向只按放一次");
+        reader.PoseRead = null;
+        reader.World = reader.World with { PlayerInCombat = false };
+        await Face();
+        Check(input.CameraButtons.SequenceEqual(["down", "up", "down", "up", "down"]), "脱战恢复常按");
+    }
+
+    internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight, bool hybrid = false)
     {
         var enemy = FreeMonster("真实移动入口的模拟目标", 15, 36);
         var reader = new FakeReader
@@ -296,15 +349,15 @@ internal static partial class HuntTests
         input.OnKeyPress = _ => releasesAtCast = input.ForwardUps;
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: keepRight);
+        var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: keepRight, releaseRightInCombat: hybrid);
         var bot = new HuntController(Settings with { KeepRightMouseDown = keepRight }, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await bot.TickAsync(deadline.Token);
         Check(input.Keys.Count == 1 && releasesAtCast == 0 && input.ForwardUps == 1 &&
-            input.CameraButtons.SequenceEqual(keepRight ? new[] { "down" } : ["down", "up"]),
+            input.CameraButtons.SequenceEqual(keepRight && !hybrid ? new[] { "down" } : ["down", "up"]),
             "到 30 码先起手再松开 W，并按账号设置处理右键。");
-        if (keepRight)
+        if (keepRight && !hybrid)
         {
             var world = await session.ReadWorldAsync(deadline.Token);
             Check(await session.FaceAsync(world, enemy.Position!.Value, (_, _) => Task.FromResult(true), deadline.Token)
@@ -319,7 +372,7 @@ internal static partial class HuntTests
         void ObservePosition(decimal x)
         {
             var position = Position(new(x, 0, 0));
-            reader.World = reader.World with { Position = position };
+            reader.World = reader.World with { Position = position, PlayerInCombat = hybrid && x > 0 };
             reader.Pose = new(new(Scope, new(position, new(0, 10, Now), false)), true);
         }
     }

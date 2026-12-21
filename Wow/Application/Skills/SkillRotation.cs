@@ -283,7 +283,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         logger.Info("skill.melee.decision", new Dictionary<string, object?>
         {
             ["targetId"] = frame.Target, ["spellId"] = _attack.Melee[0].SpellId, ["reason"] = reason.ToString(),
-            ["pendingSpellId"] = pendingSpellId, ["distance"] = frame.MeleeDistance
+            ["pendingSpellId"] = pendingSpellId, ["distance"] = frame.MeleeDistance, ["hunterRange"] = frame.HunterRange?.ToString()
         });
     }
 
@@ -334,6 +334,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             ["globalCooldown"] = frame.GlobalCooldown, ["castingSpellId"] = frame.CastingSpell,
             ["channelSpellId"] = frame.ChannelSpell
         };
+        if (frame.ShotRanges.TryGetValue(spellId, out var shot)) fields["shotRange"] = shot.ToString();
         if (reason == SkillReadiness.Cooldown && status?.BlockingCooldown is { } cooldown)
             fields["blockingCooldown"] = cooldown;
         if (status?.Action is { } action)

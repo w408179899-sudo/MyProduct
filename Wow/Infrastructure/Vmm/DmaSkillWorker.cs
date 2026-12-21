@@ -71,7 +71,10 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         limitHuntSkillReach: automation.AutoHuntEnabled, attackLimit: automation.AttackLimit, care: automation.Care,
                         observeCombatLife: !automation.AutoHuntEnabled,
                         statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect)
-                        { PanelLogger = logger };
+                        {
+                            PanelLogger = logger,
+                            ReadPlayerCombat = automation.AutoHuntEnabled && automation.KeepRightMouseDown && automation.ReleaseRightInCombat
+                        };
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
                     using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe,
                         petLevelLimit: automation.EffectivePetLevelLimit,
@@ -282,7 +285,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
                                     actions: actions, reportActivity: reportActivity,
-                                    monsterSnap: runAutomation.MonsterSnap)
+                                    monsterSnap: runAutomation.MonsterSnap, releaseRightInCombat: runAutomation.ReleaseRightInCombat)
                                 {
                                     CampDirectoryFile = npcFile,
                                     DiscardRules = runAutomation.Maintenance.BagFilter.Normalize()

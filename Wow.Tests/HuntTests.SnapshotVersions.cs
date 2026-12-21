@@ -235,6 +235,16 @@ internal static partial class HuntTests
         }
     }
 
+    internal static void CombatCameraUsesPublishedWorld()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        var source = File.ReadAllText(Path.Combine(root!.FullName, "Wow", "Infrastructure", "Vmm", "DmaHuntSession.cs"));
+        Check(source.Contains("snapshots.ReadHuntWorldPublicationAsync(") && source.Contains("world.PlayerInCombat") &&
+            !new[] { "ObserveHuntWorld(", "CombatFlagsOffset", "WowSkillReader", "SkillObservation<", "ReadUncached(" }
+                .Any(source.Contains), "右键切换只使用 Provider 发布的人物战斗状态");
+    }
+
     internal static void CombatAmmoUsesPublishedSnapshots()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);

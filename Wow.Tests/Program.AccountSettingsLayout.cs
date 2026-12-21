@@ -187,7 +187,7 @@ internal static partial class Program
             (legacySnap with { MaxMoves = 4 }).Normalize().MaxMoves == 4 &&
             (legacySnap with { MaxMoves = 0 }).Normalize().MaxMoves == 1 &&
             (legacySnap with { MaxMoves = 99 }).Normalize().MaxMoves == 20);
-        VerifyAndSwitch(segmented: true);
+        VerifyAndSwitch(segmented: true, firstOpen: true);
         VerifyAndSwitch(segmented: false);
         VerifyAndSwitch(segmented: true);
         foreach (var restore in new[] { false, true })
@@ -195,6 +195,10 @@ internal static partial class Program
             using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
             DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
             {
+                var combat = Find<RadioButton>(dialog, "holdRightCombat");
+                Require(combat.Checked == restore);
+                combat.PerformClick();
+                Require(!Find<RadioButton>(dialog, "holdRightAlways").Checked && !Find<RadioButton>(dialog, "holdRightMoving").Checked);
                 var mixed = Find<RadioButton>(dialog, "snapHybrid");
                 var slider = Find<TrackBar>(dialog, "snapMousePercent");
                 Require(mixed.Checked == restore && slider.Visible == restore && slider.Value == (restore ? 72 : 65));
@@ -209,13 +213,14 @@ internal static partial class Program
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
+                Require(accounts.Load().Single().Automation.ReleaseRightInCombat && schemes.Load().Single().Settings.ReleaseRightInCombat);
                 var snap = accounts.Load().Single().Automation.MonsterSnap;
                 Require(snap is { Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m, MaxMoves: 8 } &&
                     schemes.Load().Single().Settings.MonsterSnap == snap);
             });
         }
 
-        void VerifyAndSwitch(bool segmented)
+        void VerifyAndSwitch(bool segmented, bool firstOpen = false)
         {
             using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
             DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
@@ -234,12 +239,13 @@ internal static partial class Program
                 Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)(segmented ? HuntMode.Stationary : HuntMode.Path);
                 var smart = Find<RadioButton>(dialog, "smartTargeting");
                 var classic = Find<RadioButton>(dialog, "classicTargeting");
-                Require(classic.Checked == segmented && smart.Checked != segmented);
+                Require(classic.Checked == (segmented && !firstOpen) && smart.Checked == (firstOpen || !segmented));
                 (segmented ? smart : classic).PerformClick();
                 Require(smart.Checked == segmented && classic.Checked != segmented);
                 var hold = Find<RadioButton>(dialog, "holdRightAlways");
                 var moving = Find<RadioButton>(dialog, "holdRightMoving");
-                Require(hold.Visible && moving.Visible && hold.Checked == segmented && moving.Checked == !segmented);
+                Require(Find<RadioButton>(dialog, "holdRightCombat").Checked == firstOpen);
+                Require(hold.Visible && moving.Visible && hold.Checked == (segmented && !firstOpen) && moving.Checked == !segmented);
                 (segmented ? moving : hold).PerformClick();
                 Require(hold.Checked == !segmented && moving.Checked == segmented);
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
@@ -505,6 +511,10 @@ internal static partial class Program
                     Require(!heightField.Visible && !movesField.Visible && !ratio.Visible);
                     var hold = Find<RadioButton>(dialog, "holdRightAlways");
                     var moving = Find<RadioButton>(dialog, "holdRightMoving");
+                    var combat = Find<RadioButton>(dialog, "holdRightCombat");
+                    Require(combat.Text == (language == UiText.English ? "Hold as needed in combat" : "战斗时按需按住") &&
+                        combat.Parent == moving.Parent && combat.Parent!.ClientRectangle.Contains(combat.Bounds) &&
+                        !combat.Bounds.IntersectsWith(moving.Bounds) && !combat.Bounds.IntersectsWith(hold.Bounds));
                     Require(hold.Text == (language == UiText.English ? "Always hold" : "始终按住") &&
                         moving.Text == (language == UiText.English ? "Only while moving or turning" : "仅移动或转向时按住") &&
                         hold.Right <= moving.Left && moving.Right <= moving.Parent!.ClientSize.Width &&

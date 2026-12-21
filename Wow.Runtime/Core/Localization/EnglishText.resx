@@ -1314,6 +1314,12 @@
   <data name="始终按住" xml:space="preserve">
     <value>Always hold</value>
   </data>
+  <data name="选择战斗时按需按住后，平时保持右键，人物进战后只在移动或转向时按住。站着连续放技能时鼠标可自由使用。" xml:space="preserve">
+    <value>In combat mode, the right button stays down outside combat. During combat it is held only while moving or turning, leaving the mouse free when casting in place.</value>
+  </data>
+  <data name="战斗时按需按住" xml:space="preserve">
+    <value>Hold as needed in combat</value>
+  </data>
   <data name="仅移动或转向时按住" xml:space="preserve">
     <value>Only while moving or turning</value>
   </data>

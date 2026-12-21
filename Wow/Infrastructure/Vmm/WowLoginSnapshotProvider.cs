@@ -103,12 +103,19 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
             return State(LoginStage.InWorld, identity.Name);
         }
         var screen = _reader.ObserveLoginScreen(_vmm.GetProcessByPID(scope.Wow.Pid), token);
-        return State(screen);
+        return State(screen.Stage) with { Action = ActionFor(screen.Button) };
 
         GameLoginSnapshot State(LoginStage stage, string? name = null) =>
             new(stage, ProcessId: scope.Wow.Pid, CharacterName: name)
             { SessionGeneration = generation, ProcessIdentity = scope.Wow.Process, Actor = scope.Actor };
     }
+
+    private static LoginAction ActionFor(LoginButtonKind? button) => button switch
+    {
+        LoginButtonKind.DisconnectOkay => LoginAction.DismissDisconnect,
+        LoginButtonKind.Reconnect => LoginAction.Reconnect,
+        _ => LoginAction.None
+    };
 
     public void Dispose()
     {
@@ -125,7 +132,8 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
     {
         internal CursorSnapshot? CursorFor(GameLoginSnapshot expected, string characterName) =>
             Selection is { Cursor: { } cursor } &&
-            expected.Action is LoginAction.EnterCharacter or LoginAction.ScrollCharacterList &&
+            expected.Action is LoginAction.EnterCharacter or LoginAction.ScrollCharacterList or
+                LoginAction.DismissDisconnect or LoginAction.Reconnect &&
             Decision(characterName) == expected && cursor.Bounds.Contains(expected.Bounds) &&
             cursor.Bounds.Contains(cursor.Position) ? cursor : null;
 
@@ -139,6 +147,9 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
                 return DecisionFor(LoginStage.InWorld, name: active);
             if (Selection is { } selection)
             {
+                if (selection.Screen == "login" && selection.Button is { } button)
+                    return DecisionFor(LoginStage.Disconnected, ActionFor(button.Kind), button.Frame, button.Bounds,
+                        detail: button.Kind == LoginButtonKind.DisconnectOkay ? "确认服务器断开提示。" : "重新连接服务器。");
                 if (selection.Screen != "charselect")
                     return DecisionFor(LoginStage.Waiting, detail: "\u7b49\u5f85\u9b54\u517d\u4e16\u754c\u89d2\u8272\u9009\u62e9\u9875\u3002\u8bf7\u5728\u6218\u7f51\u5904\u7406\u767b\u5f55\u63d0\u793a\u3002");
                 var rows = (selection.Rows ?? []).Where(row => GameAutoLogin.Matches(row.Name, characterName)).Take(2).ToArray();

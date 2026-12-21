@@ -38,6 +38,7 @@ internal static class AccountConfigurationTests
             }
         }));
         var legacy = fixture.Accounts.Load().Single();
+        Require(legacy.Automation is { SmartTargeting: true, ReleaseRightInCombat: true }, "缺省时启用智能选怪和战斗时按需按住。");
         Require(legacy.SchemeName == "" && legacy.Automation.KeepRightMouseDown && legacy.Automation.Mode == HuntMode.Stationary &&
             legacy.Automation.StationaryRadius == 30 && legacy.Automation.HuntRoute.Points.Count == 0,
             "An account written before automation settings should receive its defaults.");

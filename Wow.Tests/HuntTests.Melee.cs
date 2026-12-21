@@ -17,7 +17,10 @@ internal static partial class HuntTests
         var settings = HunterMeleeSettings(HuntMode.Free);
         var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], new Clock(), new FakeHuntNavigation());
         SetMeleeTestTarget(game, Guid.NewGuid(), new(2, 0, 0), openingInRange: false);
-        game.Combat = game.Combat with { Attack = new(0, 2, "D7") };
+        game.Combat = game.Combat with { Attack = new(0, 2, "D7"), HunterRange = HunterRange.Pending };
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 0, "贴身且普攻键可用也要等待射程判断");
+        game.Combat = game.Combat with { HunterRange = HunterRange.TooClose };
         await bot.TickAsync(default);
         Check(game.Spells.SequenceEqual([6603u]), "贴身时优先激活普通攻击");
         await bot.TickAsync(default);
@@ -295,36 +298,31 @@ internal static partial class HuntTests
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
         var target = Guid.NewGuid();
-        await FightAtAsync(11);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]) && game.Moves.Count == 0, "新目标正好 11 时使用远程。");
-
-        await FightAtAsync(10.9m, Opening.SpellId);
-        await FightAtAsync(10.9m);
-        Check(game.Moves.Count == 1 && game.Spells.SequenceEqual([Opening.SpellId]),
-            "目标进入 10.9 时切换近战并接近，暂停远程技能。");
-        await FightAtAsync(11);
-        Check(game.Moves.Count == 2 && game.Moves.All(walk => walk.PreciseNavigation) &&
-            game.Spells.SequenceEqual([Opening.SpellId]), "已进入近战的同一目标拉开至 11 时继续接近。");
-
-        await FightAtAsync(11.1m);
-        Check(game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike]) && game.Moves.Count == 2,
-            "超过 11 回远程，同时配置在两栏并已通过射程核验的技能按远程优先级出手。");
-
-        await FightAtAsync(10.9m);
+        await FightAtAsync(6, range: HunterRange.Pending);
+        Check(game.Spells.Count == 0 && game.Moves.Count == 0, "射程未确定时等待，不按近距离激活。");
         target = Guid.NewGuid();
-        await FightAtAsync(11);
-        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike, Opening.SpellId]),
-            "换锁定目标后重新判断，旧目标近战模式不带到新目标。");
+        await FightAtAsync(35, range: HunterRange.TooClose);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 0, "初次锁怪在旧切换线外，红色直接接近，不发远程起手。");
+        await FightAtAsync(24, range: HunterRange.TooClose);
+        Check(game.Moves.Count == 2 && game.Spells.Count == 0, "24 码仍红，保持近战接近。");
+        await FightAtAsync(9, range: HunterRange.InRange);
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "同目标转灰后即使不足 11 码也能射击。");
+        await FightAtAsync(9, Opening.SpellId, HunterRange.InRange);
+        await FightAtAsync(9, range: HunterRange.InRange);
+        Check(game.Moves.Count == 2 && game.Spells.Last() == RaptorStrike, "保持远程轮转。");
+        await FightAtAsync(9, RaptorStrike, HunterRange.TooClose);
+        await FightAtAsync(9, range: HunterRange.TooClose);
+        Check(game.Moves.Count > 2, "同一距离转红停止射击并接近。");
         target = Guid.NewGuid();
-        await FightAtAsync(10);
-        Check(game.Moves.Count == 3 && game.Spells.SequenceEqual([Opening.SpellId, RaptorStrike, Opening.SpellId, Opening.SpellId]),
-            "首次锁定距离为 10 的新目标时，在合法射程内先放起手。");
+        await FightAtAsync(6, range: HunterRange.InRange);
+        Check(game.Spells.Last() == Opening.SpellId, "换目标后按新目标射程起手。");
 
-        async Task FightAtAsync(decimal distance, uint confirmed = 0)
+        async Task FightAtAsync(decimal distance, uint confirmed = 0, HunterRange? range = null)
         {
             game.MoveOutcome = HuntMove.Interrupted;
             SetMeleeTestTarget(game, target, new(distance, 0, 0));
             if (confirmed != 0) game.Combat = Frame(target, 200, confirmed) with { Keys = game.Combat.Keys };
+            game.Combat = game.Combat with { HunterRange = range };
             await bot.TickAsync(default);
         }
     }
@@ -401,11 +399,12 @@ internal static partial class HuntTests
         var game = FreeGame();
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, new Clock(), nav, HunterMeleeSettings(HuntMode.Free));
-        SetMeleeTestTarget(game, Guid.NewGuid(), new(32, 0, 0), openingInRange: false);
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(36, 0, 0), openingInRange: false);
         game.Combat = game.Combat with
         {
             Keys = ImmutableDictionary<uint, string?>.Empty.Add(RaptorStrike, "D4"),
             MeleeReadiness = ImmutableDictionary<uint, SkillReadiness>.Empty.Add(RaptorStrike, SkillReadiness.Ready),
+            HunterRange = HunterRange.TooFar,
             ApproachRange = 25
         };
         var movingBeforeCrossing = false;
@@ -413,7 +412,8 @@ internal static partial class HuntTests
         game.FollowMovement = async (_, keepMoving, token) =>
         {
             movingBeforeCrossing = await keepMoving(game.World, token);
-            game.World = game.World with { Position = Position(new(21.1m, 0, 0)) };
+            game.World = game.World with { Position = Position(new(25.1m, 0, 0)) };
+            game.Combat = game.Combat with { HunterRange = HunterRange.TooClose };
             movingInsideMeleeDistance = await keepMoving(game.World, token);
             return HuntMove.Interrupted;
         };
@@ -447,6 +447,7 @@ internal static partial class HuntTests
         game.FollowMovement = async (_, keepMoving, token) =>
         {
             game.World = game.World with { Position = Position(new(3, 0, 0)) };
+            game.Combat = game.Combat with { OpeningSkills = opening };
             Check(!await keepMoving(game.World, token), "进入起手射程后停止接近。");
             return HuntMove.Interrupted;
         };
@@ -459,7 +460,7 @@ internal static partial class HuntTests
 
         game.Combat = game.Combat with { OpeningSkills = opening };
         await bot.TickAsync(default);
-        Check(game.Spells.SequenceEqual([Opening.SpellId]), "第一招冷却结束，在近战切换距离内先施放。");
+        Check(game.Spells.SequenceEqual([Opening.SpellId]), "第一招冷却结束，射程可用时先施放。");
     }
 
     private static AccountAutomationSettings HunterMeleeSettings(HuntMode mode) => Settings with
@@ -488,6 +489,7 @@ internal static partial class HuntTests
         var keys = ranged.Keys.Add(RaptorStrike, "D4");
         game.Combat = ranged with
         {
+            HunterRange = openingInRange ? HunterRange.InRange : HunterRange.TooClose,
             Keys = openingInRange ? keys : keys.Remove(Opening.SpellId),
             OpeningSkills = ImmutableDictionary<uint, OpeningSkillStatus>.Empty.Add(Opening.SpellId,
                 openingInRange ? new("D1", SkillReadiness.Ready) : new(null, SkillReadiness.OutsideSkillRange))

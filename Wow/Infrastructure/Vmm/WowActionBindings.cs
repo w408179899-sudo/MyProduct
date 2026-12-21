@@ -386,7 +386,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
         }
     }
 
-    private static IEnumerable<(string Command, string Frame)> Buttons(int slot, int activePage, bool pet)
+    internal static IEnumerable<(string Command, string Frame)> Buttons(int slot, int activePage, bool pet)
     {
         if (pet)
         {

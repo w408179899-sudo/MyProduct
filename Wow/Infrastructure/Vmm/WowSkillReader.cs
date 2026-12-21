@@ -31,12 +31,14 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private HashSet<uint> _huntOpening = [];
     private VmmProcess? _process;
     private SkillGameSession? _session;
+    private WowRecoveryUi? _rangeUi;
     private WowSkillMemory _memory = null!;
     private WowActionBindings _bindings = null!;
     private WowSkillBook _book = null!;
     private WowSkillUnits _units = null!;
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
+    internal bool ReadPlayerCombat { get; set; }
 
     internal void ConfigureAutomation(AccountAutomationSettings automation)
     {
@@ -45,6 +47,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         freeHunt = hunt;
         contest = !hunt || automation.ContestMonster;
         checkPetSummon = hunt && automation.HunterEnabled;
+        ReadPlayerCombat = hunt && automation.KeepRightMouseDown && automation.ReleaseRightInCombat;
         limitHuntSkillReach = hunt;
         attackLimit = automation.AttackLimit;
         observeCombatLife = !hunt;
@@ -154,6 +157,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 UiDiagnostics = PanelLogger is null ? null : new(PanelLogger, session.ProcessId, "world",
                     address => _process!.MemVirt2Phys(address), address => ReadUncached(address, 1).Length)
             };
+            _rangeUi = null;
             _bindings = new(_memory);
             _combatBindings = new();
             _combatBindings.Configure(_configured);
@@ -305,18 +309,40 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 var alsoRanged = melee && _hunterRanged.Contains(id);
                 WowSpellRange? range = null;
                 var rangeVerified = true;
+                bool? hotkeyInRange = null;
+                var checkShot = false;
+                var hunterShot = _hunterAttack && (!melee || alsoRanged) && !HunterHawkSummon.IsSpell(id) &&
+                    (inputSpellId is null or MeleeStart.Spell || inputSpellId == id);
                 if (requirements.Length != 0 && slots is { } candidates &&
                     candidates.Any(slot => !slot.Keys.IsDefaultOrEmpty &&
-                        requirements[slot.Slot - 1] != 0 && resources[slot.Slot - 1] == 0))
+                        (hunterShot || requirements[slot.Slot - 1] != 0 && resources[slot.Slot - 1] == 0)))
                 {
-                    try { range = _ranges.Read(id, difficulty ??= _ranges.ReadDifficulty()); }
+                    try
+                    {
+                        range = _ranges.Read(id, difficulty ??= _ranges.ReadDifficulty());
+                        if (hunterShot && range is { Maximum: > 5 } shot && (shot.Minimum > 0 || (shot.Flags & 2) != 0))
+                        {
+                            checkShot = true;
+                            foreach (var slot in candidates)
+                            {
+                                if (slot.Keys.IsDefaultOrEmpty) continue;
+                                var address = layout.ActionSlots + (uint)((slot.Slot - 1) * 8);
+                                var action = ReadUInt64LittleEndian(_memory.Relative(address, 8));
+                                Require(DecodeAction(action) == (SkillBarActionKind.Spell, id), "猎人远程技能槽位已变化。");
+                                hotkeyInRange = (_rangeUi ??= new(_memory)).ReadHunterRange(slot.Slot, page.Page);
+                                Require(ReadUInt64LittleEndian(_memory.Relative(address, 8)) == action, "远程技能已变化。");
+                                if (hotkeyInRange.HasValue) break;
+                            }
+                        }
+                    }
                     catch (Exception error) when (IsReadIssue(error))
                     {
                         rangeVerified = false;
                         if (!melee || alsoRanged || opening) failures.Add((id, error));
                     }
                 }
-                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged));
+                if (hunterShot && !rangeVerified) checkShot = true;
+                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot));
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)

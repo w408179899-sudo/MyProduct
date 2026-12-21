@@ -51,9 +51,11 @@ internal sealed partial class HuntController
         if (sight != AttackSight.Clear) return sight == AttackSight.Unavailable ? "geometry_unavailable" : null;
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false))
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "melee_distance";
-        if (_skills.OpeningApproachRange(combat) is > 0) return null;
-        if (EnteredHunterMeleeRange(frame) || _hunterRangedSpells is { Count: 0 })
+        if (combat.HunterRange == HunterRange.TooFar) return null;
+        if (combat.HunterRange == HunterRange.Pending) return "range_pending";
+        if (EnteredHunterMeleeRange(combat))
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "cast_distance";
+        if (_skills.OpeningApproachRange(combat) is > 0) return null;
         var ranged = RangedCombatFrame(combat);
         if (ranged.ShouldApproach && !_skills.HasReadyOpening(combat)) return null;
         await TryCastWhileWalkingAsync(frame, ranged, token).ConfigureAwait(false);
@@ -76,9 +78,11 @@ internal sealed partial class HuntController
             if (sight == AttackSight.Unavailable) return "geometry_unavailable";
             if (sight == AttackSight.Blocked) return null;
         }
-        if (EnteredHunterMeleeRange(frame)) return "melee_distance";
+        if (EnteredHunterMeleeRange(combat)) return "melee_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false)) return "arrows_depleted";
 
+        if (combat.HunterRange == HunterRange.TooFar) return null;
+        if (inRange && combat.HunterRange == HunterRange.Pending) return "range_pending";
         var needsCloserRange = _skills.OpeningApproachRange(combat) is > 0 ||
             !combat.HasReadySkill && !_skills.HasReadyOpening(combat) && combat.ApproachRange is > 0;
         if (!inRange || needsCloserRange) return null;
@@ -93,17 +97,15 @@ internal sealed partial class HuntController
             !TryGetCombatTarget(walking, combat, out var aim) || !FacingFreeCandidate(walking, aim, (double)settings.CombatYawTolerance) ||
             !combat.HasReadySkill && !_skills.HasReadyOpening(combat)) return;
 
-        await _skills.TickAsync(combat, token, beforeInput: ct => ConfirmAsync(false, ct),
-            beforeOpeningInput: ct => ConfirmAsync(true, ct)).ConfigureAwait(false);
+        await _skills.TickAsync(combat, token, beforeInput: ConfirmAsync,
+            beforeOpeningInput: ConfirmAsync).ConfigureAwait(false);
 
-        async Task<bool> ConfirmAsync(bool opening, CancellationToken cancellation)
+        async Task<bool> ConfirmAsync(CancellationToken cancellation)
         {
             var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
             return !current.Target.BlockedByClaim && TryGetCombatTarget(current, combat, out var target) &&
                 WithinAttackDistance(current) &&
                 FacingFreeCandidate(current with { ForwardYaw = walking.ForwardYaw }, target, (double)settings.CombatYawTolerance) &&
-                (opening || _hunterRangedSpells is null ||
-                    HunterCombatDistance.AllowsInput(melee: false, current.TargetDistance!.Value)) &&
                 await ConfirmAttackAvoidanceAsync(current, cancellation).ConfigureAwait(false);
         }
     }

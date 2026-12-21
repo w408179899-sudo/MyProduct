@@ -20,7 +20,7 @@ internal sealed partial class WowSkillReader
         return GetGameUi(process).ReadGameExit(token);
     }
 
-    internal LoginStage ObserveLoginScreen(VmmProcess process, CancellationToken token) =>
+    internal (LoginStage Stage, LoginButtonKind? Button) ObserveLoginScreen(VmmProcess process, CancellationToken token) =>
         GetGameUi(process).ReadLoginScreen(token);
 
     private WowRecoveryUi GetGameUi(VmmProcess process)

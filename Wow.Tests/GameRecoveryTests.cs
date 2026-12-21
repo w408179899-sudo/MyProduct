@@ -12,6 +12,8 @@ internal static class GameRecoveryTests
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.CharacterSelection, ProcessId: 42), close: false);
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.GameClosed), close: false);
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.Disconnected, ProcessId: 42), close: true);
+        await CheckRecoveryAsync(new(LoginStage.Disconnected, LoginAction.DismissDisconnect, 42), close: false);
+        await CheckRecoveryAsync(new(LoginStage.Disconnected, LoginAction.Reconnect, 42), close: false);
     }
 
     internal static async Task StallReplacesWorkerWithoutGameExitAsync()
@@ -45,15 +47,17 @@ internal static class GameRecoveryTests
         var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "路");
         var activity = new List<string>();
         var probes = 0;
+        var logins = 0;
         var runs = 0;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         Func<CancellationToken, Task<GameLoginSnapshot>> login = _ =>
         {
+            logins++;
             activity.Add("login");
             return Task.FromResult(online);
         };
         Func<CancellationToken, Task<GameLoginSnapshot>> observe = _ => Task.FromResult(
-            Interlocked.Increment(ref probes) == 1 ? online : changed with { });
+            logins > 1 || Interlocked.Increment(ref probes) == 1 ? online : changed with { });
         Func<Action, CancellationToken, Task> work = async (_, token) =>
         {
             activity.Add("work");
