@@ -11,6 +11,38 @@ internal static partial class HuntTests
         Mode = HuntMode.Free, SmartTargeting = true, AttackDistance = 30, TargetAcquireDistance = 45
     };
 
+    internal static async Task SmartAreaAsync(HuntMode mode)
+    {
+        var config = SmartSettings with
+        {
+            Mode = mode, StationaryRadius = 60,
+            HuntAreas = mode == HuntMode.Path ? [new(new(1, Start), 60), new(new(1, new(150, 0, 0)), 20)] : []
+        };
+        var original = FreeMonster("圈内目标", 15, 60);
+        var outside = FreeMonster("圈外近怪", 15, -61);
+        var better = FreeMonster("圈内更快", 15, 42);
+        var game = FreeGame(original);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, config);
+        var decisions = new List<bool>();
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(-20, 0, 0)) };
+            game.Monsters = new(Scope, [original, outside]);
+            clock.Advance(550);
+            decisions.Add(await keepMoving(game.World, token));
+            game.Monsters = new(Scope, [original, outside, better]);
+            clock.Advance(550);
+            decisions.Add(await keepMoving(game.World, token));
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(decisions.SequenceEqual([true, false]), $"{mode} 忽略圈外近怪，圈内可少走十八码时换怪");
+        game.FollowMovement = null;
+        await bot.TickAsync(default);
+        Check(game.Moves.Last().Route.Points.Last() == better.Position, "只重新选择当前圈内的目标");
+    }
+
     internal static async Task SmartCornerAsync()
     {
         var near = FreeMonster("墙后", 15, 29);

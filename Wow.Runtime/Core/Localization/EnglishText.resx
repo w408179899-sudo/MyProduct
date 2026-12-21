@@ -245,7 +245,7 @@
   </data>
   <data name="常规选怪" xml:space="preserve"><value>Standard targeting</value></data>
   <data name="智能选怪" xml:space="preserve"><value>Smart targeting</value></data>
-  <data name="智能选怪只用于自由打怪。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。" xml:space="preserve"><value>In Free hunting, Smart targeting compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, switch if you can attack immediately or save at least 3 yards.</value></data>
+  <data name="原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。" xml:space="preserve"><value>All hunting modes share this setting. Smart targeting respects the current hunting area and compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, switch if you can attack immediately or save at least 3 yards.</value></data>
   <data name="优先攻击主动怪" xml:space="preserve">
     <value>Prioritize Aggressive Mobs</value>
   </data>

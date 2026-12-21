@@ -410,7 +410,7 @@ internal sealed partial class HuntController
             .ThenByDescending(group => group.Key.Aggressive);
         foreach (var group in groups)
         {
-            if (SmartEnabled && !defense && group.Key.Priority == 0)
+            if (settings.SmartTargeting && !defense && group.Key.Priority == 0)
             {
                 if (FindSmartTarget(frame, group, monsterObstacles, view, token, excludeUnreachable) is { } smart)
                     return smart;

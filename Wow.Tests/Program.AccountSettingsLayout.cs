@@ -231,7 +231,7 @@ internal static partial class Program
                 var height = Find<NumericUpDown>(dialog, "snapHeight");
                 Require(mouse.Checked == segmented && height.Enabled == segmented && height.Visible == segmented);
                 if (segmented) height.Value = .75m;
-                Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Free;
+                Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)(segmented ? HuntMode.Stationary : HuntMode.Path);
                 var smart = Find<RadioButton>(dialog, "smartTargeting");
                 var classic = Find<RadioButton>(dialog, "classicTargeting");
                 Require(classic.Checked == segmented && smart.Checked != segmented);
@@ -542,7 +542,15 @@ internal static partial class Program
                     mode.SelectedIndex = (int)HuntMode.Free;
                     mode.Select();
                     var smart = Find<RadioButton>(dialog, "smartTargeting");
-                    Require(smart.Visible && smart.Text == (language == UiText.English ? "Smart targeting" : "智能选怪"));
+                    Require(smart.Text == (language == UiText.English ? "Smart targeting" : "智能选怪"));
+                    var classic = Find<RadioButton>(dialog, "classicTargeting");
+                    smart.PerformClick();
+                    foreach (var huntMode in Enum.GetValues<HuntMode>())
+                    {
+                        mode.SelectedIndex = (int)huntMode;
+                        Require(smart.Visible && classic.Visible && smart.Checked && !classic.Checked);
+                    }
+                    mode.SelectedIndex = (int)HuntMode.Free;
                     var name = Find<TextBox>(dialog, "freeHuntPresetName");
                     VerifyTextRendering(name, "placeholder");
                     name.Select();

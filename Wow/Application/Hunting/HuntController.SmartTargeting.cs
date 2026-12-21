@@ -10,7 +10,6 @@ internal sealed partial class HuntController
     private static readonly TimeSpan SmartPlanInterval = TimeSpan.FromMilliseconds(500);
     private const int SmartPlanLimit = 3;
     private const double SmartSwitchGain = 3;
-    private bool SmartEnabled => settings.SmartTargeting && settings.Mode == HuntMode.Free;
     private double SmartRange => (double)Math.Min(settings.TargetAcquireDistance, settings.AttackDistance);
 
     private FreeCandidate? SmartShot(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles obstacles,

@@ -1095,6 +1095,8 @@ internal static partial class Program
             ("自由打怪转向后复核等级及锁怪 GUID", () => HuntTests.FreeHuntRevalidatesTargetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离与候选独立，保留分批 A* 预算", () => HuntTests.FreeHuntDirectAndRouteBudgetAsync().GetAwaiter().GetResult()),
             ("自由打怪锁怪距离 按配置边界锁定同一候选", () => HuntTests.FreeHuntLocksChosenTargetAtConfiguredDistanceAsync().GetAwaiter().GetResult()),
+            ("原地打怪智能选怪 圈内换怪", () => HuntTests.SmartAreaAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
+            ("多点打怪智能选怪 圈内换怪", () => HuntTests.SmartAreaAsync(HuntMode.Path).GetAwaiter().GetResult()),
             ("自由打怪智能选怪 拐角与段内射程", () => HuntTests.SmartCornerAsync().GetAwaiter().GetResult()),
             ("自由打怪智能选怪 途中换怪与防抖", () => HuntTests.SmartSwitchAsync().GetAwaiter().GetResult()),
             ("自由打怪智能选怪 坡顶射线", () => HuntTests.SmartSlopeAsync().GetAwaiter().GetResult()),

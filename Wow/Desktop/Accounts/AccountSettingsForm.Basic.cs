@@ -109,7 +109,7 @@ internal sealed partial class AccountSettingsForm
                 "原地打怪只找指定半径内的怪。未选坐标点时，以启动位置为中心。",
                 "多点打怪按顺序循环。当前点没怪时自动寻路去下一点，途中只自卫。",
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
-                "智能选怪只用于自由打怪。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。",
+                "原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
             ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, targeting, radius, _areaRows, levelRange, start, coordinates, hunter);
 
@@ -172,7 +172,6 @@ internal sealed partial class AccountSettingsForm
             stalled.Visible = true;
             pathRadius.Visible = path;
             levelRange.Visible = true;
-            targeting.Visible = free;
             start.Visible = free;
             coordinates.Visible = free;
         };
