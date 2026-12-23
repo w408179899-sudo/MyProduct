@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Core.Hunting;
 using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
@@ -25,6 +26,19 @@ internal sealed record StartupBindingSnapshot(int MainPage,
                 unresolved.Add(candidates.Key);
         }
         return new(catalog.MainPage, confirmed.ToImmutable(), unresolved.ToImmutable());
+    }
+
+    internal const uint CallPet = 883;
+    internal const uint RevivePet = 982;
+
+    internal PetRecoveryKeys PetKeys => new(FirstKey(CallPet), FirstKey(RevivePet));
+
+    private string? FirstKey(uint spell)
+    {
+        if (Confirmed.TryGetValue(spell, out var slots))
+            foreach (var slot in slots)
+                if (!slot.Keys.IsDefaultOrEmpty) return slot.Keys[0];
+        return null;
     }
 
     internal StartupSkillRanks ResolveRankCandidates(ImmutableArray<LearnedSkill> learned)

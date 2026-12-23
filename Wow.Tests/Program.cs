@@ -153,6 +153,7 @@ internal static partial class Program
             ("精细地形网格 挂机整备柜台前停靠仍需复核距离", () => HuntTests.MerchantCounterAsync().GetAwaiter().GetResult()),
             ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
             ("流程续接 去飞行师及购票后重启", () => HuntTests.AuctionFlightRetriesAsync(true).GetAwaiter().GetResult()),
+            ("修理旧单 全部耐久持续未变后解除等待并重新整备", () => MerchantSaleTests.UnchangedRepairRecoveryAsync().GetAwaiter().GetResult()),
             ("流程续接 修理提交后中断只核对耐久", () => MerchantSaleTests.RestartServiceAsync(true).GetAwaiter().GetResult()),
             ("流程续接 补箭提交后中断只核对箭袋", () => MerchantSaleTests.RestartServiceAsync(false).GetAwaiter().GetResult()),
             ("流程续接 出售点击后进程中断只核对结果", () => MerchantSaleTests.SaleConfirmationResumesAfterCancellationAsync(true).GetAwaiter().GetResult()),
@@ -188,6 +189,7 @@ internal static partial class Program
             ("硬件配置列表跟随账号增删改名、未绑定和旧配置", HardwareAccountList),
             ("设备/角色完整显示中英文联通测试状态", HardwareConnectionStatusesWrap),
             ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", HardwareDialogOpensDuringCheck),
+            ("设备窗口运行中只读且不探测设备", HardwareDialogRunningReadOnly),
             ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
             ("多账号绑定 停止后可重复选择设备、交换编号并独立保存", StoppedAccountsShareHardware),
             ("多账号绑定 活跃账号独占 USB、编号和 KMBox，停止后释放", RunningAccountReservesHardware),
@@ -209,12 +211,14 @@ internal static partial class Program
             ("混合选怪 比例、落点与确认后补选", () => HuntTests.MixedSelectionAsync().GetAwaiter().GetResult()),
             ("Tab 选怪 三维直锁、五码缓冲与直走起手", () => HuntTests.TabStraightOpeningAsync().GetAwaiter().GetResult()),
             ("选怪吸附 屏内直锁先起手与超距直走", () => HuntTests.MonsterSnapStraightOpeningAsync().GetAwaiter().GetResult()),
+            ("动态吸附 正式快照短读、冷启动、消失和换会话", () => Task.Run(HuntTests.SelectionTrackingPublicationAsync).GetAwaiter().GetResult()),
+            ("动态吸附 清包自然模型更新终点保持位置与速度连续", InputCapabilityTests.NaturalRetargetContinuity),
             ("选怪吸附 投影、输入互斥和快照边界", () => Task.Run(HuntTests.MonsterSnapSelectionAsync).GetAwaiter().GetResult()),
             ("PointMouseMode 固定自然移动和精准转向、兼容旧账号", AccountUsesFixedMotion),
             ("PointMouseMode 鼠标移动设置与模拟预览", MouseMotionPage),
             ("账号设置已移除怪物名称限制区块", AccountSettingsHasNoMonsterAllowlist),
             ("账号设置移除打怪跳跃并兼容旧配置", AccountSettingsHasNoCombatJump),
-            ("账号设置界面切换模式、猎人键位、录入路线绕障与方案复用", AccountSettingsFlow),
+            ("账号设置界面切换模式、自动职业提示、录入路线绕障与方案复用", AccountSettingsFlow),
             ("天蓝色圆角确认框保留默认选项和取消行为", ThemedMessageFlow),
             ("怪物设置刷新、共享过滤和复活路径优先级", MonsterSettingsFlow),
             ("怪物快照保留、合并、清空和切换会话", () => MonsterSnapshotTests.LifecycleAsync().GetAwaiter().GetResult()),
@@ -520,6 +524,7 @@ internal static partial class Program
             ("补箭余额 20 铜能确认两组购买", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(20, 10, 2).GetAwaiter().GetResult()),
             ("补箭余额 按当前商人商品实际售价判断", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(10, 45, 0).GetAwaiter().GetResult()),
             ("补箭余额 0 铜可领取售价为 0 的商品", () => MerchantSaleTests.ArrowPurchaseBudgetAsync(0, 0, 2).GetAwaiter().GetResult()),
+            ("补箭 枪只买轻弹丸，弓只买箭，缺货不混买", () => MerchantSaleTests.WeaponAmmoAsync().GetAwaiter().GetResult()),
             ("补箭余额 优先箭种买不起时尝试买得起的报价", () => MerchantSaleTests.ArrowPurchaseUsesAffordableOfferAsync().GetAwaiter().GetResult()),
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
@@ -615,12 +620,13 @@ internal static partial class Program
             ("锁怪固定 Tab 键位表短读仍可按键", () => HuntTests.EnemySelectionUsesTabWithoutReadingBindingsAsync().GetAwaiter().GetResult()),
             ("拾取固定 F 键位表短读仍可按键", () => HuntTests.LootUsesFixedFWithoutReadingBindingsAsync().GetAwaiter().GetResult()),
             ("所有交互入口固定 F 不反查绑定", HuntTests.FixedInteractionDoesNotResolveBindings),
-            ("商人特征码货物行只选可购买的整组弓箭", MerchantSaleTests.DecodeArrowOffers),
+            ("补箭 商人特征码货物行只选可购买的整组箭或轻弹丸", MerchantSaleTests.DecodeArrowOffers),
             ("清包 NPC 快照保留、空目标和会话切换", () => RouteRecordingTests.CleanupNpcSnapshotsAsync().GetAwaiter().GetResult()),
             ("拍卖行 NPC 由选中目标及服务标志确认", HuntTests.SelectedAuctioneerSupportsMaintenanceBinding),
             ("路径执行按钮在两个路径页可见并传递当前路线和停止操作", AccountPathExecutionFlow),
             ("路径执行三点顺序、转向符号、水平到点与键鼠释放", () => RouteExecutionTests.FollowsThreePointsAsync().GetAwaiter().GetResult()),
             ("路径执行就近开始、跨图和死亡停止、取消及输入失败清理", () => RouteExecutionTests.StopsSafelyAsync().GetAwaiter().GetResult()),
+            ("A* 普通中间航点忽略高度差，重规划和特殊航点保持各自规则", () => RouteExecutionTests.PlannedCornerHeightAsync().GetAwaiter().GetResult()),
             ("A* 航点持续按 W，同 XY 的不同楼层不算到达", () => RouteExecutionTests.FollowsPlannedCornersAsync().GetAwaiter().GetResult()),
             ("锁怪直走 目标持续移动时仍能手动停止和检测卡住", () => RouteExecutionTests.MovingTargetRetainsStopGuardsAsync().GetAwaiter().GetResult()),
             ("A* 日志记录卡住的航点和高度差", () => RouteExecutionTests.LogsBlockedWaypointAsync().GetAwaiter().GetResult()),
@@ -733,8 +739,16 @@ internal static partial class Program
             ("路径转向 WoW 邻近上下坡航点保持可用俯仰", () => RouteExecutionTests.WowRouteKeepsGroundedPitchAsync().GetAwaiter().GetResult()),
             ("路径循环回到首点、往返折返和取消松键", () => RouteExecutionTests.LoopsAndReversesAsync().GetAwaiter().GetResult()),
             ("路径循环期间只占用绑定 DMA 并在取消后释放", () => RouteExecutionTests.ReleasesDmaLeaseAsync().GetAwaiter().GetResult()),
+            ("魔兽偏移71619身份与71542历史配置", WowClientOffsetTests.CurrentClient71619Identity),
+            ("魔兽偏移71619修理装备槽与字段校验", WowClientOffsetTests.CurrentClient71619Durability),
             ("魔兽偏移可直接获取当前定义并保留历史来源", WowClientOffsetTests.CurrentOffsetsAreAvailableDirectly),
             ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
+            ("盗贼起手快捷键红色跳过和发键复核", () => SkillTests.RogueOpeningColorAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷后主动接近远程怪", () => HuntTests.RogueApproachesAfterThrowAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷起手后进入动态决策", () => SkillTests.RogueOpeningAsync().GetAwaiter().GetResult()),
+            ("盗贼动态技能决策", RogueTests.Decisions),
+            ("盗贼发键前核验与延迟确认", () => SkillTests.RogueFeedbackAsync().GetAwaiter().GetResult()),
+            ("盗贼中英文策略设置与方案保存", RogueSettingsFlow),
             ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
             ("启动技能按已配置列表匹配实际栏位", () => SkillTests.WorkerStartupUsesConfiguredSkillsAsync().GetAwaiter().GetResult()),
             ("启动技能等当前会话确认技能栏", () => SkillTests.WorkerStartupWaitsForConfirmedCatalogAsync().GetAwaiter().GetResult()),
@@ -829,6 +843,7 @@ internal static partial class Program
             ("定时计划 正常退出只使用游戏视口和按钮", GameAutoExitTests.ExitUsesGameViewport),
             ("定时计划 优先立即退出并等待进程确认", () => GameAutoExitTests.PrioritizesImmediateExitAndAwaitsProcessAsync().GetAwaiter().GetResult()),
             ("定时计划 取消退出等待不会重复点击", () => GameAutoExitTests.StopsWaitingWhenCancelledAsync().GetAwaiter().GetResult()),
+            ("正式快照约束 周边玩家小退及选角等待", () => GameRecoveryTests.PlayerLogoutAsync().GetAwaiter().GetResult()),
             ("全局发呆 只重启后台不退出游戏或重新登录", () => GameRecoveryTests.StallReplacesWorkerWithoutGameExitAsync().GetAwaiter().GetResult()),
             ("账号动作 选怪战斗和飞行切换", () => HuntTests.ActivityChangesAsync().GetAwaiter().GetResult()),
             ("账号动作 状态计时与中英文显示", HuntTests.ActivityDisplay),
@@ -1173,16 +1188,18 @@ internal static partial class Program
             ("宠物等级 猎人三种挂机模式 9 级照常选怪，10 级可召唤", () => HuntTests.HunterPetRecoveryUnlocksAtLevelTenAsync().GetAwaiter().GetResult()),
             ("宠物等级 猎人召唤和复活发键前重新确认达到 10 级", () => HuntTests.HunterPetRecoveryDispatchRechecksLevelAsync().GetAwaiter().GetResult()),
             ("猎人三种挂机模式缺宠时发键，等宠物出现后选怪", () => HuntTests.HunterSummonsPetInEveryModeAsync().GetAwaiter().GetResult()),
-            ("猎人召唤失败改按 0 复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
+            ("猎人召唤失败改按缓存键复活，超时重试与角色复活后重新召唤", () => HuntTests.HunterSummonWaitAndRecoveryAsync().GetAwaiter().GetResult()),
             ("猎人宠物复活长读条期间等待并恢复原战斗", () => HuntTests.HunterWaitsForLongPetReviveAsync().GetAwaiter().GetResult()),
-            ("猎人宠物复活使用账号配置的快捷键", () => HuntTests.HunterUsesConfiguredPetReviveKeyAsync().GetAwaiter().GetResult()),
+            ("猎人启动映射 缺失键位继续挂机", () => HuntTests.PetMissingBindingsAsync().GetAwaiter().GetResult()),
+            ("猎人启动映射 初次短读只补一次并在新会话重建", () => HuntTests.PetStartupRetryAsync().GetAwaiter().GetResult()),
+            ("猎人启动映射 拦截旧键位", () => HuntTests.PetStartupBindingsAsync().GetAwaiter().GetResult()),
+            ("猎人宠物复活使用启动缓存", () => HuntTests.HunterUsesCachedPetReviveKeyAsync().GetAwaiter().GetResult()),
             ("挂机恢复 猎人低蓝延后复活并继续选怪", () => HuntTests.HunterWaitsForReviveManaAsync().GetAwaiter().GetResult()),
             ("猎人复活发键复核蓝量并隔离角色会话", () => HuntTests.HunterReviveDispatchRechecksManaAsync().GetAwaiter().GetResult()),
             ("猎人复活蓝量按最大值的 80% 计算", () => HuntTests.HunterReviveUsesManaPercentageAsync().GetAwaiter().GetResult()),
             ("猎人蓝量特征解析及读取故障隔离", HuntTests.HunterManaLayoutAndRead),
             ("猎人召唤按键前复核宠物、读条和当前角色", () => HuntTests.HunterSummonDispatchAsync().GetAwaiter().GetResult()),
-            ("猎人宠物攻击确认锁怪后只发一次按键", () => HuntTests.HunterOrdersPetAttackOnceAfterLockAsync().GetAwaiter().GetResult()),
-            ("猎人宠物攻击发键前复核目标、宠物和当前角色", () => HuntTests.HunterPetAttackDispatchAsync().GetAwaiter().GetResult()),
+            ("猎人锁怪后仅执行角色输出", () => HuntTests.HunterFightsWithActivePetAsync().GetAwaiter().GetResult()),
             ("猎人贴身起手发键复核", () => SkillTests.MeleeStartGuardAsync().GetAwaiter().GetResult()),
             ("猎人贴身起手只补一次攻击", () => HuntTests.MeleeStartAsync().GetAwaiter().GetResult()),
             ("猎人各模式近距离直接施放可用技能", () => HuntTests.HunterUsesReadySkillAtCloseRangeAsync().GetAwaiter().GetResult()),
@@ -1227,7 +1244,7 @@ internal static partial class Program
             ("猎人近战诊断 首技能未就绪及待确认", () => HuntTests.HunterMeleeLogsFirstSkillDecisionAsync().GetAwaiter().GetResult()),
             ("猎人近战诊断 短距离到点记录三维距离", () => HuntTests.HunterMeleeLogsShortApproachArrivalAsync().GetAwaiter().GetResult()),
             ("猎人近战诊断 发键前记录当前技能受阻原因", () => SkillTests.MeleeInputRecheckReportsCurrentReasonAsync().GetAwaiter().GetResult()),
-            ("猎人设置默认键、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
+            ("猎人开关、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
             ("自由打怪连续 15 秒接近无进展才切换候选", () => HuntTests.FreeHuntApproachWaitsFifteenSecondsWithoutProgressAsync().GetAwaiter().GetResult()),
             ("自由打怪连续 15 秒卡住才结束精确寻路", () => HuntTests.FreeHuntPreciseWalkWaitsForApproachTimeoutAsync().GetAwaiter().GetResult()),
@@ -1915,6 +1932,36 @@ internal static partial class Program
         });
     }
 
+    private static void HardwareDialogRunningReadOnly()
+    {
+        using var fixture = new Fixture();
+        var accounts = fixture.NewAccounts();
+        var id = accounts.Add(Profile(1), "角色", fixture.Online);
+        var account = accounts.Load().Single();
+        var hardware = fixture.Setup.Load().Single();
+        var accountJson = File.ReadAllText(fixture.AccountsPath);
+        var hardwareJson = File.ReadAllText(fixture.Path);
+        fixture.Devices.FailDiscovery = true;
+        using var form = new HardwareForm(fixture.Setup, accounts, account,
+            (_, _) => Task.FromResult(false), (_, _) => throw new Exception("只读页面不能读取角色"))
+            { Opacity = 0, ShowInTaskbar = false };
+        DriveDialog(() => form.ShowDialog(), child => child == form, child =>
+        {
+            PumpUntil(() => Find<Label>(child, "hardwareMessage").Text.Contains("只读"));
+            Require(child.Visible && Find<TextBox>(child, "profileName").Text == account.Name);
+            Require(Find<ComboBox>(child, "dmaReadEndpoint").Text == hardware.DmaReadEndpoint);
+            Require(Find<ComboBox>(child, "dmaDevice").Text == hardware.DmaName);
+            Require(Find<Label>(child, "deviceNote").Text.Contains("只读"));
+            Require(Find<TextBox>(child, "kmBoxIp").Text == hardware.KmBox.IpAddress);
+            foreach (var name in new[] { "profileName", "dmaDevice", "dmaReadEndpoint", "kmBoxIp", "kmBoxPort", "kmBoxMac",
+                "refreshDma", "checkHardware", "saveProfile" })
+                Require(!child.Controls.Find(name, true).Single().Enabled);
+            Find<Button>(child, "saveProfile").PerformClick();
+            Find<Button>(child, "checkHardware").PerformClick();
+            Require(File.ReadAllText(fixture.AccountsPath) == accountJson && File.ReadAllText(fixture.Path) == hardwareJson);
+        });
+    }
+
     private static void AccountCredentialCompatibility()
     {
         using var fixture = new Fixture();
@@ -2097,6 +2144,9 @@ internal static partial class Program
             Require(Find<CheckBox>(dialog, "deathStopEnabled").Checked);
             Require(Find<NumericUpDown>(dialog, "deathStopMinutes").Value == 30);
             Require(Find<NumericUpDown>(dialog, "deathStopCount").Value == 2);
+            Find<CheckBox>(dialog, "logoutNearPlayers").Checked = true;
+            Find<NumericUpDown>(dialog, "playerRadius").Value = 89;
+            Find<NumericUpDown>(dialog, "reentrySeconds").Value = 7;
             Find<NumericUpDown>(dialog, "deathStopMinutes").Value = 15;
             Find<NumericUpDown>(dialog, "deathStopCount").Value = 3;
             tabs.SelectedIndex = 0;
@@ -2121,51 +2171,16 @@ internal static partial class Program
             equip.Checked = true;
             Require(equipLevel.Enabled);
             equipLevel.Value = 23;
-            var hunter = Find<CheckBox>(dialog, "hunterEnabled");
+            Require(dialog.Controls.Find("hunterEnabled", true).Length == 0);
             var limitPet = Find<CheckBox>(dialog, "petLevelLimitEnabled");
             var petLevel = Find<NumericUpDown>(dialog, "petLevelLimit");
             Require(!limitPet.Checked && !petLevel.Enabled);
             limitPet.Checked = true;
             Require(petLevel.Enabled);
             petLevel.Value = 14;
-            var petKey = Find<Button>(dialog, "petSummonKey");
-            var petKeyLabel = Find<Label>(dialog, "petSummonKeyLabel");
-            var attackKey = Find<Button>(dialog, "petAttackKey");
-            var attackKeyLabel = Find<Label>(dialog, "petAttackKeyLabel");
-            var reviveKey = Find<Button>(dialog, "petReviveKey");
-            var reviveKeyLabel = Find<Label>(dialog, "petReviveKeyLabel");
-            Require(hunter.Text == "猎人" && hunter.Checked);
-            var hunterRow = hunter.Parent!;
-            Require(new Control[] { petKeyLabel, petKey, attackKeyLabel, attackKey, reviveKeyLabel, reviveKey }
-                .All(control => control.Parent == hunterRow && control.Left > hunter.Left && control.Right <= hunterRow.ClientSize.Width &&
-                    control.Top < hunter.Bottom && control.Bottom > hunter.Top));
-            Require(petKey is { Visible: true, Text: "=" } && petKeyLabel is { Visible: true, Text: "召唤宠物" });
-            DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
-            Require(petKey.Text == "=");
-            DriveDialog(petKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
-            Require(petKey.Text == "C+6");
-            Require(attackKey is { Visible: true, Text: "C+1" } && attackKeyLabel is { Visible: true, Text: "宠物攻击" });
-            DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
-            Require(attackKey.Text == "C+1");
-            DriveDialog(attackKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D7")).PerformClick());
-            Require(attackKey.Text == "C+7");
-            Require(reviveKey is { Visible: true, Text: "0" } && reviveKeyLabel is { Visible: true, Text: "宠物复活" });
-            DriveDialog(reviveKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
-            Require(reviveKey.Text == "0");
-            DriveDialog(reviveKey.PerformClick, form => form is KeyboardPickerDialog,
-                picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D9")).PerformClick());
-            Require(reviveKey.Text == "C+9");
-            hunter.Checked = false;
-            Require(!petKey.Visible && !petKeyLabel.Visible && !attackKey.Visible && !attackKeyLabel.Visible &&
-                !reviveKey.Visible && !reviveKeyLabel.Visible);
-            hunter.Checked = true;
-            Require(petKey is { Visible: true, Text: "C+6" } && attackKey is { Visible: true, Text: "C+7" } &&
-                reviveKey is { Visible: true, Text: "C+9" });
+            Require(Find<Label>(dialog,"automaticClassHint").Visible);
+            foreach (var name in new[] { "petSummonKey", "petReviveKey", "petAttackKey" })
+                Require(dialog.Controls.Find(name, true).Length == 0 && dialog.Controls.Find(name + "Label", true).Length == 0);
             stationaryRadius.Value = 46;
             mode.SelectedIndex = 1;
             Require(!stationaryRadius.Visible && pathRadius.Visible && dialog.Controls.Find("pathReachDistance", true).Length == 0 && Find<Button>(dialog, "addHuntArea").Visible);
@@ -2211,11 +2226,12 @@ internal static partial class Program
         });
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
+        Require(sourceSettings is { LogoutNearPlayers: true, PlayerRadius: 89, ReentrySeconds: 7 });
         Require(sourceSettings.DeathStop is { Enabled: true, Minutes: 15, Count: 3 });
         Require(sourceSettings.AutoEquip is { Enabled: true, LevelLimit: 23 });
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
             && sourceSettings.CameraCalibration == new CameraTurnCalibration(8, 7.5m) { PrecisionTurning = true });
-        Require(sourceSettings is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7", PetReviveKey: "Ctrl+D9" });
+        Require(sourceSettings.HunterEnabled);
         Require(sourceSettings.ReviveRoute.Points.SequenceEqual([new(0, 0, 0), new(3, 4, 12)])
             && sourceSettings.HuntRoute.Points.SequenceEqual([new(1.25m, 2, 3)])
             && sourceSettings.Obstacle is { Enabled: true, Precision: 2.45m }
@@ -2251,10 +2267,7 @@ internal static partial class Program
                 && Find<TextBox>(dialog, "accountSchemeName").Text == "离线样例");
             Require(Find<CheckBox>(dialog, "petLevelLimitEnabled").Checked &&
                 Find<NumericUpDown>(dialog, "petLevelLimit").Value == 14);
-            Require(Find<CheckBox>(dialog, "hunterEnabled").Checked &&
-                Find<Button>(dialog, "petSummonKey") is { Visible: true, Text: "C+6" } &&
-                Find<Button>(dialog, "petAttackKey") is { Visible: true, Text: "C+7" } &&
-                Find<Button>(dialog, "petReviveKey") is { Visible: true, Text: "C+9" });
+            Require(dialog.Controls.Find("hunterEnabled", true).Length == 0);
             Require(Find<CheckBox>(dialog, "autoEquipEnabled").Checked &&
                 Find<NumericUpDown>(dialog, "autoEquipLevelLimit") is { Enabled: true, Value: 23 });
             SelectRecordedRoute(dialog, "huntRoutePage");
@@ -2453,16 +2466,14 @@ internal static partial class Program
         Require(pointCard.Visible && !Find<Button>(settings, "saveFreeHuntPreset").Enabled &&
             pointCard.PointToScreen(Point.Empty).X >= mode.PointToScreen(new Point(mode.Width, 0)).X &&
             pointCard.Right <= pointCard.Parent!.ClientSize.Width);
-        var hunter = Find<CheckBox>(settings, "hunterEnabled");
-        hunter.Checked = true;
+        var hunter = Find<Label>(settings, "automaticClassHint");
         var hunterRow = hunter.Parent!;
         var freeStartLabel = Find<Label>(settings, "freeHuntStartLabel");
         var radarStart = Find<Button>(settings, "pickFreeHuntStart");
         Require(hunterRow.PointToScreen(Point.Empty).Y >= pointCard.PointToScreen(new Point(0, pointCard.Height)).Y &&
             hunterRow.PointToScreen(Point.Empty).Y >= freeStartLabel.PointToScreen(new Point(0, freeStartLabel.Height)).Y &&
             freeStartLabel.PointToScreen(Point.Empty).Y >= radarStart.PointToScreen(new Point(0, radarStart.Height)).Y);
-        Require(new[] { "petSummonKey", "petAttackKey", "petReviveKey" }.Select(key => Find<Button>(settings, key))
-            .All(button => button.Visible && button.Parent == hunterRow && button.Right <= hunterRow.ClientSize.Width));
+        Require(hunter.Visible && hunterRow.Controls.Count == 1 && hunter.Right <= hunterRow.ClientSize.Width);
         var nameInput = Find<TextBox>(settings, "freeHuntPresetName");
         Require(nameInput.TextAlign == HorizontalAlignment.Center && nameInput.AccessibleName == UiText.Get("挂机点名称"));
         var presetName = SettingsFieldFrame(nameInput);
@@ -2638,6 +2649,55 @@ internal static partial class Program
         }
     }
 
+    private static void RogueSettingsFlow()
+    {
+        var initial = UiText.Language;
+        try
+        {
+            foreach (var language in new[] { UiText.Chinese, UiText.English })
+            {
+                UiText.Language = language;
+                if (SynchronizationContext.Current is not WindowsFormsSynchronizationContext)
+                    SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                using var fixture = new Fixture();
+                var accounts = fixture.NewAccounts();
+                var id = accounts.Add(Profile(1), "", fixture.Online);
+                var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
+                var catalog = new SkillCatalog(1, [new(1752, "邪恶攻击", false), new(2098, "刺骨", false), new(5171,"切割",false)],
+                    [new(2,false,SkillBarActionKind.Spell,1752,["D2"]),new(3,false,SkillBarActionKind.Spell,2098,["D3"])]);
+                using var dialog = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes,
+                    readSkills: _ => Task.FromResult(catalog)) { ShowInTaskbar = false, Opacity = 0 };
+                dialog.Show();
+                Require(dialog.Controls.Find("hunterEnabled",true).Length == 0);
+                Find<TabControl>(dialog,"accountSettingsTabs").SelectTab("skillSettingsPage");
+                System.Windows.Forms.Application.DoEvents();
+                Find<Button>(dialog,"refreshSkills").PerformClick();
+                PumpUntil(() => Find<TreeView>(dialog,"skillCandidates").Nodes.Count == 3);
+                var button = Find<Button>(dialog,"rogueSettings");
+                Require(button.Visible && button.Right <= button.Parent!.ClientSize.Width);
+                var visited = false;
+                DriveDialog(button.PerformClick, modal => modal.Name == "rogueDialog", modal =>
+                {
+                    var finish = Find<NumericUpDown>(modal,"rogueFinish");
+                    Require(modal.Width >= 480 && finish.Visible && finish.Width >= 50 &&
+                        modal.ClientRectangle.Contains(modal.RectangleToClient(finish.RectangleToScreen(finish.ClientRectangle))));
+                    finish.Value = 3;
+                    visited = modal.Height <= Screen.FromControl(modal).WorkingArea.Height;
+                    Find<Button>(modal,"saveAccountEdit").PerformClick();
+                });
+                Require(visited);
+                Find<CheckBox>(dialog,"skillRotationEnabled").Checked = true;
+                Find<TextBox>(dialog,"accountSchemeName").Text = "盗贼";
+                Find<Button>(dialog,"saveAccountSettings").PerformClick();
+                PumpUntil(() => dialog.HasSaved);
+                var skills = schemes.Load().Single().Settings.Skills;
+                Require(skills.Rogue.FinishAt == 3 && skills.Priority.Count == 0);
+                dialog.Close();
+            }
+        }
+        finally { UiText.Language = initial; }
+    }
+
     private static void HunterMeleeSkillSettingsFlow()
     {
         using var fixture = new Fixture();
@@ -2650,7 +2710,7 @@ internal static partial class Program
             readSkills: _ => Task.FromResult(catalog)) { ShowInTaskbar = false, Opacity = 0 })
         {
             dialog.Show();
-            Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
+            Require(dialog.Controls.Find("hunterEnabled", true).Length == 0);
             Find<CheckBox>(dialog, "autoHuntEnabled").Checked = true;
             OpenMeleeTab(dialog);
             var tree = Find<TreeView>(dialog, "skillCandidates");
@@ -2664,6 +2724,9 @@ internal static partial class Program
                 Find<Button>(dialog, "meleeAddSkill").PerformClick();
             }
             Find<Button>(dialog, "meleeUpSkill").PerformClick();
+            var groups = Find<TabControl>(dialog, "skillGroups");
+            Require(groups.TabCount == 3 && groups.SelectedIndex == 1 &&
+                groups.SelectedTab?.Name == "hunterMeleeSkillsPage");
             Require(melee.Items.Cast<ConfiguredSkill>().Select(skill => skill.SpellId).SequenceEqual([1495u, 2973u]));
             Require(Find<ListBox>(dialog, "skillPriorityList").Items.Count == 0);
             catalog = catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["F8"] }) };
@@ -2691,6 +2754,7 @@ internal static partial class Program
             Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("skillSettingsPage");
             System.Windows.Forms.Application.DoEvents();
             var groups = Find<TabControl>(dialog, "skillGroups");
+            Require(groups.TabCount == 3 && groups.TabPages[1].Name == "hunterMeleeSkillsPage");
             groups.SelectTab("hunterMeleeSkillsPage");
             System.Windows.Forms.Application.DoEvents();
         }
@@ -2790,7 +2854,7 @@ internal static partial class Program
         Require(accounts.Load().All(profile => profile.PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Natural));
         Require(account.Automation is
         {
-            Mode: HuntMode.Free, TargetAcquireDistance: 40, HunterEnabled: true, PetAttackKey: "Ctrl+D1",
+            Mode: HuntMode.Free, TargetAcquireDistance: 40, HunterEnabled: true,
             EnableLoot: true, KeepRightMouseDown: true, FreeHunt: { LevelsBelow: 2, LevelsAbove: 2 },
             Maintenance.BagFilter: { SellWhiteEquipment: true, SellGreenEquipment: true, Keep: ["剥皮小刀", "矿工锄"] },
             Care.Rest: { Enabled: true, BelowHealth: 80, ResumeHealth: 90 }
@@ -3173,13 +3237,12 @@ internal static partial class Program
                 Require(BagEntries(bagKeep).SequenceEqual(["剥皮小刀", "矿工锄"]));
                 bagKeep.Rows.Clear();
                 tabs.SelectedIndex = 0;
-                Find<CheckBox>(dialog, "hunterEnabled").Checked = false;
+                Require(dialog.Controls.Find("hunterEnabled",true).Length == 0);
                 tabs.SelectedTab = page;
-                Require(!Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
+                Require(Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
                 var sellNow = Find<Button>(dialog, "maintenanceSellInventory");
                 Require(sellNow.Enabled && dialog.Controls.Find("maintenanceArrowThreshold", true).Length == 0);
                 tabs.SelectedIndex = 0;
-                Find<CheckBox>(dialog, "hunterEnabled").Checked = true;
                 tabs.SelectedTab = page;
                 var bindCleanup = Find<Button>(dialog, "maintenanceCleanupNpcBind");
                 var cleanup = Find<TextBox>(dialog, "maintenanceCleanupNpc");
@@ -3582,8 +3645,8 @@ internal static partial class Program
                     Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
                         guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
                     var phrases = language == UiText.Chinese
-                        ? new[] { "绑定当前 NPC", "箭袋", "同地图", "出售并整备", "拍卖师附近" }
-                        : ["Bind Selected NPC", "quiver", "same map", "Sell and Resupply", "walking to the auctioneer"];
+                        ? new[] { "绑定当前 NPC", "轻弹丸", "箭袋", "同地图", "出售并整备", "拍卖师附近" }
+                        : ["Bind Selected NPC", "Light Shot", "quiver", "same map", "Sell and Resupply", "walking to the auctioneer"];
                     Require(phrases.All(phrase => guide.Text.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
                 });
             }
@@ -3644,7 +3707,7 @@ internal static partial class Program
             });
             PumpUntil(() => button.Enabled);
             var status = Find<Label>(dialog, "accountSettingsStatus").Text;
-            var expectedArrows = arrowPurchases == 0 ? "补箭未执行" : "已补给 1 组，剩余补箭未执行";
+            var expectedArrows = arrowPurchases == 0 ? "未执行弹药补给" : "已补给 1 组，未继续购买弹药";
             Require(status.Contains("已出售 7 格") && status.Contains("修理未执行") && status.Contains(expectedArrows));
             if (expectedAuction is not null) Require(status.Contains(expectedAuction));
             dialog.Close();
@@ -4238,6 +4301,20 @@ internal static partial class Program
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已启动。");
         Require(grid.Rows[0].Cells["state"].Value is "后台运行中" &&
             grid.Rows[0].Cells["workerToggle"].FormattedValue is "停止");
+        fixture.Devices.FailDiscovery = true;
+        var readsBeforeView = characterReads;
+        var probesBeforeView = fixture.Devices.DmaProbes;
+        DriveDialog(() => RowClick("deviceRole"), dialog => dialog.Name == "deviceRoleDialog", dialog =>
+        {
+            PumpUntil(() => Find<Label>(dialog, "hardwareMessage").Text.Contains("只读"));
+            Require(!Find<Button>(dialog, "saveProfile").Enabled && !Find<Button>(dialog, "checkHardware").Enabled &&
+                !Find<Button>(dialog, "refreshDma").Enabled && Find<TextBox>(dialog, "profileName").Text == "修改账号");
+            Require(runtime.Get(editedAccount.Id).Active && runtime.Get(editedAccount.Id).ProcessId == 42);
+            Require(characterReads == readsBeforeView && fixture.Devices.DmaProbes == probesBeforeView);
+            Require(SameAccount(accounts.Load().Single(), editedAccount) && accounts.ListHardware().Single() == editedHardware);
+        });
+        fixture.Devices.FailDiscovery = false;
+        PumpUntil(() => !form.IsConfigurationBusy);
         RowClick("workerToggle");
         PumpUntil(() => Find<Label>(form, "accountStatus").Text == "后台任务已停止。");
         Require(grid.Rows[0].Cells["state"].Value is "未运行" &&
@@ -4741,6 +4818,7 @@ internal static partial class Program
         public string? LastDmaEndpoint { get; private set; }
         public KmBoxAddress? LastKmBoxAddress { get; private set; }
         public bool FailDma { get; set; }
+        public bool FailDiscovery { get; set; }
         public ConnectionCheck? DmaResult { get; set; }
         public ConnectionCheck? KmBoxResult { get; set; }
         public bool WaitForCancellation { get; set; }
@@ -4749,6 +4827,7 @@ internal static partial class Program
         public Task<DmaDeviceList> DiscoverAsync(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (FailDiscovery) throw new Exception("只读页面不能探测设备");
             return Task.FromResult(online with { Occupied = Occupied });
         }
 

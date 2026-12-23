@@ -52,6 +52,8 @@ internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true
         target != Guid.Empty && (target == player || pets.Any(pet => pet.Pet == target));
 }
 
+internal readonly record struct PetRecoveryKeys(string? Summon, string? Revive);
+
 internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Position, HuntLife Life,
     HuntTarget Target, RoutePosition? Corpse, int? PlayerLevel = null)
 {
@@ -61,6 +63,7 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal const int PetMinimumLevel = 10;
     private const int PetReviveManaPercent = 80;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
+    internal PetRecoveryKeys PetKeys { get; init; }
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     public CareResource? PlayerMana { get; init; }
@@ -70,8 +73,6 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;
     internal bool CanSummonPet => MeetsPetLevelRequirement && Life == HuntLife.Alive && !HasActivePet && !PlayerCastingOrChanneling;
     internal bool CanRevivePet => CanSummonPet && PlayerMana is { Maximum: > 0 } mana && !mana.Below(PetReviveManaPercent);
-    internal bool CanOrderPetAttack => Life == HuntLife.Alive && HasActivePet && Target.Id != Guid.Empty &&
-        Target is { Eligible: true, Health: > 0 };
     internal double? TargetDistance => Target.Position is { } point ? PathRecordingBuffer.Distance(Position.Point, point) : null;
     internal bool MatchesGhostCorpse(HuntWorld expected) => Session == expected.Session && Life == HuntLife.Ghost &&
         expected.Life == HuntLife.Ghost && Corpse is { } corpse && expected.Corpse is { } original &&
@@ -135,7 +136,6 @@ internal interface IHuntSession : ISkillCombatSession
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
-    Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,

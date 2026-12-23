@@ -335,8 +335,8 @@ internal static class SkillTests
         Check(WowSkillReader.DecodeAction(3044) == (SkillBarActionKind.Spell, 3044u));
         Check(WowSkillReader.DecodeAction(0x10000000C1001CCB) == (SkillBarActionKind.PetSpell, 7371u));
         Check(WowSkillReader.DecodeAction(0x8000000000000075) == (SkillBarActionKind.Item, 117u));
-        Check(WowSkillSignatures.Matches([0x48, 0x8D, 0x05, 0x00], "48 8D 05 ??"));
-        Check(!WowSkillSignatures.Matches([0x48, 0x8B, 0x05, 0x00], "48 8D 05 ??"));
+        Check(WowSkillSignatures.Matches([0x48, 0x8D, 0x05, 0x0], "48 8D 05 ??"));
+        Check(!WowSkillSignatures.Matches([0x48, 0x8B, 0x05, 0x0], "48 8D 05 ??"));
         var range = new WowSpellRange(0, 30, 2);
         Check(!range.Contains(4, 3) && range.Contains(12, 3) && !range.Contains(31, 3));
         Check(range.ApproachRange(4, 3) is null && range.ApproachRange(12, 3) is null && range.ApproachRange(31, 3) == 30);
@@ -889,6 +889,115 @@ internal static class SkillTests
         Check(await provider.TryCastAsync(expected, raptor, default, melee: true) is not null && input.Keys.SequenceEqual(["D4"]));
     }
 
+    internal static async Task RogueOpeningColorAsync()
+    {
+        SkillObservation<SkillCombatFrame> Sample(bool? gray, float distance)
+        {
+            var frame=Frame(100);
+            return new(frame,true)
+            {
+                TargetReadings=new(frame.Target,true,false,false,Guid.Empty,[]),
+                CombatActions=new(100,[],distance,3,false,false,1,false,1,[1],[0],
+                    [new(2764,false,[new(1,false,SkillBarActionKind.Spell,2764,["D4"])],
+                        new(5,30,0),true,Opening:true,HotkeyInRange:gray,CheckOpeningRange:true)])
+            };
+        }
+        var reader=new FakeReader{Combat=Sample(true,4)};
+        var keyboard=new RecordingKeyboard();
+        using var provider=new WowSkillSnapshotProvider(reader,NoOpAppLogger.Instance,keyboard);
+        var gray=await provider.ReadAsync(default);
+        Check(gray.OpeningKey(2764)=="D4" && gray.HunterRange is null);
+        reader.Combat=Sample(false,4);
+        Check(await provider.TryCastAsync(gray,2764,default,opening:true) is null && keyboard.Keys.Count==0);
+        var close=await provider.ReadAsync(default);
+        Check(close.OpeningKey(2764) is null && close.OpeningSkills![2764].ApproachRange is null);
+        var session=new FakeSession(close);
+        var rotation=new SkillRotation(new(){Enabled=true,Rogue=new(){Enabled=true},OpeningEnabled=true,
+            Opening=[new(2764,"投掷")],Priority=[new(1752,"邪恶攻击")]},session,NoOpAppLogger.Instance,huntOpening:true);
+        await rotation.TickAsync(close,default);
+        Check(session.Sent.Count==0 && rotation.RogueMeleePhase(close));
+        reader.Combat=Sample(null,4);
+        Check(await provider.TryCastAsync(gray,2764,default,opening:true) is null && keyboard.Keys.Count==0);
+        reader.Combat=Sample(false,40);
+        var far=await provider.ReadAsync(default);
+        Check(far.OpeningKey(2764) is null && far.OpeningSkills![2764].ApproachRange>0 && far.HunterRange is null);
+    }
+
+    internal static async Task RogueOpeningAsync()
+    {
+        var settings = new AccountSkillSettings { Enabled=true, Rogue=new(){Enabled=true},
+            OpeningEnabled=true, Opening=[new(2764,"投掷")],
+            Priority=[new(2098,"刺骨"),new(1752,"邪恶攻击")] };
+        var frame = Frame(100) with
+        {
+            Keys=ImmutableDictionary<uint,string?>.Empty.Add(2764,"D4"),
+            Rogue=new(105,105,0,55,55,false),
+            OpeningSkills=ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764,new("D4",SkillReadiness.Ready))
+        };
+        var session = new FakeSession(frame);
+        var rotation = new SkillRotation(settings,session,NoOpAppLogger.Instance,huntOpening:true);
+        Check(rotation.HasReadyOpening(frame));
+        await rotation.TickAsync(frame,default);
+        Check(session.Sent.SequenceEqual([2764u]));
+        var casting = frame with { GameTick=200,CastingSpell=2764,CastStart=100,CastEnd=1100 };
+        session.Frame=casting;
+        await rotation.TickAsync(casting,default);
+        Check(session.Sent.Count==1 && rotation.HasPendingAction);
+        var completed = frame with { GameTick=1200,GlobalCooldown=true,
+            Cooldowns=[new(2764,0,0,0,0,0,133,100,1500)] };
+        session.Frame=completed;
+        await rotation.TickAsync(completed,default);
+        var near=frame with { GameTick=2200,Keys=frame.Keys.Add(1752,"D2") };
+        session.Frame=near;
+        await rotation.TickAsync(near,default);
+        Check(session.Sent.SequenceEqual([2764u,1752u]));
+        var other=near with { GameTick=2400,Target=Guid.NewGuid() };
+        session.Frame=other;
+        await rotation.TickAsync(other,default);
+        Check(session.Sent.SequenceEqual([2764u,1752u,2764u]));
+        var plan = StartupSkillConfiguration.ForClass(new() { Skills=settings },4,
+            new(1,[new(1752,"邪恶攻击",false)],[new(2,false,SkillBarActionKind.Spell,1752,["D2"])]));
+        Check(plan.Skills.OpeningEnabled && plan.Skills.Opening.SequenceEqual(settings.Opening));
+    }
+
+    internal static async Task RogueFeedbackAsync()
+    {
+        var baseline = Frame(100) with
+        {
+            Keys = ImmutableDictionary<uint,string?>.Empty.Add(1752,"D2").Add(2098,"D3"),
+            Rogue = new(105,105,0,50,55,false)
+        };
+        var reader = new FakeReader { Combat = new(baseline,true) };
+        var keyboard = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, keyboard);
+        var published = await provider.ReadAsync(default);
+        reader.Combat = new(baseline with { Rogue = baseline.Rogue with { Points = 1 } },true);
+        Check(await provider.TryCastAsync(published,1752,default) is null && keyboard.Keys.Count == 0);
+        reader.Error = true;
+        Check(await provider.TryCastAsync(published,1752,default) is null && keyboard.Keys.Count == 0);
+        var session = new FakeSession(baseline);
+        var rotation = new SkillRotation(new() { Enabled=true, Rogue=new(){Enabled=true},
+            Priority=[new(2098,"刺骨"),new(1752,"邪恶攻击")] }, session, NoOpAppLogger.Instance);
+        async Task Tick(SkillCombatFrame frame)
+        {
+            session.Frame = frame;
+            await rotation.TickAsync(frame,default);
+        }
+        await Tick(baseline);
+        await Tick(baseline);
+        await Tick(baseline with { GameTick=200, GlobalCooldown=true });
+        Check(session.Sent.Count == 1 && rotation.HasPendingAction);
+        var gained = baseline with { GameTick=301, Rogue=baseline.Rogue with { Points=1, Energy=60 } };
+        await Tick(gained);
+        Check(!rotation.HasPendingAction);
+        await Tick(gained with { GameTick=1300 });
+        Check(session.Sent.SequenceEqual([1752u,1752u]));
+        await Tick(gained with { GameTick=1400, CanFight=false });
+        Check(!rotation.HasPendingAction);
+        for (uint i=0;i<20;i++) await Tick(baseline with { GameTick=2000+i*1000 });
+        Check(session.Sent.Count == 5);
+    }
+
     internal static async Task ProviderAndGuardAsync()
     {
         var reader = new FakeReader { Combat = new(Frame(100), true) };
@@ -1041,14 +1150,14 @@ internal static class SkillTests
             {
                 TargetReadings = new(frame.Target, true, false, false, Guid.Empty, []),
                 AttackMissed = missed,
-                CombatActions = new(100, [], distance, 3, true, true, 1, special, 1, [1], [0], [],
+                CombatActions = new(100, [], distance, 3, true, true, 1, special, 1, [0], [1], [],
                     Attack: missed ? null : new(mode, [slot]))
             };
         }
         reader.Combat = Sample(0);
         var ready = await provider.ReadAsync(default);
         Check(ready.MeleeStartKey == "D7" && !ready.HasReadySkill);
-        Check((ready with { CastingSpell = 123 }).MeleeStartKey is null);
+        Check((ready with { CastingSpell = 123, GlobalCooldown = true }).MeleeStartKey == "D7");
         Check((ready with { BlockedByClaim = true }).MeleeStartKey is null);
         reader.Combat = Sample(0, missed: true);
         Check((await provider.ReadAsync(default)).Attack == ready.Attack);
@@ -1072,13 +1181,13 @@ internal static class SkillTests
         reader.Combat = WithShot(false);
         var close = await provider.ReadAsync(default);
         Check(close.HunterRange == HunterRange.TooClose && close.MeleeStartKey == "D7");
-        reader.Combat = WithShot(true);
-        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is null);
-        reader.Combat = WithShot(null);
-        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is null && keyboard.Keys.Count == 0);
-        reader.Combat = WithShot(false);
-        Check(await provider.TryCastAsync(close, 6603, default, melee: true) is not null);
-        Check(keyboard.Keys.SequenceEqual(["D7"]));
+        Check(keyboard.Keys.Count == 0);
+        foreach (var sample in new[] { WithShot(true), WithShot(null), WithShot(false), Sample(0, 5f) })
+        {
+            reader.Combat = sample;
+            Check(await provider.TryCastAsync(close, 6603, default, melee: true) is not null);
+        }
+        Check(keyboard.Keys.SequenceEqual(["D7", "D7", "D7", "D7"]));
     }
 
     private sealed class FakeReader : IWowSkillObservationSource

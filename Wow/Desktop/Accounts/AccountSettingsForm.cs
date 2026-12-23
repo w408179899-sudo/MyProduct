@@ -205,6 +205,13 @@ internal sealed partial class AccountSettingsForm : Form
                     Caption(UiText.Get("死亡次数")), _deathStopCount),
                 Row(Caption(UiText.Get("例如，设为 30 分钟、2 次，同一角色在任意 30 分钟内第 2 次死亡时停止挂机。"))),
                 Row(Caption(UiText.Get("停挂后定时计划暂停，手动启动账号可清除记录。"))));
+            var english = UiText.Language == UiText.English;
+            Section(stack, english ? "Nearby players" : "周边玩家",
+                Row(_nearLogout),
+                Row(Caption(english ? "Radius (yd)" : "检测范围（码）"), _playerRadius,
+                    Caption(english ? "Rejoin delay (s)" : "小退后等待（秒）"), _reentry),
+                Row(Caption(english ? "The delay starts at character selection. Players still nearby will trigger another logout." :
+                    "到达选角页后开始计时。重新进游戏后，范围内仍有玩家会再次小退。")));
             specialPage.Controls.Add(stack);
         });
         BuildOnSelection(_tabs, motionPage, () =>

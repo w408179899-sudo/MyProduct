@@ -44,7 +44,8 @@ internal sealed class DmaScheduledGame(IAccountProfileStore accounts, IHardwareP
                     if (login)
                     {
                         using var loginSnapshots = new WowLoginSnapshotProvider(vmm, reader, snapshots, character, logger);
-                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized, account.PointMouseMovement, logger), logger)
+                        await new GameAutoLogin(new WowGameLoginSession(loginSnapshots, input, authorized, account.PointMouseMovement,
+                            logger, offlineRest: account.Schedule is { OnlineRest: true, OfflineRest: true }), logger)
                             .RunAsync(character, exclusive).ConfigureAwait(false);
                     }
                     else

@@ -17,11 +17,20 @@ internal sealed partial class DmaHuntSession
         snapshots.ReadMonsterViewAsync(session, token);
 
     private (Wow.Core.Skills.SkillGameSession Session, Guid Candidate, long At, int Count)? _lastAimFailure;
+    private Wow.Core.Skills.SkillGameSession? _mouseResponseSession;
+    private readonly List<(int Actual, int Sent)> _mouseResponseX = [];
+    private readonly List<(int Actual, int Sent)> _mouseResponseY = [];
 
     private async Task<bool> SelectWithMouseAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
         decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange, Action? onMouseMiss, CancellationToken token)
     {
         if (candidate == Guid.Empty) return false;
+        if (_mouseResponseSession != expected.Session)
+        {
+            _mouseResponseSession = expected.Session;
+            _mouseResponseX.Clear();
+            _mouseResponseY.Clear();
+        }
         var failures = 0;
         if (_lastAimFailure is { } last && last.Session == expected.Session && last.Candidate == candidate)
         {
@@ -35,13 +44,15 @@ internal sealed partial class DmaHuntSession
         }
         await ReleaseCameraAsync().ConfigureAwait(false);
         if (!await ClearActionPanelsAsync(expected.Session, token, "mouse_select").ConfigureAwait(false)) return false;
+        if (pointMouseMovement == PointMouseMovementMode.Natural)
+            return await SelectWithNaturalTrackingAsync(expected, candidate, petEnemy, reach, requireAttacker,
+                settings, shotGuard, onSelectionOutOfRange, onMouseMiss, token).ConfigureAwait(false);
         var moves = 0;
         var timer = Stopwatch.StartNew();
         var trace = new StringBuilder($"mode={pointMouseMovement} ");
         Point previousCursor = default, previousAim = default, command = default;
         int driftX = 0, driftY = 0;
         double gainX = 1, gainY = 1;
-        Point? naturalTarget = null;
         bool moved;
         while (true)
         {
@@ -55,25 +66,6 @@ internal sealed partial class DmaHuntSession
             {
                 _lastAimFailure = null;
                 return true;
-            }
-            // The provider owns its gate inside AimAsync. Release it before reading cursor feedback.
-            if (naturalTarget is { } target)
-            {
-                naturalTarget = null;
-                var mover = new FeedbackMouseMover(input, async ct =>
-                {
-                    var ui = await snapshots.ReadRecoveryUiInSessionAsync(expected.Session, ct).ConfigureAwait(false);
-                    if (ui is null || ui.PopupOpen || ui.GossipOpen)
-                        throw new MouseMovementTimeoutException("选怪期间角色会话或界面已变化。");
-                    return ui.Cursor;
-                }, movementMode: pointMouseMovement, logger: logger, context: $"selection/{candidate:D}/{moves}");
-                try
-                {
-                    await mover.MoveAsync(target, token, Math.Min(3, settings.TolerancePixels)).ConfigureAwait(false);
-                }
-                catch (MouseMovementTimeoutException) { return Block("cursor_outside"); }
-                catch (InvalidOperationException) { return Block("move_failed"); }
-                continue;
             }
             if (!moved) return false;
             await Task.Delay(settings.MoveMs, token).ConfigureAwait(false);
@@ -94,15 +86,15 @@ internal sealed partial class DmaHuntSession
             if (Math.Max(Math.Abs(dx), Math.Abs(dy)) > settings.TolerancePixels)
             {
                 if (moves >= settings.MaxMoves) return Block("cursor_outside");
-                if (pointMouseMovement == PointMouseMovementMode.Natural)
-                {
-                    naturalTarget = point;
-                    moves++;
-                    return false;
-                }
+                // Selection tracks a moving target. Use one short correction, then
+                // let the provider reacquire the target and cursor before moving or clicking.
                 if (moves > 0)
                 {
                     if (cursor.Position == previousCursor) return Block("cursor_stalled");
+                    if (cursor.Position.X > cursor.Bounds.Left && cursor.Position.X < cursor.Bounds.Right - 1)
+                        Learn(_mouseResponseX, command.X, cursor.Position.X - previousCursor.X);
+                    if (cursor.Position.Y > cursor.Bounds.Top && cursor.Position.Y < cursor.Bounds.Bottom - 1)
+                        Learn(_mouseResponseY, command.Y, cursor.Position.Y - previousCursor.Y);
                     gainX = Response(command.X, cursor.Position.X - previousCursor.X, gainX);
                     gainY = Response(command.Y, cursor.Position.Y - previousCursor.Y, gainY);
                     var shiftX = point.X - previousAim.X;
@@ -113,6 +105,9 @@ internal sealed partial class DmaHuntSession
                     driftX = shiftX;
                     driftY = shiftY;
                 }
+                gainX = Estimate(_mouseResponseX, dx, gainX);
+                gainY = Estimate(_mouseResponseY, dy, gainY);
+                trace.Append($"gain={gainX:F2},{gainY:F2} ");
                 dx = (int)Math.Round(dx / gainX);
                 dy = (int)Math.Round(dy / gainY);
                 if (dx == 0 && dy == 0) return Block("cursor_outside");
@@ -122,11 +117,15 @@ internal sealed partial class DmaHuntSession
                 trace.Append($"move={dx},{dy} | ");
                 moves++;
                 var sendStart = Stopwatch.GetTimestamp();
+                var curve = new MouseMovementCurve(Point.Empty,new(dx/3,dy/3),new(dx*2/3,dy*2/3),command,settings.MoveMs);
                 var result = input is ITimedMouseCurveInput timed
-                    ? await timed.MoveMouseCurveAsync(new(dx, dy), new(dx / 3, dy / 3), new(dx * 2 / 3, dy * 2 / 3),
-                        settings.MoveMs, cancellation).ConfigureAwait(false)
+                    ? await timed.MoveMouseCurveAsync(curve.Target,curve.FirstControl,curve.SecondControl,
+                        curve.DurationMs,cancellation).ConfigureAwait(false)
                     : await input.MoveMouseRelativeAsync(dx, dy, cancellation).ConfigureAwait(false);
-                trace.Append($"sendMs={Stopwatch.GetElapsedTime(sendStart).TotalMilliseconds:F2} ");
+                var sendMs=Stopwatch.GetElapsedTime(sendStart).TotalMilliseconds;
+                trace.Append($"sendMs={sendMs:F2} plannedMs={curve.DurationMs} ");
+                if(result.Success && input is ITimedMouseCurveInput && curve.DurationMs>sendMs)
+                    await Task.Delay(TimeSpan.FromMilliseconds(curve.DurationMs-sendMs),cancellation).ConfigureAwait(false);
                 moved = result.Success;
                 return moved ? false : Block("move_failed");
             }
@@ -151,10 +150,23 @@ internal sealed partial class DmaHuntSession
             return true;
         }
 
+        static void Learn(List<(int Actual,int Sent)> samples, int sent, int actual)
+        {
+            if (Math.Abs(sent) < 4 || actual == 0 || Math.Sign(sent) != Math.Sign(actual)) return;
+            samples.Add((Math.Abs(actual),Math.Abs(sent)));
+            if (samples.Count>24) samples.RemoveAt(0);
+        }
+
+        static double Estimate(List<(int Actual,int Sent)> samples, int delta, double fallback)
+        {
+            if (Math.Abs(delta) < 4 || samples.Count == 0) return fallback;
+            var sample = samples.MinBy(value => Math.Abs(value.Actual - Math.Abs(delta)));
+            return Math.Clamp((double)sample.Actual / sample.Sent, .25, 4);
+        }
         static double Response(int sent, int actual, double previous)
         {
             if (Math.Abs(sent) < 4 || Math.Sign(sent) != Math.Sign(actual)) return previous;
-            return Math.Clamp((double)actual / sent, .75, 3);
+            return Math.Clamp((double)actual / sent, .25, 4);
         }
 
         static int Lead(int current, int previous) =>

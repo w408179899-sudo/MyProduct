@@ -463,10 +463,16 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var revive = _petAttempt == PetAttempt.Summon;
         if (revive)
         {
+            if (frame.PetKeys.Revive is not { } reviveKey)
+            {
+                FinishPetWait(now);
+                _nextPetSummon = now + PetSummonRetry;
+                return false;
+            }
             if ((_careRecovery is not null || !frame.CanRevivePet) &&
                 await TickCareAsync(frame, allowRecovery: !frame.Target.Defending, token).ConfigureAwait(false)) return true;
             var canRevive = frame.CanRevivePet && now >= _nextPetSummon;
-            if (!canRevive || !await game.TryRevivePetAsync(frame, settings.PetReviveKey, token).ConfigureAwait(false))
+            if (!canRevive || !await game.TryRevivePetAsync(frame, reviveKey, token).ConfigureAwait(false))
             {
                 if (canRevive) _nextPetSummon = now + RecoveryBackoff;
                 if (State == HuntState.SummonPet) SetState(HuntState.Acquire);
@@ -475,8 +481,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         else
         {
-            if (!frame.CanSummonPet || now < _nextPetSummon) return false;
-            if (!await game.TrySummonPetAsync(frame, settings.PetSummonKey, token).ConfigureAwait(false))
+            if (!frame.CanSummonPet || now < _nextPetSummon || frame.PetKeys.Summon is not { } summonKey) return false;
+            if (!await game.TrySummonPetAsync(frame, summonKey, token).ConfigureAwait(false))
             {
                 _nextPetSummon = now + PetSummonRetry;
                 return false;
@@ -536,9 +542,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _selectedAt = null;
         if (IsFreeHunt && pressed is { } sent) LogFreeSelection("confirmed", frame.Target.Id, _lastProgress - sent);
         if (defense) logger.Info("hunt.defense.engaged", new Dictionary<string, object?> { ["targetId"] = _engaged });
-        if (settings.HunterEnabled && frame.CanOrderPetAttack &&
-            await game.TryPetAttackAsync(frame, settings.PetAttackKey, token).ConfigureAwait(false))
-            logger.Info("hunt.pet.attack_requested", new Dictionary<string, object?> { ["targetId"] = _engaged });
         if (!deferCombat) await ContinueCombatAsync(frame, token).ConfigureAwait(false);
     }
 
@@ -705,6 +708,17 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         }
         if (!combat.CanFight || frame.Target.Position is not { } position) return true;
+        if (_skills.RogueMeleePhase(combat) && frame.TargetDistance > HunterCombatDistance.MeleeReach)
+        {
+            if (_skills.HasPendingAction)
+                await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
+            if (combat.CastingSpell != 0 || combat.ChannelSpell != 0 || sight == AttackSight.Unavailable)
+                SetState(HuntState.Fight);
+            else
+                await FollowLockedTargetAsync(frame, position, (float)HunterCombatDistance.MeleeReach, token).ConfigureAwait(false);
+            return true;
+        }
+        if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
         var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
         if ((!inRange && !outOfArrows && combat.HunterRange != HunterRange.TooClose) ||
             (!outOfArrows && combat.HunterRange == HunterRange.TooFar) || sight is AttackSight.Blocked or AttackSight.Unavailable)
@@ -725,7 +739,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (!outOfArrows && combat.HunterRange == HunterRange.Pending) return true;
         if (outOfArrows || EnteredHunterMeleeRange(combat))
         {
-            if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
             await ContinueHunterMeleeAsync(frame, combat, position,
                 PathRecordingBuffer.Distance(frame.Position.Point, position), outOfArrows, token).ConfigureAwait(false);
             return true;

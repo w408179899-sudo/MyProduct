@@ -413,6 +413,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (_session != expected.Session) return Reject("session_changed");
             if (_pendingArrowPurchase is not null) return Reject("previous_purchase_pending");
             if (HasPendingTrade()) return Reject("previous_trade_pending");
+            if (!baseline.Accepts(button.Offer.EntryId)) return Reject("weapon_ammo_mismatch");
             if (baseline.FreeSlots == 0) return Reject("quiver_no_free_slots");
             if (!CanClick(MerchantShop, expected, button.Bounds,
                     controls => controls.ArrowButtons.Contains(button) ? button.Bounds : Rectangle.Empty, token))

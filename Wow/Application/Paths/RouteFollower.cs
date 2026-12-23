@@ -48,8 +48,10 @@ internal sealed partial class RouteFollower(
             while (true)
             {
                 var target = points[index];
+                var cornerReach = index == points.Length - 1 ? null : activeWalk.CornerReachOverride?.Invoke(index);
+                var checkHeight = precise && (cornerReach.HasValue || activeWalk.IsOrdinaryPlannedCorner?.Invoke(index) != true);
                 var reach = (double)(index == points.Length - 1 ? request.ReachDistance :
-                    activeWalk.CornerReachOverride?.Invoke(index) ?? activeWalk.CornerReachDistance ?? request.ReachDistance);
+                    cornerReach ?? activeWalk.CornerReachDistance ?? request.ReachDistance);
                 var bestDistance = Distance(pose.Position.Point, target);
                 var jumps = randomJump is not null && !activeWalk.JumpWaypoints.Contains(index)
                     ? actions?.StartSegment(bestDistance - reach, token) : null;
@@ -80,9 +82,9 @@ internal sealed partial class RouteFollower(
                         previousForwardPoint = null;
                     }
                     var distance = Distance(current, target);
-                    var reached = Reached(current, target, distance, reach, precise) ||
+                    var reached = Reached(current, target, distance, reach, checkHeight) ||
                         precise && (crossedDuringAdjustment ||
-                            previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach));
+                            previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach, checkHeight));
                     replacement = refreshRoute?.Invoke(pose.Position, finalPoint && reached, token);
                     if (replacement is not null) break;
                     if (reached)
@@ -167,7 +169,7 @@ internal sealed partial class RouteFollower(
                         {
                             var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
                             (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
-                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, restartAngle, movingTolerance, chaseAngle.HasValue, token), _ => true, pose)
+                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle, movingTolerance, chaseAngle.HasValue, token), _ => true, pose)
                                 .ConfigureAwait(false);
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
@@ -272,7 +274,7 @@ internal sealed partial class RouteFollower(
     }
 
     private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
-        double reach, uint map, bool precise, double restartAngle, double yawTolerance, bool chasing, CancellationToken token)
+        double reach, uint map, bool precise, bool checkHeight, double restartAngle, double yawTolerance, bool chasing, CancellationToken token)
     {
         const int maxStepCounts = 3;
         var errors = AngleErrors(pose, target);
@@ -313,7 +315,7 @@ internal sealed partial class RouteFollower(
         bool CanAdjust()
         {
             errors = AngleErrors(pose, target);
-            return !Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, precise) &&
+            return !Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, checkHeight) &&
                 Math.Abs(errors.Yaw) <= restartAngle && !WithinTurnTolerance(errors, yawTolerance, chasing);
         }
 
@@ -327,9 +329,9 @@ internal sealed partial class RouteFollower(
             do
             {
                 pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
-                if (precise && CrossedArrivalRadius(before.Position.Point, pose.Position.Point, target, reach)) return true;
+                if (precise && CrossedArrivalRadius(before.Position.Point, pose.Position.Point, target, reach, checkHeight)) return true;
                 if (pose.Camera.CapturedAt != before.Camera.CapturedAt ||
-                    Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, precise)) break;
+                    Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, checkHeight)) break;
                 if (_clock.GetElapsedTime(started).TotalMilliseconds >= _drag.AdjustPollWaitMs) break;
                 await DelayMs(1, token).ConfigureAwait(false);
             } while (true);
@@ -402,8 +404,8 @@ internal sealed partial class RouteFollower(
         return Math.Sqrt(x * x + y * y);
     }
 
-    private static bool Reached(HuntRoutePoint current, HuntRoutePoint target, double distance, double reach, bool precise) =>
-        distance <= reach && (!precise || Math.Abs(current.Z - target.Z) <= NavigationHeightTolerance);
+    private static bool Reached(HuntRoutePoint current, HuntRoutePoint target, double distance, double reach, bool checkHeight) =>
+        distance <= reach && (!checkHeight || Math.Abs(current.Z - target.Z) <= NavigationHeightTolerance);
 
     private (double Yaw, double Pitch) TargetAngles(HuntRoutePoint current, HuntRoutePoint target, double distance,
         bool routeMovement)

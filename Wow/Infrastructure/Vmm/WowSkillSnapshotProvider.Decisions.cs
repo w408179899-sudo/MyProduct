@@ -12,12 +12,14 @@ internal sealed record TargetReadings(Guid Id, bool Attackable, bool Claimed, bo
 }
 
 internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableArray<SkillBarEntry>? Slots,
-    WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false, bool? HotkeyInRange = null, bool CheckShot = false)
+    WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false, bool? HotkeyInRange = null, bool CheckShot = false,
+    bool CheckOpeningRange = false)
 {
     internal bool Ranged => !Melee || AlsoRanged;
 
     internal HunterRange? ShotRange(float distance)
     {
+        if (CheckOpeningRange) return null;
         if (!RangeVerified || HotkeyInRange is null || Range is null)
             return CheckShot ? HunterRange.Pending : null;
         if (HotkeyInRange.Value) return HunterRange.InRange;
@@ -116,6 +118,12 @@ internal sealed partial class WowSkillSnapshotProvider
             var hawks = PublishHawkActivity(facts);
             var value = EvaluateCombat(combat.Value with { CanFight = eligible, BlockedByClaim = blockedByClaim },
                 facts, categories, hawks, out var complete);
+            if (value.Rogue is not null)
+            {
+                var book = GetPublication(StartupCatalog)?.Value;
+                value = value with { Keys = value.Keys.RemoveRange(value.Keys.Keys.Where(id =>
+                    book is null || !book.Learned.Any(skill => !skill.Pet && skill.SpellId == id))) };
+            }
             return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete && !combat.AttackMissed });
         }
         if (observation is SkillObservation<HuntCareSnapshot> care)
@@ -225,10 +233,15 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             var pageBlock = facts.Special ? SkillReadiness.SpecialActionBar :
                 facts.BoundPage is { } page && page != facts.Page ? SkillReadiness.ActionBarPageChanged : (SkillReadiness?)null;
-            if (pageBlock is null && facts.Distance <= facts.AttackLimit && facts.Attack is { } start)
+            if (pageBlock is null && facts.Distance <= MeleeStart.Reach && facts.Attack is { } start)
             {
-                var binding = WowCombatBindings.Resolve(start.Slots, facts.Requirements, facts.Resources);
-                attack = new(start.Mode, facts.Distance, binding.Key);
+                // Attack is a toggle. Use the session binding independently of skill availability.
+                foreach (var slot in start.Slots)
+                {
+                    if (slot.Keys.IsDefaultOrEmpty) continue;
+                    attack = new(start.Mode, facts.Distance, slot.Keys[0]);
+                    break;
+                }
             }
             foreach (var spell in facts.Spells)
             {
@@ -292,6 +305,11 @@ internal sealed partial class WowSkillSnapshotProvider
                     continue;
                 }
                 var range = spell.Range;
+                if (spell.CheckOpeningRange && spell.HotkeyInRange is null)
+                {
+                    complete = false;
+                    continue;
+                }
                 var withinRange = shot.HasValue ? shot == HunterRange.InRange : range?.Contains(facts.Distance, facts.Reach) == true;
                 var approachRange = shot switch
                 {
@@ -299,6 +317,13 @@ internal sealed partial class WowSkillSnapshotProvider
                     null => range?.ApproachRange(facts.Distance, facts.Reach),
                     _ => null
                 };
+                if (spell.CheckOpeningRange)
+                {
+                    withinRange = spell.HotkeyInRange == true;
+                    // Red within the outer range skips this opening. Never back away to use it.
+                    approachRange = !withinRange && range is { } outer && facts.Distance > outer.Maximum
+                        ? Math.Min(outer.Maximum, facts.Distance - .5f) : null;
+                }
                 var reason = shot == HunterRange.Pending ? SkillReadiness.ReadIncomplete :
                     key is null ? readiness : range is null ? SkillReadiness.RangeUnavailable :
                     withinRange ? SkillReadiness.Ready : SkillReadiness.OutsideSkillRange;

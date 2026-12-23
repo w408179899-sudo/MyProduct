@@ -9,8 +9,8 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
 {
     internal static WowPlayerManaLayout Resolve(Func<uint, int, byte[]> read)
     {
-        const uint currentCode = 0x30E0F59;
-        const uint maximumCode = 0x30E105D;
+        const uint currentCode = 0x2FD79B9;
+        const uint maximumCode = 0x2FD7ABD;
         var current = Match(currentCode, "E8 ?? ?? ?? ?? 83 F8 FF 74 0A 48 98 44 8B 8C 86 C0 1B 00 00");
         var maximum = Match(maximumCode,
             "E8 ?? ?? ?? ?? 83 F8 FF 74 15 8B C0 44 0F B6 C6 41 8B 8C 81 F0 20 00 00");
@@ -48,6 +48,23 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
         Require(index is >= 0 and < powerSlots, "该职业没有有效的蓝量索引。");
         var slot = (uint)index * sizeof(int);
         return ReadSlot(player, memory, slot);
+    }
+
+    internal (int Energy, int Maximum, int Points)? ReadRogue(ulong player, WowSkillMemory memory)
+    {
+        if (memory.ReadUncached(player + ClassOffset, 1)[0] != 4) return null;
+        var table = Pointer(memory.Relative(IndexTable, sizeof(ulong)));
+        var slots = memory.Read(table + (3u * TypesPerClass + 3u) * sizeof(int), 8);
+        Require(ReadInt32LittleEndian(slots) == 0 && ReadInt32LittleEndian(slots.AsSpan(4)) == 1,
+            "盗贼能量或连击点资源槽不匹配。");
+        var limits = memory.ReadUncached(player + MaximumOffset, 8);
+        var current = memory.ReadUncached(player + CurrentOffset, 8);
+        var energy = ReadInt32LittleEndian(current);
+        var maximum = ReadInt32LittleEndian(limits);
+        var points = ReadInt32LittleEndian(current.AsSpan(4));
+        Require(maximum is > 0 and <= 1000 && energy >= 0 && energy <= maximum &&
+            ReadInt32LittleEndian(limits.AsSpan(4)) == 5 && points is >= 0 and <= 5, "盗贼资源读数无效。");
+        return (energy, maximum, points);
     }
 
     internal CareResource ReadPetMana(ulong pet, WowSkillMemory memory)

@@ -13,6 +13,8 @@ internal sealed partial class AccountSettingsForm
         var online = Check(UiText.Get("定时挂机"), "dailyWindowEnabled");
         var rest = Check(UiText.Get("启用 7 天休息计划"), "dailyOnlineRest");
         rest.Checked = schedule.OnlineRest;
+        var offline = Check(UiText.Get("离线休息"), "dailyOfflineRest");
+        offline.Checked = schedule.OfflineRest;
         var restart = Check(UiText.Get("定时重登"), "dailyRestartEnabled");
         online.Checked = schedule.OnlineEnabled && !rest.Checked;
         restart.Checked = schedule.RestartEnabled;
@@ -54,7 +56,7 @@ internal sealed partial class AccountSettingsForm
             }
             finally { if (!weekly.IsDisposed) weekly.Enabled = true; }
         };
-        var restRow = Row(rest, weekly);
+        var restRow = Row(rest, offline, weekly);
         restRow.WrapContents = true;
         var slots = TextField("dailyRestartTimes");
         slots.Width = 168;
@@ -83,6 +85,7 @@ internal sealed partial class AccountSettingsForm
         var card = SectionWithHelp("定时计划 · 当前账号", "accountScheduleHelp",
             [
                 "定时挂机和 7 天休息计划只能选一种。定时挂机在区间外下线。启用 7 天休息计划后，账号按每天的计划脱战回城，保持在线，休息结束自动恢复挂机。休息期间跳过定时重登。",
+                "勾选离线休息后，长休和短休都会退出游戏，保留战网。休息结束后自动登录原角色。请保持战网已登录、最大化并停在魔兽页面。",
                 "可添加多个挂机区间。比如 08:00–12:00 和 12:00–16:00 会连续挂机。跨天也不能重叠。",
                 "比如填 22:00 上线、06:00 下线，账号会从当天晚上挂到第二天早上。主界面需要一直开着。",
                 "定时重登会在填写的时间退出游戏再登录。比如填 23:30, 02:00，就是每天这两个时间各重登一次。若同时开启定时挂机，只在允许上线的时段内重登。",
@@ -107,6 +110,7 @@ internal sealed partial class AccountSettingsForm
             if (rest.Checked) online.Checked = false;
             Changed(rest, EventArgs.Empty);
         };
+        offline.CheckedChanged += Changed;
         restart.CheckedChanged += Changed;
         windows.Changed += Changed;
         slots.TextChanged += Changed;
@@ -145,6 +149,7 @@ internal sealed partial class AccountSettingsForm
         {
             OnlineEnabled = online.Checked,
             OnlineRest = rest.Checked,
+            OfflineRest = rest.Checked && offline.Checked,
             RestRules = editor.Rules,
             OnlineStart = windows.First.Start,
             OnlineEnd = windows.First.End,
@@ -157,7 +162,7 @@ internal sealed partial class AccountSettingsForm
         void RefreshSchedule()
         {
             var draft = ReadSchedule();
-            editor.Card.Visible = draft.OnlineRest;
+            offline.Visible = editor.Card.Visible = draft.OnlineRest;
             windows.Visible = windows.AddButton.Visible = draft.OnlineEnabled;
             slotsField.Visible = separator.Visible = draft.RestartEnabled;
             onlineOff.Visible = !draft.OnlineEnabled;
@@ -176,7 +181,9 @@ internal sealed partial class AccountSettingsForm
                 var upcoming = draft.OnlineRest ? null : DailySchedule.NextOccurrence(normalized, DateTimeOffset.UtcNow);
                 next.ForeColor = SettingsPalette.Muted;
                 next.Text = draft.OnlineRest
-                    ? (english ? "Rest online as planned, then resume hunting." : "按计划回城在线休息，结束后自动恢复挂机")
+                    ? draft.OfflineRest
+                        ? (english ? "Exit the game during breaks, then log back in and resume hunting." : "休息时退出游戏，结束后自动登录并恢复挂机")
+                        : (english ? "Rest online as planned, then resume hunting." : "按计划回城在线休息，结束后自动恢复挂机")
                     : UiText.Get("全天挂机");
                 if (upcoming is not null)
                 {

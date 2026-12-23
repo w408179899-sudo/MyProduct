@@ -151,28 +151,16 @@ internal static class AccountConfigurationTests
 
     public static void HunterSettingsPersistence()
     {
-        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"autoHuntEnabled":true}""", Json)!.Normalize();
-        Require(legacy is { HunterEnabled: false, PetSummonKey: "OemPlus", PetAttackKey: "OemMinus" },
-            "旧账号默认关闭猎人，召唤和攻击键位默认为等号和减号。");
-        Require((legacy with { PetSummonKey = " = " }).Normalize().PetSummonKey == "OemPlus" &&
-            (legacy with { PetSummonKey = " " }).Normalize().PetSummonKey == "OemPlus", "等号和空白键位规范化为默认等号。");
-        Require((legacy with { PetAttackKey = " - " }).Normalize().PetAttackKey == "OemMinus" &&
-            (legacy with { PetAttackKey = " " }).Normalize().PetAttackKey == "OemMinus", "减号和空白键位规范化为默认减号。");
-        Require(JsonSerializer.SerializeToElement(legacy, Json).TryGetProperty("petReviveKey", out var reviveKey) &&
-            reviveKey.GetString() == "D0", "旧账号使用主键盘 0 作为复活键。");
-        Require((legacy with { PetReviveKey = " " }).Normalize().PetReviveKey == "D0" &&
-            (legacy with { PetReviveKey = " 0 " }).Normalize().PetReviveKey == "D0", "空白和裸数字 0 均解析为主键盘 0。");
-
-        var cloud = new CloudPlanSettings
-        {
-            Automation = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"petReviveKey":" Ctrl+9 "}""", Json)! with
-                { HunterEnabled = true, PetSummonKey = " Ctrl+D6 ", PetAttackKey = " Ctrl+D7 " }
-        };
-        var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(Json)!;
-        Require(saved.ToLocalAutomation() is { HunterEnabled: true, PetSummonKey: "Ctrl+D6", PetAttackKey: "Ctrl+D7" },
-            "云端方案读取出所选猎人键位。");
-        Require(JsonSerializer.SerializeToElement(saved.ToLocalAutomation(), Json).GetProperty("petReviveKey").GetString() == "Ctrl+D9",
-            "云端方案保留独立复活键，并将数字转换为主键盘格式。");
+        var strict = new JsonSerializerOptions(Json) { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow };
+        var legacy = JsonSerializer.Deserialize<AccountAutomationSettings>(
+            """{"autoHuntEnabled":true,"petAttackKey":"Ctrl+D7","petSummonKey":"D8","petReviveKey":"D9"}""", strict)!.Normalize();
+        Require(!legacy.HunterEnabled, "未设置猎人标记的旧账号默认关闭猎人。");
+        var cloud = new CloudPlanSettings { Automation = legacy with { HunterEnabled = true } };
+        var saved = cloud.ToJson().Deserialize<CloudPlanSettings>(strict)!;
+        Require(saved.ToLocalAutomation().HunterEnabled, "猎人开关随方案保存。");
+        foreach (var key in new[] { "petAttackKey", "petSummonKey", "petReviveKey" })
+            Require(!JsonSerializer.SerializeToElement(legacy, Json).TryGetProperty(key, out _) &&
+                !cloud.ToJson().GetProperty("automation").TryGetProperty(key, out _), $"旧键位 {key} 不写回账号或方案。");
     }
 
     public static void CareRestKeyPersistence()

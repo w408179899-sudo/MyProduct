@@ -56,17 +56,18 @@ internal sealed partial class DmaMerchantSale
         HashSet<MerchantArrowOffer> unaffordableOffers = [];
         while (CurrentMerchant(merchant, ui) && ui.Controls is { Tab: 1 } controls)
         {
-            lowestPriceCopper = controls.ArrowOffers.Where(o => o.EntryId != 7005).Select(offer => (int?)offer.Copper).Min();
+            lowestPriceCopper = controls.ArrowOffers.Where(o => stock.Accepts(o.EntryId)).Select(offer => (int?)offer.Copper).Min();
             if (limitStarterStock)
             {
                 var carried = await snapshots.ReadPurchaseCarriedAsync(token).ConfigureAwait(false);
                 if (carried is null) return Finish(ArrowSupplyOutcome.Unavailable, "carried_arrows_read");
                 if (carried.Session != merchant.Session) return Finish(ArrowSupplyOutcome.Interrupted);
+                if (stock.ForGun != carried.Quiver.ForGun) return Finish(ArrowSupplyOutcome.Interrupted);
                 stock = carried.Quiver;
                 if (!carried.CanBuyStarterBundle) return Finish(ArrowSupplyOutcome.StockLimitReached);
                 if (stock.FreeSlots == 0) return FinishStocked(stock);
             }
-            var offer = controls.ArrowOffers.Where(offer => offer.EntryId != 7005 && !hiddenOffers.Contains(offer) && !unaffordableOffers.Contains(offer))
+            var offer = controls.ArrowOffers.Where(offer => stock.Accepts(offer.EntryId) && !hiddenOffers.Contains(offer) && !unaffordableOffers.Contains(offer))
                 .OrderByDescending(offer => stock.QuantityOf(offer.EntryId))
                 .ThenByDescending(offer => stock.SpaceFor(offer.EntryId))
                 .ThenBy(offer => offer.Copper)

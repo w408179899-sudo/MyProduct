@@ -24,10 +24,12 @@ internal sealed partial class DmaHuntSession
     private WowSnapshotStamp? _lastCombatObservation;
     private (PublishedWowSnapshot<SkillCombatFrame> Baseline, uint Spell, long Sent)? _skillFeedback;
 
-    private void RecordSelection(PublishedWowSnapshot<HuntWorld> publication)
+    private void RecordSelection(PublishedWowSnapshot<HuntWorld> publication) => RecordSelection(publication.Stamp);
+
+    private void RecordSelection(WowSnapshotStamp boundary)
     {
         if (_selectionFeedback is null)
-            _selectionFeedback = (publication.Stamp, Stopwatch.GetTimestamp());
+            _selectionFeedback = (boundary, Stopwatch.GetTimestamp());
     }
 
     private void ObserveActionFeedback(PublishedWowSnapshot<HuntWorld> publication, bool moving)

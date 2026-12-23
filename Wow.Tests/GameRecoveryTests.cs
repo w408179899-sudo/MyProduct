@@ -1,3 +1,6 @@
+using System.Collections.Immutable;
+using Wow.Core.Accounts;
+using Wow.Core.Skills;
 using Wow.Application.Accounts;
 using Wow.Application.Hunting;
 using Wow.Core.Diagnostics;
@@ -7,6 +10,83 @@ namespace Wow.Tests;
 
 internal static class GameRecoveryTests
 {
+    private sealed class PlayerSource : IWowSkillObservationSource, IWowPlayerSource, IWowHuntReloadSource, IWowUiReloadObservationSource
+    {
+        internal SkillGameSession Session = new(42, 2, 3, Guid.NewGuid());
+        internal SkillObservation<NearbyPlayers>? Next;
+        internal ulong Chat;
+        public SkillObservation<HuntReloadSafety> ObserveHuntReloadSafety(SkillGameSession session, CancellationToken token) =>
+            new(new(session, true), true);
+        public SkillObservation<GameUiReloadState> ObserveUiReload(SkillGameSession session, CancellationToken token) =>
+            new(new(session, (1, 2), false, Chat), true);
+        public SkillGameSession? GetSession() => Session;
+        public SkillObservation<NearbyPlayers> ObservePlayers(SkillGameSession session, CancellationToken token) =>
+            Next ?? throw new IOException();
+        public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    internal static async Task PlayerLogoutAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var settings = new AccountAutomationSettings();
+        Require(!settings.LogoutNearPlayers && settings.PlayerRadius == 100 && settings.ReentrySeconds == 5, "小退默认设置错误");
+        var source = new PlayerSource();
+        var input = new HuntTests.RecordingInput { OnKeyPress = key => source.Chat = key == "Enter" && source.Chat == 0 ? 42UL : 0 };
+        using var snapshots = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
+        var other = Guid.NewGuid();
+        var empty = ImmutableDictionary<Guid, float>.Empty;
+        var initial = new NearbyPlayers(source.Session, empty.Add(source.Session.Player, 0).Add(other, 100.01f));
+        Require(!initial.Within(100), "不应计算自己或范围外玩家");
+        source.Next = new(new(source.Session, empty.Add(other, 100)), true);
+        Require((await snapshots.ReadPlayersAsync(token)).Within(100), "边界玩家应触发");
+        source.Next = null;
+        Require((await snapshots.ReadPlayersAsync(token)).Within(100), "短读不可清除玩家");
+        source.Next = new(new(source.Session, empty.Add(Guid.NewGuid(), 101)), false);
+        Require((await snapshots.ReadPlayersAsync(token)).Distances.Count == 2, "部分列表需按身份合并");
+        Require(!await snapshots.TryLogoutAsync(source.Session, 100, () => true, token) && input.Keys.Count == 0,
+            "仅上次看到的近处玩家不可触发输入");
+        source.Next = new(new(source.Session, empty.Add(other, 97)), false);
+        Require(await snapshots.TryLogoutAsync(source.Session, 100, () => true, token) &&
+            input.Keys is ["Enter", "Enter"] && input.SubmittedText is ["/logout"], "其他玩家短读不影响本次确认的近处玩家");
+        source.Next = new(new(source.Session, empty), true);
+        Require(!(await snapshots.ReadPlayersAsync(token)).Within(100), "完整空表需清除玩家");
+
+        var online = new GameLoginSnapshot(LoginStage.InWorld, ProcessId: 42, CharacterName: "Test")
+            { ProcessIdentity = 123, Actor = source.Session };
+        var logins = 0;
+        var submits = 0;
+        var waits = 0;
+        var stopped = false;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await new GameRecovery(NoOpAppLogger.Instance, (duration, ct) =>
+        {
+            if (duration == TimeSpan.FromSeconds(5))
+            {
+                Require(submits == 1 && logins == 1, "必须先确认小退");
+                waits++;
+                return Task.CompletedTask;
+            }
+            return Task.Delay(duration, ct);
+        }, watchPlayers: (_, ct) => logins == 1 ? started.Task.WaitAsync(ct) : Task.Delay(-1, ct),
+        logout: (_, _) =>
+        {
+            Require(stopped, "小退前应停止普通输入");
+            submits++;
+            return Task.FromResult<TimeSpan?>(TimeSpan.FromSeconds(5));
+        }).RunAsync(_ => { logins++; return Task.FromResult(online); },
+            _ => Task.FromResult(submits == 1 && logins == 1 ? online with { Stage = LoginStage.CharacterSelection, Actor = null } : online),
+            async (_, ct) =>
+            {
+                if (logins > 1) return;
+                started.SetResult();
+                try { await Task.Delay(-1, ct); }
+                finally { stopped = true; }
+            }, (_, _, _) => throw new InvalidOperationException("不应大退"), token);
+        Require(logins == 2 && submits == 1 && waits == 1, "应仅小退并重登一次");
+    }
+
     internal static async Task RecoversOnlyConfirmedLossAsync()
     {
         await CheckRecoveryAsync(new GameLoginSnapshot(LoginStage.CharacterSelection, ProcessId: 42), close: false);

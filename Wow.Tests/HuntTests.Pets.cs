@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Reflection;
-using System.Text.Json;
 using Wow.Application.Hunting;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
@@ -62,51 +61,16 @@ internal static partial class HuntTests
         return (game, bot);
     }
 
-    internal static async Task HunterOrdersPetAttackOnceAfterLockAsync()
+    internal static async Task HunterFightsWithActivePetAsync()
     {
+        Check(typeof(IHuntSession).GetMethod("TryPetAttackAsync") is null, "不再提供宠物攻击发键入口。");
         foreach (var mode in Enum.GetValues<HuntMode>())
         {
-            var first = FreeMonster("要打的怪", 15, 13);
-            var next = FreeMonster("下一只怪", 15, 14);
-            var game = FreeGame(first, next);
-            game.World = game.World with { HasActivePet = true };
-            var settings = Settings with
-            {
-                Mode = mode, HunterEnabled = true, EnableLoot = false
-            };
-            if (mode == HuntMode.Path) settings = settings with { PetAttackKey = "Ctrl+D7" };
-            var key = mode == HuntMode.Path ? "Ctrl+D7" : "OemMinus";
-            var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), settings);
-
-            await bot.TickAsync(default);
-            Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) && game.PetAttacks.Count == 0,
-                $"{mode} 发 Tab 时不提前命令宠物攻击。");
-            game.World = game.World with { Target = new(next.Id, 100, true, false, next.Position, next.Level) };
-            await bot.TickAsync(default);
-            Check(game.PetAttacks.Count == 0, $"{mode} Tab 选错时不命令宠物攻击。");
-            game.World = game.World with { Target = new(first.Id, 0, true, false, first.Position, first.Level) };
-            await bot.TickAsync(default);
-            Check(game.PetAttacks.Count == 0, $"{mode} 目标已死时不命令宠物攻击。");
-
-            game.World = game.World with { Target = game.World.Target with { Health = 100, Eligible = false } };
-            await bot.TickAsync(default);
-            Check(game.PetAttacks.Count == 0, $"{mode} 目标不可攻击时不命令宠物攻击。");
-
-            game.World = game.World with { Target = game.World.Target with { Eligible = true } };
-            await bot.TickAsync(default);
-            Check(game.PetAttacks.SequenceEqual([(first.Id, key)]), $"{mode} 确认同一只怪后立即按宠物攻击键一次。");
-            game.Combat = Frame(first.Id);
+            var (game, bot) = await LockHunterTargetAsync(mode, 13);
+            game.Combat = Frame(game.World.Target.Id);
             await bot.TickAsync(default);
             await bot.TickAsync(default);
-            Check(game.PetAttacks.Count == 1 && game.Spells.Count > 0, $"{mode} 后续正常输出，同一只怪不重复按宠物攻击键。");
-
-            game.Monsters = new(Scope, [next]);
-            game.World = game.World with { Target = game.World.Target with { Health = 0, Eligible = false } };
-            await bot.TickAsync(default);
-            game.World = game.World with { Target = new(next.Id, 100, true, false, next.Position, next.Level) };
-            await bot.TickAsync(default);
-            Check(game.PetAttacks.SequenceEqual([(first.Id, key), (next.Id, key)]),
-                $"{mode} 下一只怪重新确认后可以再发一次。");
+            Check(game.Spells.Count > 0, $"{mode} 已有宠物时角色正常输出。");
         }
 
         var enemy = FreeMonster("普通打怪", 15, 8);
@@ -117,46 +81,7 @@ internal static partial class HuntTests
         disabled.World = disabled.World with { Target = new(enemy.Id, 100, true, false, enemy.Position, enemy.Level) };
         disabled.Combat = Frame(enemy.Id);
         await disabledBot.TickAsync(default);
-        Check(disabled.PetAttacks.Count == 0 && disabled.Spells.Count == 1, "关闭猎人时正常输出且不发宠物攻击键。");
-    }
-
-    internal static async Task HunterPetAttackDispatchAsync()
-    {
-        var target = new HuntTarget(Guid.NewGuid(), 100, true, false, Point1, Level: 15);
-        var expected = FrameWorld() with { Target = target, HasActivePet = true, PlayerLevel = 15 };
-        var input = new RecordingInput();
-        var reader = new FakeReader { World = expected };
-        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var game = new DmaHuntSession(provider, input, input);
-
-        Check(await game.TryPetAttackAsync(expected, "Ctrl+D7", default) && input.Keys.SequenceEqual(["Ctrl+D7"]),
-            "发键入口使用已保存的宠物攻击键。");
-        foreach (var changed in new[]
-                 {
-                     expected with { Target = target with { Id = Guid.NewGuid() } },
-                     expected with { Target = target with { Health = 0 } },
-                     expected with { Target = target with { Eligible = false } },
-                     expected with { HasActivePet = false },
-                     expected with { Life = HuntLife.Ghost }
-                 })
-        {
-            reader.World = changed;
-            Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "目标、宠物或角色生命状态改变时拦截发键。");
-        }
-
-        reader.World = expected;
-        await game.ReadWorldAsync(default);
-        reader.World = expected with { PlayerLevel = null, Target = target with { Level = null } };
-        reader.WorldComplete = false;
-        Check(await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "缺少等级时仍使用本次已校验的目标和宠物状态。");
-        reader.Fail = true;
-        Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default), "本次目标和宠物状态读取失败时不可用旧快照发键。");
-        reader.Fail = false;
-        reader.WorldComplete = true;
-        reader.Scope = Scope with { Player = Guid.NewGuid() };
-        reader.World = expected with { Session = reader.Scope };
-        Check(!await game.TryPetAttackAsync(expected, "Ctrl+D7", default) && input.Keys.SequenceEqual(["Ctrl+D7", "Ctrl+D7"]),
-            "切换角色后拦截旧角色的宠物攻击请求。");
+        Check(disabled.Spells.Count == 1, "关闭猎人时正常输出。");
     }
 
     internal static async Task HunterPetRecoveryUnlocksAtLevelTenAsync()
@@ -193,6 +118,7 @@ internal static partial class HuntTests
         var reader = new FakeReader { World = expected };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        await provider.ReadStartupCatalogAsync(default);
         var game = new DmaHuntSession(provider, input, input);
         foreach (int? level in new int?[] { 9, null })
         {
@@ -202,14 +128,14 @@ internal static partial class HuntTests
             reader.World = expected with { PlayerLevel = level };
             reader.WorldComplete = level is not null;
             Check(!await game.TrySummonPetAsync(expected, "OemPlus", default) &&
-                !await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 0,
+                !await game.TryRevivePetAsync(expected, "D0", default) && input.Keys.Count == 0,
                 $"本轮等级为 {level?.ToString() ?? "未知"} 时不使用之前的 10 级快照发宠物键。");
         }
 
         reader.World = expected;
         reader.WorldComplete = true;
         Check(await game.TrySummonPetAsync(expected, "OemPlus", default) &&
-            await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+            await game.TryRevivePetAsync(expected, "D0", default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
             "当前等级确认达到 10 级后，召唤和复活入口都能发键。");
     }
 
@@ -225,14 +151,15 @@ internal static partial class HuntTests
         {
             var clock = new Clock();
             var game = FreeGame(enemy);
-            var bot = new HuntController(Settings with { Mode = mode, HunterEnabled = true, PetSummonKey = "Ctrl+D6" },
+            game.World = game.World with { PetKeys = new("Ctrl+D6", "D0") };
+            var bot = new HuntController(Settings with { Mode = mode, HunterEnabled = true },
                 game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
 
             await bot.TickAsync(default);
             clock.Advance(1000);
             await bot.TickAsync(default);
             Check(bot.State == HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["Ctrl+D6"]) &&
-                game.Inputs.Count == 0 && game.Moves.Count == 0, $"{mode} 缺宠时按配置发一次键并等宠物出现。");
+                game.Inputs.Count == 0 && game.Moves.Count == 0, $"{mode} 缺宠时按启动映射发一次键并等宠物出现。");
 
             game.World = game.World with { HasActivePet = true };
             await bot.TickAsync(default);
@@ -254,7 +181,7 @@ internal static partial class HuntTests
         clock.Advance(2100);
         await bot.TickAsync(default);
         Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "D0"]) && bot.State == HuntState.SummonPet,
-            "召唤未出现宠物时，只发一次数字 0 复活。");
+            "召唤未出现宠物时，只发一次缓存的复活键。");
         clock.Advance(11_999);
         await bot.TickAsync(default);
         Check(game.PetSummonKeys.Count == 2 && bot.State == HuntState.SummonPet, "复活等待期保留当前请求。");
@@ -358,35 +285,125 @@ internal static partial class HuntTests
         Check(game.Inputs.Contains(HuntInput.SelectEnemy), "确认宠物出现后继续挂机，即使蓝量已经耗尽。");
     }
 
-    internal static async Task HunterUsesConfiguredPetReviveKeyAsync()
+    internal static async Task PetStartupBindingsAsync()
     {
-        var saved = JsonSerializer.Deserialize<AccountAutomationSettings>("""{"HunterEnabled":true,"PetReviveKey":" Ctrl+D9 "}""")!.Normalize();
+        var reader = new FakeReader { World = FrameWorld() with { PlayerLevel = 15 } };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+        await provider.ReadStartupCatalogAsync(default);
+        var frame = await game.ReadWorldAsync(default);
+        Check(!await game.TrySummonPetAsync(frame, "D8", default) && input.Keys.Count == 0,
+            "旧配置不得覆盖启动快照中的召唤键。");
+        reader.Startup = new(new(1, [], [
+            new(1, false, SkillBarActionKind.Spell, 883, []),
+            new(2, false, SkillBarActionKind.Spell, 883, ["Ctrl+D6"]),
+            new(3, false, SkillBarActionKind.Spell, 982, ["Ctrl+D9"])]), true);
+        for (var i = 0; i < 3; i++)
+        {
+            Check(await game.TrySummonPetAsync(frame, "OemPlus", default) &&
+                await game.TryRevivePetAsync(frame, "D0", default), "连续召唤和复活使用启动缓存。");
+        }
+        Check(reader.StartupReads == 1 && input.Keys.Count == 6, "发键和重试不回读快捷栏。");
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = frame with { Session = reader.Scope };
+        var next = await game.ReadWorldAsync(default);
+        Check(next.PetKeys == default && !await game.TrySummonPetAsync(frame, "OemPlus", default),
+            "切换会话后不沿用旧键位。");
+        await provider.ReadStartupCatalogAsync(default);
+        next = await game.ReadWorldAsync(default);
+        Check(next.PetKeys == new PetRecoveryKeys("Ctrl+D6", "Ctrl+D9") &&
+            await game.TrySummonPetAsync(next, "Ctrl+D6", default) && await game.TryRevivePetAsync(next, "Ctrl+D9", default) &&
+            input.Keys.TakeLast(2).SequenceEqual(["Ctrl+D6", "Ctrl+D9"]) && reader.StartupReads == 2,
+            "新会话按玩家技能 ID 选择首个有绑定的槽位。");
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = frame with { Session = reader.Scope };
+        reader.Startup = new(new(1, [], [
+            new(1, true, SkillBarActionKind.Spell, 883, ["D1"]),
+            new(2, false, SkillBarActionKind.Item, 982, ["D2"]),
+            new(3, false, SkillBarActionKind.Spell, 982, [])]), true);
+        await provider.ReadStartupCatalogAsync(default);
+        next = await game.ReadWorldAsync(default);
+        Check(next.PetKeys == default && reader.StartupReads == 3 && input.Keys.Count == 8,
+            "宠物栏、同 ID 物品和未绑定技能都不能用作宠物恢复键。");
+    }
+
+    internal static async Task PetStartupRetryAsync()
+    {
+        var reader = new FakeReader { UsesPetBindings = true, World = FrameWorld() with { PlayerLevel = 15 } };
+        var partial = new SkillObservation<SkillCatalog>(new(1, [], [
+            new(1, false, SkillBarActionKind.Spell, 883, ["D7"]),
+            new(2, false, SkillBarActionKind.Spell, 982, [])]), false) { UnobservedSkillKeys = [(2, false)] };
+        reader.FirstStartup = partial;
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await provider.ReadStartupCatalogAsync(deadline.Token);
+        var frame = await provider.ReadWorldAsync(deadline.Token);
+        Check(reader.StartupReads == 2 && frame.PetKeys == new PetRecoveryKeys("D7", "D0"),
+            "仅补齐未核实的复活键，保留已确认的召唤键。");
+
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = reader.World with { Session = reader.Scope };
+        reader.Startup = partial;
+        for (var i = 0; i < 5; i++)
+            frame = await provider.ReadWorldAsync(deadline.Token);
+        Check(reader.StartupReads == 4 && frame.PetKeys == new PetRecoveryKeys("D7", null),
+            "换会话后仅初始化和补读一次，持续短读不循环回查或沿用旧复活键。");
+
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = reader.World with { Session = reader.Scope };
+        reader.UsesPetBindings = false;
+        frame = await provider.ReadWorldAsync(deadline.Token);
+        Check(reader.StartupReads == 4 && frame.PetKeys == default, "非猎人的普通挂机读取不初始化宠物键位。");
+    }
+
+    internal static async Task PetMissingBindingsAsync()
+    {
+        var game = FreeGame(FreeMonster("附近怪物", 15, 8));
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Free, HunterEnabled = true });
+        game.World = game.World with { PetKeys = new("D7", null) };
+        await bot.TickAsync(default);
+        clock.Advance(2100);
+        await bot.TickAsync(default);
+        Check(bot.State != HuntState.SummonPet && game.PetSummonKeys.SequenceEqual(["D7"]),
+            "缺复活键时退出召唤等待，不能盲按。");
+        game.World = game.World with { PetKeys = new(null, "D9") };
+        clock.Advance(6000);
+        await bot.TickAsync(default);
+        Check(game.PetSummonKeys.Count == 1 && game.Inputs.Contains(HuntInput.SelectEnemy),
+            "未绑定召唤键时继续选怪，不直接发复活键。");
+    }
+
+    internal static async Task HunterUsesCachedPetReviveKeyAsync()
+    {
         var clock = new Clock();
         var game = FreeGame(FreeMonster("附近怪物", 15, 8));
-        game.World = game.World with { PlayerMana = new(479, 600) };
-        var bot = FreeBot(game, clock, new FakeHuntNavigation(), saved with
+        game.World = game.World with { PlayerMana = new(479, 600), PetKeys = new("OemPlus", "Ctrl+D9") };
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
         {
-            Mode = HuntMode.Free, AutoHuntEnabled = true, Skills = Settings.Skills
+            Mode = HuntMode.Free, AutoHuntEnabled = true, HunterEnabled = true
         });
         await bot.TickAsync(default);
         clock.Advance(2000);
         await bot.TickAsync(default);
-        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "配置复活键后仍先召唤，达到复活蓝量前不发复活键。");
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus"]), "识别复活键后仍先召唤，达到复活蓝量前不发复活键。");
 
         game.World = game.World with { PlayerMana = new(480, 600) };
         clock.Advance(500);
         await bot.TickAsync(default);
         await bot.TickAsync(default);
-        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "Ctrl+D9"]), "进入复活时使用保存的快捷键，并且只发一次。");
+        Check(game.PetSummonKeys.SequenceEqual(["OemPlus", "Ctrl+D9"]), "进入复活时使用缓存的快捷键，并且只发一次。");
     }
 
     internal static async Task HunterReviveDispatchRechecksManaAsync()
     {
-        const string reviveKey = "Ctrl+D9";
+        const string reviveKey = "D0";
         var expected = FrameWorld() with { PlayerMana = new(480, 600), PlayerLevel = 15 };
         var reader = new FakeReader { World = expected };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        await provider.ReadStartupCatalogAsync(default);
         var game = new DmaHuntSession(provider, input, input);
         Check((await game.ReadWorldAsync(default)).PlayerMana == new CareResource(480, 600), "同时发布当前和最大蓝量。");
         reader.World = expected with { PlayerMana = null };
@@ -406,7 +423,7 @@ internal static partial class HuntTests
 
         reader.World = expected;
         Check(await game.TryRevivePetAsync(expected, reviveKey, default) && input.Keys.SequenceEqual([reviveKey]),
-            "蓝量恢复到 80% 后按配置的复活键。");
+            "蓝量恢复到 80% 后按缓存的复活键。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope, PlayerMana = null };
         Check((await game.ReadWorldAsync(default)).PlayerMana is null && !await game.TryRevivePetAsync(expected, reviveKey, default) &&
@@ -422,19 +439,20 @@ internal static partial class HuntTests
         var reader = new FakeReader { WorldRead = () => memory.ObserveWorld(checkPetSummon: true) };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        await provider.ReadStartupCatalogAsync(default);
         var game = new DmaHuntSession(provider, input, input);
         var expected = await game.ReadWorldAsync(default);
         Check(expected.CanRevivePet, "480/600 恰好达到 80%。");
 
         memory.SetMana(2, 480, 601);
-        Check(!await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 0,
+        Check(!await game.TryRevivePetAsync(expected, "D0", default) && input.Keys.Count == 0,
             "发键前当前蓝量相同，但最大蓝量升到 601，480/601 不足 80%。");
 
         memory.SetMana(2, 319, 400);
         Check(!(await game.ReadWorldAsync(default)).CanRevivePet, "319/400 低于 80%。");
         memory.SetMana(2, 320, 400);
         var recovered = await game.ReadWorldAsync(default);
-        Check(await game.TryRevivePetAsync(recovered, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["D0"]),
+        Check(await game.TryRevivePetAsync(recovered, "D0", default) && input.Keys.SequenceEqual(["D0"]),
             "320/400 恰好达到 80%，允许按复活键。");
     }
 
@@ -444,10 +462,11 @@ internal static partial class HuntTests
         var input = new RecordingInput();
         var reader = new FakeReader { World = expected };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        await provider.ReadStartupCatalogAsync(default);
         var game = new DmaHuntSession(provider, input, input);
 
         Check(await game.TrySummonPetAsync(expected, "OemPlus", default) && input.Keys.SequenceEqual(["OemPlus"]),
-            "真实输入入口发配置的等号键。");
+            "真实输入入口使用启动映射的等号键。");
         reader.World = expected with { HasActivePet = true };
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default), "发键前宠物已在场时拦截。");
         reader.World = expected with { PlayerCastingOrChanneling = true };
@@ -468,11 +487,11 @@ internal static partial class HuntTests
         Check(!await game.TrySummonPetAsync(expected, "OemPlus", default), "DMA 短读时不能用旧的缺宠状态发键。");
         reader.Fail = false;
         input.FailKeyPress = true;
-        Check(await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
-            "同一缺宠复核允许数字 0，设备未确认时也按已提交等待快照。");
+        Check(await game.TryRevivePetAsync(expected, "D0", default) && input.Keys.SequenceEqual(["OemPlus", "D0"]),
+            "同一缺宠复核允许缓存的复活键，设备未确认时也按已提交等待快照。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
         reader.World = expected with { Session = reader.Scope };
-        Check(!await game.TryRevivePetAsync(expected, AccountAutomationSettings.DefaultPetReviveKey, default) && input.Keys.Count == 2,
+        Check(!await game.TryRevivePetAsync(expected, "D0", default) && input.Keys.Count == 2,
             "切换角色后不执行上个角色的召唤请求。");
     }
 
@@ -763,7 +782,7 @@ internal static partial class HuntTests
 
     internal static void MonsterPreviewPartialFaction() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x83E48C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x82B5988, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         var missing = true;
         memory.ConfigureNpcSummon(module, (address, count) =>
             missing && address == 0x100800 + 3 * 7 ? [] : readFaction(address, count));
@@ -783,7 +802,7 @@ internal static partial class HuntTests
 
     internal static void NpcSummonNearbyPublication() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x83E48C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x82B5988, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var token = deadline.Token;
@@ -830,7 +849,7 @@ internal static partial class HuntTests
 
     internal static void NpcSummonLockAndCast() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x83E48C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x82B5988, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         memory.SetPetTarget(Guid.Empty);
         memory.SetMonsterTarget(Scope.Player);
@@ -883,7 +902,7 @@ internal static partial class HuntTests
 
     internal static void NpcSummonFreeHunt() => MonsterSnapshotTests.WithFactionData((module, readFaction) =>
     {
-        var memory = new PetMemory(new(0x83E48C8, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
+        var memory = new PetMemory(new(0x82B5988, 0x1D88, 0x1DB8, 0x1E58, 0x80000), monsterEntry: 4661);
         memory.ConfigureNpcSummon(module, readFaction);
         memory.SetMonsterPosition(10);
         memory.SetDynamicFlags(0);
@@ -929,13 +948,13 @@ internal static partial class HuntTests
     {
         var bytes = new Dictionary<uint, string>
         {
-            [0x2C52894] = "48391D352079057611488B05242079050F10000F11442420",
-            [0x2C5290A] = "488D8F881D000041B9E55A00004C8D050242AC02BA40000000E8",
-            [0x30B5E77] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
-            [0x1F03F30] = "F780581E0000000008007406400FB6C7"
+            [0x2B4CCE4] = "48391DA58C76057611488B05948C76050F10000F11442420",
+            [0x2B4CD5A] = "488D8F881D000041B9E55A00004C8D050226AC02BA40000000E8",
+            [0x2FACE97] = "4885C074520F1080B81D00000F2903488B430848C1E83A",
+            [0x1E0AB00] = "F780581E0000000008007406400FB6C7"
         };
         var layout = WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva]));
-        Check(layout is { ActivePetsRva: 0x83E48C8, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
+        Check(layout is { ActivePetsRva: 0x82B5988, OwnerOffset: 0x1D88, TargetOffset: 0x1DB8,
             CombatFlagsOffset: 0x1E58, InCombatMask: 0x80000 }, "用 71542 特征解析宠物列表、归属和目标字段。");
 
         var memory = new PetMemory(layout);
@@ -994,7 +1013,7 @@ internal static partial class HuntTests
         Check(memory.World().Target is { Health: 0, Lootable: false } && !memory.AllowsAttacking(),
             "协战资格不能放行他人归属尸体的拾取。");
 
-        bytes[0x1F03F30] = bytes[0x1F03F30].Replace("00000800", "00000400", StringComparison.Ordinal);
+        bytes[0x1E0AB00] = bytes[0x1E0AB00].Replace("00000800", "00000400", StringComparison.Ordinal);
         try { WowPetCombatLayout.Resolve((rva, _) => Convert.FromHexString(bytes[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("不匹配的宠物战斗特征必须拒绝。");
@@ -1488,9 +1507,9 @@ internal static partial class HuntTests
         private const ulong ManaSlot = PlayerObject + 0x1BC0 + 2 * sizeof(int);
         private static readonly Dictionary<uint, byte[]> ManaCode = new()
         {
-            [0x30E0F59] = Convert.FromHexString("E8C2F37BFF83F8FF740A4898448B8C86C01B0000"),
-            [0x30E105D] = Convert.FromHexString("E8BEF27BFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
-            [0x28A0336] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B054ACFB3054C03C1428B0480C3")
+            [0x2FD79B9] = Convert.FromHexString("E8D2667CFF83F8FF740A4898448B8C86C01B0000"),
+            [0x2FD7ABD] = Convert.FromHexString("E8CE657CFF83F8FF74158BC0440FB6C6418B8C81F0200000"),
+            [0x279E0A6] = Convert.FromHexString("0FBE811D1E0000FFC8480FBECA4C6BC01E488B059A02B1054C03C1428B0480C3")
         };
         private readonly byte[] _bytes = new byte[0x50000];
         private const ulong FirstHawkObject = 0x50000;
@@ -1913,7 +1932,7 @@ internal static partial class HuntTests
             }
             if (ManaCode.TryGetValue(rva, out var code))
                 return InvalidManaSignature ? new byte[count] : code;
-            if (rva == 0x83DD298)
+            if (rva == 0x82AE358)
             {
                 var pointer = new byte[sizeof(ulong)];
                 WriteUInt64LittleEndian(pointer, ManaIndexTable);

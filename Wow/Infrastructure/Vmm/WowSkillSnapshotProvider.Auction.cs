@@ -358,7 +358,7 @@ internal sealed partial class WowSkillSnapshotProvider
             {
                 TradeStore?.Clear(DraftKey(session));
                 _pendingAuction = null;
-            }, token, wait: wait, finishOnNoChange: false);
+            }, token, wait: wait);
 
         TradeSample<AuctionPostConfirmation> Observe()
         {

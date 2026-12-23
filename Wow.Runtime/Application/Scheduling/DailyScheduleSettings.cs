@@ -10,6 +10,8 @@ public sealed class DailyScheduleSettings
     public bool OnlineEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool OnlineRest { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OfflineRest { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RestRules? RestRules { get; set; }
     // Account-local execution data. Rolling the calendar must not reset the runner's persisted pause.
@@ -28,7 +30,7 @@ public sealed class DailyScheduleSettings
 
     public DailyScheduleSettings Clone() => new()
     {
-        OnlineEnabled = OnlineEnabled, OnlineRest = OnlineRest, RestRules = RestRules, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
+        OnlineEnabled = OnlineEnabled, OnlineRest = OnlineRest, OfflineRest = OfflineRest, RestRules = RestRules, OnlineStart = OnlineStart, OnlineEnd = OnlineEnd,
         AdditionalWindows = AdditionalWindows?.ToList(), RestTransitions = RestTransitions,
         RestartEnabled = RestartEnabled, RestartTimes = RestartTimes?.ToList() ?? [], UtcOffset = UtcOffset
     };
@@ -42,6 +44,7 @@ public sealed class DailyScheduleSettings
             throw new FormatException("UTC 偏移量必须介于 −14:00 和 +14:00 之间，精确到分钟。");
         // Older accounts stored both flags for online rest. Prefer the explicit rest choice.
         if (OnlineRest) copy.OnlineEnabled = false;
+        else copy.OfflineRest = false;
         if (copy.OnlineEnabled)
         {
             var ranges = new List<(TimeSpan Start, TimeSpan End)>();

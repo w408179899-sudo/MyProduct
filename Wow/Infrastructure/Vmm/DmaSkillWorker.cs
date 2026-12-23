@@ -67,7 +67,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     var reader = new WowSkillReader(vmm,
                         contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                         freeHunt: automation.AutoHuntEnabled,
-                        checkPetSummon: automation.AutoHuntEnabled && automation.HunterEnabled,
+                        checkPetSummon: false,
                         limitHuntSkillReach: automation.AutoHuntEnabled, attackLimit: automation.AttackLimit, care: automation.Care,
                         observeCombatLife: !automation.AutoHuntEnabled,
                         statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect)
@@ -93,11 +93,13 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             // Desktop capture has its own reader state while the active automation publishes game data.
                             var desktopReader = new WowSkillReader(vmm, requestReconnect: reconnect) { PanelLogger = logger };
                             using var login = new WowLoginSnapshotProvider(vmm, desktopReader, session, recoveryCharacter, logger);
+                            var playerLogout = new PlayerLogout(session, login, () => automation, authorized, ReleaseForTransitionAsync, logger, reportActivity);
                             var hasEntered = false;
                             var originalCharacter = loginCharacter.Trim();
-                            if (automation.HasSkillWork || live is not null)
+                            if (automation.CanResolveSkills || automation.LogoutNearPlayers || live is not null)
                                 await new GameRecovery(logger, requestWorkerRestart: requestWorkerRestart,
-                                    worldRestarts: worldRestarts, requestWorldRestart: automation.AutoHuntEnabled ? requestWorldRestart : null)
+                                    worldRestarts: worldRestarts, requestWorldRestart: automation.AutoHuntEnabled ? requestWorldRestart : null,
+                                    watchPlayers: playerLogout.WatchPlayersAsync, logout: playerLogout.LogoutAsync)
                                     .RunAsync(LoginAsync, login.ReadRecoveryAsync, RunScheduledAsync, ExitAsync, exclusive)
                                     .ConfigureAwait(false);
                             else
@@ -125,7 +127,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     .ConfigureAwait(false);
                                 hasEntered = true;
                                 recoveryCharacter = current.CharacterName!;
-                                if (automation is { AutoHuntEnabled: true, HasSkillWork: false })
+                                if (automation is { AutoHuntEnabled: true, CanResolveSkills: false })
                                     throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
                                 return current;
                             }
@@ -168,10 +170,15 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 var game = new DmaHuntSession(session, keyboard, keyboard, logger: logger,
                                     cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
                                 using var restNavigation = automation.AutoHuntEnabled ? createHuntNavigation?.Invoke() : null;
-                                var defense = new HuntController(automation, game, logger, excludedNames, priorities,
+                                var restSettings = await ResolveCharacterSkillsAsync(ct).ConfigureAwait(false);
+                                await session.ConfigureAutomationAsync(restSettings, ct).ConfigureAwait(false);
+                                var defense = new HuntController(restSettings, game, logger, excludedNames, priorities,
                                     navigation: restNavigation, reportActivity: reportActivity);
                                 var rest = new OnlineRest(restUntil: restUntil);
                                 SkillGameSession? arrival = null;
+                                Task RestKeysAsync(SkillGameSession current) =>
+                                    rest.ActIfDueAsync(key => game.RestKeyAsync(current, key, ct,
+                                        () => authorized() && (scheduledAction == null || scheduledAction() == DailyScheduleAction.Rest)), logger);
                                 logger.Info("schedule.rest.started");
                                 while (authorized())
                                 {
@@ -179,9 +186,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     live?.Poll();
                                     if (arrival is { } arrivedSession)
                                     {
-                                        await rest.ActIfDueAsync(key => game.RestKeyAsync(arrivedSession, key, ct,
-                                            () => authorized() && (scheduledAction == null || scheduledAction() == DailyScheduleAction.Rest)), logger)
-                                            .ConfigureAwait(false);
+                                        await RestKeysAsync(arrivedSession).ConfigureAwait(false);
                                         await Task.Delay(500, ct).ConfigureAwait(false);
                                         continue;
                                     }
@@ -191,6 +196,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                          !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
                                     {
                                         reportActivity?.Invoke("在线休息");
+                                        await RestKeysAsync(frame.Session).ConfigureAwait(false);
                                         await rest.TryHearthstoneAsync(() => game.RestHearthstoneAsync(frame, ct), logger,
                                             () => HuntController.ResumeAfterOnlineRest(workflows, frame.Session, logger)).ConfigureAwait(false);
                                         if (rest.Arrived) arrival = frame.Session;
@@ -205,14 +211,43 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 return live?.Pending is not null && !session.HasPendingTrade();
                             }
 
+                            async Task<AccountAutomationSettings> ResolveCharacterSkillsAsync(CancellationToken ct)
+                            {
+                                if (!automation.CanResolveSkills) return automation;
+                                while (true)
+                                {
+                                    var character = await session.ReadCharacterAsync(ct).ConfigureAwait(false);
+                                    if (character.ClassId is not { } classId)
+                                    {
+                                        await Task.Delay(100, ct).ConfigureAwait(false);
+                                        continue;
+                                    }
+                                    var setup = automation with { HunterEnabled = classId == 3 };
+                                    await session.ConfigureAutomationAsync(setup, ct).ConfigureAwait(false);
+                                    var catalog = classId == 4 ? await session.ReadStartupCatalogAsync(ct).ConfigureAwait(false) : null;
+                                    if (catalog is not null && catalog.Session != character.Session) continue;
+                                    var selected = StartupSkillConfiguration.ForClass(automation, classId, catalog);
+                                    logger.Info("skill.startup.class", new Dictionary<string, object?>
+                                    {
+                                        ["hunter"] = selected.HunterEnabled, ["classId"] = classId, ["rogue"] = selected.Skills.Rogue.Enabled,
+                                        ["priority"] = selected.Skills.Priority.Select(s => s.SpellId).ToArray()
+                                    });
+                                    if (selected.AutoHuntEnabled && !selected.HasSkillWork)
+                                        throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                                    return await StartupSkillConfiguration.ResolveAsync(selected, session.ReadStartupCatalogAsync,
+                                            logger, ct).ConfigureAwait(false);
+                                }
+                            }
+
                             async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
                             {
-                                AccountAutomationSettings? resolved = null;
                                 var reconcile = true;
                                 while (authorized())
                                 {
                                     cancellationToken.ThrowIfCancellationRequested();
-                                    if (!automation.HasSkillWork)
+                                    if (automation.CanResolveSkills) reportActivity?.Invoke("准备挂机");
+                                    var resolved = await ResolveCharacterSkillsAsync(cancellationToken).ConfigureAwait(false);
+                                    if (!resolved.HasSkillWork)
                                     {
                                         reportActivity?.Invoke("待命中");
                                         while (authorized() && !SettingsPending())
@@ -220,13 +255,6 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     }
                                     else
                                     {
-                                        if (resolved is null)
-                                        {
-                                            reportActivity?.Invoke("准备挂机");
-                                            await session.ConfigureAutomationAsync(automation, cancellationToken).ConfigureAwait(false);
-                                            resolved = await StartupSkillConfiguration.ResolveAsync(automation, session.ReadStartupCatalogAsync,
-                                                logger, cancellationToken).ConfigureAwait(false);
-                                        }
                                         await session.ConfigureAutomationAsync(resolved, cancellationToken).ConfigureAwait(false);
                                         await RunPhaseAsync(requestRecovery, resolved, reconcile, cancellationToken).ConfigureAwait(false);
                                         if (resolved.AutoHuntEnabled) reconcile = false;
@@ -240,11 +268,6 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         workflows?.Clear("hunt");
                                     actions = next.AutoHuntEnabled ? engine.Value : null;
                                     model?.SetAttached(actions is not null);
-                                    resolved = resolved is not null && next.HasSkillWork &&
-                                        automation.AutoHuntEnabled == next.AutoHuntEnabled &&
-                                        automation.UsesHunterMelee == next.UsesHunterMelee &&
-                                        WorkerLiveSettings.Same(automation.Skills, next.Skills)
-                                        ? next with { Skills = resolved.Skills } : null;
                                     automation = next;
                                     deaths.Rule = next.DeathStop;
                                     keyboard.Motion = next.MouseMotion;
@@ -252,7 +275,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     priorities = run.RevivePriorities;
                                     pointMouseMovement = change.Movement;
                                     currentRadar = updateNavigation?.Invoke(run) ?? radarMaps;
-                                    if (!next.HasSkillWork)
+                                    if (!next.CanResolveSkills)
                                         await session.ConfigureAutomationAsync(next, cancellationToken).ConfigureAwait(false);
                                     live.Apply(change);
                                 }

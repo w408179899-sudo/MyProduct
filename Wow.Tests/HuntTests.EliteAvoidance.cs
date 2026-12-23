@@ -152,8 +152,8 @@ internal static partial class HuntTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x28726FF] = Convert.FromHexString("488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000"),
-            [0x287281B] = Convert.FromHexString("488B83200100000FB68080000000")
+            [0x276F93F] = Convert.FromHexString("488B8120010000488BD94885C00F842701000083B9AC1E0000000F851A010000"),
+            [0x276FA5B] = Convert.FromHexString("488B83200100000FB68080000000")
         };
         var layout = WowMonsterRankLayout.Resolve((rva, size) => signatures[rva].AsSpan(0, size).ToArray());
         const ulong unit = 0x10000;
@@ -170,7 +170,7 @@ internal static partial class HuntTests
         fields[template + 0x80][0] = 240;
         Check(Read() is null, "未知分类不应猜测为普通怪或精英。");
 
-        signatures[0x287281B][10] = 0x88;
+        signatures[0x276FA5B][10] = 0x88;
         try { WowMonsterRankLayout.Resolve((rva, size) => signatures[rva].AsSpan(0, size).ToArray()); }
         catch (InvalidDataException) { return; }
         Check(false, "拒绝不匹配的分类指令。");

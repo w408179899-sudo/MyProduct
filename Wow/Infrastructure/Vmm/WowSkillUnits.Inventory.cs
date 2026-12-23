@@ -25,7 +25,7 @@ internal sealed partial class WowSkillUnits
     private QuiverContainers? _quiverContainers;
     private UnitRef? _rangedItem;
     private EquippedRangedWeapon? _rangedKind;
-    private sealed record QuiverContainers(SkillGameSession Session, ulong Manager, byte[] EquippedBags, int Mask);
+    private sealed record QuiverContainers(SkillGameSession Session, ulong Manager, byte[] EquippedBags, bool ForGun, int Mask);
 
     private MonsterObjectSlots ReadItemObjectSlots(ulong address, int count, CancellationToken token) =>
         MonsterObjectSlots.Read(count * ItemObjectRowSize, ItemObjectRowSize,
@@ -208,6 +208,9 @@ internal sealed partial class WowSkillUnits
         var checkedReads = new List<(ulong Address, byte[] Data, string? Operation)>();
         var equippedOnly = kindOfRead == InventoryRead.EquippedDurability;
         var arrowsOnly = kindOfRead == InventoryRead.Quiver;
+        var ammunition = kindOfRead is InventoryRead.Quiver or InventoryRead.CarriedArrows or InventoryRead.Supplies;
+        var weapon = ammunition ? ReadRangedWeapon(session, layout, token) : null;
+        var forGun = weapon?.IsGun == true;
         var itemOnly = transactionItem != Guid.Empty;
         var transactionRead = itemOnly || damaged is not null;
         var lootCount = kindOfRead == InventoryRead.LootCount;
@@ -224,7 +227,7 @@ internal sealed partial class WowSkillUnits
             }
         }
         // Reuse the classification of unchanged containers while reading the quiver contents every time.
-        var knownQuivers = arrowsOnly && _quiverContainers is { } known && known.Session == session && known.Manager == manager &&
+        var knownQuivers = arrowsOnly && _quiverContainers is { } known && known.Session == session && known.Manager == manager && known.ForGun == forGun &&
             equipped.AsSpan().SequenceEqual(known.EquippedBags) ? known.Mask : (int?)null;
         var quiverMask = 0;
         var rows = new Dictionary<Guid, int>();
@@ -306,7 +309,7 @@ internal sealed partial class WowSkillUnits
             var skipKind = repair || itemOnly || lootCount;
             var entryId = skipKind ? 0 : ReadEntry(container, "container_item_id");
             var kind = skipKind ? default : catalog.Kind(entryId);
-            var arrowBag = kind == (11u, 2u) && (arrowsOnly || allArrows || kindOfRead == InventoryRead.Supplies);
+            var arrowBag = ammunition && kind == (11u, forGun ? 3u : 2u);
             if (arrowBag) quiverMask |= 1 << bag;
             if (!skipKind && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
             var slots = Capture(container.Object + 0xAC0, 16, transactionRead ? "container_slot_header" : "quiver_slot_header");
@@ -324,9 +327,11 @@ internal sealed partial class WowSkillUnits
         Require(resolved.All(Valid) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "背包对象在读取期间变化。");
         catalog.Validate();
+        if (weapon is not null)
+            Require(ReadRangedWeapon(session, layout, token) == weapon, "读取弹药期间远程装备已变化。");
         if (arrowsOnly && knownQuivers != quiverMask)
-            _quiverContainers = new(session, manager, equipped, quiverMask);
-        return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { Stacks = arrowStacks.ToImmutable() },
+            _quiverContainers = new(session, manager, equipped, forGun, quiverMask);
+        return (new(items.ToArray()), new(arrows, quiverSlots, quiverFreeSlots) { ForGun = forGun, Stacks = arrowStacks.ToImmutable() },
             unobservedDetails.ToImmutable(), unobservedPrices.ToImmutable(), new(durability.ToArray()), bagSlots, freeBagSlots, backpackArrows,
             candidates.ToArray(), worn.ToArray(), bagCandidates is null ? null :
                 new(session, true, bagSlots, equippedOrdinary, bagCandidates.ToArray())
@@ -444,7 +449,7 @@ internal sealed partial class WowSkillUnits
                         candidates.Add(new(id, equipmentName, bag, i + 1, confirmed, gearKind));
                     continue;
                 }
-                if ((arrowBag || allArrows) && catalog.Kind(entry) != (6u, 2u)) continue;
+                if ((arrowBag || allArrows) && (forGun ? entry != QuiverArrowStock.LightShot : catalog.Kind(entry) != (6u, 2u))) continue;
                 var quantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "arrow_stack_quantity"));
                 Require(quantity > 0, "背包物品堆叠数量无效。");
                 if (arrowBag)

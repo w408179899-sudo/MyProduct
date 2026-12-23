@@ -32,6 +32,9 @@ internal static class AccountEditDialogs
         dialog.AddField("", windows.AddButton);
         dialog.AddField("", scroll, 144);
         dialog.AddField("", rest);
+        var offline = new CheckBox { Text = UiText.Get("离线休息"), Name = "dailyOfflineRest",
+            Checked = settings.OfflineRest, AutoSize = true };
+        dialog.AddField("", offline);
         dialog.AddField("", restart);
         dialog.AddField(UiText.Get("重启时间"), slots);
         dialog.AddField(UiText.Get("UTC 分钟"), offset);
@@ -47,6 +50,7 @@ internal static class AccountEditDialogs
         };
         void RefreshWindows()
         {
+            offline.Enabled = rest.Checked;
             windows.Enabled = windows.AddButton.Enabled = window.Checked;
         }
         restart.CheckedChanged += (_, _) => slots.Enabled = restart.Checked;
@@ -58,6 +62,7 @@ internal static class AccountEditDialogs
             {
                 OnlineEnabled = window.Checked,
                 OnlineRest = rest.Checked,
+                OfflineRest = rest.Checked && offline.Checked,
                 RestRules = settings.RestRules,
                 OnlineStart = windows.First.Start,
                 OnlineEnd = windows.First.End,
@@ -131,7 +136,7 @@ internal static class AccountEditDialogs
             Margin = new Padding(3, 2, 3, 2)
         };
 
-        public EditDialog(string title, string name)
+        public EditDialog(string title, string name, int? labelWidth = null)
         {
             Name = name;
             Text = title;
@@ -145,7 +150,7 @@ internal static class AccountEditDialogs
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             _fields.SuspendLayout();
-            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UiText.Language == UiText.English ? 125 : 89));
+            _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, labelWidth ?? (UiText.Language == UiText.English ? 125 : 89)));
             _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             Controls.Add(_fields);
         }

@@ -445,18 +445,8 @@ internal sealed partial class AccountManagerForm : Form
             await Task.Run(() => _workspace.Runtime.RefreshAsync(account.Id, cancellation), cancellation);
             cancellation.ThrowIfCancellationRequested();
             var worker = _workspace.Runtime.Get(account.Id);
-            if (!worker.Active && !worker.ProcessId.HasValue) return true;
-            if (worker.Active && ThemedMessage.Show(owner,
-                UiText.Format("需要先停止「{0}」才能编辑设备和进行联通测试。现在停止后台任务？", account.Name),
-                UiText.Get("设备/角色"), MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                return false;
-            await Task.Run(() => _workspace.Schedules.ManualAsync(account, start: false, cancellation), cancellation);
-            cancellation.ThrowIfCancellationRequested();
             RefreshWorkerRows();
-            var remaining = _workspace.Runtime.Get(account.Id);
-            if (remaining.Active || remaining.ProcessId.HasValue)
-                throw new InvalidOperationException(UiText.Get("后台任务尚未退出，请停止后再编辑设备。"));
-            return true;
+            return !worker.Active && !worker.ProcessId.HasValue;
         }
     }
 

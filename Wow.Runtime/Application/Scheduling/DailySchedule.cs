@@ -9,6 +9,7 @@ public sealed class DailyScheduleState
 {
     public DateTimeOffset? LastOnlineStart { get; set; }
     public DateTimeOffset? LastOfflineStart { get; set; }
+    public DateTimeOffset? OfflineRestUntil { get; set; }
     public DateTimeOffset? LastRestart { get; set; }
     public DateTimeOffset? ManualResumeAt { get; set; }
 }
@@ -18,7 +19,7 @@ public static class DailySchedule
 {
     public static readonly TimeSpan Offset = TimeSpan.FromHours(8);
     public static bool IsResting(DailyScheduleSettings? settings, DateTimeOffset now) =>
-        settings is { OnlineRest: true } && Current(settings, now).Action == DailyScheduleAction.Rest;
+        settings is { OnlineRest: true } && Current(settings, now).Action is DailyScheduleAction.Rest or DailyScheduleAction.Exit;
 
     private static DateTimeOffset At(DateTimeOffset day, TimeOnly time) =>
         new(day.Year, day.Month, day.Day, time.Hour, time.Minute, 0, day.Offset);
@@ -47,12 +48,16 @@ public static class DailySchedule
             .ToDictionary(pair => pair.Key, pair => pair.Value ? DailyScheduleAction.Start : DailyScheduleAction.Exit);
     }
 
+    private static DailyScheduleDecision? RestAction(DailyScheduleSettings settings, DailyScheduleDecision? edge) =>
+        settings.OfflineRest && edge is { Action: DailyScheduleAction.Rest }
+            ? edge with { Action = DailyScheduleAction.Exit } : edge;
+
     public static DailyScheduleDecision Current(DailyScheduleSettings settings, DateTimeOffset now)
     {
         now = now.ToOffset(settings.UtcOffset);
         var latest = new DailyScheduleDecision(DailyScheduleAction.Start, DateTimeOffset.MinValue);
         if (settings.OnlineRest)
-            return settings.RestTransitions.LastOrDefault(edge => edge.Occurrence <= now) ?? latest;
+            return RestAction(settings, settings.RestTransitions.LastOrDefault(edge => edge.Occurrence <= now)) ?? latest;
         foreach (var (time, action) in Transitions(settings))
         {
             var at = At(now, time);
@@ -91,7 +96,7 @@ public static class DailySchedule
         var local = now.ToOffset(settings.UtcOffset);
         DailyScheduleDecision? next = null;
         if (settings.OnlineRest)
-            next = settings.RestTransitions.FirstOrDefault(edge => edge.Occurrence > now);
+            next = RestAction(settings, settings.RestTransitions.FirstOrDefault(edge => edge.Occurrence > now));
         else if (settings.OnlineEnabled)
         {
             foreach (var (time, action) in Transitions(settings))
@@ -123,6 +128,9 @@ public static class DailySchedule
     {
         if (!settings.Enabled || state.ManualResumeAt > now) return null;
         var current = settings.HasWindows ? Current(settings, now) : null;
+        // A rolling plan represents the remainder of yesterday's break as a new midnight edge.
+        if (settings.OnlineRest && settings.OfflineRest && current?.Action == DailyScheduleAction.Exit &&
+            state.OfflineRestUntil > now && state.OfflineRestUntil == NextResume(settings, now)) return null;
         if (current is { Action: not DailyScheduleAction.Start })
             return state.LastOfflineStart == current.Occurrence ? null : current;
         if (settings.RestartEnabled && now >= observedAt)

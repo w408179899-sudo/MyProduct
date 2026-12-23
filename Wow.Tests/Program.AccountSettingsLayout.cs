@@ -369,8 +369,11 @@ internal static partial class Program
                     }
                     rest.Checked = true;
                     Require(!window.Checked && !start.Visible && Find<Button>(dialog, "weeklyRestPlan").Visible);
+                    var offline = Find<CheckBox>(dialog, "dailyOfflineRest");
+                    Require(offline.Visible && !offline.Checked);
+                    offline.Checked = true;
                     window.Checked = true;
-                    Require(!rest.Checked && start.Visible && start.Text == "20:00");
+                    Require(!rest.Checked && !offline.Visible && start.Visible && start.Text == "20:00");
                     rest.Checked = true;
                     Require(!window.Checked);
                     Require(dialog.Controls.Find("addRestWindow", true).Length == 0 &&
@@ -394,7 +397,7 @@ internal static partial class Program
                 });
                 var saved = accounts.Load().Single().Schedule;
                 Require(saved?.RestRules is { LongCountMin: 2, LongCountMax: 2, HuntMin: 42, PreviewSeed: not null });
-                Require(saved is { OnlineEnabled: false, OnlineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
+                Require(saved is { OnlineEnabled: false, OnlineRest: true, OfflineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
                     saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
             }
@@ -470,6 +473,10 @@ internal static partial class Program
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
                     tabs.SelectTab("specialSettingsPage");
                     Require(tabs.SelectedTab?.Text == (language == UiText.English ? "Special settings" : "特殊设置"));
+                    var near = Find<CheckBox>(dialog, "logoutNearPlayers");
+                    var radius = Find<NumericUpDown>(dialog, "playerRadius");
+                    var delay = Find<NumericUpDown>(dialog, "reentrySeconds");
+                    Require(near.Visible && radius.Visible && delay.Visible && delay.Right <= delay.Parent!.ClientSize.Width);
                     var enabled = Find<CheckBox>(dialog, "deathStopEnabled");
                     var minutes = Find<NumericUpDown>(dialog, "deathStopMinutes");
                     var count = Find<NumericUpDown>(dialog, "deathStopCount");
@@ -526,7 +533,7 @@ internal static partial class Program
                     Require(!offline.Checked && onlineRest.Checked);
                     Require(onlineRest.Text.Contains("7"));
                     var card = Find<Control>(dialog, "accountDailySchedule");
-                    foreach (var key in new[] { "dailyOnlineRest", "weeklyRestPlan", "restLongMax", "restOrdinaryCountMax",
+                    foreach (var key in new[] { "dailyOnlineRest", "dailyOfflineRest", "weeklyRestPlan", "restLongMax", "restOrdinaryCountMax",
                         "restHuntMin", "generateWeeklyRest", "autoWeeklyRest" })
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(VisualBounds(Find<Control>(dialog, key))));
                     offline.Checked = true;

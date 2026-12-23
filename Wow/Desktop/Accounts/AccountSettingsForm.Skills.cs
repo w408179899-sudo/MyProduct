@@ -31,12 +31,14 @@ internal sealed partial class AccountSettingsForm
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
+        _rogueButton.Click += (_, _) => EditRogue();
         var tools = SectionWithHelp("技能设置", "skillSettingsHelp",
             [
+                "启用技能释放后自动识别盗贼。未指定盗贼技能时，自动使用已学且已绑定的技能。",
                 "起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。",
                 "比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。",
                 "在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。"
-            ], Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills),
+            ], Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills, _rogueButton),
             Row(_skillReadStatus));
         body.Controls.Add(tools, 0, 0);
         body.SetColumnSpan(tools, 2);
@@ -64,14 +66,9 @@ internal sealed partial class AccountSettingsForm
         rangedTab.Controls.Add(editor);
         meleeTab.Controls.Add(SkillList(UiText.Get("近战技能执行顺序"), _skillMelee, "melee", out _));
         groups.TabPages.Add(rangedTab);
+        groups.TabPages.Add(meleeTab);
         statusTab.Controls.Add(BuildStatusSkills());
         groups.TabPages.Add(statusTab);
-        _hunter.CheckedChanged += (_, _) => UpdateSkillGroups();
-        groups.Disposed += (_, _) =>
-        {
-            if (!meleeTab.IsDisposed) meleeTab.Dispose();
-        };
-        UpdateSkillGroups();
         body.Controls.Add(groups, 1, 1);
         page.Controls.Add(body);
 
@@ -89,13 +86,6 @@ internal sealed partial class AccountSettingsForm
         _openingEnabled.CheckedChanged += (_, _) => _openingAll.Enabled = _openingEnabled.Checked;
         TrackChanges(_skillEnabled, _openingEnabled, _openingAll);
 
-        void UpdateSkillGroups()
-        {
-            rangedTab.Text = UiText.Get(_hunter.Checked ? "远程与起手" : "技能执行顺序");
-            priorityHeading.Text = UiText.Get(_hunter.Checked ? "远程技能执行顺序" : "技能执行顺序");
-            if (_hunter.Checked && !groups.TabPages.Contains(meleeTab)) groups.TabPages.Insert(1, meleeTab);
-            else if (!_hunter.Checked && groups.TabPages.Contains(meleeTab)) groups.TabPages.Remove(meleeTab);
-        }
     }
 
     private Control SkillList(string title, ListBox list, string prefix, out Label heading)
@@ -164,6 +154,7 @@ internal sealed partial class AccountSettingsForm
     private AccountSkillSettings ReadSkillSettings() => new AccountSkillSettings
     {
         Enabled = _skillEnabled.Checked,
+        Rogue = _rogue with { Enabled = false },
         OpeningEnabled = _openingEnabled.Checked,
         ReleaseAllOpening = _openingAll.Checked,
         Priority = _skillPriority.Items.Cast<ConfiguredSkill>().ToArray(),
@@ -178,6 +169,7 @@ internal sealed partial class AccountSettingsForm
         _skillCatalog = null;
         _skillCandidates.Nodes.Clear();
         _skillReadStatus.Text = UiText.Get("刷新后可查看技能和绑定。");
+        _rogue = settings.Rogue.Normalize();
         _skillEnabled.Checked = settings.Enabled;
         _openingEnabled.Checked = settings.OpeningEnabled;
         _openingAll.Checked = settings.ReleaseAllOpening;

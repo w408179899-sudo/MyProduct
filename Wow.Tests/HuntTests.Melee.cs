@@ -11,6 +11,54 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task RogueApproachesAfterThrowAsync()
+    {
+        foreach (var mode in new[] { HuntMode.Free, HuntMode.Stationary })
+        {
+        var game = FreeGame();
+        var aim = new HuntRoutePoint(20,0,0);
+        SetMeleeTestTarget(game,Guid.NewGuid(),aim);
+        var id=game.World.Target.Id;
+        var settings=Settings with { Mode=mode,HunterEnabled=false,EnableLoot=false,
+            Skills=new(){Enabled=true,Rogue=new(){Enabled=true},OpeningEnabled=true,
+                Opening=[new(2764,"投掷")],Priority=[new(2098,"刺骨"),new(1752,"邪恶攻击")]} };
+        game.Combat=Frame(id) with
+        {
+            Keys=ImmutableDictionary<uint,string?>.Empty.Add(2764,"D4"),
+            OpeningSkills=ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764,new("D4",SkillReadiness.Ready)),
+            Rogue=new(105,105,0,100,100,false),ApproachRange=4.5f
+        };
+        var bot=new HuntController(settings,game,NoOpAppLogger.Instance,[],[],new Clock(),new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([2764u]),"先释放投掷");
+        game.Combat=game.Combat with {GameTick=150,CastingSpell=2764,CastStart=100,CastEnd=190};
+        await bot.TickAsync(default);
+        Check(game.Moves.Count==0,"投掷读条期间不移动");
+        game.Combat=game.Combat with {GameTick=200,CastingSpell=0,GlobalCooldown=true,
+            Cooldowns=[new(2764,0,0,0,0,0,133,100,1500)]};
+        await bot.TickAsync(default);
+        game.Combat=game.Combat with {GameTick=2000,GlobalCooldown=false};
+        var approached=false;
+        game.FollowMovement=async (_,keepMoving,ct)=>
+        {
+            Check(await keepMoving(game.World,ct),"远程怪在20码时继续接近，投掷就绪不能提前停步");
+            game.World=game.World with { Position=Position(new(15,0,0)) };
+            Check(await keepMoving(game.World,ct),"目标仍在5码时继续接近");
+            game.World=game.World with {Target=game.World.Target with {Position=new(24,0,0)}};
+            Check(await keepMoving(game.World,ct),"远程怪后退时继续追击最新位置");
+            game.World=game.World with {Position=Position(new(21.5m,0,0))};
+            Check(!await keepMoving(game.World,ct),"到近战距离停止");
+            approached=true;
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(approached && game.Spells.SequenceEqual([2764u]),"投掷后主动接近远程怪且不重复投掷");
+        game.Combat=game.Combat with {GameTick=2100,Keys=game.Combat.Keys.Add(1752,"D2")};
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([2764u,1752u]),"接近后进入邪恶攻击决策");
+        }
+    }
+
     internal static async Task MeleeStartAsync()
     {
         var game = FreeGame();
@@ -19,10 +67,8 @@ internal static partial class HuntTests
         SetMeleeTestTarget(game, Guid.NewGuid(), new(2, 0, 0), openingInRange: false);
         game.Combat = game.Combat with { Attack = new(0, 2, "D7"), HunterRange = HunterRange.Pending };
         await bot.TickAsync(default);
-        Check(game.Spells.Count == 0, "贴身且普攻键可用也要等待射程判断");
+        Check(game.Spells.SequenceEqual([6603u]), "普攻不等远程射程");
         game.Combat = game.Combat with { HunterRange = HunterRange.TooClose };
-        await bot.TickAsync(default);
-        Check(game.Spells.SequenceEqual([6603u]), "贴身时优先激活普通攻击");
         await bot.TickAsync(default);
         Check(game.Spells.SequenceEqual([6603u, RaptorStrike]), "不重复开关，下一轮继续猛禽一击");
     }

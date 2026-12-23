@@ -79,6 +79,8 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
             FromStart: true, PreciseNavigation: true, CornerReachDistance: useSlider ? navigationReach : original)
         {
             NavigationReach = navigationReach,
+            IsOrdinaryPlannedCorner = index => index < Waypoints.Count - 1 && IsPlannedLeg(index) &&
+                !PreciseCorners.Contains(Waypoints[index]) && !JumpWaypoints.Contains(index),
             CornerReachOverride = index => TurnReach(index) ??
                 (useSlider && (PreciseCorners.Contains(Waypoints[index]) || JumpWaypoints.Contains(index)) ? original ?? FinalReach : null),
             JumpWaypoints = JumpWaypoints,

@@ -86,13 +86,13 @@ internal sealed class WowClientOffsetProfile
 
 internal static class WowClientOffsets
 {
-    public const uint TimeDateStamp = 0x6B23368A;
-    public const uint ImageSize = 0x8A73000;
+    public const uint TimeDateStamp = 0x6B29E40E;
+    public const uint ImageSize = 0x8943000;
 
     // The current definitions can be probed directly. The provider validates the pointer chain and observations.
-    public static WowClientOffsetProfile Current { get; } = new(new Version(1, 60, 1, 71542),
-        "406624cfad1002a54521a6851c05d59a6f45b778b1f3af1dcf71822afc869305",
-        WowWorldOffsets.CreateSections(0x83CB048, 0x83CB0C8, 0x61E8680), Wow71542CodeSignatures.Create());
+    public static WowClientOffsetProfile Current { get; } = new(new Version(1, 60, 1, 71619),
+        "bd8296da7c215b2d7c397563510215027ee1c5d6ecf9f4267e1f26fd01119d55",
+        WowWorldOffsets.CreateSections(0x829C108, 0x829C188, 0x60B9740), Wow71619CodeSignatures.Create());
 
     public static IReadOnlyList<WowClientOffsetProfile> ReferenceProfiles { get; } = Array.AsReadOnly<WowClientOffsetProfile>(
     [
@@ -105,6 +105,8 @@ internal static class WowClientOffsets
         new(new Version(1, 60, 1, 71346), "ecd25301a90dddd8cc9fcbab32b222a9eb8d8f4d466c94f6de3ac2abb61d2a9a",
             WowWorldOffsets.CreateSections(0x80F2208, 0x80F2288, 0x5F0F750), Wow71346CodeSignatures.Create()),
         new(new Version(1, 60, 1, 71427), "c30e1b3dbf991e37cc6e0d6482e52416f0c0620ba3f40bfbae74cae3786da795",
-            WowWorldOffsets.CreateSections(0x8382048, 0x83820C8, 0x619F680), Wow71427CodeSignatures.Create())
+            WowWorldOffsets.CreateSections(0x8382048, 0x83820C8, 0x619F680), Wow71427CodeSignatures.Create()),
+        new(new Version(1, 60, 1, 71542), "406624cfad1002a54521a6851c05d59a6f45b778b1f3af1dcf71822afc869305",
+            WowWorldOffsets.CreateSections(0x83CB048, 0x83CB0C8, 0x61E8680), Wow71542CodeSignatures.Create())
     ]);
 }

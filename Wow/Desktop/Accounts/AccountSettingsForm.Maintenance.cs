@@ -45,7 +45,7 @@ internal sealed partial class AccountSettingsForm
         var repair = MaintenanceNpcRow("修理", _maintenanceRepairNpc, readNpc,
             () => _maintenance.RepairNpc, npc => _maintenance = _maintenance with { RepairNpc = npc },
             npc => npc.CanRepair, "请在游戏中选中支持修理的 NPC，再点绑定。");
-        var arrows = MaintenanceNpcRow("弓箭补给（猎人）", _maintenanceArrowNpc, readNpc,
+        var arrows = MaintenanceNpcRow("弹药补给（猎人）", _maintenanceArrowNpc, readNpc,
             () => _maintenance.ArrowNpc, npc => _maintenance = _maintenance with { ArrowNpc = npc });
         var auctioneer = MaintenanceNpcRow("拍卖行", _maintenanceAuctionNpc, readNpc,
             () => _maintenance.AuctionNpc, npc => _maintenance = _maintenance with { AuctionNpc = npc },
@@ -53,11 +53,10 @@ internal sealed partial class AccountSettingsForm
         var (inventory, displayInventory) = CreateInventorySection(readInventory);
         var sellNow = CreateManualMaintenanceButton(readInventory, sellInventory, displayInventory);
         UpdateHunterSettings();
-        _hunter.CheckedChanged += (_, _) => UpdateHunterSettings();
         var guide = Caption(string.Join(Environment.NewLine,
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
-            UiText.Get("猎人在清包或修理时补充箭袋。读取失败时保留上次确认的箭量，箭用完后使用已配置的近战技能。"),
-            UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补箭。绑定拍卖师后，整备最后会走到拍卖师附近。")));
+            UiText.Get("猎人在清包或修理时按远程武器补给。枪只买轻弹丸，需装备弹药袋。弓和弩补充箭袋。"),
+            UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。绑定拍卖师后，整备最后会走到拍卖师附近。")));
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");
         guide.Name = "maintenanceUsage";
@@ -111,7 +110,7 @@ internal sealed partial class AccountSettingsForm
         }
         TrackChanges(_sellWhiteEquipment, _sellGreenEquipment);
 
-        void UpdateHunterSettings() => arrows.Enabled = _hunter.Checked && !_fixedCity.Checked;
+        void UpdateHunterSettings() => arrows.Enabled = !_fixedCity.Checked;
     }
 
     private Button CreateCampNpcScanButton(Func<CancellationToken, Task<CampNpcSaveResult>> scan)
@@ -266,7 +265,7 @@ internal sealed partial class AccountSettingsForm
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 4, RowCount = 1,
             Dock = DockStyle.Top, Margin = new Padding(0, 1, 0, 2)
         };
-        var labelWidth = TextRenderer.MeasureText(UiText.Get("弓箭补给（猎人）"), Font).Width + 10;
+        var labelWidth = TextRenderer.MeasureText(UiText.Get("弹药补给（猎人）"), Font).Width + 10;
         row.ColumnStyles.Add(new(SizeType.Absolute, Math.Max(124, labelWidth)));
         row.ColumnStyles.Add(new(SizeType.Percent, 100));
         row.ColumnStyles.Add(new(SizeType.AutoSize));
@@ -555,17 +554,17 @@ internal sealed partial class AccountSettingsForm
         };
         _status.Text += result.Arrows switch
         {
-            ArrowSupplyOutcome.Full => UiText.Format(" 箭袋已满（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
+            ArrowSupplyOutcome.Full => UiText.Format(" 弹药已满（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
                 result.Quiver.Capacity, result.ArrowPurchases),
-            ArrowSupplyOutcome.NoFreeSlots => UiText.Format(" 箭袋无空格（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
+            ArrowSupplyOutcome.NoFreeSlots => UiText.Format(" 没有空余弹药格（{0}/{1}），补给 {2} 组。", result.Quiver!.Quantity,
                 result.Quiver.Capacity, result.ArrowPurchases),
-            ArrowSupplyOutcome.NoOffer => UiText.Format(" 当前商人的商品无法继续补满箭袋（{0}/{1}）。", result.Quiver!.Quantity,
+            ArrowSupplyOutcome.NoOffer => UiText.Format(" 当前商人的商品无法继续补充弹药（{0}/{1}）。", result.Quiver!.Quantity,
                 result.Quiver.Capacity),
-            ArrowSupplyOutcome.Interrupted => UiText.Get(" 补箭已中断。"),
+            ArrowSupplyOutcome.Interrupted => UiText.Get(" 补充弹药已中断。"),
             ArrowSupplyOutcome.Unavailable when result.ArrowPurchases > 0 =>
-                UiText.Format(" 已补给 {0} 组，剩余补箭未执行。", result.ArrowPurchases),
-            ArrowSupplyOutcome.Unavailable => UiText.Get(" 补箭未执行。"),
-            ArrowSupplyOutcome.Unconfirmed => UiText.Get(" 补箭结果未确认。"),
+                UiText.Format(" 已补给 {0} 组，未继续购买弹药。", result.ArrowPurchases),
+            ArrowSupplyOutcome.Unavailable => UiText.Get(" 未执行弹药补给。"),
+            ArrowSupplyOutcome.Unconfirmed => UiText.Get(" 补充弹药结果未确认。"),
             ArrowSupplyOutcome.InsufficientFunds => UiText.Format(" 铜币余额不足，已补给 {0} 组。", result.ArrowPurchases),
             _ => ""
         };

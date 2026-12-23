@@ -14,9 +14,9 @@ internal sealed partial class HuntController
 
     private async Task<bool> TryStartMeleeAsync(SkillCombatFrame combat, CancellationToken token)
     {
+        if (combat.Attack is { Mode: > 0 }) _startedAttack = null;
         if (!settings.HunterEnabled || combat.MeleeStartKey is null ||
             _startedAttack == (combat.Session, combat.Target)) return false;
-        if (!await ConfirmHunterFacingAsync(combat, true, token, startAttack: true).ConfigureAwait(false)) return false;
         var sent = await game.TryCastAsync(combat, MeleeStart.Spell, token, melee: true).ConfigureAwait(false);
         if (sent is null) return false;
         // The key toggles. A delayed or lost acknowledgement must not cause a second press.
@@ -155,7 +155,7 @@ internal sealed partial class HuntController
         });
     }
 
-    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token, bool startAttack = false)
+    private async Task<bool> ConfirmHunterFacingAsync(SkillCombatFrame combat, bool melee, CancellationToken token)
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
@@ -175,8 +175,7 @@ internal sealed partial class HuntController
             (!melee || BearingStillValid(next.Position.Point, aim, target));
 
         bool AllowsRange(HuntWorld current, HuntRoutePoint target) => !melee ||
-            PathRecordingBuffer.Distance(current.Position.Point, target) <=
-                (startAttack ? MeleeStart.Reach : HunterCombatDistance.MeleeReach);
+            PathRecordingBuffer.Distance(current.Position.Point, target) <= HunterCombatDistance.MeleeReach;
     }
 
     private static bool BearingStillValid(HuntRoutePoint player, HuntRoutePoint aim, HuntRoutePoint target)

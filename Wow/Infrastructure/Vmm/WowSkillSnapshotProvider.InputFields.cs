@@ -29,6 +29,7 @@ internal sealed partial class WowSkillSnapshotProvider
         internal bool ItemDetails { get; init; }
         internal bool ItemPrice { get; init; }
         internal bool ItemEquipment { get; init; }
+        internal IReadOnlyCollection<Guid>? PlayerIds { get; init; }
         internal bool Monster { get; init; }
     }
 
@@ -48,6 +49,7 @@ internal sealed partial class WowSkillSnapshotProvider
                     combat.Keys.ContainsKey(subject.SpellId)
             },
             HuntWorld world => fields with { PlayerLevel = world.PlayerLevel.HasValue, PlayerMana = world.PlayerMana.HasValue },
+            NearbyPlayers players when !sample.Complete => fields with { PlayerIds = players.Distances.Keys.ToArray() },
             HuntMonsters roster => fields with
             {
                 Monster = subject.MonsterId != Guid.Empty &&

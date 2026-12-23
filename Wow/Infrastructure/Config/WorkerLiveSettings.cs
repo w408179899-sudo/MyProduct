@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Wow.Application.Accounts;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
@@ -49,7 +49,7 @@ internal sealed class WorkerLiveSettings(AccountProfile initial, AccountRunConfi
             var (profile, run) = _loading.GetAwaiter().GetResult();
             _loading = null;
             if (_loadingStamp != readStamp()) return;
-            if (profile.Id != initial.Id || run.Automation.AutoHuntEnabled && !run.Automation.HasSkillWork)
+            if (profile.Id != initial.Id || run.Automation.AutoHuntEnabled && !run.Automation.CanResolveSkills)
                 throw new InvalidDataException("Invalid account or skill settings");
             var candidate = new Change(run, profile.PointMouseMovement);
             var filter = run.Automation.Maintenance.BagFilter;

@@ -68,8 +68,9 @@ internal sealed record SkillCombatFrame(
     ImmutableDictionary<uint, string?> Keys,
     float? ApproachRange = null)
 {
+    internal RogueState? Rogue { get; init; }
     internal MeleeStart? Attack { get; init; }
-    internal string? MeleeStartKey => CanFight && !BlockedByClaim && CastingSpell == 0 && ChannelSpell == 0 &&
+    internal string? MeleeStartKey => CanFight && !BlockedByClaim &&
         Attack is { Mode: 0, Distance: >= 0 and <= MeleeStart.Reach } start ? start.Key : null;
     internal bool BlockedByClaim { get; init; }
     internal ImmutableDictionary<uint, SkillReadiness> MeleeReadiness { get; init; } =

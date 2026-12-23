@@ -573,7 +573,7 @@ internal static class MerchantSaleTests
     internal static void HearthstoneBindingReadsMapAndCoordinates()
     {
         var scope = new SkillGameSession(1, 0x140000000, 1, Guid.NewGuid(), 1);
-        var code = Convert.FromHexString("4883EC388B15823130054C8D4C24404533C0488D0DF71D2D03E8426E4FFD");
+        var code = Convert.FromHexString("4883EC388B15E2D92D054C8D4C24404533C0488D0D47C62A03E802BB60FD");
         var record = new byte[24];
         WriteSingleLittleEndian(record.AsSpan(8), -1594.5f);
         WriteSingleLittleEndian(record.AsSpan(12), 3149.25f);
@@ -581,8 +581,8 @@ internal static class MerchantSaleTests
         WriteUInt32LittleEndian(record.AsSpan(20), 2408);
         byte[] Read(uint rva, int size) => rva switch
         {
-            0x30D9600 when size == code.Length => code,
-            0x83DC778 when size == record.Length => record,
+            0x2FCFE60 when size == code.Length => code,
+            0x82AD838 when size == record.Length => record,
             _ => throw new InvalidOperationException($"意外的炉石绑定地址 {rva:X}，长度 {size}。")
         };
 
@@ -1169,6 +1169,56 @@ internal static class MerchantSaleTests
             "等待和最终确认要区分采集编号并保留原提交版本。");
     }
 
+    internal static async Task UnchangedRepairRecoveryAsync()
+    {
+        var (npc, source, input) = ServiceFixture();
+        ItemDurability[] original = [new(Guid.NewGuid(), 25, 45), new(Guid.NewGuid(), 1, 20)];
+        source.Gear = original;
+        using var scratch = new TradeScratch();
+        var log = new InMemoryAppLogger();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var token = stop.Token;
+        using (var first = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store })
+        {
+            var ui = await first.ReadMerchantRepairAsync(token);
+            var button = ui.Controls!.RepairAll;
+            source.Cursor = new(button.Left + 4, button.Top + 4);
+            var submitted = await first.TryRepairAllAsync(ui, button, _ =>
+            {
+                input.Actions.Add("repair");
+                return Task.CompletedTask;
+            }, token);
+            Check(submitted is not null && first.HasPendingTrade(), "提交未到账的修理后重启。");
+        }
+
+        using var next = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        var confirmations = 0;
+        next.TradeConfirmed += () => confirmations++;
+        await next.ReadMerchantAsync(token);
+        Task<bool> Poll() => next.ReconcileTradeAsync(source.Session, token, wait: false);
+        Check(!await Poll() && next.HasPendingTrade(), "重启首读不能释放原单。");
+        source.Gear = [original[0], original[1] with { Current = 2 }];
+        Check(!await Poll(), "首件耐久相同但第二件变化时不能释放。");
+        source.Gear = [original[0]];
+        Check(!await Poll(), "缺件时不能释放。");
+        source.Gear = original;
+        source.FailRepairConfirmation = () => true;
+        Check(!await Poll(), "短读时不能释放。");
+        source.FailRepairConfirmation = null;
+        var stable = System.Diagnostics.Stopwatch.StartNew();
+        while (!await Poll()) await Task.Delay(500, token);
+        Check(stable.ElapsedMilliseconds >= 15_000 && !next.HasPendingTrade() && confirmations == 0 &&
+            input.Actions.SequenceEqual(["repair"]) && log.Entries.Any(e => e.EventName == "maintenance.repair.confirmation_finished" &&
+            Equals(e.Fields["outcome"], "skipped_unchanged")), "持续未变应释放旧单，不报修好，不重放。");
+
+        using var fresh = new WowSkillSnapshotProvider(source, log) { TradeStore = scratch.Store };
+        await fresh.ReadMerchantAsync(token);
+        Check(!fresh.HasPendingTrade(), "重启不能复活已结束的修理。");
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, fresh, input, log, token, MerchantServices.Repair);
+        Check(result.Repair == RepairOutcome.Repaired && input.Actions.SequenceEqual(["repair", "repair"]),
+            "新一轮整备重新核实耐久和商人后允许修理。");
+    }
+
     internal static async Task RestartServiceAsync(bool repair)
     {
         var (npc, source, input) = ServiceFixture();
@@ -1449,6 +1499,30 @@ internal static class MerchantSaleTests
             "余额不足与买满分别报告。");
     }
 
+    internal static async Task WeaponAmmoAsync()
+    {
+        var npc = new CleanupNpcBinding(3158, "多克纳", 1);
+        foreach (var (gun, hasShot, expected) in new[] { (true, true, 2516), (false, true, 2512), (true, false, 0) })
+        {
+            var source = new Source(npc, [])
+            {
+                ArrowOffers = hasShot ? [(1, new(2512, 1, -1)), (1, new(2516, 7, -1))] : [(1, new(2512, 1, -1))],
+                Quiver = Stock(1, 1, []) with { ForGun = gun }, WalletCopper = 10
+            };
+            var input = new Input(source);
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc }, provider, input, NoOpAppLogger.Instance,
+                deadline.Token, MerchantServices.Arrows);
+            if (expected == 0)
+                Check(input.Actions.Count == 0 && result.Arrows == ArrowSupplyOutcome.NoOffer, "缺轻弹丸时不能改买箭。");
+            else
+                Check(input.Actions.SequenceEqual([$"buy:{expected}"]) && result.ArrowPurchases == 1 &&
+                    result.Quiver?.QuantityOf((uint)expected) == 200 && result.LowestArrowPriceCopper == (gun ? 7 : 1),
+                    "按武器选择弹药、计算最低价并确认整组入袋。");
+        }
+    }
+
     internal static async Task ArrowPurchaseUsesAffordableOfferAsync()
     {
         var npc = new CleanupNpcBinding(3158, "多克纳", 1);
@@ -1511,6 +1585,8 @@ internal static class MerchantSaleTests
         source.FailQuiver = false;
         source.Quiver = Stock(1, 0, [new(2512, 170)]);
         Check(await Buy() is null, "点击前发现箭袋只剩不足一组的空间时阻止购买。");
+        source.Quiver = Stock(1, 1, []) with { ForGun = true };
+        Check(await Buy() is null, "点击前换枪时禁止购买已定位的箭。");
         source.Quiver = Stock(1, 1, []);
         source.FailWallet = true;
         Check(await Buy() is null, "钱包短读时不能沿用上次的余额发出购买。");
@@ -2285,16 +2361,16 @@ internal static class MerchantSaleTests
     {
         var signatures = new Dictionary<uint, byte[]>
         {
-            [0x2EE8D60] = Convert.FromHexString("48391DB97D51057631488BC30F1F40004869C89800000048030D9A7D5105E81DFCFFFF84C07506FF05A37D5105"),
-            [0x2EEA293] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
-            [0x2EE7FAD] = Convert.FromHexString("458B66104C8BE848897C2478"),
-            [0x2EE81AC] = Convert.FromHexString("498B0E0F57C04885C9"),
-            [0x2EE81E2] = Convert.FromHexString("418B46148986B4000000418B5618E8DB2EBEFF"),
-            [0xB5484C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
+            [0x2DE1180] = Convert.FromHexString("48391D590A4F057631488BC30F1F40004869C89800000048030D3A0A4F05E81DFCFFFF84C07506FF05430A4F05"),
+            [0x2DE2673] = Convert.FromHexString("4885C074DE83780C0175D88B502885D274D1"),
+            [0x2DE03CD] = Convert.FromHexString("458B66104C8BE848897C2478"),
+            [0x2DE05CC] = Convert.FromHexString("498B0E0F57C04885C9"),
+            [0x2DE0602] = Convert.FromHexString("418B46148986B4000000418B5618E86B7FBEFF"),
+            [0xB4144C] = Convert.FromHexString("488B5D40F683580200000F0F954530")
         };
         WowMerchantLayout Resolve() => WowMerchantLayout.Resolve((rva, length) => signatures[rva].AsSpan(0, length).ToArray());
-        Check(Resolve() == new WowMerchantLayout(0x8400B18, 0x258, 15), "按 71542 指令解析货物表和商人按钮状态。");
-        signatures[0xB5484C][10] = 7;
+        Check(Resolve() == new WowMerchantLayout(0x82D1BD8, 0x258, 15), "按 71542 指令解析货物表和商人按钮状态。");
+        signatures[0xB4144C][10] = 7;
         var rejected = false;
         try { Resolve(); }
         catch (InvalidDataException) { rejected = true; }
@@ -2309,8 +2385,8 @@ internal static class MerchantSaleTests
         Row(5, 2512, 200, -1, type: 2);
         Row(6, 2512, 200, -1, extendedCost: 9);
         var offers = WowMerchantLayout.DecodeArrowOffers(rows, id => id == 2516 ? (6u, 3u) : (6u, 2u));
-        Check(offers.SequenceEqual([new(2512, 45, -1), new(2515, 45, 200)]),
-            "仅保留普通铜币价、购买单位 200、有库存且类型为箭的商品。");
+        Check(offers.SequenceEqual([new(2512, 45, -1), new(2515, 45, 200), new(2516, 45, -1)]),
+            "仅保留普通铜币价、购买单位 200、有库存的箭和轻弹丸。");
         Check(WowRecoveryUi.ItemLinkEntry("|cnIQ1:|Hitem:2515::::::::16:1485:::::::::|h[锋利的箭]|h|r") == 2515 &&
             WowRecoveryUi.ItemLinkEntry("|Hcurrency:2515:0|h") == 0, "商品按钮只按物品链接匹配 EntryID。");
 
@@ -2536,7 +2612,7 @@ internal static class MerchantSaleTests
                 free--;
                 stacks = [.. stacks, new(offer.EntryId, (uint)remaining)];
             }
-            Quiver = Stock(Quiver.SlotCount, free, stacks);
+            Quiver = Stock(Quiver.SlotCount, free, stacks) with { ForGun = Quiver.ForGun };
         }
 
         internal void OpenMerchant() => Merchant = Vendor(npc.EntryId);

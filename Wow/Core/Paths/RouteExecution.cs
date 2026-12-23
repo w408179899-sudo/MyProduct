@@ -22,6 +22,7 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     internal bool ShowOnRadar { get; init; }
     internal TimeSpan? PreciseProgressTimeout { get; init; }
     internal decimal? NavigationReach { get; init; }
+    internal Func<int, bool>? IsOrdinaryPlannedCorner { get; init; }
     internal Func<int, decimal?>? CornerReachOverride { get; init; }
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
 }

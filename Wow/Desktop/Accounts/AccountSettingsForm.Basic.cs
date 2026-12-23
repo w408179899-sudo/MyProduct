@@ -24,13 +24,7 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _loginCharacter = TextField("autoLoginCharacter");
     private readonly CheckBox _petLevelLimitEnabled = Check(UiText.Get("角色等级 ≤"), "petLevelLimitEnabled");
     private readonly NumericUpDown _petLevelLimit = Number("petLevelLimit", 1, AccountAutomationSettings.MaximumPetLevelLimit);
-    private readonly CheckBox _hunter = Check(UiText.Get("猎人"), "hunterEnabled");
-    private readonly Button _pickPetSummonKey = Button("=", "petSummonKey");
-    private readonly Button _pickPetAttackKey = Button("-", "petAttackKey");
-    private readonly Button _pickPetReviveKey = Button("0", "petReviveKey");
-    private string _petSummonKey = AccountAutomationSettings.DefaultPetSummonKey;
-    private string _petAttackKey = AccountAutomationSettings.DefaultPetAttackKey;
-    private string _petReviveKey = AccountAutomationSettings.DefaultPetReviveKey;
+    private bool _legacyHunterEnabled;
     private readonly NumericUpDown _pathRadius = Number("pathRadius", 1, 500, 1);
     private readonly NumericUpDown _freeLevelsBelow = Number("freeLevelsBelow", 0, FreeHuntSettings.MaximumLevelDifference);
     private readonly NumericUpDown _freeLevelsAbove = Number("freeLevelsAbove", 0, FreeHuntSettings.MaximumLevelDifference);
@@ -45,6 +39,9 @@ internal sealed partial class AccountSettingsForm
     private readonly RadioButton _holdRightCombat = new() { Name = "holdRightCombat", Text = UiText.Get("战斗时按需按住"), AutoSize = true };
     private readonly CheckBox _autoEquip = Check(UiText.Get("自动穿装（猎人）"), "autoEquipEnabled");
     private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
+    private readonly CheckBox _nearLogout = Check(UiText.Language == UiText.English ? "Log out near players (all factions)" : "附近有玩家就小退（含敌对阵营）", "logoutNearPlayers");
+    private readonly NumericUpDown _playerRadius = Number("playerRadius", 1, 500);
+    private readonly NumericUpDown _reentry = Number("reentrySeconds", 1, 3600);
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
     private readonly CheckBox _counter = Check(UiText.Get("反击敌对种族"), "counterEnemyRace");
     private readonly RadioButton _classicTargeting = new() { Name = "classicTargeting", Text = UiText.Get("常规选怪"), AutoSize = true };
@@ -98,10 +95,9 @@ internal sealed partial class AccountSettingsForm
         var coordinates = Row(_freeStartCaption);
         _petLevelLimit.Enabled = _petLevelLimitEnabled.Checked;
         _petLevelLimitEnabled.CheckedChanged += (_, _) => _petLevelLimit.Enabled = _petLevelLimitEnabled.Checked;
-        var petSummonLabel = ConfigurePetKey(_pickPetSummonKey, UiText.Get("召唤宠物"), () => _petSummonKey, ApplyPetSummonKey);
-        var petAttackLabel = ConfigurePetKey(_pickPetAttackKey, UiText.Get("宠物攻击"), () => _petAttackKey, ApplyPetAttackKey);
-        var petReviveLabel = ConfigurePetKey(_pickPetReviveKey, UiText.Get("宠物复活"), () => _petReviveKey, ApplyPetReviveKey);
-        var hunter = Row(_hunter, petSummonLabel, _pickPetSummonKey, petAttackLabel, _pickPetAttackKey, petReviveLabel, _pickPetReviveKey);
+        var professionHint = Caption(UiText.Get("职业自动识别，猎人自动启用宝宝和远近战技能。"));
+        professionHint.Name = "automaticClassHint";
+        var profession = Row(professionHint);
         var modeRow = Row(Caption(UiText.Get("打怪模式")), _mode, Caption(UiText.Get("锁怪距离")), _lockDistance, Caption(UiText.Get("米")));
         var targeting = Row(_classicTargeting, _smartTargeting);
         _smartTargeting.CheckedChanged += (_, _) => MarkDirty();
@@ -112,7 +108,7 @@ internal sealed partial class AccountSettingsForm
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
                 "原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
-            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, targeting, radius, _areaRows, levelRange, start, coordinates, hunter);
+            ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, targeting, radius, _areaRows, levelRange, start, coordinates, profession);
 
         var stationary = Row(_idleReturn, _idleSit);
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
@@ -180,7 +176,7 @@ internal sealed partial class AccountSettingsForm
             start.Visible = free;
             coordinates.Visible = free;
         };
-        AttachFreeHuntPointCard(hunt, modeRow, hunter, levelRange, start, coordinates);
+        AttachFreeHuntPointCard(hunt, modeRow, profession, levelRange, start, coordinates);
         _clearFreeStart.Click += (_, _) => { ApplyFreeHuntStart(null); MarkDirty(); };
 
         var snap = CreateMonsterSnapCard();
@@ -215,8 +211,9 @@ internal sealed partial class AccountSettingsForm
 
         _deathStopEnabled.CheckedChanged += (_, _) =>
             _deathStopMinutes.Enabled = _deathStopCount.Enabled = _deathStopEnabled.Checked;
+        TrackChanges(_nearLogout, _playerRadius, _reentry);
         TrackChanges(_deathStopEnabled, _deathStopMinutes, _deathStopCount);
-        TrackChanges(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, _hunter, _pickPetSummonKey, _pickPetAttackKey, _pickPetReviveKey, _mode, _stationaryRadius, _pathRadius, _lockDistance,
+        TrackChanges(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
             _idleReturn, _idleSit, _combatReturn, _returnDistance, _stalledSeconds, _reachDistance, _schemeName,
             _freeLevelsBelow, _freeLevelsAbove);
@@ -244,10 +241,7 @@ internal sealed partial class AccountSettingsForm
         _autoHunt.Checked = settings.AutoHuntEnabled;
         _petLevelLimitEnabled.Checked = settings.PetLevelLimitEnabled;
         _petLevelLimit.Value = settings.PetLevelLimit;
-        _hunter.Checked = settings.HunterEnabled;
-        ApplyPetSummonKey(settings.PetSummonKey);
-        ApplyPetAttackKey(settings.PetAttackKey);
-        ApplyPetReviveKey(settings.PetReviveKey);
+        _legacyHunterEnabled = settings.HunterEnabled;
         LoadAreas(settings);
         _stationaryRadius.Value = settings.StationaryRadius;
         _pathRadius.Value = settings.PathRadius;
@@ -259,6 +253,9 @@ internal sealed partial class AccountSettingsForm
         _holdRightMoving.Checked = !settings.KeepRightMouseDown;
         _autoEquip.Checked = settings.AutoEquip.Enabled;
         _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
+        _nearLogout.Checked = settings.LogoutNearPlayers;
+        _playerRadius.Value = settings.PlayerRadius;
+        _reentry.Value = settings.ReentrySeconds;
         _contest.Checked = settings.ContestMonster;
         _counter.Checked = settings.CounterEnemyRace;
         _classicTargeting.Checked = !settings.SmartTargeting;
@@ -284,49 +281,12 @@ internal sealed partial class AccountSettingsForm
         _reachDistance.Value = settings.PathReachDistance;
     }
 
-    private void ApplyPetSummonKey(string key)
-    {
-        _petSummonKey = key;
-        _pickPetSummonKey.Text = KeyboardPickerDialog.DisplayKey(key);
-    }
-
-    private void ApplyPetAttackKey(string key)
-    {
-        _petAttackKey = key;
-        _pickPetAttackKey.Text = KeyboardPickerDialog.DisplayKey(key);
-    }
-
-    private void ApplyPetReviveKey(string key)
-    {
-        _petReviveKey = key;
-        _pickPetReviveKey.Text = KeyboardPickerDialog.DisplayKey(key);
-    }
-
-    private Label ConfigurePetKey(Button button, string title, Func<string> currentKey, Action<string> applyKey)
-    {
-        var label = Caption(title);
-        label.Name = button.Name + "Label";
-        button.AccessibleName = title;
-        button.Width = 64;
-        label.Visible = button.Visible = _hunter.Checked;
-        _hunter.CheckedChanged += (_, _) => label.Visible = button.Visible = _hunter.Checked;
-        button.Click += (_, _) =>
-        {
-            using var picker = new KeyboardPickerDialog(currentKey(), title);
-            if (picker.ShowDialog(this) == DialogResult.OK && picker.SelectedKey is { } key) applyKey(key);
-        };
-        return label;
-    }
-
     private AccountAutomationSettings ReadHuntSettings() => new()
     {
         AutoHuntEnabled = _autoHunt.Checked,
         PetLevelLimitEnabled = _petLevelLimitEnabled.Checked,
         PetLevelLimit = (int)_petLevelLimit.Value,
-        HunterEnabled = _hunter.Checked,
-        PetSummonKey = _petSummonKey,
-        PetAttackKey = _petAttackKey,
-        PetReviveKey = _petReviveKey,
+        HunterEnabled = _legacyHunterEnabled,
         Mode = (HuntMode)_mode.SelectedIndex,
         StationaryCenter = _single.Center,
         HuntAreas = ReadAreas(),
@@ -338,6 +298,9 @@ internal sealed partial class AccountSettingsForm
         KeepRightMouseDown = _holdRight.Checked || _holdRightCombat.Checked,
         ReleaseRightInCombat = _holdRightCombat.Checked,
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
+        LogoutNearPlayers = _nearLogout.Checked,
+        PlayerRadius = (int)_playerRadius.Value,
+        ReentrySeconds = (int)_reentry.Value,
         ContestMonster = _contest.Checked,
         CounterEnemyRace = _counter.Checked,
         SmartTargeting = _smartTargeting.Checked,

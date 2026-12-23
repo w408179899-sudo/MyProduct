@@ -45,8 +45,12 @@ internal sealed partial class HuntController
     {
         if (!WithinAttackDistance(frame)) return null;
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
-        if (combat.Session != frame.Session || combat.Target != frame.Target.Id || !combat.CanFight || combat.Busy)
+        if (combat.Session != frame.Session || combat.Target != frame.Target.Id || !combat.CanFight ||
+            combat.CastingSpell != 0 || combat.ChannelSpell != 0)
             return "combat_changed";
+        if (_skills.RogueMeleePhase(combat))
+            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
+        if (combat.Busy) return "combat_changed";
         var sight = AttackLine(frame, token);
         if (sight != AttackSight.Clear) return sight == AttackSight.Unavailable ? "geometry_unavailable" : null;
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false))
@@ -78,6 +82,8 @@ internal sealed partial class HuntController
             if (sight == AttackSight.Unavailable) return "geometry_unavailable";
             if (sight == AttackSight.Blocked) return null;
         }
+        if (_skills.RogueMeleePhase(combat))
+            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
         if (EnteredHunterMeleeRange(combat)) return "melee_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false)) return "arrows_depleted";
 

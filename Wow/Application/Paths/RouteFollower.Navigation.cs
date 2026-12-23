@@ -51,7 +51,7 @@ internal sealed partial class RouteFollower
         return (pose, false);
     }
 
-    private static bool CrossedArrivalRadius(HuntRoutePoint from, HuntRoutePoint to, HuntRoutePoint target, double reach)
+    private static bool CrossedArrivalRadius(HuntRoutePoint from, HuntRoutePoint to, HuntRoutePoint target, double reach, bool checkHeight)
     {
         var dx = (double)(to.X - from.X);
         var dy = (double)(to.Y - from.Y);
@@ -64,6 +64,6 @@ internal sealed partial class RouteFollower
         var missX = x - t * dx;
         var missY = y - t * dy;
         var height = from.Z + (decimal)t * (to.Z - from.Z);
-        return missX * missX + missY * missY <= reach * reach && Math.Abs(height - target.Z) <= NavigationHeightTolerance;
+        return missX * missX + missY * missY <= reach * reach && (!checkHeight || Math.Abs(height - target.Z) <= NavigationHeightTolerance);
     }
 }

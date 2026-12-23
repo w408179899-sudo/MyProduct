@@ -4,7 +4,7 @@ using Wow.Core.Skills;
 
 namespace Wow.Application.Skills;
 
-internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatSession session, IAppLogger logger,
+internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkillCombatSession session, IAppLogger logger,
     TimeProvider? timeProvider = null, bool huntOpening = false)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
@@ -26,7 +26,7 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
     private readonly Dictionary<(uint SpellId, SkillReadiness Reason, uint? PendingSpellId), long> _lastRangedDecisions = [];
     private bool _openingComplete;
     private int _nextOpening;
-    internal bool HasPendingAction => _attempts.Active is not null;
+    internal bool HasPendingAction => _attempts.Active is not null || _roguePending is not null;
 
     internal void Reset() => Reset("rotation_reset");
 
@@ -35,6 +35,9 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         LogRangedCancellation(reason);
         _engagement = null;
         _attempts.Clear();
+        _roguePending = null;
+        _rogueFailures = 0;
+        _lastRogueDecision = null;
         _retryAfter.Clear();
         _releasedThisRound.Clear();
         _meleeReleasedThisRound.Clear();
@@ -83,6 +86,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         }
         if (!frame.CanFight) return false;
         beforeOpeningInput ??= beforeInput;
+        if (_attack.Rogue.Enabled && _openingComplete && _attempts.Active is null)
+            return await TickRogueAsync(frame, beforeInput, allowedSpells, allowPriority, token).ConfigureAwait(false);
         if (_attempts.Active is { } active)
         {
             var attempt = ObserveAttempt(frame, active.Evidence);
@@ -189,6 +194,12 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
                     if (allowedSpells is not null && (!huntOpening ||
                         frame.OpeningSkills?.GetValueOrDefault(skill.SpellId).Reason is not
                             (SkillReadiness.OutsideSkillRange or SkillReadiness.PlayerOutOfCombat or SkillReadiness.SummonLimitReached))) return true;
+                    logger.Info("skill.opening.skipped", new Dictionary<string,object?>
+                    {
+                        ["targetId"] = frame.Target, ["spellId"] = skill.SpellId,
+                        ["reason"] = frame.OpeningSkills?.GetValueOrDefault(skill.SpellId).Reason.ToString() ??
+                            frame.RangedUnavailableReason(skill.SpellId).ToString()
+                    });
                     continue;
                 }
                 if (await ChooseAsync(frame, [skill], opening: true, melee: false, beforeOpeningInput, allowedSpells, token).ConfigureAwait(false) is not null)
@@ -198,6 +209,8 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
             _openingComplete = true;
         }
 
+        if (_attack.Rogue.Enabled)
+            return await TickRogueAsync(frame, beforeInput, allowedSpells, allowPriority, token).ConfigureAwait(false);
         if (!allowPriority) return false;
         // Ordinary skills yield for the round. Hawk replenishment follows the current combat snapshot.
         var priority = melee ? _attack.Melee : _attack.Priority;
@@ -217,6 +230,9 @@ internal sealed class SkillRotation(AccountSkillSettings settings, ISkillCombatS
         await ChooseAsync(frame, priority, opening: false, melee, beforeInput, allowedSpells, token).ConfigureAwait(false);
         return true;
     }
+
+    internal bool RogueMeleePhase(SkillCombatFrame frame) => _attack.Rogue.Enabled &&
+        OpeningIndex(frame) >= _attack.Opening.Count && _attempts.Active is null;
 
     internal bool HasReadyOpening(SkillCombatFrame frame) => _attack.Opening.Skip(OpeningIndex(frame))
         .Any(skill => ReadyKey(frame, skill.SpellId, opening: true) is not null);

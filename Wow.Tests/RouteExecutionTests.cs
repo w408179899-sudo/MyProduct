@@ -236,6 +236,54 @@ internal static class RouteExecutionTests
         Check(wrongFloor.Events.Count == 0, "Same XY on a different floor does not complete or send movement");
     }
 
+    internal static async Task PlannedCornerHeightAsync()
+    {
+        var start = new HuntRoutePoint(4024.761m, -5139.183m, 113.037m);
+        var corner = new HuntRoutePoint(4025.334m, -5141.416m, 115.3184m);
+        var goal = start with { Y = start.Y - 10 };
+        var route = new CoordinateRoute(1, start, [corner, goal], 15);
+        foreach (var replan in new[] { false, true })
+        {
+            var input = new SimulatedInput(270, 10);
+            var reports = new Reports();
+            var walk = route.ToWalkRequest(3m);
+            if (replan)
+            {
+                var replaced = false;
+                walk = (route with { Waypoints = [goal] }).ToWalkRequest(3m) with
+                {
+                    RefreshRoute = (_, _, _) =>
+                    {
+                        if (replaced) return null;
+                        replaced = true;
+                        return route;
+                    }
+                };
+            }
+            await new RouteFollower(_ => Task.FromResult(Pose(input.Starts == 0 ? start : goal, input)),
+                input, reports, new FastClock()).ExecuteAsync(walk, CancellationToken.None);
+            Check(reports.Points.Count == 2 && input.Starts == 1, "Pass the hillside corner and walk to the goal");
+        }
+
+        var below = corner with { Z = start.Z };
+        foreach (var strict in new[]
+        {
+            route with { ThroughDoor = true, PreciseCorners = [corner] },
+            route with { RecordedPassages = 1 },
+            route with { JumpWaypoints = [0] },
+            route with { CenteredCorners = [corner] },
+            route with { Waypoints = [corner] }
+        })
+        {
+            var input = new SimulatedInput(90, 10);
+            var reports = new Reports();
+            await ThrowsAsync<RouteWalkBlockedException>(() => new RouteFollower(
+                _ => Task.FromResult(Pose(below, input)), input, reports, new FastClock())
+                .ExecuteAsync(strict.ToWalkRequest(3m), CancellationToken.None));
+            Check(reports.Points.Count == 0 && input.Starts == 0, "Protected corners and destinations still require matching height");
+        }
+    }
+
     internal static async Task CombatYawAsync()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));

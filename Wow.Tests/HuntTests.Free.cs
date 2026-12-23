@@ -258,12 +258,12 @@ internal static partial class HuntTests
         var clock = new Clock();
         var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
         {
-            Mode = HuntMode.Free, HunterEnabled = true, PetSummonKey = "D8", TargetAcquireDistance = 12,
+            Mode = HuntMode.Free, HunterEnabled = true, TargetAcquireDistance = 12,
             StalledTargetExclusionSeconds = 60
         });
 
         await bot.TickAsync(default);
-        game.World = game.World with { HasActivePet = false };
+        game.World = game.World with { HasActivePet = false, PetKeys = new("D8", "D0") };
         await bot.TickAsync(default);
         Check(game.Moves.Count == 1 && game.PetSummonKeys.SequenceEqual(["D8"]) && bot.State == HuntState.SummonPet,
             "样本必须在排除硬甲蝎后进入召唤等待。");
@@ -1146,8 +1146,8 @@ internal static partial class HuntTests
         const ulong unit = 0x12340000;
         var bytes = new Dictionary<uint, byte[]>
         {
-            [0x297BD50] = Convert.FromHexString("0FB6813C1E0000C3"),
-            [0x2896250] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
+            [0x287AC30] = Convert.FromHexString("0FB6813C1E0000C3"),
+            [0x2793720] = Convert.FromHexString("8B8B3C1E000085C975068B8B381E0000")
         };
         var layout = WowUnitLevelLayout.Resolve((rva, _) => bytes[rva]);
         Check(layout is { BaseOffset: 0x1E38, OverrideOffset: 0x1E3C }, "从两个 71542 特征码提取字段");
@@ -1160,7 +1160,7 @@ internal static partial class HuntTests
         Check(layout.Read(unit, Read) == 12, "有覆盖值时不依赖原始等级");
         BinaryPrimitives.WriteInt32LittleEndian(fields.AsSpan(4), -1);
         Check(Rejects(() => layout.Read(unit, Read)), "无效的等级字段不能进入业务");
-        bytes[0x2896250][5] ^= 0xFF;
+        bytes[0x2793720][5] ^= 0xFF;
         Check(Rejects(() => WowUnitLevelLayout.Resolve((rva, _) => bytes[rva])), "错误版本指令不允许继续解析");
 
         byte[] Read(ulong address, int length)

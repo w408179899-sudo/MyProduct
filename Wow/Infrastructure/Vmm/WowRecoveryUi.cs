@@ -39,9 +39,9 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
     private const int ValueSize = 0x18;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     // FrameScript state, physical display size and cursor coordinate accessors.
-    private readonly uint _script = Resolve(memory, 0x6BA1D0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF");
-    private readonly uint _screen = Resolve(memory, 0x1B55622, "488B15", "488D45E833DB488945E8");
-    private readonly uint _cursor = Resolve(memory, 0x15B18FE, "488B05", "48894DD0C645D800C745DCFFFFFFFF");
+    private readonly uint _script = Resolve(memory, 0x6C42C0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF");
+    private readonly uint _screen = Resolve(memory, 0x1A89AD2, "488B15", "488D45E833DB488945E8");
+    private readonly uint _cursor = Resolve(memory, 0x152939E, "488B05", "48894DD0C645D800C745DCFFFFFFFF");
 
     internal HuntRecoveryUi Read(SkillGameSession session, CancellationToken token, bool includeGossip = false)
     {
@@ -97,6 +97,13 @@ internal sealed partial class WowRecoveryUi(WowSkillMemory memory)
         var environment = memory.Read(state + 0x90, 16);
         Require(environment[8] == TableType, "游戏 UI 全局表类型不匹配。");
         return (state, Pointer(environment));
+    }
+
+    internal CursorSnapshot ReadTrackingCursor()
+    {
+        var (state, globals, viewport) = ReadViewport();
+        Require(ReadFrameScript() == (state, globals), "吸附光标所在界面已变化。");
+        return viewport.Cursor;
     }
 
     private (ulong State, ulong Globals, UiViewport Viewport) ReadViewport()

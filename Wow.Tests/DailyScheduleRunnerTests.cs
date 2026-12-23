@@ -39,7 +39,7 @@ internal static class DailyScheduleRunnerTests
     public static async Task OnlineRestTimingAsync()
     {
         var clock = new TestClock("2026-12-15T12:00:00+08:00");
-        var rest = new OnlineRest(clock);
+        var rest = new OnlineRest(clock, new RestRandom(0, 0, 0));
         var uses = 0;
         var jumps = 0;
         async Task Tick()
@@ -52,25 +52,21 @@ internal static class DailyScheduleRunnerTests
         clock.Set("2026-12-15T12:00:29+08:00");
         await Tick();
         Require(uses == 1 && !rest.Arrived, "A click alone cannot confirm arrival or trigger a second click.");
+        clock.Set("2026-12-15T12:02:59+08:00");
+        await Tick();
+        Require(rest.Arrived && jumps == 0, "Arrival does not cause an early key.");
+        clock.Set("2026-12-15T12:03:00+08:00");
+        await Tick();
+        await Tick();
+        Require(jumps == 1 && uses == 2, "Arrival must not reset the rest timer.");
         clock.Set("2026-12-15T12:06:00+08:00");
-        await Tick();
-        Require(jumps == 0, "A sent hearthstone must not enable jumps before arrival.");
-        Require(rest.Arrived, "Confirm the bind point.");
-        clock.Set("2026-12-15T12:08:59+08:00");
-        await Tick();
-        Require(jumps == 0, "No early jump.");
-        clock.Set("2026-12-15T12:11:00+08:00");
-        await Tick();
-        await Tick();
-        Require(jumps == 1 && uses == 2, "One jump per interval, no repeated hearth.");
-        clock.Set("2026-12-15T12:16:00+08:00");
         await Tick();
         Require(jumps == 2, "Reschedule every jump.");
 
-        rest = new OnlineRest(clock);
-        clock.Set("2026-12-15T12:22:00+08:00");
+        rest = new OnlineRest(clock, new RestRandom(0));
+        clock.Set("2026-12-15T12:09:00+08:00");
         await rest.ActIfDueAsync(_ => Task.FromResult(++jumps > 0), NoOpAppLogger.Instance);
-        Require(jumps == 2 && !rest.Arrived, "A new rest needs its own arrival confirmation.");
+        Require(jumps == 3 && !rest.Arrived, "Rest keys start even without a hearthstone check.");
     }
 
     private sealed class RestRandom(params int[] choices) : Random
@@ -87,6 +83,33 @@ internal static class DailyScheduleRunnerTests
             Require(minValue == 180 && maxValue == 301, "Rest action interval");
             return minValue;
         }
+    }
+
+    public static async Task OnlineRestCooldownAsync()
+    {
+        var clock = new TestClock("2026-12-15T12:00:00+08:00");
+        var rest = new OnlineRest(clock, new RestRandom(1, 0, 0, 0, 0));
+        var keys = new List<string>();
+        int checks = 0, arrivals = 0;
+        async Task Tick(int minute, HearthstoneUseResult result)
+        {
+            clock.Set($"2026-12-15T12:{minute:00}:00+08:00");
+            await rest.TryHearthstoneAsync(() => { checks++; return Task.FromResult(result); },
+                NoOpAppLogger.Instance, () => arrivals++);
+            await rest.ActIfDueAsync(key => { keys.Add(key); return Task.FromResult(true); }, NoOpAppLogger.Instance);
+        }
+        for (int i = 0; i <= 6; i++)
+            await Tick(i, HearthstoneUseResult.OnCooldown);
+        Require(keys.SequenceEqual(["A", "D"]) && checks == 7 && !rest.Arrived && arrivals == 0,
+            "Cooldown permits paired rest keys without stopping hearthstone checks or confirming arrival.");
+        await Tick(9, HearthstoneUseResult.Sent);
+        await Tick(12, HearthstoneUseResult.Deferred);
+        Require(keys.SequenceEqual(["A", "D", "Space", "Space"]) && !rest.Arrived,
+            "Sent and deferred results must not suppress safe rest keys.");
+        await Tick(14, HearthstoneUseResult.AtBindPoint);
+        await Tick(15, HearthstoneUseResult.AtBindPoint);
+        Require(rest.Arrived && arrivals == 1 && keys.Count == 5,
+            "Only verified arrival resumes the workflow and keeps rest keys active.");
     }
 
     public static async Task OnlineRestPairedKeysAsync()
@@ -144,14 +167,17 @@ internal static class DailyScheduleRunnerTests
         return Task.CompletedTask;
     }
 
-    public static async Task WeeklyRestExecutionAsync()
+    public static Task WeeklyRestExecutionAsync() => WeeklyRestExecutionAsync(false);
+    public static Task OfflineRestExecutionAsync() => WeeklyRestExecutionAsync(true);
+
+    private static async Task WeeklyRestExecutionAsync(bool offline)
     {
         var root = Directory.CreateTempSubdirectory("wow-rest-window-");
         try
         {
             var clock = new TestClock("2026-12-15T12:15:00+08:00");
             var runtime = new Runtime();
-            var settings = new DailyScheduleSettings { OnlineRest = true, RestartEnabled = true, RestartTimes = ["12:45"] };
+            var settings = new DailyScheduleSettings { OnlineRest = true, OfflineRest = offline, RestartEnabled = true, RestartTimes = ["12:45"] };
             var profile = new AccountProfile(Guid.NewGuid(), "rest", "TestHunter", null) { Schedule = settings };
             var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
             var store = new WeeklyRestPlanStore(root.FullName, clock);
@@ -170,6 +196,26 @@ internal static class DailyScheduleRunnerTests
             var worker = new WorkerRhythmSettings(path, accounts, profile, NoOpAppLogger.Instance, store);
             Require(worker.ScheduledAction() == DailyScheduleAction.Start, "Hunt before the first break.");
             clock.Set("2026-12-15T12:45:00+08:00");
+            if (offline)
+            {
+                Require(accounts.Load().Single().Schedule?.OfflineRest == true, "Persist offline choice.");
+                Require(worker.ScheduledAction() == DailyScheduleAction.Exit, "Stop hunting during offline rest.");
+                await schedules.TickAsync([profile], default);
+                await schedules.TickAsync([profile], default);
+                Require(runtime.Lifecycle.SequenceEqual(["login","start","stop","exit"]), "Exit once and skip restart.");
+                clock.Set("2026-12-15T13:00:00+08:00");
+                await schedules.TickAsync([profile], default);
+                clock.Set("2026-12-15T23:00:00+08:00");
+                await schedules.TickAsync([profile], default);
+                schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+                clock.Set("2026-12-16T00:05:00+08:00");
+                await schedules.TickAsync([profile], default);
+                clock.Set("2026-12-16T02:00:00+08:00");
+                await schedules.TickAsync([profile], default);
+                Require(runtime.Lifecycle.SequenceEqual(["login","start","stop","exit","login","start","stop","exit","login","start"]),
+                    "Resume after short and overnight breaks: " + string.Join(",", runtime.Lifecycle));
+                return;
+            }
             Require(worker.ScheduledAction() == DailyScheduleAction.Rest && worker.RestUntil() == clock.GetUtcNow().AddMinutes(15),
                 "Worker follows the same ordinary break.");
             await schedules.TickAsync([profile], default);

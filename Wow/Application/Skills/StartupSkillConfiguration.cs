@@ -7,6 +7,35 @@ namespace Wow.Application.Skills;
 
 internal static class StartupSkillConfiguration
 {
+    internal static AccountAutomationSettings ForClass(AccountAutomationSettings account, byte classId, SkillCatalog? catalog)
+    {
+        account = account with { HunterEnabled = classId == 3 };
+        var skills = account.Skills;
+        if (classId != 4 || !skills.Enabled)
+            return !skills.Rogue.Enabled ? account : account with
+            {
+                Skills = skills with { Rogue = skills.Rogue with { Enabled = false } }
+            };
+
+        ArgumentNullException.ThrowIfNull(catalog);
+        var bound = RoguePlanner.BoundSkills(catalog);
+        var configured = skills.Priority.Where(s => RoguePlanner.Identify(s) != RogueAction.Unknown).ToArray();
+        // Preserve an explicit subset and its order, including after a rank upgrade.
+        var priority = configured.Length == 0 ? bound : configured.Select(s =>
+            bound.FirstOrDefault(b => b.SpellId == s.SpellId) ??
+            bound.FirstOrDefault(b => RoguePlanner.Identify(b) == RoguePlanner.Identify(s)))
+            .OfType<ConfiguredSkill>().DistinctBy(s => s.SpellId).ToArray();
+        return account with
+        {
+            HunterEnabled = false,
+            Skills = skills with
+            {
+                Rogue = skills.Rogue with { Enabled = true }, Priority = priority,
+                Melee = []
+            }
+        };
+    }
+
     private static readonly TimeSpan CatalogTimeout = TimeSpan.FromSeconds(3);
 
     internal static async Task<AccountAutomationSettings> ResolveAsync(AccountAutomationSettings automation,

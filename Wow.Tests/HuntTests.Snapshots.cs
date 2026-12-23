@@ -11,6 +11,59 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task SelectionTrackingPublicationAsync()
+    {
+        var candidate=Guid.NewGuid();
+        var camera=new CameraProjection(System.Numerics.Vector3.Zero,System.Numerics.Vector3.UnitX,
+            System.Numerics.Vector3.UnitY,System.Numerics.Vector3.UnitZ,1.2217305f);
+        var reader=new FakeReader
+        {
+            Monsters=new(new(Scope,[new(candidate,1,"目标",new(10,0,0))]),true),
+            Pose=new(new(Scope,new(Position(Start),new RouteCamera(0,0,Now){Projection=camera},false)),true)
+        };
+        var input=new RecordingInput();
+        using var provider=new WowSkillSnapshotProvider(reader,NoOpAppLogger.Instance,input);
+        reader.Fail=true;
+        using(var cold=new CancellationTokenSource(80))
+        {
+            try{await provider.ReadSelectionTrackingAsync(Scope,candidate,cold.Token);throw new Exception("cold start");}
+            catch(OperationCanceledException)when(cold.IsCancellationRequested){}
+        }
+        reader.Fail=false;
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var token=stop.Token;
+        var first=await provider.ReadSelectionTrackingAsync(Scope,candidate,token);
+        Check(first is {Alive:true,Position:not null},"首份有效目标正式发布");
+        reader.Fail=true;
+        Check(ReferenceEquals(first,await provider.ReadSelectionTrackingAsync(Scope,candidate,token)),"短读保留正式值");
+        Check(await provider.TrySelectionTrackingClickAsync(Scope,candidate,_=>true,token) is null && input.LeftButtons.Count==0,
+            "保留旧快照不能绕过点击前字段核验");
+        reader.Fail=false;
+        input.FailLeftDown=true;
+        WowSnapshotStamp? submitted=null;
+        Check(await provider.TrySelectionTrackingClickAsync(Scope,candidate,frame=>frame.Alive,token,
+            stamp=>submitted=stamp) == false && submitted is {Channel:"hunt.world"} &&
+            input.LeftButtons.SequenceEqual(["down","up"]),"回执丢失保留已提交边界，不误标确认或重发");
+        input.FailLeftDown=false;
+        input.LeftButtons.Clear();
+        input.FailLeftUp=true;
+        var releases=input.Releases;
+        Check(await provider.TrySelectionTrackingClickAsync(Scope,candidate,frame=>frame.Alive,token) == true &&
+            input.Releases==releases+1,"松键未确认时调用输入复位");
+        input.FailLeftUp=false;
+        input.LeftButtons.Clear();
+        reader.RecoveryUi=reader.RecoveryUi with {PopupOpen=true};
+        Check(await provider.TrySelectionTrackingClickAsync(Scope,candidate,_=>true,token) is null &&
+            input.LeftButtons.Count==0,"点击前弹窗出现不能使用旧界面点击");
+        reader.RecoveryUi=reader.RecoveryUi with {PopupOpen=false};
+        reader.Monsters=new(new(Scope,[]),true);
+        Check((await provider.ReadSelectionTrackingAsync(Scope,candidate,token)) is {Alive:false,Position:null},
+            "目标正式消失不能保留旧位置");
+        Check(await provider.TrySelectionTrackingClickAsync(Scope,candidate,frame=>frame.Alive,token) is null,"消失目标不能点击");
+        reader.Scope=Scope with {Player=Guid.NewGuid()};
+        Check(await provider.ReadSelectionTrackingAsync(Scope,candidate,token) is null,"换会话丢弃旧吸附状态");
+    }
+
     internal static async Task OpeningRangeUsesPublishedActionFactsAsync()
     {
         var reader = new FakeReader();
@@ -236,6 +289,10 @@ internal static partial class HuntTests
         {
             ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.cs"] = ["var radarPosition = value switch", "if (value is HuntWorld publishedWorld)"],
             ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
+            ["Wow/Infrastructure/Vmm/DmaHuntSession.NaturalTracking.cs"] = ["SkillObservation<", "ReadUncached(", "WowSkillReader", "ObserveSelectionTracking("],
+            ["Wow.Runtime/Application/Input/FeedbackMouseMover.Tracking.cs"] = ["Wow.Infrastructure", "SkillObservation<", "ReadUncached("],
+            ["Wow/Application/Skills/SkillRotation.Rogue.cs"] = ["Wow.Infrastructure", "CombatActionReadings", "SkillObservation<", "ReadRogue(", "ReadUncached("],
+            ["Wow/Core/Skills/RoguePlanner.cs"] = ["Wow.Infrastructure", "CombatActionReadings", "SkillObservation<", "ReadRogue(", "ReadUncached("],
             ["Wow/Application/Skills/SkillRotation.cs"] = ["CombatActionReadings", "CombatSpellReadings", "WowSpellRange", "SkillObservation<", "HawkSummonReadings", "ReadHawkSummons("],
             ["Wow/Application/Hunting/HuntController.cs"] = ["ReadHunterRange(", "HotkeyInRange", "CombatSpellReadings", "MeleeStartReadings"],
             ["Wow/Application/Hunting/HuntController.RangedChase.cs"] = ["ReadHunterRange(", "HotkeyInRange", "CombatSpellReadings"],

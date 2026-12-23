@@ -58,13 +58,13 @@ internal sealed partial class WowSkillSnapshotProvider
         if (TradeStore is null && !HasPendingTrade()) return true;
         if (wait) return await ReconcileCoreAsync(expected, token, wait).ConfigureAwait(false);
         // Bound both the initial device wait and the single observation, including on worker startup.
-        var sale = Volatile.Read(ref _pendingSale);
+        var trace = Volatile.Read(ref _pendingSale)?.Trace ?? Volatile.Read(ref _pendingRepair)?.Trace;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(HuntReadTimeout);
         try { return await ReconcileCoreAsync(expected, deadline.Token, wait).ConfigureAwait(false); }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            if (sale is not null) Interlocked.Exchange(ref sale.Trace.Interrupted, 1);
+            if (trace is not null) Interlocked.Exchange(ref trace.Interrupted, 1);
             logger.Warn("maintenance.trade.recheck_timeout", new Dictionary<string, object?>
                 { ["processId"] = expected.ProcessId, ["timeoutMs"] = HuntReadTimeout.TotalMilliseconds });
             return false;
@@ -97,7 +97,11 @@ internal sealed partial class WowSkillSnapshotProvider
             return await ConfirmPendingSaleAsync(token, wait: wait).ConfigureAwait(false) is
                 { Outcome: SaleOutcome.Confirmed or SaleOutcome.Skipped };
         if (_pendingRepair is not null)
-            return await ConfirmPendingRepairAsync(token, wait: wait).ConfigureAwait(false) == true;
+        {
+            await ConfirmPendingRepairAsync(token, wait: wait).ConfigureAwait(false);
+            // Reconciliation can finish without a successful repair. Let maintenance recheck actual durability.
+            return !HasPendingTrade() && TradeStore?.Read<TradeIntent>(TradeKey(expected.Player)) is null;
+        }
         return await ConfirmPendingArrowPurchaseAsync(token, wait: wait).ConfigureAwait(false) is { Stock: not null };
     }
 }

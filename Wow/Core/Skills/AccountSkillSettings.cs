@@ -9,6 +9,7 @@ internal sealed record ConfiguredSkill(uint SpellId, string Name)
 
 internal sealed record AccountSkillSettings
 {
+    public RogueSettings Rogue { get; init; } = new();
     public bool Enabled { get; init; }
     public bool OpeningEnabled { get; init; }
     public bool ReleaseAllOpening { get; init; }
@@ -25,6 +26,7 @@ internal sealed record AccountSkillSettings
 
     public AccountSkillSettings Normalize() => this with
     {
+        Rogue = (Rogue ?? new()).Normalize(),
         Opening = Normalize(Opening),
         Priority = Normalize(Priority),
         Melee = Normalize(Melee),

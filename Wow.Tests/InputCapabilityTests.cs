@@ -16,6 +16,23 @@ namespace Wow.Tests;
 
 internal static class InputCapabilityTests
 {
+    public static void NaturalRetargetContinuity()
+    {
+        var path=new FeedbackMouseMover.NaturalPath(new(100,200),new(700,250),new(0,0,1280,720),false,
+            MouseMotionSettings.Default);
+        var at=path.Duration*.4;
+        var before=path.At(at);
+        var prior=path.At(at-.01);
+        path.Retarget(new(650,330),at);
+        var after=path.At(at);
+        var next=path.At(at+.01);
+        Require(Math.Abs(before.X-after.X)<.001 && Math.Abs(before.Y-after.Y)<.001,"更新终点不能跳变");
+        Require(Math.Abs((before.X-prior.X)-(next.X-after.X))<.001 &&
+            Math.Abs((before.Y-prior.Y)-(next.Y-after.Y))<.001,"衔接时保留当前速度");
+        var end=path.At(path.Duration);
+        Require(Math.Abs(end.X-650)<.001 && Math.Abs(end.Y-330)<.001,"衔接到新终点");
+    }
+
     public static async Task OriginPositioningAsync()
     {
         var input = new RecordingInput();

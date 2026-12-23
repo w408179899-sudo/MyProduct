@@ -73,6 +73,7 @@ internal interface IWowSkillObservationSource
     void ResetSession() { }
     SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token);
     SkillObservation<SkillCatalog> ObserveStartupCatalog(SkillGameSession session, CancellationToken token) => ObserveCatalog(session, token);
+    bool UsesPetBindings => false;
     bool NeedsCombatBindings => false;
     void AcceptStartupBindings(PublishedWowSnapshot<StartupBindingSnapshot> publication) { }
     void AcceptCombatActionFacts(PublishedWowSnapshot<CombatActionReadings> publication) { }
@@ -254,6 +255,43 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     internal TimeSpan HuntReadTimeout { get; init; } = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan RadarPositionReuse = TimeSpan.FromMilliseconds(180);
+
+    private int _petStartupAttempts;
+    private StartupBindingSnapshot? _partialPetBindings;
+    private PetRecoveryKeys? _petKeys;
+
+    // Pet recovery never adds spells to the combat polling list. Only an unresolved
+    // slot gets one extra startup attempt. Absence or an unbound slot is definitive.
+    private bool AcceptPetBindings(StartupBindingSnapshot bindings)
+    {
+        if (_petKeys.HasValue) return true;
+        var keys = bindings.PetKeys;
+        if (_partialPetBindings is { } first)
+        {
+            var prior = first.PetKeys;
+            keys = first.MainPage == bindings.MainPage
+                ? new(first.Unresolved.Contains(StartupBindingSnapshot.CallPet) ? keys.Summon : prior.Summon,
+                    first.Unresolved.Contains(StartupBindingSnapshot.RevivePet) ? keys.Revive : prior.Revive)
+                : prior;
+            _partialPetBindings = null;
+        }
+        else if (reader.UsesPetBindings && _petStartupAttempts == 1 &&
+            (bindings.Unresolved.Contains(StartupBindingSnapshot.CallPet) ||
+             bindings.Unresolved.Contains(StartupBindingSnapshot.RevivePet)))
+        {
+            _partialPetBindings = bindings;
+            return false;
+        }
+        _petKeys = keys;
+        if (reader.UsesPetBindings)
+            logger.Info("hunt.pet.startup_bindings", new Dictionary<string, object?>
+            {
+                ["summonKey"] = keys.Summon ?? "unavailable", ["reviveKey"] = keys.Revive ?? "unavailable",
+                ["mainPage"] = bindings.MainPage
+            });
+        return true;
+    }
+
     internal async Task ConfigureAutomationAsync(AccountAutomationSettings automation, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -612,7 +650,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private bool AllowsRetainedObservation(object channel)
     {
         bool Is(object candidate) => ReferenceEquals(channel, candidate);
-        if (Is(AccountCharacter) || Is(StartupCatalog) || Is(Catalog)) return true;
+        if (Is(SelectionTracking) || Is(Players) || Is(AccountCharacter) || Is(StartupCatalog) || Is(Catalog)) return true;
         if (_automation.Value || InHuntStep) return false;
         return Is(World) || Is(Combat) || Is(Nearby) || Is(Loot) || Is(RecoveryUi) || Is(Position) ||
             Is(Status) || Is(Care) || Is(MaintenanceSupplies) || Is(Inventory) || Is(QuiverArrows) ||
@@ -634,9 +672,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             var observed = publication?.Value;
             var lostRange = expected.ShotRanges.ContainsKey(spellId) &&
                 observed?.ShotRanges.GetValueOrDefault(spellId, HunterRange.Pending) is null or HunterRange.Pending;
-            var attackRangeChanged = spellId == MeleeStart.Spell && expected.HunterRange == HunterRange.TooClose &&
-                observed?.HunterRange != HunterRange.TooClose;
-            if (attackRangeChanged || lostRange || !fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
+            if (expected.Rogue is { } prior && (observed?.Rogue is not { } current ||
+                current.Points != prior.Points || current.Energy < prior.Energy ||
+                current.SliceActive != prior.SliceActive || current.Maximum != prior.Maximum ||
+                (reader is WowSkillReader { RogueSkills: { } skills }
+                    ? !opening && RoguePlanner.Choose(observed, skills.Priority, skills.Rogue).SpellId != spellId
+                    : current.Health != prior.Health)))
+            {
+                logger.Info("skill.rogue.recheck", new Dictionary<string, object?>
+                {
+                    ["spellId"] = spellId, ["targetId"] = expected.Target, ["points"] = observed?.Rogue?.Points,
+                    ["energy"] = observed?.Rogue?.Energy, ["health"] = observed?.Rogue?.Health
+                });
+                return null;
+            }
+            if (lostRange || !fields.SkillKey || observed is null || observed.Session != expected.Session || observed.Target != expected.Target ||
                 CastKey(observed, spellId, opening, melee) is not { } key || key != CastKey(expected, spellId, opening, melee))
             {
                 LogSkillInputBlock(expected, observed, spellId, lostRange || observed is not null && !fields.Complete && !fields.SkillKey, opening, melee);
@@ -671,9 +721,6 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             _ when fresh.Session != expected.Session => SkillReadiness.SessionChanged,
             _ when fresh.Target != expected.Target => SkillReadiness.TargetChanged,
             { BusyReason: { } busy } => busy,
-            _ when spellId == MeleeStart.Spell && expected.HunterRange == HunterRange.TooClose &&
-                fresh.HunterRange != HunterRange.TooClose => fresh.HunterRange is null or HunterRange.Pending
-                    ? SkillReadiness.ReadIncomplete : SkillReadiness.OutsideMeleeReach,
             _ when !melee && incompleteKey => SkillReadiness.ReadIncomplete,
             _ when opening && fresh.OpeningKey(spellId) is null => fresh.OpeningSkills?.GetValueOrDefault(spellId).Reason ??
                 SkillReadiness.NotReady,
@@ -797,8 +844,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (Capture(RecoveryUi, token, requireComplete: true) is not
                     { PopupOpen: false, GossipOpen: false } ui || ui.Session != expected.Session)
                     return RejectInput("cursor_blocked");
+                // Camera and UI collection can take longer than a moving target needs
+                // to leave the original projection. Revalidate its position last.
+                var latestRoster = CaptureInputPublication(Nearby, token, new(MonsterId: selection), out var latestFields);
+                var latestCandidate = latestRoster?.Value.Units.FirstOrDefault(unit => unit.Id == selection);
+                if (latestRoster?.Value.Session != expected.Session || !latestFields.Monster ||
+                    latestCandidate?.Position is not { } latestPoint)
+                    return RejectInput("candidate_fields_unverified");
+                if (selectionReach is { } latestReach &&
+                    PathRecordingBuffer.Distance(observed!.Position.Point, latestPoint) > (double)latestReach)
+                {
+                    onSelectionOutOfRange?.Invoke();
+                    return RejectInput("candidate_outside_acquire_range");
+                }
                 token.ThrowIfCancellationRequested();
-                dispatched = await aim(observed!, new(point, projection, ui.Cursor), token).ConfigureAwait(false);
+                dispatched = await aim(observed!, new(latestPoint, projection, ui.Cursor), token).ConfigureAwait(false);
             }
             else
             {
@@ -831,7 +891,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             ["inputDevice"] = inputDevice, ["error"] = error, ["elapsedMs"] = elapsedMs
         };
         if (aimTrace is { Length: > 0 }) fields["aimTrace"] = aimTrace;
-        if (result == "acknowledged") logger.Info(name, fields);
+        if (result is "acknowledged" or "confirmed") logger.Info(name, fields);
         else logger.Warn(name, fields);
     }
 
@@ -939,6 +999,15 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 stage = "prepare_session";
                 reader.PrepareSession(scope);
                 stage = "observe";
+                if (ReferenceEquals(channel, StartupCatalog)) _petStartupAttempts++;
+                // A map or character change can start a new session inside the running hunt.
+                if (ReferenceEquals(channel, World) && input is null && reader.UsesPetBindings &&
+                    _petKeys is null && _petStartupAttempts < 2)
+                {
+                    var generation = _publicationGeneration;
+                    CapturePublication(StartupCatalog, token);
+                    if (_publicationGeneration != generation) return null;
+                }
                 if (ReferenceEquals(channel, Combat) && input is null && reader.NeedsCombatBindings &&
                     Environment.TickCount64 - _lastCombatBindingsAttempt >= 1000)
                 {
@@ -1040,6 +1109,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var bindings = StartupBindingSnapshot.Confirm(bindingCatalog.Value, bindingCatalog.UnobservedSkillKeys);
                 var publishedBindings = Publish(StartupBindings, Guid.Empty, bindings);
                 reader.AcceptStartupBindings(publishedBindings);
+                if (!AcceptPetBindings(publishedBindings.Value)) return null;
                 if (!bindingCatalog.Complete && (!bindingCatalog.PlayerBookComplete || bindingCatalog.UnobservedSkillKeys.IsEmpty ||
                     !publishedBindings.Value.Confirmed.Values.Any(slots => slots.Any(slot => !slot.Keys.IsDefaultOrEmpty))))
                     return null;
@@ -1057,6 +1127,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                             combatSkill: (spellId, combat.Target, combat.GameTick));
                 if (channel.Merge is not { } merge) return null;
                 if (!observed.PlayerCombatObserved && previous is not HuntWorld { PlayerInCombat: not null }) return null;
+                if (observed is SkillObservation<NearbyPlayers> partial && partial.Value.Distances.Count == 0) return null;
                 if (previous is not null && observed is SkillObservation<HuntMonsters> empty &&
                     empty.Value.Units.Count == 0 && empty.Removed.IsEmpty) return null;
                 if (previous is not null)
@@ -1102,7 +1173,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             {
                 var previousWorld = previous as HuntWorld;
                 if (world.CanSummonPet && world.PlayerMana is null && previousWorld is { CanSummonPet: true, PlayerMana: { } mana })
-                    value = (T)(object)(world with { PlayerMana = mana });
+                    world = world with { PlayerMana = mana };
+                var keys = _petKeys ?? _partialPetBindings?.PetKeys ?? default;
+                value = (T)(object)(world.PetKeys == keys ? world : world with { PetKeys = keys });
                 var combat = world.LocalPets.Where(pet => pet.InCombat).ToArray();
                 if (!combat.SequenceEqual(previousWorld?.LocalPets.Where(pet => pet.InCombat) ?? []))
                     logger.Info("hunt.pet.combat", new Dictionary<string, object?>
@@ -1182,6 +1255,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private static bool MatchesScope<T>(T value, SkillGameSession session, Guid partition) where T : class => value switch
     {
+        SelectionTrackingFrame tracking => tracking.Session == session && tracking.Candidate == partition,
         MerchantWallet wallet => wallet.Session == session,
         EquippedRangedWeapon weapon => weapon.Session == session,
         CarriedArrowStock arrows => arrows.Session == session,
@@ -1190,6 +1264,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         InventoryAccess access => access.Session == session,
         SkillCombatFrame combat => combat.Session == session,
         StatusSkillFrame status => status.Session == session,
+        NearbyPlayers players => players.Session == session,
         HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
         TaxiInteraction target => target.Session == session,
         TaxiWindow window => window.Session == session,
@@ -1414,6 +1489,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _publicationGeneration = Guid.NewGuid();
         _panelCloseBoundary = null;
         _published.Clear();
+        _petStartupAttempts = 0;
+        _partialPetBindings = null;
+        _petKeys = null;
         _huntWaits.Clear();
         _blockages.Clear();
         _lastRemedy.Clear();

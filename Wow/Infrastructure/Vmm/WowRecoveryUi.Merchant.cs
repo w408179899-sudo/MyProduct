@@ -38,8 +38,8 @@ internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot C
 internal sealed partial class WowRecoveryUi
 {
     private uint? _merchantGuid;
-    private const uint CursorModeCode = 0x138E9A7;
-    private const uint FrameVisibilityCode = 0x9B2F5C;
+    private const uint CursorModeCode = 0x131E177;
+    private const uint FrameVisibilityCode = 0x9B22CC;
     private uint? _merchantCursorMode;
     private WowMerchantLayout? _merchantLayout;
     private (uint Offset, byte Mask)? _merchantButtonEnabled;
@@ -280,10 +280,10 @@ internal sealed partial class WowRecoveryUi
 
     private uint ResolveMerchantGuid()
     {
-        var context = Resolve(memory, 0x2EE75A0, "4883EC28E8", "C744243005000000C644243401");
+        var context = Resolve(memory, 0x2DDF8C0, "4883EC28E8", "C744243005000000C644243401");
         var address = Resolve(memory, context + 0x20, "488D05", "4883C428C3");
         var getId = Convert.FromHexString("488B5D408B8348010000894538");
-        Require(memory.Relative(0x99F4CC, getId.Length).AsSpan().SequenceEqual(getId), "当前客户端未通过背包格位特征码校验。");
+        Require(memory.Relative(0x99F88C, getId.Length).AsSpan().SequenceEqual(getId), "当前客户端未通过背包格位特征码校验。");
         var visible = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
         Require(memory.Relative(FrameVisibilityCode, visible.Length).AsSpan().SequenceEqual(visible), "当前客户端未通过背包可见性特征码校验。");
         return checked(address + 0x10);

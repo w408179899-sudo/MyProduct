@@ -188,7 +188,10 @@ public sealed partial class FeedbackMouseMover
         private readonly double _dx, _dy, _bendX, _bendY;
         private double _x, _y, _nextCorrection;
         private Point _last, _projected;
-        public double Duration { get; }
+        public double Duration { get; private set; }
+        private readonly double _initialDuration;
+        private Point _target;
+        private readonly List<TargetSegment> _segments = [];
 
         public NaturalPath(Point origin, Point target, Rectangle bounds, bool auction, MouseMotionSettings settings)
         {
@@ -198,11 +201,13 @@ public sealed partial class FeedbackMouseMover
             _bounds = bounds;
             _x = origin.X;
             _y = origin.Y;
+            _target = target;
             _dx = target.X - _x;
             _dy = target.Y - _y;
             var distance = Math.Sqrt(_dx * _dx + _dy * _dy);
             var duration = NaturalMotion.PointDurationMs(distance, Random.Shared, settings);
             Duration = Math.Max(duration, NaturalMotion.Ticks((int)Math.Ceiling(distance), settings.Step) * settings.Tick / 10d);
+            _initialDuration = Duration;
             var bend = NaturalMotion.PointBend(distance, Random.Shared, settings) * (Random.Shared.Next(2) == 0 ? -1 : 1);
             _bendX = -_dy / distance * bend;
             _bendY = _dx / distance * bend;
@@ -210,12 +215,46 @@ public sealed partial class FeedbackMouseMover
 
         internal (double X, double Y) At(double ms)
         {
-            var t = Math.Clamp(ms / Duration, 0, 1);
+            var segment = _segments.LastOrDefault(value => value.Start <= ms);
+            if (segment is not null) return segment.At(ms);
+            var t = Math.Clamp(ms / _initialDuration, 0, 1);
             var ease = (_settings.EaseIn * (1 - t) + _settings.EaseOut * t) / 100;
             var s = t + (NaturalMotion.Progress(t) - t) * ease;
             var arc = 3 * s * (1 - s);
             return (Math.Clamp(_origin.X + _dx * s + _bendX * arc, _bounds.Left, _bounds.Right - 1),
                 Math.Clamp(_origin.Y + _dy * s + _bendY * arc, _bounds.Top, _bounds.Bottom - 1));
+        }
+
+        internal bool Retarget(Point target, double ms)
+        {
+            if (target == _target) return false;
+            var origin = At(ms);
+            var previous = At(Math.Max(0, ms - .01));
+            var velocity = ((origin.X - previous.X) / .01, (origin.Y - previous.Y) / .01);
+            var dx = target.X - origin.X;
+            var dy = target.Y - origin.Y;
+            var distance = Math.Sqrt(dx * dx + dy * dy);
+            var speed = Math.Sqrt(velocity.Item1 * velocity.Item1 + velocity.Item2 * velocity.Item2);
+            var normal = NaturalMotion.PointDurationMs(distance, Random.Shared, _settings);
+            var duration = Math.Clamp(distance / Math.Max(.1, speed), 30, Math.Max(30, Math.Min(180, normal)));
+            _segments.Add(new(ms, duration, origin, velocity, target));
+            Duration = ms + duration;
+            _target = target;
+            return true;
+        }
+
+        private sealed record TargetSegment(double Start, double Duration, (double X, double Y) Origin,
+            (double X, double Y) Velocity, Point Target)
+        {
+            internal (double X, double Y) At(double ms)
+            {
+                var t = Math.Clamp((ms - Start) / Duration, 0, 1);
+                var h0 = 2*t*t*t-3*t*t+1;
+                var h1 = t*t*t-2*t*t+t;
+                var h2 = -2*t*t*t+3*t*t;
+                return (h0*Origin.X+h1*Duration*Velocity.X+h2*Target.X,
+                    h0*Origin.Y+h1*Duration*Velocity.Y+h2*Target.Y);
+            }
         }
 
         public Point Advance(double ms, double age, Point observed)

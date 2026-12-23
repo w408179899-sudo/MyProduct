@@ -29,12 +29,13 @@ internal static partial class HuntTests
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input, petLevelLimit: 12);
         var session = new DmaHuntSession(provider, input, input);
+        await provider.ReadStartupCatalogAsync(default);
         await session.ReadWorldAsync(default);
         foreach (int? level in new int?[] { 12, null })
         {
             reader.World = expected with { PlayerLevel = level };
-            Check(!await session.TrySummonPetAsync(expected, "D1", default) &&
-                !await session.TryRevivePetAsync(expected, "D2", default) &&
+            Check(!await session.TrySummonPetAsync(expected, "OemPlus", default) &&
+                !await session.TryRevivePetAsync(expected, "D0", default) &&
                 !await provider.TryCareActionAsync(before, heal, default) && input.Keys.Count == 0,
                 "临发时角色等级受限或未核验，不沿用旧等级。");
         }
@@ -558,7 +559,7 @@ internal static partial class HuntTests
         await controller.TickAsync(default);
         Check(game.CarePosture.SequenceEqual([true, false]) && game.PetSummonKeys.Count == 1, "蓝量恢复达标后先起身。");
         await controller.TickAsync(default);
-        Check(game.PetSummonKeys.Last() == "D0", "起身后按 0 复活宝宝。");
+        Check(game.PetSummonKeys.Last() == "D0", "起身后按缓存键复活宝宝。");
     }
 
     internal static async Task CareRestUsesOneKeyForBothDirectionsAsync()

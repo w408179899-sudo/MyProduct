@@ -4,7 +4,9 @@ using Wow.Core.Hunting;
 namespace Wow.Application.Accounts;
 
 internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, CancellationToken, Task>? delay = null,
-    Action? requestWorkerRestart = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null)
+    Action? requestWorkerRestart = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
+    Func<GameLoginSnapshot, CancellationToken, Task>? watchPlayers = null,
+    Func<GameLoginSnapshot, CancellationToken, Task<TimeSpan?>>? logout = null)
 {
     internal const int MaximumWorldRestarts = 3;
     private static readonly TimeSpan MonitorInterval = TimeSpan.FromSeconds(2);
@@ -33,6 +35,18 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
             if (reason is null) return;
 
             logger.Info("game_recovery.requested", Fields(reason.Value, online.ProcessId));
+            if (reason == RecoveryReason.PlayerNearby)
+            {
+                var pause = await logout!(online, token).ConfigureAwait(false);
+                if (pause is null)
+                {
+                    logger.Warn("players.logout_blocked");
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                    continue;
+                }
+                logger.Info("players.logout_submitted");
+                await WaitForSelectionAsync(online, observe, pause.Value, token).ConfigureAwait(false);
+            }
             if (reason == RecoveryReason.Stalled || reason == RecoveryReason.ColdWorld && replacements < MaximumWorldRestarts)
             {
                 token.ThrowIfCancellationRequested();
@@ -52,6 +66,34 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
             online = await RestoreAsync(online, reason.Value, login, observe, exit, token).ConfigureAwait(false);
             replacements = 0;
             logger.Info("game_recovery.completed", Fields(reason.Value, online.ProcessId));
+        }
+    }
+
+    private async Task WaitForSelectionAsync(GameLoginSnapshot online,
+        Func<CancellationToken, Task<GameLoginSnapshot>> observe, TimeSpan pause, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(60));
+        try
+        {
+            while (true)
+            {
+                var current = await observe(deadline.Token).ConfigureAwait(false);
+                if (current.ProcessId != online.ProcessId || current.ProcessIdentity != online.ProcessIdentity ||
+                    current.Stage == LoginStage.InWorld && !MatchesActor(online, current))
+                    throw new InvalidOperationException("小退期间游戏进程或角色已变化。");
+                if (current.Stage == LoginStage.CharacterSelection)
+                {
+                    logger.Info("players.character_selection", new Dictionary<string, object?> { ["waitMs"] = pause.TotalMilliseconds });
+                    await (delay ?? Task.Delay)(pause, token).ConfigureAwait(false);
+                    return;
+                }
+                await Task.Delay(250, deadline.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("小退后 60 秒未确认选角页，已停止，避免重复发送。");
         }
     }
 
@@ -127,18 +169,25 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
                 return RecoveryReason.ColdWorld;
             }
         });
+        var players = watchPlayers is null ? Task.Delay(Timeout.Infinite, phase.Token) :
+            Task.Run(() => watchPlayers(online, phase.Token));
         var monitor = Task.Run(() => MonitorAsync(online, observe, phase.Token));
         try
         {
-            var first = await Task.WhenAny(worker, monitor, stalled.Task).WaitAsync(token).ConfigureAwait(false);
+            var first = await Task.WhenAny(worker, monitor, stalled.Task, players).WaitAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
+            if (first == players)
+            {
+                await players.ConfigureAwait(false);
+                return RecoveryReason.PlayerNearby;
+            }
             if (first == worker) return await worker.ConfigureAwait(false);
             return first == monitor ? await monitor.ConfigureAwait(false) : RecoveryReason.Stalled;
         }
         finally
         {
             var cancelled = phase.CancelAsync();
-            var drained = Task.WhenAll(cancelled, DrainAsync(worker, phase.Token), DrainAsync(monitor, phase.Token));
+            var drained = Task.WhenAll(cancelled, DrainAsync(worker, phase.Token), DrainAsync(monitor, phase.Token), DrainAsync(players, phase.Token));
             using var stopDeadline = new CancellationTokenSource(StopBudget);
             try { await drained.WaitAsync(stopDeadline.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
@@ -198,5 +247,5 @@ internal sealed class GameRecovery(IAppLogger logger, Func<TimeSpan, Cancellatio
     private static Dictionary<string, object?> Fields(RecoveryReason reason, uint processId) =>
         new() { ["reason"] = reason.ToString(), ["processId"] = processId };
 
-    private enum RecoveryReason { GameClosed, Disconnected, CharacterSelection, CharacterChanged, Stalled, ColdWorld }
+    private enum RecoveryReason { GameClosed, Disconnected, CharacterSelection, CharacterChanged, Stalled, ColdWorld, PlayerNearby }
 }

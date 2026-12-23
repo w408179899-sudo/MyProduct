@@ -34,7 +34,6 @@ internal sealed record AccountAutomationSettings
         Mode = HuntMode.Free,
         TargetAcquireDistance = 40,
         HunterEnabled = true,
-        PetAttackKey = "Ctrl+D1",
         Maintenance = new()
         {
             BagFilter = new()
@@ -47,20 +46,18 @@ internal sealed record AccountAutomationSettings
         Care = new() { Rest = new() { Enabled = true, BelowHealth = 80, ResumeHealth = 90 } }
     };
 
-    internal const string DefaultPetSummonKey = "OemPlus";
-    internal const string DefaultPetAttackKey = "OemMinus";
-    internal const string DefaultPetReviveKey = "D0";
 
     public bool AutoHuntEnabled { get; init; }
     public bool HunterEnabled { get; init; }
+    // Accept retired bindings when strictly editing older cloud plans. Never store or serialize them.
+    public string? PetSummonKey { init { } }
+    public string? PetReviveKey { init { } }
+    public string? PetAttackKey { init { } }
     internal const int MaximumPetLevelLimit = 255;
     public bool PetLevelLimitEnabled { get; init; }
     public int PetLevelLimit { get; init; } = 12;
     internal int EffectivePetLevelLimit => PetLevelLimitEnabled ? PetLevelLimit : 0;
     internal bool AllowsPetCare(int? playerLevel) => !PetLevelLimitEnabled || playerLevel > PetLevelLimit;
-    public string PetSummonKey { get; init; } = DefaultPetSummonKey;
-    public string PetAttackKey { get; init; } = DefaultPetAttackKey;
-    public string PetReviveKey { get; init; } = DefaultPetReviveKey;
     public HuntMode Mode { get; init; }
     public decimal StationaryRadius { get; init; } = 30;
     public decimal PathRadius { get; init; } = 30;
@@ -71,6 +68,9 @@ internal sealed record AccountAutomationSettings
     public bool KeepRightMouseDown { get; init; } = true;
     public bool ReleaseRightInCombat { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();
+    public bool LogoutNearPlayers { get; init; }
+    public int PlayerRadius { get; init; } = 100;
+    public int ReentrySeconds { get; init; } = 5;
     public bool ContestMonster { get; init; }
     public bool CounterEnemyRace { get; init; }
     public bool SmartTargeting { get; init; } = true;
@@ -119,6 +119,8 @@ internal sealed record AccountAutomationSettings
     public string[]? UnboundMonsterPriorities { get; init; }
 
     internal bool UsesHunterMelee => AutoHuntEnabled && HunterEnabled && Skills.Enabled && Skills.Melee.Count != 0;
+    // An empty enabled list can be populated from the logged-in rogue's skill book.
+    internal bool CanResolveSkills => Skills.Enabled;
     internal bool HasSkillWork => Skills.HasWork || UsesHunterMelee;
     internal MonsterAvoidanceSettings EffectiveMonsterAvoidance => MonsterAvoidance ?? MonsterAvoidanceSettings.Default;
 
@@ -126,9 +128,6 @@ internal sealed record AccountAutomationSettings
     {
         Mode = Enum.IsDefined(Mode) ? Mode : HuntMode.Stationary,
         PetLevelLimit = Math.Clamp(PetLevelLimit, 1, MaximumPetLevelLimit),
-        PetSummonKey = PetSummonKey?.Trim() is { Length: > 0 } key && key != "=" ? key : DefaultPetSummonKey,
-        PetAttackKey = PetAttackKey?.Trim() is { Length: > 0 } attackKey && attackKey != "-" ? attackKey : DefaultPetAttackKey,
-        PetReviveKey = CareAction.NormalizeKey(PetReviveKey) is { Length: > 0 } reviveKey ? reviveKey : DefaultPetReviveKey,
         HuntAreas = (HuntAreas ?? []).Where(a => a?.Center is not null)
             .Select(a => a with { Radius = Math.Clamp(a.Radius, 1, 500) }).ToArray(),
         FreeHunt = (FreeHunt ?? new()).Normalize(),
@@ -144,6 +143,8 @@ internal sealed record AccountAutomationSettings
         CombatYawTolerance = Math.Clamp(CombatYawTolerance, .5m, 15m),
         ChaseStartAngle = Math.Clamp(ChaseStartAngle, 0, 45),
         AttackDistance = Math.Clamp(AttackDistance, 5, 35),
+        PlayerRadius = Math.Clamp(PlayerRadius, 1, 500),
+        ReentrySeconds = Math.Clamp(ReentrySeconds, 1, 3600),
         DeathStop = (DeathStop ?? new()).Normalize(),
         AttackBuffer = Math.Clamp(AttackBuffer, 0, 10),
         NavigationReach = Math.Clamp(NavigationReach, .85m, 5m),

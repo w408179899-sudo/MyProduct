@@ -104,6 +104,8 @@ public sealed class DailyScheduleRunner
         {
             var state = Copy(_saved!.State);
             DailySchedule.Record(state, decision);
+            state.OfflineRestUntil = settings.OnlineRest && settings.OfflineRest && decision.Action == DailyScheduleAction.Exit
+                ? DailySchedule.NextResume(settings, now) : null;
             // Record a fixed occurrence before dispatch so a new process cannot replay it after a crash.
             if (decision.Action == DailyScheduleAction.Restart)
                 await SaveAsync(signature, state, cancellation.Token).ConfigureAwait(false);
@@ -157,7 +159,7 @@ public sealed class DailyScheduleRunner
         _saved ??= await LoadAsync(token).ConfigureAwait(false);
         if (_saved?.Signature == signature) return;
         var state = Copy(_saved?.State);
-        state.LastOnlineStart = state.LastOfflineStart = null;
+        state.LastOnlineStart = state.LastOfflineStart = state.OfflineRestUntil = null;
         state.ManualResumeAt = state.ManualResumeAt > now ? DailySchedule.NextResume(settings, now) : null;
         if (_saved is null && !settings.Enabled)
             _saved = new SavedSchedule(1, signature, state);
@@ -194,6 +196,7 @@ public sealed class DailyScheduleRunner
     {
         LastOnlineStart = state?.LastOnlineStart,
         LastOfflineStart = state?.LastOfflineStart,
+        OfflineRestUntil = state?.OfflineRestUntil,
         LastRestart = state?.LastRestart,
         ManualResumeAt = state?.ManualResumeAt
     };

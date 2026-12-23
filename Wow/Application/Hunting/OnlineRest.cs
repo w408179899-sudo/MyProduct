@@ -4,15 +4,24 @@ using Wow.Core.Hunting;
 
 namespace Wow.Application.Hunting;
 
-internal sealed class OnlineRest(TimeProvider? time = null, Random? random = null, Func<DateTimeOffset?>? restUntil = null)
+internal sealed class OnlineRest
 {
-    private readonly TimeProvider _clock = time ?? TimeProvider.System;
+    private readonly TimeProvider _clock;
+    private readonly Random _random;
+    private readonly Func<DateTimeOffset?>? _restUntil;
     private DateTimeOffset _retryAt;
-    private readonly Random _random = random ?? Random.Shared;
-    private DateTimeOffset? _actionAt;
+    private DateTimeOffset _actionAt;
     private string? _pending;
     private int _spaces;
-    internal bool Arrived => _actionAt.HasValue;
+    internal bool Arrived { get; private set; }
+
+    internal OnlineRest(TimeProvider? time = null, Random? random = null, Func<DateTimeOffset?>? restUntil = null)
+    {
+        _clock = time ?? TimeProvider.System;
+        _random = random ?? Random.Shared;
+        _restUntil = restUntil;
+        _actionAt = NextAction();
+    }
 
     internal static async Task RunAsync(Func<DailyScheduleAction> scheduledAction, Func<bool> authorized,
         Func<CancellationToken, Task> work, Func<CancellationToken, Task> rest,
@@ -55,7 +64,7 @@ internal sealed class OnlineRest(TimeProvider? time = null, Random? random = nul
         if (result == HearthstoneUseResult.AtBindPoint)
         {
             onArrived?.Invoke();
-            _actionAt = NextAction();
+            Arrived = true;
         }
         _retryAt = _clock.GetUtcNow().AddSeconds(result switch
         {
@@ -69,8 +78,8 @@ internal sealed class OnlineRest(TimeProvider? time = null, Random? random = nul
     internal async Task ActIfDueAsync(Func<string, Task<bool>> press, IAppLogger logger)
     {
         var now = _clock.GetUtcNow();
-        if (_actionAt is not { } due || now < due) return;
-        var until = restUntil == null ? DateTimeOffset.MaxValue : restUntil();
+        if (now < _actionAt) return;
+        var until = _restUntil == null ? DateTimeOffset.MaxValue : _restUntil();
         if (until == null || until <= now) return;
 
         // Reserve one full interval for the opposite key, including a small polling margin.

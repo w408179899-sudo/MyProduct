@@ -30,6 +30,9 @@ internal sealed record QuiverArrowStack(uint EntryId, uint Quantity)
 internal sealed record QuiverArrowStock(long Quantity, int SlotCount = 0, int FreeSlots = 0)
 {
     internal const int StackSize = 200;
+    internal const uint LightShot = 2516;
+    public bool ForGun { get; init; }
+    internal bool Accepts(uint entry) => entry != 7005 && (entry == LightShot) == ForGun;
     public int Capacity => SlotCount * StackSize;
     public ImmutableArray<QuiverArrowStack> Stacks { get; init; } = [];
 

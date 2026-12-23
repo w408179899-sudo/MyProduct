@@ -1715,13 +1715,13 @@ internal static partial class HuntTests
     {
         var flags = new Dictionary<uint, byte[]>
         {
-            [0x1F4AA4B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
-            [0x2876BB6] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8F3")
+            [0x1E4EC6B] = Convert.FromHexString("4885C07412F780581E0000000010007406400FB6C7EB0232C0"),
+            [0x2773DF6] = Convert.FromHexString("F783041D000000200000741A488BD6488BCBE8F3")
         };
         byte[] Read(uint rva, int count) => flags[rva][..count];
         var layout = WowTaxiLayout.Resolve(Read);
         Check(layout == new WowTaxiLayout(0x1E58, 0x00100000, 0x1D04, 0x2000), "飞行和管理员的标志须从验证通过的指令解析。");
-        flags[0x1F4AA4B][0] ^= 1;
+        flags[0x1E4EC6B][0] ^= 1;
         try { WowTaxiLayout.Resolve(Read); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("飞行指令不匹配时不得沿用旧字段。");

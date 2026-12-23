@@ -791,17 +791,17 @@ internal static partial class HuntTests
         Check(WowLootLayout.RemainingItem(rows) == 0, "存在其他物品时不离开。");
         var code = new Dictionary<uint, string>
         {
-            [0x30B8860] = "488b0d49801203488b054a801203493bcc",
-            [0x2C452A2] = "488b05e7228a030fb6fa4c8bc983f8ff750f4c8b055d1b8a038b054f1b8a03eb074c8d05461b8a038bc0486bc878",
-            [0x2C46044] = "488b054d218a0383f8ff0f440543158a03660f6ec8",
-            [0x2897F80] = "f781581e0000000000047418f781601e000000000200750cf68194000000407403b001c3"
+            [0x2FAF890] = "488B0DD9201003488B05DA201003493BCC",
+            [0x2B3FA92] = "488B05A78B87030FB6FA4C8BC983F8FF750F4C8B051D8487038B050F848703EB074C8D05068487038BC0486BC878",
+            [0x2B40834] = "488B050D8A870383F8FF0F4405037E8703660F6EC8",
+            [0x2795820] = "F781581E0000000000047418F781601E000000000200750CF68194000000407403B001C3"
         };
         var layout = WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { SoftInteract: 0x61E08B0, Sources: 0x64E6E10, SourceSelector: 0x64E7590,
-            Slots: 0x64E7598, SlotSelector: 0x64E8198, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
+        Check(layout is { SoftInteract: 0x60B1970, Sources: 0x63B7EC0, SourceSelector: 0x63B8640,
+            Slots: 0x63B8648, SlotSelector: 0x63B9248, UnitFlags: 0x1E58, UnitFlags3: 0x1E60,
             SkinFlag: 0x04000000, SkinBlockedFlag: 0x00020000, DynamicFlags: 0x94, SkinReadyFlag: 0x40 },
             "解析 71542 的拾取来源、软交互和剥皮标志");
-        code[0x2897F80] = code[0x2897F80].Replace("0000407403", "0000207403", StringComparison.Ordinal);
+        code[0x2795820] = code[0x2795820].Replace("0000407403", "0000207403", StringComparison.Ordinal);
         try { WowLootLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本的剥皮标志必须拒绝。");
@@ -949,15 +949,15 @@ internal static partial class HuntTests
     {
         var code = new Dictionary<uint, string>
         {
-            [0x1F38864] = "f6848e00983205407438f680d826000010742f400fb6c7",
-            [0x1F03F2B] = "4885c07412f780581e0000000008007406400fb6c7",
-            [0x1F43D8B] = "4885c0740ff68094000000107406400fb6c7",
-            [0x286338D] = "f68194000000047406b801000000c3",
-            [0x114AF23] = "488d0d662de304f30f7f45e7e8bce08901f30f106d97",
-            [0x29E92EC] = "f20f104340f20f11078b4348894708e9"
+            [0x1E3D364] = "F6848E90172205407438F680D826000010742F400FB6C7",
+            [0x1E0AAFB] = "4885C07412F780581E0000000008007406400FB6C7",
+            [0x1E482DB] = "4885C0740FF68094000000107406400FB6C7",
+            [0x276074D] = "F68194000000047406B801000000C3",
+            [0x10F4C53] = "488D0D06A1D504F30F7F45E7E81C377F01F30F106D97",
+            [0x28E8686] = "F20F104340F20F11078B4348894708E9"
         };
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
-        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5F7DC90, CorpseX: 0x40, CorpseZ: 0x48 },
+        Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5E4ED60, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
         var record = new byte[0x4C];
         BinaryPrimitives.WriteUInt32LittleEndian(record, Scope.Map);
@@ -969,7 +969,7 @@ internal static partial class HuntTests
         record[0x28] = 1;
         Check(layout.ReadCorpse((_, _) => record) is null, "载具相对坐标不会交给世界寻路");
 
-        code[0x1F38864] = code[0x1F38864].Replace("10", "20", StringComparison.Ordinal);
+        code[0x1E3D364] = code[0x1E3D364].Replace("10", "20", StringComparison.Ordinal);
         try { WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva])); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("错版本字段必须拒绝。");
@@ -1037,7 +1037,7 @@ internal static partial class HuntTests
         new(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation());
     private static HuntWorld FrameWorld() => new(Scope, Position(Start), HuntLife.Alive, NoTarget, null)
     {
-        PlayerMana = new(500, 500)
+        PlayerMana = new(500, 500), PetKeys = new("OemPlus", "D0")
     };
     private static RoutePosition Position(HuntRoutePoint point) => new(Scope.Map, point, Now);
     private static HuntLoot LootFrame(Guid id, HuntRoutePoint player, HuntLootCorpse? corpse) =>
@@ -1089,7 +1089,6 @@ internal static partial class HuntTests
         internal readonly Dictionary<Guid, HuntLootCorpse> Corpses = [];
         internal readonly List<HuntInput> Inputs = [];
         internal readonly List<string> PetSummonKeys = [];
-        internal readonly List<(Guid Target, string Key)> PetAttacks = [];
         internal readonly List<HuntLootAction> LootActions = [];
         internal HuntLootAction? RejectedLootAction;
         internal readonly List<Guid> LootTargets = [];
@@ -1221,11 +1220,6 @@ internal static partial class HuntTests
             OnRevive?.Invoke();
             return World.CanRevivePet ? TrySummonPetAsync(expected, key, token) : Task.FromResult(false);
         }
-        public Task<bool> TryPetAttackAsync(HuntWorld expected, string key, CancellationToken token)
-        {
-            PetAttacks.Add((expected.Target.Id, key));
-            return Task.FromResult(true);
-        }
         public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
             Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         {
@@ -1258,8 +1252,20 @@ internal static partial class HuntTests
     }
 
     private sealed partial class FakeReader : IWowSkillObservationSource, IWowHuntObservationSource, IWowHuntCareObservationSource,
-        IWowCharacterObservationSource, IWowSpiritHealerObservationSource
+        IWowCharacterObservationSource, IWowSpiritHealerObservationSource, IWowSelectionTrackingSource
     {
+        internal Func<Guid>? TrackingSelection;
+        public SkillObservation<SelectionTrackingFrame> ObserveSelectionTracking(SkillGameSession session, Guid candidate, CancellationToken token)
+        {
+            var ui=RecoveryUiRead?.Invoke()??RecoveryUi;
+            var pose=PoseRead?.Invoke()??Pose;
+            var monsters=MonsterRead?.Invoke()??Monsters;
+            var unit=monsters.Value.Units.FirstOrDefault(m=>m.Id==candidate);
+            return Observe(new SkillObservation<SelectionTrackingFrame>(new(session,candidate,TrackingSelection?.Invoke() ?? World.Target.Id,World.Life,
+                World.OnTaxi??false,World.Position.Point,unit?.Position,unit is not null,
+                pose.Value.Fields.Camera?.Projection,ui.Cursor),
+                pose.Complete&&RecoveryUiComplete&&monsters.Complete));
+        }
         internal bool Fail;
         internal bool SessionMissing;
         internal Func<SkillGameSession?>? SessionRead;
@@ -1298,6 +1304,17 @@ internal static partial class HuntTests
         public SkillObservation<HuntCareSnapshot> ObserveCareInput(SkillGameSession session, CareAction action, CancellationToken token) =>
             CareInputRead is { } read ? Observe(read(action)) : ObserveCare(session, token);
         public SkillGameSession? GetSession() => SessionRead is { } read ? read() : SessionMissing ? null : Scope;
+        public bool UsesPetBindings { get; set; }
+        internal int StartupReads;
+        internal SkillObservation<SkillCatalog>? FirstStartup;
+        internal SkillObservation<SkillCatalog> Startup = new(new(1, [], [
+            new(1, false, SkillBarActionKind.Spell, 883, ["OemPlus"]),
+            new(2, false, SkillBarActionKind.Spell, 982, ["D0"])]), true);
+        public SkillObservation<SkillCatalog> ObserveStartupCatalog(SkillGameSession session, CancellationToken token)
+        {
+            StartupReads++;
+            return StartupReads == 1 && FirstStartup is { } first ? first : Startup;
+        }
         public SkillObservation<SkillCatalog> ObserveCatalog(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token) =>
             CombatRead is { } read ? Observe(read()) : throw new NotSupportedException();

@@ -29,6 +29,10 @@ internal sealed class HardwareForm : Form
     private readonly Label _dmaStatus = new ConnectionStatusLabel();
     private readonly Label _kmStatus = new ConnectionStatusLabel();
     private readonly Label _message = StatusLabel();
+    private readonly Label _instructions = new()
+    {
+        Dock = DockStyle.Fill, ForeColor = SettingsPalette.Muted, Margin = Padding.Empty
+    };
     private readonly Button _refresh = MakeButton(UiText.Get("刷新 DMA"), "refreshDma");
     private readonly Button _check = MakeButton(UiText.Get("联通测试"), "checkHardware");
     private readonly Button _save = MakeButton(UiText.Get("保存配置"), "saveProfile", primary: true);
@@ -41,6 +45,7 @@ internal sealed class HardwareForm : Form
     private CancellationTokenSource? _operation;
     private bool _hydrating;
     private bool _ready;
+    private bool _readOnly;
     private bool _committing;
     private bool _closeAfterCommit;
     private (HardwareProfile Hardware, string Name)? _checkedCharacter;
@@ -120,13 +125,7 @@ internal sealed class HardwareForm : Form
     {
         _message.Text = UiText.Get("正在加载设备配置…");
         if (_prepare is not null)
-        {
-            if (!await _prepare(this, token))
-            {
-                if (!IsDisposed) Close();
-                return;
-            }
-        }
+            _readOnly = !await _prepare(this, token);
         if (_showAccountList)
             await ReloadAccountsAsync(null, token);
         else
@@ -138,6 +137,12 @@ internal sealed class HardwareForm : Form
         }
         if (IsDisposed) return;
         _ready = true;
+        if (_readOnly)
+        {
+            _instructions.Text = _message.Text = UiText.Get("账号运行中，设备/角色配置只读。停止任务后重新打开可编辑。");
+            _dmaStatus.Text = _kmStatus.Text = UiText.Get("未测试");
+            return;
+        }
         await RefreshAsync(token);
     }
 
@@ -163,11 +168,8 @@ internal sealed class HardwareForm : Form
             Text = heading, Font = new Font(Font.FontFamily, 19, FontStyle.Bold),
             Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty
         }, 0, 0);
-        intro.Controls.Add(new Label
-        {
-            Text = UiText.Get("填好设备信息后，先点「联通测试」，通过后再保存。"),
-            Dock = DockStyle.Fill, ForeColor = SettingsPalette.Muted, Margin = Padding.Empty
-        }, 0, 1);
+        _instructions.Text = UiText.Get("填好设备信息后，先点「联通测试」，通过后再保存。");
+        intro.Controls.Add(_instructions, 0, 1);
         root.Controls.Add(intro, 0, 0);
 
         var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = _showAccountList ? 2 : 1, Margin = Padding.Empty };
@@ -395,7 +397,7 @@ internal sealed class HardwareForm : Form
                 {
                     if (!_discovery.IsBindingOccupied(saved.DmaBindingKey, saved.DmaInstanceId) &&
                         !_discovery.Devices.Any(device => device.Matches(saved.DmaBindingKey)))
-                        _dma.Items.Add(OfflineDevice(saved.DmaBindingKey, saved.DmaInstanceId, saved.DmaName));
+                        _dma.Items.Add(OfflineDevice(saved.DmaBindingKey, saved.DmaInstanceId, saved.DmaName) with { SavedOnly = _readOnly });
                 }
                 _dma.Items.Add(UnboundDevice);
                 if (unbound)
@@ -408,7 +410,7 @@ internal sealed class HardwareForm : Form
                     x.Device.Matches(key) && string.Equals(x.Device.InstanceId, instance, StringComparison.OrdinalIgnoreCase));
                 if (match is null)
                 {
-                    match = OfflineDevice(key, instance, previousName ?? UiText.Get("已保存 DMA"));
+                    match = OfflineDevice(key, instance, previousName ?? UiText.Get("已保存 DMA")) with { SavedOnly = _readOnly };
                     _dma.Items.Add(match);
                 }
                 _dma.SelectedItem = match;
@@ -459,6 +461,7 @@ internal sealed class HardwareForm : Form
         var location = _dma.SelectedItem switch
         {
             UnboundOption => UiText.Get("保存后，此账号不绑定硬件。"),
+            DeviceOption { SavedOnly: true } => UiText.Get("已保存设备（只读）"),
             DeviceOption { Online: false } => UiText.Get("已保存设备当前未发现"),
             DeviceOption { Device.CanBind: false } => UiText.Get("USB 设备绑定不唯一"),
             DeviceOption choice => choice.Device.Location,
@@ -491,6 +494,7 @@ internal sealed class HardwareForm : Form
 
     private async Task RefreshAsync(CancellationToken token)
     {
+        if (_readOnly) return;
         if (_showAccountList && _accountList.Items.Count == 0)
         {
             _message.Text = UiText.Get("请先在主界面添加账号。");
@@ -526,6 +530,7 @@ internal sealed class HardwareForm : Form
 
     private async Task CheckAsync(CancellationToken token)
     {
+        if (_readOnly) return;
         _checkedCharacter = null;
         _message.Text = UiText.Get("正在测试所选读取编号和 KMBox 地址…");
         _dmaStatus.Text = _kmStatus.Text = UiText.Get("测试中");
@@ -562,6 +567,7 @@ internal sealed class HardwareForm : Form
 
     private async Task SaveProfileAsync(CancellationToken token)
     {
+        if (_readOnly) return;
         var draft = Draft();
         var unbound = _account is not null && Equals(_dma.SelectedItem, UnboundDevice);
         _message.Text = UiText.Get("正在核对设备配置…");
@@ -635,11 +641,11 @@ internal sealed class HardwareForm : Form
     private void SetBusy(bool busy)
     {
         _accountList.Enabled = _ready && !busy;
-        var canEdit = _ready && !busy && (!_showAccountList || _accountList.SelectedItem is AccountProfile);
+        var canEdit = _ready && !_readOnly && !busy && (!_showAccountList || _accountList.SelectedItem is AccountProfile);
         _profileName.Enabled = _dma.Enabled = _endpoint.Enabled = canEdit;
         _ip.Enabled = _port.Enabled = _mac.Enabled = canEdit;
         _save.Enabled = _check.Enabled = canEdit;
-        _refresh.Enabled = !busy;
+        _refresh.Enabled = !busy && !_readOnly;
         _cancel.Enabled = busy;
     }
 
@@ -674,10 +680,11 @@ internal sealed class HardwareForm : Form
         public override string ToString() => UiText.Get("未绑定");
     }
 
-    private sealed record DeviceOption(DmaDeviceChoice Device, bool Online)
+    private sealed record DeviceOption(DmaDeviceChoice Device, bool Online, bool SavedOnly = false)
     {
         public override string ToString()
         {
+            if (SavedOnly) return Device.Name;
             if (!Online)
                 return UiText.Format("{0} · 未连接", Device.Name);
             return Device.Location.Length == 0 ? Device.Name : $"{Device.Name} · {Device.Location}";

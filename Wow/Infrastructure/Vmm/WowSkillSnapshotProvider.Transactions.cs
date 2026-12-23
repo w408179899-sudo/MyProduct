@@ -23,6 +23,9 @@ internal sealed partial class WowSkillSnapshotProvider
     private const int TradeConfirmationIntervalMs = 80;
     private const int TradeProgressIntervalMs = 3_000;
     private const int TradeNoChangeMs = 5_000;
+    private const int RepairNoChangeMs = 15_000;
+    // Deferred reconciliation normally polls every three seconds.
+    private const int RepairMaxSampleGapMs = 5_000;
     internal event Action? TradeConfirmed;
     private PendingSale? _pendingSale;
     private PendingRepair? _pendingRepair;
@@ -60,7 +63,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var skipped = new SaleConfirmation(pending.Item, SaleOutcome.Skipped);
         return await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
             ct => ConfirmTradeAsync(pending.Trace, () => _pendingSale == pending, () => Observe(ct),
-                () => _pendingSale = null, ct, checkTrading, wait, finishOnNoChange: false), token).ConfigureAwait(false)
+                () => _pendingSale = null, ct, checkTrading, wait), token).ConfigureAwait(false)
             ?? new(pending.Item, SaleOutcome.Unconfirmed);
 
         TradeSample<SaleConfirmation> Observe(CancellationToken cancellation)
@@ -81,28 +84,34 @@ internal sealed partial class WowSkillSnapshotProvider
         Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
         if (Volatile.Read(ref _pendingRepair) is not { } pending) return null;
-        return await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
+        var result = await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
             ct => ConfirmTradeAsync(pending.Trace, () => _pendingRepair == pending, () => Observe(ct),
-                () => _pendingRepair = null, ct, checkTrading, wait), token).ConfigureAwait(false) is not null;
+                () => _pendingRepair = null, ct, checkTrading, wait,
+                unchangedMs: TradeStore is null ? TradeNoChangeMs : RepairNoChangeMs), token).ConfigureAwait(false);
+        return result is { Repaired: true };
 
-        TradeSample<RepairInventory> Observe(CancellationToken cancellation)
+        TradeSample<RepairConfirmation> Observe(CancellationToken cancellation)
         {
             var current = ReadTradeResult(RepairResult, pending.Trace.Stamp, cancellation);
             if (current is null) return new(Missing: "item_durability");
             ItemDurability? unresolved = null;
             uint? observedDurability = null;
             var unresolvedCount = 0;
+            var unchanged = pending.Damaged.Length > 0 && current.Value.Items.Length == pending.Damaged.Length;
             foreach (var before in pending.Damaged)
             {
                 var after = current.Value.Items.FirstOrDefault(item => item.Id == before.Id);
+                unchanged &= after == before;
                 if (after is not null && after.Current == before.Maximum && after.Maximum == before.Maximum) continue;
                 unresolvedCount++;
                 if (unresolved is not null) continue;
                 unresolved = before;
                 observedDurability = after?.Current;
             }
-            return new(unresolved is null ? current.Value : null, Version: current.Stamp.Version, ItemId: unresolved?.Id,
-                Durability: observedDurability, Maximum: unresolved?.Maximum, UnresolvedCount: unresolvedCount);
+            return new(unresolved is null ? new RepairConfirmation(true) : null, Version: current.Stamp.Version,
+                ItemId: unresolved?.Id, Durability: observedDurability, Maximum: unresolved?.Maximum,
+                UnresolvedCount: unresolvedCount, UnchangedResult: unchanged ? new RepairConfirmation(false) : null,
+                WaitingFor: unchanged ? "repair_durability_unchanged" : "repair_durability_changed_or_missing");
         }
     }
 
@@ -127,7 +136,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private async Task<T?> ConfirmTradeAsync<T>(TradeTrace trace, Func<bool> isPending, Func<TradeSample<T>> observe,
         Action clear, CancellationToken token, Func<CancellationToken, Task>? checkTrading = null,
-        bool wait = true, bool finishOnNoChange = true) where T : class
+        bool wait = true, int unchangedMs = TradeNoChangeMs) where T : class
     {
         var nextSafetyCheck = Environment.TickCount64 + 1_000;
         TradeSample<T> sample = default;
@@ -163,19 +172,20 @@ internal sealed partial class WowSkillSnapshotProvider
                         return Finish("manual_restart_inventory_deducted");
                     }
                     if (Interlocked.Exchange(ref trace.Interrupted, 0) != 0) trace.UnchangedSince = null;
-                    if (sample.Missing is not null || (!finishOnNoChange && sample.UnchangedResult is null)) trace.UnchangedSince = null;
+                    // Only a complete match against the original submission can retire an unchanged trade.
+                    // Never count a pause between visits, or a replay of the same repair publication.
+                    if (sample.Missing is not null || sample.UnchangedResult is null)
+                        trace.UnchangedSince = null;
                     else
                     {
-                        var observed = (sample.Quantity, sample.ItemId, sample.Durability, sample.UnresolvedCount);
-                        if (observed != trace.LastObserved) trace.UnchangedSince = now;
-                        else trace.UnchangedSince ??= now;
-                        trace.LastObserved = observed;
-                    }
-                    if (now - trace.UnchangedSince >= TradeNoChangeMs)
-                    {
-                        if (sample.UnchangedResult is { } skipped)
-                            return Finish("skipped_unchanged", skipped, confirmed: false);
-                        if (finishOnNoChange && TradeStore is null) return Finish("no_confirmed_change");
+                        if (ReferenceEquals(trace.Channel, RepairResult) &&
+                            (now - trace.LastSampleAt > RepairMaxSampleGapMs || sample.Version <= trace.LastVersion))
+                            trace.UnchangedSince = null;
+                        trace.LastSampleAt = now;
+                        trace.LastVersion = sample.Version;
+                        trace.UnchangedSince ??= now;
+                        if (now - trace.UnchangedSince >= unchangedMs)
+                            return Finish("skipped_unchanged", sample.UnchangedResult, confirmed: false);
                     }
                     if (now >= trace.NextReportAt)
                     {
@@ -246,7 +256,8 @@ internal sealed partial class WowSkillSnapshotProvider
         internal long? UnchangedSince { get; set; }
         // A caller can time out outside the capture gate. Reset the next poll under the gate.
         internal int Interrupted;
-        internal (uint? Quantity, Guid? Item, uint? Durability, int? Unresolved) LastObserved { get; set; }
+        internal long LastSampleAt { get; set; }
+        internal long? LastVersion { get; set; }
         internal int Attempts { get; set; }
         internal int Missed { get; set; }
         internal long CaptureMs { get; set; }
@@ -271,6 +282,7 @@ internal sealed partial class WowSkillSnapshotProvider
         where T : class;
 
     private sealed record PendingSale(TradeTrace Trace, BagItem Item);
+    private sealed record RepairConfirmation(bool Repaired);
     private sealed record PendingRepair(TradeTrace Trace, ItemDurability[] Damaged, IReadOnlySet<Guid> Ids);
     private sealed record PendingAuction(TradeTrace Trace, AuctionWindowUi Opened, BagItem Item, uint Quantity)
     {

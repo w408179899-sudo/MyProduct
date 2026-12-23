@@ -4,7 +4,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed partial class WowRecoveryUi
 {
-    // 71542 FontString.GetTextColor. Verify the default-color branch, RGB load and alpha load.
+    // 71619 FontString.GetTextColor. Verify the default-color branch, RGB load and alpha load.
     private uint? _fontColorOffset;
 
     internal static uint ResolveFontColorOffset(ReadOnlySpan<byte> code)
@@ -20,7 +20,7 @@ internal sealed partial class WowRecoveryUi
 
     internal bool? ReadHunterRange(int slot, int page)
     {
-        var offset = _fontColorOffset ??= ResolveFontColorOffset(memory.Relative(0x96E42C, 41));
+        var offset = _fontColorOffset ??= ResolveFontColorOffset(memory.Relative(0x970D0C, 41));
         var script = ReadFrameScript();
         foreach (var (command, name) in WowActionBindings.Buttons(slot, page, false))
         {

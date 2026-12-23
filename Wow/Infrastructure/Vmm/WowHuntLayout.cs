@@ -11,19 +11,19 @@ internal sealed record WowHuntLayout(uint GhostOffset, byte GhostMask, uint Comb
     // UnitIsGhost, UnitIsTapDenied, corpse lootability and C_Map.GetCorpseMapPosition.
     internal static WowHuntLayout Resolve(Func<uint, int, byte[]> readRelative)
     {
-        var ghost = Match(0x1F38864, "F6 84 8E ?? ?? ?? ?? 40 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
-        var unit = Match(0x1F03F2B, "48 85 C0 74 ?? F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
-        var tap = Match(0x1F43D8B, "48 85 C0 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
-        var loot = Match(0x286338D, "F6 81 ?? ?? ?? ?? 04 74 ?? B8 01 00 00 00 C3");
-        const uint corpseCode = 0x114AF23;
-        const uint corpseCoordinatesCode = 0x29E92EC;
+        var ghost = Match(0x1E3D364, "F6 84 8E ?? ?? ?? ?? 40 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
+        var unit = Match(0x1E0AAFB, "48 85 C0 74 ?? F7 80 ?? ?? ?? ?? 00 00 08 00 74 ?? 40 0F B6 C7");
+        var tap = Match(0x1E482DB, "48 85 C0 74 ?? F6 80 ?? ?? ?? ?? 10 74 ?? 40 0F B6 C7");
+        var loot = Match(0x276074D, "F6 81 ?? ?? ?? ?? 04 74 ?? B8 01 00 00 00 C3");
+        const uint corpseCode = 0x10F4C53;
+        const uint corpseCoordinatesCode = 0x28E8686;
         var corpse = Match(corpseCode, "48 8D 0D ?? ?? ?? ?? F3 0F 7F 45 E7 E8 ?? ?? ?? ?? F3 0F 10 6D 97");
         var coordinates = Match(corpseCoordinatesCode, "F2 0F 10 43 ?? F2 0F 11 07 8B 43 ?? 89 47 08 E9");
         var record = (long)corpseCode + 7 + ReadInt32LittleEndian(corpse.AsSpan(3));
         var coordinatesFunction = (long)corpseCode + 17 + ReadInt32LittleEndian(corpse.AsSpan(13));
         Require(ReadUInt32LittleEndian(tap.AsSpan(7)) == ReadUInt32LittleEndian(loot.AsSpan(2)) &&
             record is > 0x1000 and < WowClientOffsets.ImageSize &&
-            coordinatesFunction + 0x2FC == corpseCoordinatesCode && coordinates[11] == coordinates[4] + 8,
+            coordinatesFunction + 0x306 == corpseCoordinatesCode && coordinates[11] == coordinates[4] + 8,
             "挂机字段布局未通过校验。");
         return new(ReadUInt32LittleEndian(ghost.AsSpan(12)), ghost[16], ReadUInt32LittleEndian(unit.AsSpan(7)),
             ReadUInt32LittleEndian(tap.AsSpan(7)), tap[11], loot[6], (uint)record, coordinates[4], coordinates[11]);

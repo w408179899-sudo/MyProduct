@@ -4,19 +4,41 @@ namespace Wow.Tests;
 
 internal static class WowClientOffsetTests
 {
+    public static void CurrentClient71619Durability()
+    {
+        var equipment = Convert.FromHexString("4C8DB8609400000F297424208BD3498BCFE8");
+        var field = Convert.FromHexString("8BAF9C010000488B03488BCBFF5008A808");
+        var layout = new WowInventoryLayout(0, 0, 0).WithDurability((rva, size) =>
+            (rva == 0x2DDFDA8 ? equipment : rva == 0x2738459 ? field : throw new IOException())[0..size]);
+        Require(layout.DurabilityOffset == 0x19C);
+        var changed = equipment.ToArray();
+        changed[3] ^= 1;
+        Expect<InvalidDataException>(() => new WowInventoryLayout(0, 0, 0).WithDurability((rva, size) =>
+            (rva == 0x2DDFDA8 ? changed : field)[0..size]));
+    }
+
+    public static void CurrentClient71619Identity()
+    {
+        var current = WowClientOffsets.Current;
+        Require(current.SourceBuild == new Version(1, 60, 1, 71619));
+        Require(current.SourceExecutableSha256 == "bd8296da7c215b2d7c397563510215027ee1c5d6ecf9f4267e1f26fd01119d55");
+        Require(WowClientOffsets.TimeDateStamp == 0x6B29E40E && WowClientOffsets.ImageSize == 0x8943000);
+        Require(Reference(new Version(1, 60, 1, 71542)).CodeSignatures.Count == 48);
+    }
+
     private static readonly Version WorldBuild = new(1, 60, 1, 70790);
     private static readonly Version BusinessBuild = new(1, 60, 1, 71037);
-    private static readonly Version NavigationBuild = new(1, 60, 1, 71542);
+    private static readonly Version NavigationBuild = new(1, 60, 1, 71619);
     private const string WorldSha256 = "7498ac61c0ce76a80fab800ae9238123bbf85293813354e056b4505fa06dc4c4";
     private const string BusinessSha256 = "b48415b18ec7118af788dba5595814580d15a34323792644889ce2d0bb6b6b81";
-    private const string NavigationSha256 = "406624cfad1002a54521a6851c05d59a6f45b778b1f3af1dcf71822afc869305";
+    private const string NavigationSha256 = "bd8296da7c215b2d7c397563510215027ee1c5d6ecf9f4267e1f26fd01119d55";
 
     public static void CurrentOffsetsAreAvailableDirectly()
     {
         var world = Reference(WorldBuild);
         var business = Reference(BusinessBuild);
         var navigation = WowClientOffsets.Current;
-        Require(WowClientOffsets.ReferenceProfiles.Count == 5
+        Require(WowClientOffsets.ReferenceProfiles.Count == 6
             && world.SourceExecutableSha256 == WorldSha256
             && business.SourceExecutableSha256 == BusinessSha256
             && Reference(new Version(1, 60, 1, 71309)).CodeSignatures.Count == 48
@@ -24,20 +46,21 @@ internal static class WowClientOffsetTests
             && Reference(new Version(1, 60, 1, 71427)).CodeSignatures.Count == 48);
         Require(navigation.SourceBuild == NavigationBuild && navigation.SourceExecutableSha256 == NavigationSha256);
         Require(world.CodeSignatures.Count == 0 && business.CodeSignatures.Count == 0);
-        Require(WowClientOffsets.TimeDateStamp == 0x6B23368A && WowClientOffsets.ImageSize == 0x8A73000);
+        Require(WowClientOffsets.TimeDateStamp == 0x6B29E40E && WowClientOffsets.ImageSize == 0x8943000);
         Require(navigation.CodeSignatures.Count == 48
             && navigation.CodeSignatures.Count(signature => signature.SourceLine.HasValue) == 45
             && navigation.CodeSignatures.Select(signature => signature.Pattern).Distinct(StringComparer.Ordinal).Count() == 48);
         var previous = Reference(new Version(1, 60, 1, 71427));
-        CheckPattern("Quest目标结果字段", 0x1B0AC87, "488D5528488BCBE86D07EEFE488B0B4C8D059F4EA90341B9040000008BD7E856517302488D5550");
-        CheckPattern("SpellHistory静态对象", 0x26C9574, "F687780100000475128B5530488D0D691A8A03458BC6E8E1AE0500E8");
+        CheckPattern("Quest目标结果字段", 0x19E4BF2, "488D5528488BCBE86D07EEFE488B0B4C8D059F4EA90341B9040000008BD7E856517302488D5550");
+        CheckPattern("SpellHistory静态对象", 0x25C3F4D, "F687780100000475128B5538488D0D60818703458BC6E898A90500E8");
 
         void CheckPattern(string name, uint rva, string hex)
         {
             var bytes = Convert.FromHexString(hex);
             var current = navigation.CodeSignatures.Single(signature => signature.Name == name);
             Require(current.MatchRva == rva && WowSkillSignatures.Matches(bytes, current.Pattern));
-            Require(!WowSkillSignatures.Matches(bytes, previous.CodeSignatures.Single(signature => signature.Name == name).Pattern));
+            var prior = name == "SpellHistory静态对象" ? Reference(new Version(1, 60, 1, 71542)) : previous;
+            Require(!WowSkillSignatures.Matches(bytes, prior.CodeSignatures.Single(signature => signature.Name == name).Pattern));
         }
 
         Require(business.FindSection("world") is null && business.FindSection("position") is null
@@ -68,9 +91,9 @@ internal static class WowClientOffsetTests
         Field(business, "inventory", "MoneyOffset", "PlayerObject", 0x67E8, WowOffsetType.UInt64);
         Field(business, "pet-actions", "PetActionSlotsRva", "Module", 0x65AB140, WowOffsetType.UInt32);
 
-        Field(navigation, "world", "WorldPointerRva", "Module", 0x83CB048, WowOffsetType.Pointer64);
-        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x83CB0C8, WowOffsetType.Pointer64);
-        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x61E8680, WowOffsetType.Pointer64);
+        Field(navigation, "world", "WorldPointerRva", "Module", 0x829C108, WowOffsetType.Pointer64);
+        Field(navigation, "world", "ObjectManagerPointerRva", "Module", 0x829C188, WowOffsetType.Pointer64);
+        Field(navigation, "camera", "CameraRootPointerRva", "Module", 0x60B9740, WowOffsetType.Pointer64);
         Field(navigation, "world", "PlayerTableOffset", "ObjectManager", 0x60, WowOffsetType.ObjectTable);
         Field(navigation, "world", "ObjectGuidOffset", "Object", 0x10, WowOffsetType.Guid128);
         Field(navigation, "position", "WorldXOffset", "Position", 0x7C, WowOffsetType.Float32);

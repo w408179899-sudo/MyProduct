@@ -326,7 +326,7 @@ internal static partial class HuntTests
             Check(!await limited.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
                 moves == limit && input.LeftButtons.Count == 0, $"未对准时最多吸附 {limit} 次且不点击");
         }
-        foreach (var gain in new[] { 2, 1 })
+        foreach (var gain in new[] { 2d, 1d, .5d })
         {
             moves = 0;
             reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
@@ -334,11 +334,11 @@ internal static partial class HuntTests
             {
                 moves++;
                 var pos = reader.RecoveryUi.Cursor.Position;
-                reader.RecoveryUi = new(Scope, new(new(pos.X + gain * dx, pos.Y + gain * dy), bounds));
+                reader.RecoveryUi = new(Scope, new(new(pos.X + (int)Math.Round(gain * dx), pos.Y + (int)Math.Round(gain * dy)), bounds));
                 if (gain == 1)
                     reader.Monsters = new(new(Scope, [unit with { Position = new(10, -.11m * moves, -1.15m) }]), true);
             };
-            Check(await Select() && moves <= 4 && input.LeftButtons.SequenceEqual(["down", "up"]),
+            Check(await Select() && moves <= (gain == .5 ? 3 : 4) && input.LeftButtons.SequenceEqual(["down", "up"]),
                 gain == 2 ? "光标实际位移翻倍后修正，不来回振荡" : "跟上每轮横移约十像素的怪物");
             input.LeftButtons.Clear();
         }
@@ -348,9 +348,33 @@ internal static partial class HuntTests
         moves = 0;
         Check(!await Select() && !await Select() && !await Select() && moves == 2 &&
             input.LeftButtons.Count == 0, "同一目标连续两次无法定位时暂停重试");
+        var updatedPosition=new HuntRoutePoint(10,-.5m,-1.15m);
+        var updatedCursor=camera.Project(updatedPosition,bounds,settings)!.Value;
+        reader.Monsters=new(new(Scope,[unit]),true);
+        reader.RecoveryUi=new(Scope,new(updatedCursor,bounds));
+        var rosterReads=0;
+        reader.MonsterRead=()=>{rosterReads++;return reader.Monsters;};
+        reader.RecoveryUiRead=()=>
+        {
+            if(rosterReads>0)reader.Monsters=new(new(Scope,[unit with {Position=updatedPosition}]),true);
+            return reader.RecoveryUi;
+        };
+        input.LeftButtons.Clear();
+        moves=0;
+        input.OnMouseMove=(_,_)=>moves++;
+        var latestAim=new DmaHuntSession(provider,input,input,monsterSnap:settings);
+        Check(await latestAim.TryInputAsync(reader.World,HuntInput.SelectEnemy,default,candidate:unit.Id) &&
+            moves==0 && input.LeftButtons.SequenceEqual(["down","up"]),"读取镜头和界面后重新核验目标位置，不能点击旧投影");
+        reader.MonsterRead=null;
+        reader.RecoveryUiRead=null;
+        reader.Monsters=new(new(Scope,[unit]),true);
+        reader.RecoveryUi=new(Scope,new(new(480,300),bounds));
+        input.LeftButtons.Clear();
         var natural = new DmaHuntSession(provider, input, input, logger: motionLog, monsterSnap: settings,
             pointMouseMovement: Wow.Core.Input.PointMouseMovementMode.Natural);
         var steps = new List<Point>();
+        Guid SelectedAfterClick() => input.LeftButtons.Count == 2 ? unit.Id : reader.World.Target.Id;
+        reader.TrackingSelection = SelectedAfterClick;
         input.OnMouseMove = (dx, dy) =>
         {
             steps.Add(new(dx, dy));
@@ -358,11 +382,38 @@ internal static partial class HuntTests
             reader.RecoveryUi = new(Scope, new(new(current.X + dx, current.Y + dy), bounds));
         };
         Check(await natural.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
-            steps.Count > 1 && steps.All(step => Math.Abs(step.X) <= 8 && Math.Abs(step.Y) <= 8) &&
-            input.LeftButtons.SequenceEqual(["down", "up"]), "自然移动微步接近并重新核验目标后只点一次");
-        Check(Equals(motionLog.Entries.Last(e => e.EventName == "mouse.move").Fields!["context"], $"selection/{unit.Id:D}/1") &&
-            motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["aimTrace"]?.ToString()?.Contains("mode=Natural") == true,
-            "自然移动和选怪结果可按目标关联");
+            steps.Count > 1 && steps.All(step=>Math.Abs(step.X)<=8&&Math.Abs(step.Y)<=8) &&
+            input.LeftButtons.SequenceEqual(["down", "up"]), "自然模式选怪复用清包自然微步并重新核验目标后只点一次");
+        Check(motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["aimTrace"]?.ToString() is { } aimTrace &&
+            aimTrace.Contains("mode=Natural") && aimTrace.Contains("tracking"),
+            "吸附日志保留鼠标模式和跟随样本计数");
+        reader.RecoveryUi = new(Scope, new(new(480,300),bounds));
+        input.LeftButtons.Clear();
+        var followMoves=0;
+        input.OnMouseMove=(dx,dy)=>
+        {
+            followMoves++;
+            var cursor=reader.RecoveryUi.Cursor.Position;
+            reader.RecoveryUi=new(Scope,new(new(cursor.X+dx,cursor.Y+dy),bounds));
+        };
+        var targetUpdates=0;
+        reader.RecoveryUiRead=()=>
+        {
+            reader.Monsters=new(new(Scope,[unit with {Position=new(10,-.11m*Math.Min(6,++targetUpdates),-1.15m)}]),true);
+            return reader.RecoveryUi;
+        };
+        var fastNatural = new DmaHuntSession(provider,input,input,logger:motionLog,
+            monsterSnap:settings with {MaxMoves=3},pointMouseMovement:Wow.Core.Input.PointMouseMovementMode.Natural);
+        Check(await fastNatural.TryInputAsync(reader.World,HuntInput.SelectEnemy,default,candidate:unit.Id) &&
+            followMoves>1 && targetUpdates>=6 && input.LeftButtons.SequenceEqual(["down","up"]),"同一条自然轨迹跟随横移目标，不重启整段移动");
+        reader.RecoveryUiRead=null;
+        reader.Monsters=new(new(Scope,[unit]),true);
+        input.OnMouseMove=(dx,dy)=>
+        {
+            steps.Add(new(dx,dy));
+            var cursor=reader.RecoveryUi.Cursor.Position;
+            reader.RecoveryUi=new(Scope,new(new(cursor.X+dx,cursor.Y+dy),bounds));
+        };
         foreach (var (x, y, correct) in new[] { (5, -5, false), (-5, 5, false), (6, 0, true), (0, -6, true) })
         {
             input.LeftButtons.Clear();
@@ -375,23 +426,51 @@ internal static partial class HuntTests
         input.LeftButtons.Clear();
         reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
         var updateCursor = input.OnMouseMove;
-        var naturalHybrid = new DmaHuntSession(provider, input, input, monsterSnap: settings with { Hybrid = true },
+        var naturalHybrid = new DmaHuntSession(provider, input, input, logger:motionLog, monsterSnap: settings with { Hybrid = true },
             pointMouseMovement: Wow.Core.Input.PointMouseMovementMode.Natural);
         var shiftedPoint = new HuntRoutePoint(10, -.65m, -1.15m);
         var shifted = unit with { Position = shiftedPoint };
+        reader.RecoveryUi = new(Scope, new(new(640, 360), bounds));
+        var postReads = 0;
+        steps.Clear();
+        reader.TrackingSelection = () =>
+        {
+            if (input.LeftButtons.Count != 2) return reader.World.Target.Id;
+            if (++postReads == 2) reader.Monsters = new(new(Scope, [shifted]), true);
+            return reader.RecoveryUi.Cursor.Position.X > 660 ? unit.Id : reader.World.Target.Id;
+        };
+        input.FailLeftDown = true;
+        Check(await naturalHybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+            postReads > 2 && steps.Count > 0 && input.LeftButtons.SequenceEqual(["down", "up"]) &&
+            motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["result"]?.ToString() == "confirmed",
+            "左键回执不确定时也要跟随横移目标直到新快照确认，不能重发点击");
+        input.FailLeftDown = false;
+        input.LeftButtons.Clear();
+        reader.Monsters = new(new(Scope, [unit]), true);
+        reader.RecoveryUi = new(Scope, new(new(640, 360), bounds));
+        reader.TrackingSelection = null;
+        var postMiss = false;
+        Check(await naturalHybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id,
+                onMouseMiss: () => postMiss = true) && !postMiss && input.LeftButtons.SequenceEqual(["down", "up"]) &&
+            motionLog.Entries.Last(e => e.EventName == "hunt.select.input").Fields!["result"]?.ToString() == "pending",
+            "选中反馈超时仍保留已提交状态，不能触发混合模式补选");
+        reader.TrackingSelection = SelectedAfterClick;
+        input.LeftButtons.Clear();
+        reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));
         steps.Clear();
         input.OnMouseMove = (dx, dy) =>
         {
             updateCursor!(dx, dy);
             if (steps.Count == 1) reader.Monsters = new(new(Scope, [shifted]), true);
         };
-        Check(await naturalHybrid.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+        var hybridSelected=await naturalHybrid.TryInputAsync(reader.World,HuntInput.SelectEnemy,default,candidate:unit.Id);
+        Check(hybridSelected &&
             camera.Project(shiftedPoint, bounds, settings) is { } updated &&
             Math.Abs(reader.RecoveryUi.Cursor.Position.X - updated.X) <= settings.TolerancePixels &&
             Math.Abs(reader.RecoveryUi.Cursor.Position.Y - updated.Y) <= settings.TolerancePixels &&
-            steps.Count > 1 && steps.All(step => Math.Abs(step.X) <= 8 && Math.Abs(step.Y) <= 8) &&
+            steps.Count > 1 && steps.All(step=>Math.Abs(step.X)<=8&&Math.Abs(step.Y)<=8) &&
             input.LeftButtons.SequenceEqual(["down", "up"]) && input.Keys.Count == 0,
-            "混合选怪的鼠标分支也使用自然移动，怪物横移后重新瞄准，只点击一次且不补 Tab");
+            $"混合选怪自然跟随 selected={hybridSelected} steps={steps.Count} cursor={reader.RecoveryUi.Cursor.Position} buttons={string.Join(",",input.LeftButtons)} track={System.Text.Json.JsonSerializer.Serialize(motionLog.Entries.LastOrDefault(e=>e.EventName=="mouse.track")?.Fields)}");
         input.LeftButtons.Clear();
         reader.Monsters = new(new(Scope, [unit]), true);
         reader.RecoveryUi = new(Scope, new(new(480, 300), bounds));

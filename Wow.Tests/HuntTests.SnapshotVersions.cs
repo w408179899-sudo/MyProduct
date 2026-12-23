@@ -226,11 +226,11 @@ internal static partial class HuntTests
                 "win32kbase", "MapModule", "ReadWindows(" }.Any(provider.Contains),
                 $"{name} 登录和退出不得依赖 Windows 桌面布局或前台窗口。");
         }
-        foreach (var name in new[] { "WowGameLoginSession.cs", "WowGameExitSession.cs" })
+        foreach (var name in new[] { "WowGameLoginSession.cs", "WowGameExitSession.cs", "PlayerLogout.cs" })
         {
             var path = Path.Combine(vmm, name);
             var code = File.ReadAllText(path);
-            Check(!new[] { "WowReadOnlyVmm", "WowSkillReader", "WowLoginWindows", ".MapModule(", ".ObserveGameExit(", ".ObserveCharacterSelection(" }
+            Check(!new[] { "WowReadOnlyVmm", "WowSkillReader", "WowLoginWindows", ".MapModule(", ".ObserveGameExit(", ".ObserveCharacterSelection(", ".ObservePlayers(", ".ReadPlayers(", "IWowPlayerSource" }
                 .Any(value => code.Contains(value, StringComparison.Ordinal)), $"{name} 只能使用快照 Provider 提供的读数和动作复核。");
         }
     }

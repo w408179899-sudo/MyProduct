@@ -1,0 +1,515 @@
+{
+  "clientBuild": "1.60.1.71619",
+  "officialExecutableSha256": "bd8296da7c215b2d7c397563510215027ee1c5d6ecf9f4267e1f26fd01119d55",
+  "timestamp": "0x6B29E40E",
+  "imageSize": "0x8943000",
+  "capturedCodeSha256": "2bef5e1e812d5e795ac548d4ede3edd070d0001a66c7f5200b2d3ee19bb480a4",
+  "capturedTextStart": "0x1000",
+  "capturedTextEnd": "0x434CAFC",
+  "signatures": [
+    {
+      "name": "GameObject\u904D\u5386",
+      "rva": "0x2FD6320",
+      "Pattern": "8B 47 0C 39 86 90 00 00 00 0F 85 ?? ?? ?? ?? 83 F9 20 74 ?? 81 F9 00 01 00 00",
+      "uniqueMatches": 1,
+      "bytes": "8B470C3986900000000F858600000083F920741881F900010000"
+    },
+    {
+      "name": "NPC\u901A\u7528\u529F\u80FD\u6807\u5FD7",
+      "rva": "0x6DC6D5",
+      "Pattern": "F6 83 04 1D 00 00 01",
+      "uniqueMatches": 1,
+      "bytes": "F683041D000001"
+    },
+    {
+      "name": "\u4FEE\u7406NPC",
+      "rva": "0x2DDF919",
+      "Pattern": "F7 80 04 1D 00 00 00 10 00 00 74 ?? B0 01 48 83 C4 28 C3 32 C0",
+      "uniqueMatches": 1,
+      "bytes": "F780041D0000001000007407B0014883C428C332C0"
+    },
+    {
+      "name": "\u98DE\u884C\u7BA1\u7406\u5458",
+      "rva": "0x2773DF6",
+      "Pattern": "F7 83 04 1D 00 00 00 20 00 00 74 ?? 48 8B D6 48 8B CB E8",
+      "uniqueMatches": 1,
+      "bytes": "F783041D000000200000741A488BD6488BCBE8"
+    },
+    {
+      "name": "\u51FA\u79DF\u98DE\u884C\u72B6\u6001",
+      "rva": "0x1E4EC6B",
+      "Pattern": "48 85 C0 74 12 F7 80 58 1E 00 00 00 00 10 00 74 06 40 0F B6 C7 EB 02 32 C0",
+      "uniqueMatches": 1,
+      "bytes": "4885C07412F780581E0000000010007406400FB6C7EB0232C0"
+    },
+    {
+      "name": "FrameScript\u5168\u5C40\u72B6\u6001",
+      "rva": "0x6C42C0",
+      "Pattern": "48 89 5C 24 08 57 48 83 EC 30 48 8B 3D ?? ?? ?? ?? 0F B6 DA",
+      "uniqueMatches": 1,
+      "bytes": "48895C2408574883EC30488B3DA7559D070FB6DA"
+    },
+    {
+      "name": "\u4E16\u754C\u5750\u6807",
+      "rva": "0x2F0110",
+      "Pattern": "40 53 48 83 EC 40 45 33 C9 48 8D 41 08 48 85 C9 48 8B DA 49 0F 44 C1 4C 8B 00 49 83 E0 FE 74 ?? 4D 8B 50 08 41 8B 4A 30 85 C9",
+      "uniqueMatches": 1,
+      "bytes": "40534883EC404533C9488D41084885C9488BDA490F44C14C8B004983E0FE747B4D8B5008418B4A3085C9"
+    },
+    {
+      "name": "\u5BF9\u8C61\u7BA1\u7406\u5668",
+      "rva": "0x2083ADB",
+      "Pattern": "4C 89 68 D8 4C 8B EA 48 8B 15 ?? ?? ?? ?? 4C 89 70 D0 E8 ?? ?? ?? ?? 48 8D 55 90",
+      "uniqueMatches": 1,
+      "bytes": "4C8968D84C8BEA488B159F8621064C8970D0E8AE830000488D5590"
+    },
+    {
+      "name": "\u5A01\u80C1\u54C8\u5E0C\u67E5\u627E",
+      "rva": "0x27A7D40",
+      "Pattern": "48 83 EC 08 83 79 48 FF 4C 8B D9 0F 84 ?? ?? ?? ?? 4C 8B 4A 08 4C 8B 12",
+      "uniqueMatches": 1,
+      "bytes": "4883EC08837948FF4C8BD90F84DB0000004C8B4A084C8B12"
+    },
+    {
+      "name": "Quest\u7F13\u5B58\u548C\u76EE\u6807\u6570\u7EC4",
+      "rva": "0x2AAC1EB",
+      "Pattern": "4D 69 C7 48 01 00 00 4C 03 87 40 2E 00 00 41 F6 40 18 08 75 ?? 41 8B 48 04 83 E9 01",
+      "uniqueMatches": 1,
+      "bytes": "4D69C7480100004C0387402E000041F6401808750E418B480483E901"
+    },
+    {
+      "name": "Quest\u76EE\u6807\u7ED3\u679C\u5B57\u6BB5",
+      "rva": "0x19E4BF2",
+      "Pattern": "48 8D 55 28 48 8B CB E8 ?? ?? ?? ?? 48 8B 0B 4C 8D 05 ?? ?? ?? ?? 41 B9 04 00 00 00 8B D7 E8 ?? ?? ?? ?? 48 8D 55 50",
+      "uniqueMatches": 1,
+      "bytes": "488D5528488BCBE8023400FF488B0B4C8D05C478B10341B9040000008BD7E8DB337502488D5550"
+    },
+    {
+      "name": "Quest\u7F13\u5B58\u76EE\u6807\u6570\u91CF",
+      "rva": "0x2AAC1B6",
+      "Pattern": "48 8B 9F 48 2E 00 00 83 E0 02 89 85 ?? ?? ?? ?? 0F 95 C1",
+      "uniqueMatches": 1,
+      "bytes": "488B9F482E000083E0028985F81D00000F95C1"
+    },
+    {
+      "name": "\u4EFB\u52A1\u6570\u91CF\u548C\u6570\u7EC4",
+      "rva": "0x2ABC864",
+      "Pattern": "3B 15 ?? ?? ?? ?? 4C 8B E9 44 8B FA 0F 83 ?? ?? ?? ?? 48 8D ?? ?? ?? ?? ??",
+      "uniqueMatches": 1,
+      "bytes": "3B153E557F054C8BE9448BFA0F8309050000488D05833754FD"
+    },
+    {
+      "name": "\u4EFB\u52A1\u8BB0\u5F55\u5927\u5C0F",
+      "rva": "0x2ABC884",
+      "Pattern": "4F 8D 04 FF 4A 8D 34 86",
+      "uniqueMatches": 1,
+      "bytes": "4F8D04FF4A8D3486"
+    },
+    {
+      "name": "Aura\u69FD\u904D\u5386",
+      "rva": "0x2797110",
+      "Pattern": "89 54 24 10 56 57 41 54 41 55 41 56 41 57 48 83 EC 28 F7 81 D0 02 00 00 00 40 00 00",
+      "uniqueMatches": 1,
+      "bytes": "89542410565741544155415641574883EC28F781D002000000400000"
+    },
+    {
+      "name": "\u89D2\u8272\u540D\u5B57",
+      "rva": "0x2777860",
+      "Pattern": "0F B6 43 24 48 8D 0D ?? ?? ?? ?? F6 04 81 40 0F 84 ?? ?? ?? ?? 48 8D 53 10",
+      "uniqueMatches": 1,
+      "bytes": "0FB64324488D0D259FAA02F60481400F8483000000488D5310"
+    },
+    {
+      "name": "\u80CC\u5305GUID\u8868",
+      "rva": "0x2C8F660",
+      "Pattern": "40 53 48 83 EC 20 48 63 D9 85 C9 78 ?? 83 FB 17 73 ?? 83 FB 05 7C ??",
+      "uniqueMatches": 1,
+      "bytes": "40534883EC204863D985C9782A83FB17732583FB057C09"
+    },
+    {
+      "name": "\u4E0B\u843D\u72B6\u6001",
+      "rva": "0x1E03F23",
+      "Pattern": "48 8B 80 A8 00 00 00 48 8B 88 90 01 00 00 48 0F BA E1 0B 73 ?? 48 0F BA E1 0A",
+      "uniqueMatches": 1,
+      "bytes": "488B80A8000000488B8890010000480FBAE10B730D480FBAE10A"
+    },
+    {
+      "name": "\u88C5\u5907\u5B9E\u4F8B\u5FEB\u7167",
+      "rva": "0x2E01918",
+      "Pattern": "48 8B 15 ?? ?? ?? ?? 48 85 D2 0F 84 ?? ?? ?? ?? 48 8B 02 48 39 47 10 0F 85",
+      "uniqueMatches": 1,
+      "bytes": "488B1549716F054885D20F8436FFFFFF488B02483947100F85"
+    },
+    {
+      "name": "\u8010\u4E45\u5EA6",
+      "rva": "0x25AA756",
+      "Pattern": "48 8B D9 48 81 C1 A0 00 00 00 48 8B 01 FF 50 08 A8 08 74 ?? 33 C0 48 83 C4 20 5B C3 8B 83 9C 01 00 00",
+      "uniqueMatches": 1,
+      "bytes": "488BD94881C1A0000000488B01FF5008A808740833C04883C4205BC38B839C010000"
+    },
+    {
+      "name": "\u80CC\u5305\u7EDF\u4E00\u69FD\u6620\u5C04",
+      "rva": "0x2C8F753",
+      "Pattern": "48 85 C0 74 ?? 89 3E 85 DB 0F 89 ?? ?? ?? ?? 48 8D 88 60 94 00 00 49 89 0E 83 FB FC 74 ?? 83 FB FD",
+      "uniqueMatches": 1,
+      "bytes": "4885C07446893E85DB0F8980000000488D886094000049890E83FBFC746583FBFD"
+    },
+    {
+      "name": "\u6D3B\u52A8\u5BA0\u7269GUID\u6570\u7EC4",
+      "rva": "0x2B4CCE4",
+      "Pattern": "48 39 1D ?? ?? ?? ?? 76 ?? 48 8B 05 ?? ?? ?? ?? 0F 10 00 0F 11 44 24 20 EB ?? 48 89 5C 24 20 48 89 5C 24 28 41 B9 52 07 00 00",
+      "uniqueMatches": 1,
+      "bytes": "48391DA58C76057611488B05948C76050F10000F11442420EB0A48895C242048895C242841B952070000"
+    },
+    {
+      "name": "\u56FE\u817E\u8BB0\u5F55\u6570\u7EC4",
+      "rva": "0x1CE1D29",
+      "Pattern": "49 63 C6 48 6B C8 38 48 8D 05 ?? ?? ?? ?? 48 03 C8 74 ?? 48 8B 41 10 48 C1 E8 3A 84 C0",
+      "uniqueMatches": 1,
+      "bytes": "4963C6486BC838488D0559B765044803C87467488B411048C1E83A84C0"
+    },
+    {
+      "name": "Unit OwnerGUID",
+      "rva": "0x2B4CD5A",
+      "Pattern": "48 8D 8F 88 1D 00 00 41 B9 E5 5A 00 00 4C 8D 05 ?? ?? ?? ?? BA 40 00 00 00 E8",
+      "uniqueMatches": 1,
+      "bytes": "488D8F881D000041B9E55A00004C8D050226AC02BA40000000E8"
+    },
+    {
+      "name": "\u653B\u51FB\u5224\u5B9A",
+      "rva": "0x2772930",
+      "Pattern": "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20 0F B6 41 24",
+      "uniqueMatches": 1,
+      "bytes": "48895C241048896C24184889742420574883EC200FB64124"
+    },
+    {
+      "name": "\u602A\u7269\u904D\u5386",
+      "rva": "0x2FD6309",
+      "Pattern": "8B 4A 08 48 8D 15 ?? ?? ?? ?? 0F B6 46 24 85 0C 82 0F 84 ?? ?? ?? ??",
+      "uniqueMatches": 1,
+      "bytes": "8B4A08488D157DB424020FB64624850C820F8495000000"
+    },
+    {
+      "name": "SpellHistory\u9759\u6001\u5BF9\u8C61",
+      "rva": "0x25C3F4D",
+      "Pattern": "F6 87 78 01 00 00 04 75 ?? 8B 55 38 48 8D 0D ?? ?? ?? ?? 45 8B C6 E8 ?? ?? ?? ?? E8",
+      "uniqueMatches": 1,
+      "bytes": "F687780100000475128B5538488D0D60818703458BC6E898A90500E8"
+    },
+    {
+      "name": "\u51B7\u5374\u8282\u70B9\u904D\u5386",
+      "rva": "0x261EAC6",
+      "Pattern": "49 8B 55 40 0F 29 74 24 50 F6 C2 01 75 ?? 48 85 D2 75 ?? 33 D2 0F 1F 44 00 00 F6 C2 01 75 ?? 48 85 D2 74 ?? 48 8B 42 08 39 6A 10",
+      "uniqueMatches": 1,
+      "bytes": "498B55400F29742450F6C20175054885D2750733D20F1F440000F6C20175414885D2743C488B4208396A10"
+    },
+    {
+      "name": "\u62FE\u53D6\u69FD\u6570\u7EC4",
+      "rva": "0x2B40834",
+      "Pattern": "48 8B 05 ?? ?? ?? ?? 83 F8 FF 0F 44 05 ?? ?? ?? ?? 66 0F 6E C8",
+      "uniqueMatches": 1,
+      "bytes": "488B050D8A870383F8FF0F4405037E8703660F6EC8"
+    },
+    {
+      "name": "\u62FE\u53D6\u69FD\u8BB0\u5F55",
+      "rva": "0x2B40F3E",
+      "Pattern": "48 8D 14 49 48 C1 E2 06 48 8D 05 ?? ?? ?? ?? 41 83 F8 FF",
+      "uniqueMatches": 1,
+      "bytes": "488D144948C1E206488D05FB7687034183F8FF"
+    },
+    {
+      "name": "\u5C38\u4F53\u6709\u65E0\u62FE\u53D6\u7269",
+      "rva": "0x2760730",
+      "Pattern": "48 83 B9 28 1E 00 00 00 7F ?? 8B 81 DC 04 00 00 85 C0 74 ?? 2B D0 C1 EA 1F 84 D2",
+      "uniqueMatches": 1,
+      "bytes": "4883B9281E0000007F228B81DC04000085C074092BD0C1EA1F84D2"
+    },
+    {
+      "name": "\u65BD\u6CD5",
+      "rva": "0x2FD92D2",
+      "Pattern": "45 8B B7 EC 03 00 00 4C 8D 8D 30 02 00 00 45 33 C0 44 89 B5 38 02 00 00",
+      "uniqueMatches": 1,
+      "bytes": "458BB7EC0300004C8D8D300200004533C04489B538020000"
+    },
+    {
+      "name": "\u5F15\u5BFC",
+      "rva": "0x2FD9A3B",
+      "Pattern": "44 8B A0 24 04 00 00 ?? ?? ?? ?? 41 8B D4",
+      "uniqueMatches": 1,
+      "bytes": "448BA0240400004C8D4D77418BD4"
+    },
+    {
+      "name": "\u5BF9\u8C61\u7C7B\u578B\u8868",
+      "rva": "0x2FD6309",
+      "Pattern": "8B 4A 08 48 8D 15 ?? ?? ?? ?? 0F B6 46 24 85 0C 82",
+      "uniqueMatches": 1,
+      "bytes": "8B4A08488D157DB424020FB64624850C82"
+    },
+    {
+      "name": "TargetGUID\u5B57\u6BB5",
+      "rva": "0x2FACE40",
+      "Pattern": "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 30 48 8B F1 48 8B DA 48 8D 4C 24 20",
+      "uniqueMatches": 1,
+      "bytes": "48895C24084889742410574883EC30488BF1488BDA488D4C2420"
+    },
+    {
+      "name": "WorldFrame\u548C\u76F8\u673A",
+      "rva": "0x32859B",
+      "Pattern": "48 8B 05 ?? ?? ?? ?? 33 F6 48 85 C0 74 ?? 48 8B 88 80 04 00 00",
+      "uniqueMatches": 1,
+      "bytes": "488B059E11D90533F64885C07409488B8880040000"
+    },
+    {
+      "name": "\u76F8\u673A\u4F4D\u7F6E\u548C\u65CB\u8F6C\u77E9\u9635",
+      "rva": "0x325A0C",
+      "Pattern": "48 8B 05 ?? ?? ?? ?? 48 89 3D ?? ?? ?? ?? 48 89 3D ?? ?? ?? ?? 48 85 C0 74 07 48 8B B8 80 04 00 00 F2 0F 10 03 48 8D 4F 1C",
+      "uniqueMatches": 1,
+      "bytes": "488B052D3DD90548893DF6FCD80548893DDFFCD8054885C07407488BB880040000F20F1003488D4F1C"
+    },
+    {
+      "name": "\u79FB\u52A8\u901F\u5EA6",
+      "rva": "0x2750F3E",
+      "Pattern": "48 8B 86 A8 00 00 00 F3 0F 10 80 34 02 00 00",
+      "uniqueMatches": 1,
+      "bytes": "488B86A8000000F30F108034020000"
+    },
+    {
+      "name": "\u7B49\u7EA7",
+      "rva": "0x287AC30",
+      "Pattern": "0F B6 81 3C 1E 00 00 C3",
+      "uniqueMatches": 1,
+      "bytes": "0FB6813C1E0000C3"
+    },
+    {
+      "name": "\u7269\u54C1\u69FD\u89E3\u6790",
+      "rva": "0x2853A88",
+      "Pattern": "48 8B C3 48 C1 E0 04 48 03 47 08",
+      "uniqueMatches": 1,
+      "bytes": "488BC348C1E00448034708"
+    },
+    {
+      "name": "\u5F53\u524D\u80FD\u91CF",
+      "rva": "0x2FD79C3",
+      "Pattern": "48 98 44 8B 8C 86 C0 1B 00 00",
+      "uniqueMatches": 1,
+      "bytes": "4898448B8C86C01B0000"
+    },
+    {
+      "name": "\u6700\u5927\u80FD\u91CF",
+      "rva": "0x2FD7AC2",
+      "Pattern": "83 F8 FF 74 15 8B C0 44 0F B6 C6 41 8B 8C 81 F0 20 00 00 E8 ?? ?? ?? ??",
+      "uniqueMatches": 1,
+      "bytes": "83F8FF74158BC0440FB6C6418B8C81F0200000E866FDFFFF"
+    },
+    {
+      "name": "\u88C5\u5907GUID\u5BB9\u5668",
+      "rva": "0x2853A40",
+      "Pattern": "48 89 5C 24 08 57 48 83 EC 20 80 79 20 00 48 8B F9 8B DA 74 ?? 8D 43 C1 83 F8 08",
+      "uniqueMatches": 1,
+      "bytes": "48895C2408574883EC2080792000488BF98BDA74198D43C183F808"
+    },
+    {
+      "name": "\u961F\u4F0D\u56E2\u961F\u5168\u5C40",
+      "rva": "0x2FAE9B4",
+      "Pattern": "4C 8B 35 ?? ?? ?? ?? 4D 85 F6 4C 0F 44 35 ?? ?? ?? ?? 4D 85 F6 0F 84 ?? ?? ?? ?? 41 8B AE 7C 01 00 00",
+      "uniqueMatches": 1,
+      "bytes": "4C8B35152528034D85F64C0F4435022528034D85F60F84F1000000418BAE7C010000"
+    },
+    {
+      "name": "\u5173\u7CFB\u8BA1\u7B97",
+      "rva": "0x2771500",
+      "Pattern": "48 89 5C 24 10 48 89 6C 24 18 56 57 41 54 41 56 41 57 48 83 EC 20 48 8B FA 48 8B D9 48 3B D1",
+      "uniqueMatches": 1,
+      "bytes": "48895C241048896C241856574154415641574883EC20488BFA488BD9483BD1"
+    },
+    {
+      "name": "\u5355\u4F4D\u7B49\u7EA7\u8986\u76D6\u53CA\u539F\u59CB\u7B49\u7EA7",
+      "rva": "0x2793720",
+      "Pattern": "8B 8B 3C 1E 00 00 85 C9 75 06 8B 8B 38 1E 00 00",
+      "uniqueMatches": 1,
+      "bytes": "8B8B3C1E000085C975068B8B381E0000"
+    },
+    {
+      "name": "\u602A\u7269\u8840\u91CF\u548C\u5B58\u6D3B",
+      "rva": "0x1E3A7F5",
+      "Pattern": "48 85 C0 74 ?? 4C 39 B0 28 1E 00 00 7E ?? F7 80 60 1E 00 00 00 20 00 00 0F 84",
+      "uniqueMatches": 1,
+      "bytes": "4885C0742B4C39B0281E00007E1CF780601E0000002000000F84"
+    },
+    {
+      "name": "\u602A\u7269\u6700\u5927\u8840\u91CF",
+      "rva": "0x2FD7A95",
+      "Pattern": "48 8B 80 30 1E 00 00 B9 FF FF FF 7F 48 3B C1 44 0F B6 C6 40 0F B6 D7 0F 4E C8 E8",
+      "uniqueMatches": 1,
+      "bytes": "488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E8"
+    }
+  ],
+  "extraAnchors": [
+    {
+      "name": "WorldPointer",
+      "rva": "0x2EC0C9",
+      "bytes": "488B053800FB074885C074080F104424"
+    },
+    {
+      "name": "NameCacheRoot",
+      "rva": "0x2510816",
+      "bytes": "41B001488D0DA08B8D03E88BECF3FD"
+    },
+    {
+      "name": "NameCacheLookup",
+      "rva": "0x44F4C3",
+      "bytes": "488D71284C8BC2488BDA488D542420488BCEE866BBF2FF488B4424204885C00F95C24885C0741DF680E00100000174144883C018488B5C2450488B74"
+    },
+    {
+      "name": "FontStringColor",
+      "rva": "0x970D0C",
+      "bytes": "488B7D40F68777010000027409C74538FFFFFFFFEB1E8B87480100008945380FB6877401000088453B"
+    },
+    {
+      "name": "CorpseCall",
+      "rva": "0x10F4C53",
+      "bytes": "488D0D06A1D504F30F7F45E7E81C377F01F30F106D97"
+    },
+    {
+      "name": "CorpseCoordinates",
+      "rva": "0x28E8686",
+      "bytes": "F20F104340F20F11078B4348894708"
+    },
+    {
+      "name": "RepairSlots",
+      "rva": "0x2DDFDA8",
+      "bytes": "4C8DB8609400000F297424208BD3498BCFE8"
+    },
+    {
+      "name": "DurabilityField",
+      "rva": "0x2738459",
+      "bytes": "8BAF9C010000488B03488BCBFF5008"
+    },
+    {
+      "name": "FactionTemplate",
+      "rva": "0x27717F1",
+      "bytes": "488D0D48B28805E883A1E6FD"
+    },
+    {
+      "name": "FactionStanding",
+      "rva": "0x2B6EC34",
+      "bytes": "488D0D856D74054803C00FB64CC10EEB"
+    },
+    {
+      "name": "Hearthstone",
+      "rva": "0x2FCFE60",
+      "bytes": "4883EC388B15E2D92D054C8D4C24404533C0488D0D47C62A03E802BB60FD"
+    }
+  ],
+  "layouts": {
+    "skills": {
+      "World": {
+        "ObjectManagerRva": 136954248,
+        "TypeTableRva": 86120336,
+        "HealthOffset": 7720,
+        "MaxHealthOffset": 7728,
+        "DeathFlagsOffset": 7776,
+        "DeadMask": 8192,
+        "NpcFlagsOffset": 7428
+      },
+      "Book": 139396704,
+      "ActionSlots": 137079008,
+      "MainPage": 137084728,
+      "PetSlots": 104567424,
+      "ActivePets": 137058696,
+      "BonusPage": 99001680,
+      "PageFlags": 137084732,
+      "KeyByCommand": 103289728,
+      "CommandByKey": 98748304,
+      "SpellNames": 103213248,
+      "SelectedTarget": 134847496,
+      "History": 98812096,
+      "GameClock": 101106188,
+      "CastSpellOffset": 1004,
+      "ChannelSpellOffset": 1060,
+      "ActionRequirements": 137083904,
+      "ActionResources": 137084320,
+      "SpellMisc": 134223280,
+      "SpellRange": 134215584,
+      "MiscCache": 103447360,
+      "CacheDifficulty": 98461668,
+      "WorldDifficulty": 137032828,
+      "KeyCommandCount": 98748024,
+      "KeyCommandRows": 98748000,
+      "OverrideKeyCount": 98748536,
+      "OverrideKeyRows": 98748512,
+      "AlternateKeys": 98748384,
+      "AlternateKeyFlag1": 70651148,
+      "AlternateKeyFlag2": 104029435,
+      "AlternateKeyFlag3": 136962193
+    },
+    "recovery": {
+      "GhostOffset": 9944,
+      "GhostMask": 16,
+      "CombatFlagsOffset": 7768,
+      "DynamicFlagsOffset": 148,
+      "TapDeniedMask": 16,
+      "LootableMask": 4,
+      "CorpseRva": 98889056,
+      "CorpseX": 64,
+      "CorpseZ": 72
+    },
+    "loot": {
+      "SoftInteract": 101390704,
+      "Sources": 104562368,
+      "SourceSelector": 104564288,
+      "Slots": 104564296,
+      "SlotSelector": 104567368,
+      "UnitFlags": 7768,
+      "UnitFlags3": 7776,
+      "DynamicFlags": 148,
+      "SkinFlag": 67108864,
+      "SkinBlockedFlag": 131072,
+      "SkinReadyFlag": 64
+    },
+    "petCombat": {
+      "ActivePetsRva": 137058696,
+      "OwnerOffset": 7560,
+      "TargetOffset": 7608,
+      "CombatFlagsOffset": 7768,
+      "InCombatMask": 524288
+    },
+    "mana": {
+      "ClassOffset": 7709,
+      "IndexTable": 137028440,
+      "CurrentOffset": 7104,
+      "MaximumOffset": 8432,
+      "TypesPerClass": 30
+    },
+    "names": {
+      "Table": 98472936,
+      "Active": 480,
+      "NameOffset": 41,
+      "ActiveMask": 1
+    },
+    "inventory": {
+      "EquippedBags": 137091360,
+      "ItemTable": 103191408,
+      "ItemSparseTable": 103119872,
+      "DurabilityOffset": 412,
+      "InstanceRecords": 98801952
+    },
+    "wallet": 26600,
+    "merchant": {
+      "Goods": 137173976,
+      "EnabledOffset": 600,
+      "EnabledMask": 15
+    },
+    "taxi": {
+      "FlightOffset": 7768,
+      "FlightMask": 1048576,
+      "NpcOffset": 7428,
+      "NpcMask": 8192
+    },
+    "monsterRank": {
+      "TemplateOffset": 288,
+      "OverrideOffset": 7852,
+      "RankOffset": 128
+    }
+  }
+}

@@ -37,10 +37,10 @@ internal static class InventoryTests
         var state = Allocate(0x100);
         var render = Allocate(0x50);
         var cursor = Allocate(0xE40);
-        Code(0x6BA1D0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
-        Code(0x1B55622, "488B15", "488D45E833DB488945E8", 0x2010);
-        Code(0x15B18FE, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
-        Code(0x138E9A7, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
+        Code(0x6C42C0, "48895C2408574883EC30488B3D", "0FB6DA488BD1488BCF", 0x2000);
+        Code(0x1A89AD2, "488B15", "488D45E833DB488945E8", 0x2010);
+        Code(0x152939E, "488B05", "48894DD0C645D800C745DCFFFFFFFF", 0x2020);
+        Code(0x131E177, "0FB60D", "488D45E8488945F0C745DCFFFFFFFF", 0x2030);
         instructions[module + 0x2000] = BitConverter.GetBytes(state);
         instructions[module + 0x2010] = BitConverter.GetBytes(render);
         instructions[module + 0x2020] = BitConverter.GetBytes(cursor);
@@ -89,14 +89,14 @@ internal static class InventoryTests
 
         if (repairOnly)
         {
-            Code(0x2EE75A0, "4883EC28E8", "C744243005000000C644243401", 0x3000);
+            Code(0x2DDF8C0, "4883EC28E8", "C744243005000000C644243401", 0x3000);
             Code(0x3020, "488D05", "4883C428C3", 0x2038);
             var guid = new byte[16];
             WriteUInt64LittleEndian(guid.AsSpan(8), (8UL << 58) | (3488UL << 6));
             instructions[module + 0x2048] = guid;
-            instructions[module + 0x99F4CC] = Convert.FromHexString("488B5D408B8348010000894538");
-            instructions[module + 0x9B2F5C] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
-            instructions[module + 0xB5484C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
+            instructions[module + 0x99F88C] = Convert.FromHexString("488B5D408B8348010000894538");
+            instructions[module + 0x9B22CC] = Convert.FromHexString("488B5D408B831C010000D1E84022C7884530");
+            instructions[module + 0xB4144C] = Convert.FromHexString("488B5D40F683580200000F0F954530");
             var merchantFrame = Frame();
             WriteSingleLittleEndian(At(merchantFrame + 0x44, 4), .6f);
             var merchant = Table(merchantFrame);
@@ -774,7 +774,8 @@ internal static class InventoryTests
         Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items[1].Quality is null,
             "未经匹配的描述符应该保持品质未知。");
         ignoredReads.Clear();
-        ignoredReads.UnionWith([player + 0x9460, normalBag + 0xAC0]);
+        // 远程装备与主背包共用槽表头。允许核实武器，仍禁止遍历普通背包内容。
+        ignoredReads.UnionWith([0x38000 + 0x23 * 16, normalBag + 0xAC0]);
         var stock = units.ReadInventory(scope, layout, arrowsOnly: true, default).Arrows;
         Check(stock is { Quantity: 212, SlotCount: 3, FreeSlots: 0, Capacity: 600 } &&
             stock.SpaceFor(2512) == 0 && stock.SpaceFor(2515) == 188,
@@ -945,7 +946,7 @@ internal static class InventoryTests
             const int length = 32768;
             U64(manager + 0x1A0, length / 32);
             U64(manager + 0x1A8, table);
-            At(0x21200, 8 * 32).CopyTo(At(table, 8 * 32));
+            At(0x21200, 9 * 32).CopyTo(At(table, 9 * 32));
             At(table + 4 * 32, 32).CopyTo(At(last, 32));
             At(table + 4 * 32, 32).Clear();
             weaponIds[0].TryWriteBytes(At(ranged, 16));
@@ -977,6 +978,13 @@ internal static class InventoryTests
                 return Read(address, size);
             }
             var reader = new WowSkillUnits(new WowSkillMemory(module, skill, ReadTable));
+            Check(reader.ReadRangedWeapon(scope, layout, default).IsGun &&
+                reader.ReadCarriedArrows(scope, layout, default).Quiver is { ForGun: true, SlotCount: 0, Quantity: 0 },
+                "装备枪时不把箭袋计作弹药袋。");
+            weaponIds[1].TryWriteBytes(At(ranged, 16));
+            U32(0x51000 + 0x1A0, 40);
+            Check(reader.ReadRangedWeapon(scope, layout, default).EntryId == 19002, "换弓后核实远程装备。");
+            fullReads = blockReads = 0;
             Check(reader.ReadMaintenanceSupplies(scope, layout, default) is
                 { FreeBagSlots: 1, Arrows.Quantity: 212, NeedsRepair: true, HasBrokenEquipment: true },
                 "表尾缺 160 字节时，末个可读行的箭量和装备零耐久均应生效。");
@@ -984,7 +992,7 @@ internal static class InventoryTests
             Check(reader.ReadCarriedArrows(scope, layout, default).Quiver.Quantity == 212 &&
                 reader.ReadInventory(scope, layout, false, default).Inventory.Items.Length == 2 &&
                 reader.ReadBagExpansionContents(scope, layout, default).Capacity == 3 &&
-                reader.ReadRangedWeapon(scope, layout, default).IsGun, "背包、扩容、战斗箭量和远程装备均可核实。");
+                reader.ReadRangedWeapon(scope, layout, default).EntryId == 19002, "背包、扩容、战斗箭量和远程装备均可核实。");
             hole = 0x64000;
             Check(reader.ReadMaintenanceSupplies(scope, layout, default).Arrows.Quantity == 212, "缺页之后的有效行仍按原偏移核实。");
             changeRow = true;
@@ -1058,8 +1066,8 @@ internal static class InventoryTests
                     "完整槽位确认消失后移除旧物品。");
                 ids[0].TryWriteBytes(At(0x38000 + 0x23 * 16, 16));
             }
-            At(table + 7 * 32, 32).CopyTo(At(tail, 32));
-            At(table + 7 * 32, 32).Clear();
+            At(table + 8 * 32, 32).CopyTo(At(tail, 32));
+            At(table + 8 * 32, 32).Clear();
             hole = tail;
             CheckMissingPart(SupplyParts.Durability, tail);
             var missingWeapon = false;

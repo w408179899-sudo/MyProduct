@@ -23,6 +23,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private const int ActionBytes = SlotCount * 8;
     private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
         .RequireObserved("WorldPointerRva").Value;
+    internal AccountSkillSettings? RogueSkills { get; private set; }
+    private uint[] _sliceIds = [];
     private bool _hunterAttack;
     private uint[] _configured = [];
     private WowCombatBindings _combatBindings = new();
@@ -61,6 +63,10 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     internal void ConfigureCombatSkills(AccountAutomationSettings automation)
     {
         var settings = automation.Skills.ForAttack();
+        RogueSkills = settings.Enabled && settings.Rogue.Enabled && !automation.HunterEnabled ? settings : null;
+        _sliceIds = RogueSkills?.Priority.Where(skill => RoguePlanner.Identify(skill) == RogueAction.Slice)
+            .Select(skill => skill.SpellId).ToArray() ?? [];
+        if (_sliceIds.Length != 0) _sliceIds = _sliceIds.Append(5171u).Append(6774u).Distinct().ToArray();
         _huntOpening = automation.AutoHuntEnabled && settings.OpeningEnabled
             ? settings.Opening.Select(skill => skill.SpellId).ToHashSet() : [];
         _hunterMelee = automation.UsesHunterMelee ? settings.Melee.Select(skill => skill.SpellId).ToHashSet() : [];
@@ -68,11 +74,15 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var ids = automation.UsesHunterMelee ? _hunterRanged.Concat(_hunterMelee) :
             settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
         _hunterAttack = automation.AutoHuntEnabled && automation.HunterEnabled;
+        if (RogueSkills is not null) ids = settings.Priority.Where(skill => RoguePlanner.Identify(skill) != RogueAction.Unknown)
+            .Select(skill => skill.SpellId)
+            .Concat(settings.OpeningEnabled ? settings.Opening.Select(skill => skill.SpellId) : []);
         if (_hunterAttack) ids = ids.Append(MeleeStart.Spell);
         _configured = ids.Distinct().ToArray();
         _combatBindings.Configure(_configured);
     }
 
+    public bool UsesPetBindings => checkPetSummon;
     public bool NeedsCombatBindings => _combatBindings.NeedsCatalog;
     public void AcceptStartupBindings(PublishedWowSnapshot<StartupBindingSnapshot> publication) =>
         _combatBindings.Accept(publication);
@@ -266,7 +276,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
         var selector = _memory.Relative(layout.SelectedTarget, 20);
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
-            _huntSession == session ? _petCombat : null);
+            _huntSession == session ? _petCombat : null, RogueSkills is not null ? now : null, _sliceIds);
         var cooldowns = ReadCooldowns(token);
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
@@ -287,14 +297,23 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             {
                 token.ThrowIfCancellationRequested();
                 var slots = _combatBindings.Slots(id);
+                if (RogueSkills is not null && inputSpellId == id && slots is { } boundSlots)
+                {
+                    foreach (var slot in boundSlots)
+                    {
+                        if (slot.Keys.IsDefaultOrEmpty) continue;
+                        var address = layout.ActionSlots + (uint)((slot.Slot - 1) * 8);
+                        var action = ReadUInt64LittleEndian(_memory.Relative(address, 8));
+                        Require(DecodeAction(action) == (SkillBarActionKind.Spell, id), "盗贼技能栏位已变化。");
+                    }
+                }
                 if (_hunterAttack && id == MeleeStart.Spell)
                 {
                     if (units.Distance <= MeleeStart.Reach && requirements.Length != 0 && slots is { Length: > 0 } bound)
                     {
                         try
                         {
-                            var verified = inputSpellId == id ? VerifyAttackSlots(bound, page.Page, token) : bound;
-                            attack = new(_units.ReadAttackMode(session), verified);
+                            attack = new(_units.ReadAttackMode(session), bound);
                         }
                         catch (Exception error) when (IsReadIssue(error))
                         {
@@ -311,24 +330,25 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 var rangeVerified = true;
                 bool? hotkeyInRange = null;
                 var checkShot = false;
+                var checkOpeningRange = RogueSkills is not null && opening;
                 var hunterShot = _hunterAttack && (!melee || alsoRanged) && !HunterHawkSummon.IsSpell(id) &&
                     (inputSpellId is null or MeleeStart.Spell || inputSpellId == id);
                 if (requirements.Length != 0 && slots is { } candidates &&
                     candidates.Any(slot => !slot.Keys.IsDefaultOrEmpty &&
-                        (hunterShot || requirements[slot.Slot - 1] != 0 && resources[slot.Slot - 1] == 0)))
+                        (hunterShot || checkOpeningRange || requirements[slot.Slot - 1] != 0 && resources[slot.Slot - 1] == 0)))
                 {
                     try
                     {
                         range = _ranges.Read(id, difficulty ??= _ranges.ReadDifficulty());
-                        if (hunterShot && range is { Maximum: > 5 } shot && (shot.Minimum > 0 || (shot.Flags & 2) != 0))
+                        if (checkOpeningRange || hunterShot && range is { Maximum: > 5 } shot && (shot.Minimum > 0 || (shot.Flags & 2) != 0))
                         {
-                            checkShot = true;
+                            checkShot = hunterShot;
                             foreach (var slot in candidates)
                             {
                                 if (slot.Keys.IsDefaultOrEmpty) continue;
                                 var address = layout.ActionSlots + (uint)((slot.Slot - 1) * 8);
                                 var action = ReadUInt64LittleEndian(_memory.Relative(address, 8));
-                                Require(DecodeAction(action) == (SkillBarActionKind.Spell, id), "猎人远程技能槽位已变化。");
+                                Require(DecodeAction(action) == (SkillBarActionKind.Spell, id), "远程或起手技能槽位已变化。");
                                 hotkeyInRange = (_rangeUi ??= new(_memory)).ReadHunterRange(slot.Slot, page.Page);
                                 Require(ReadUInt64LittleEndian(_memory.Relative(address, 8)) == action, "远程技能已变化。");
                                 if (hotkeyInRange.HasValue) break;
@@ -341,8 +361,9 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                         if (!melee || alsoRanged || opening) failures.Add((id, error));
                     }
                 }
+                if (checkOpeningRange && !hotkeyInRange.HasValue) rangeVerified = false;
                 if (hunterShot && !rangeVerified) checkShot = true;
-                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot));
+                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot, checkOpeningRange));
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)
@@ -362,6 +383,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var frame = new SkillCombatFrame(session, units.Target.Id, false, now, units.Casting, units.CastStart, units.Channel,
             units.CastEnd, units.ChannelStart, units.ChannelEnd, false, cooldowns, ImmutableDictionary<uint, string?>.Empty)
         {
+            Rogue = units.Rogue,
             PlayerLife = observeCombatLife ? ReadCombatLife(session, token) : null
         };
         return new(frame, true)
@@ -373,22 +395,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources,
                 actions.ToImmutable(), difficulty, hawkSummons, attackLimit, attack)
         };
-    }
-
-    private ImmutableArray<SkillBarEntry> VerifyAttackSlots(ImmutableArray<SkillBarEntry> slots, int page, CancellationToken token)
-    {
-        _bindings.RefreshReverseHints(token, force: true);
-        var commands = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var verified = ImmutableArray.CreateBuilder<SkillBarEntry>();
-        foreach (var slot in slots)
-        {
-            if (slot.Keys.IsDefaultOrEmpty) continue;
-            var raw = _memory.Relative(_memory.Layout.ActionSlots + (uint)((slot.Slot - 1) * 8), 8);
-            if (DecodeAction(ReadUInt64LittleEndian(raw)) != (SkillBarActionKind.Spell, MeleeStart.Spell)) continue;
-            var (keys, complete) = _bindings.ObserveKeys(slot.Slot, page, false, token, commands);
-            if (complete && keys.Contains(slot.Keys[0])) verified.Add(slot);
-        }
-        return verified.ToImmutable();
     }
 
     private HuntLife? ReadCombatLife(SkillGameSession session, CancellationToken token)
