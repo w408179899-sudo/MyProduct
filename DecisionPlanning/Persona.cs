@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace DecisionPlanning;
 
@@ -18,7 +21,7 @@ public sealed record Persona(string Id, int Seed, ImmutableDictionary<string, in
     public static Persona Generate(string id, int seed)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        var rng = new Random(Mix(seed, id));
+        var rng = CreateStream(seed, id, "profile", 0, 0);
         string[] interests = ["combat", "exploration", "economy", "production", "leisure", "collection", "social", "growth"];
         int minutes = rng.Next(90, 181);
         return new(id, seed, interests.ToImmutableDictionary(name => name, _ => rng.Next(101)))
@@ -47,11 +50,14 @@ public sealed record Persona(string Id, int Seed, ImmutableDictionary<string, in
 
     // Process-independent streams. Polling a waiting decision cannot advance a draw.
     internal Random Stream(DateOnly day, string purpose, long sequence = 0) =>
-        new(Mix(unchecked((Mix(Seed, Id) * 397 + day.DayNumber) * 397 + sequence.GetHashCode()), purpose));
+        CreateStream(Seed, Id, purpose, day.DayNumber, sequence);
 
-    private static int Mix(int seed, string value)
+    private static Random CreateStream(int seed, string id, string purpose, int day, long sequence)
     {
-        foreach (char ch in value) seed = unchecked(seed * 31 + ch);
-        return seed;
+        // Diffuse adjacent sequence numbers before taking the first value of a seeded Random.
+        var key = FormattableString.Invariant($"{purpose}/{seed}/{day}/{sequence}/{id}");
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(Encoding.UTF8.GetBytes(key), digest);
+        return new Random(BinaryPrimitives.ReadInt32LittleEndian(digest) & int.MaxValue);
     }
 }

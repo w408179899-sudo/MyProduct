@@ -307,6 +307,234 @@ var tests = new (string Name, Action Body)[]
         json["Day"]!["Pending"]!.AsObject().Remove("Status");
         Throws<InvalidDataException>(() => DecisionFiles.Decode(json.ToJsonString()));
     }),
+    ("near-uniform choices have no strong dispatch-sequence correlation", () =>
+    {
+        var pool = Enumerable.Range(0, 20).Select(i => normal with
+        {
+            Id = i.ToString("D2"), MinMinutes = 1, MaxMinutes = 1, EnergyPerHour = 0
+        });
+        var catalog = new ActivityCatalog(pool);
+        var stats = new DecisionStatistics();
+        for (int i = 0; i < 100; i++)
+        {
+            var persona = Persona.Generate($"p-{i}", 321) with { PlanAdherence = 0, Patience = 100,
+                Curiosity = 0, MinDailyMinutes = 200, MaxDailyMinutes = 200 };
+            var engine = new DecisionEngine(catalog, persona);
+            engine.OpenDay(day, new());
+            var choices = new List<string>();
+            for (int j = 0; j < 200; j++)
+            {
+                var ticket = engine.Next(new()).Ticket!;
+                choices.Add(ticket.ActivityId);
+                engine.Report(ticket, Outcome.Completed, 1);
+            }
+            stats.AddDay(persona.Id, choices);
+        }
+        var result = stats.Summarize();
+        Console.WriteLine($"20k choices H={result.Entropy:F4} conditional={result.ConditionalEntropy:F4}");
+        Check(result.Entropy > 4.27 && result.ConditionalEntropy > 4.25);
+        Check(!Persona.Generate("Aa", 123).Interests.OrderBy(x => x.Key)
+            .SequenceEqual(Persona.Generate("BB", 123).Interests.OrderBy(x => x.Key)));
+    }),
+    ("explicit null pending and lost paused work fail closed", () =>
+    {
+        foreach (var outcome in new[] { Outcome.Running, Outcome.Confirming, Outcome.Yielded })
+        {
+            var engine = Engine(normal);
+            engine.OpenDay(day, new());
+            engine.Report(engine.Next(new()).Ticket!, outcome, 1);
+            var json = System.Text.Json.Nodes.JsonNode.Parse(DecisionFiles.Encode(engine.State))!;
+            json["Day"]!["Pending"] = null;
+            json["Day"]!["Paused"] = new System.Text.Json.Nodes.JsonObject();
+            json["Day"]!["LastYield"] = null;
+            Throws<InvalidDataException>(() => DecisionFiles.Decode(json.ToJsonString()));
+            var corrupted = engine.State with { Day = engine.State.Day! with
+                { Pending = null, Paused = ImmutableDictionary<string, Ticket>.Empty, LastYield = null } };
+            Throws<InvalidDataException>(() => new DecisionEngine(new ActivityCatalog([normal]), corrupted));
+        }
+    }),
+    ("known safety request takes priority over unknown requirements", () =>
+    {
+        var engine = Engine(normal, urgent with { Priority = Priority.Safety });
+        engine.OpenDay(day, new());
+        Equal("repair", engine.Next(new() { Required = ["missing", "repair"] }).Ticket?.ActivityId);
+    }),
+    ("resume applies both new bounds without repeating completed work", () =>
+    {
+        var engine = Engine(normal with { MinMinutes = 20 });
+        engine.OpenDay(day, new());
+        var first = engine.Next(new()).Ticket!;
+        engine.Report(first, Outcome.Yielded, 2);
+        foreach (int limit in new[] { 5, 30, 2 })
+        {
+            var spec = normal with { MinMinutes = limit, MaxMinutes = limit };
+            var restarted = new DecisionEngine(new ActivityCatalog([spec]), DecisionFiles.Decode(DecisionFiles.Encode(engine.State)));
+            var result = restarted.Next(new());
+            if (limit == 2) Check(result.Ticket is null);
+            else
+            {
+                Equal(limit, result.Ticket!.TargetMinutes);
+                Equal(first.WorkId, result.Ticket.WorkId);
+            }
+        }
+    }),
+    ("late confirmation can settle after 24 hours", () =>
+    {
+        var engine = Engine(normal);
+        engine.OpenDay(day, new());
+        var ticket = engine.Next(new()).Ticket!;
+        engine.Report(ticket, Outcome.Confirming, 1440);
+        engine.Report(ticket, Outcome.Completed, 1441);
+        Equal(1441, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)).Day!.SpentMinutes);
+        engine.OpenDay(day.AddDays(1), new());
+    }),
+    ("required failures back off across restart and recheck current demand", () =>
+    {
+        foreach (var priority in new[] { Priority.Maintenance, Priority.Safety })
+        {
+            var clock = new TestClock();
+            var catalog = new ActivityCatalog([normal, urgent with { Priority = priority, RetryDelaySeconds = 10 }]);
+            var engine = new DecisionEngine(catalog, user, clock: clock);
+            engine.OpenDay(day, new());
+            var ticket = engine.Next(needsRepair).Ticket!;
+            engine.Report(ticket, Outcome.Confirming, 0);
+            clock.Advance(20);
+            Equal(DecisionKind.Wait, engine.Next(needsRepair).Kind);
+            engine.Report(ticket, Outcome.Failed, 0);
+            var saved = DecisionFiles.Decode(DecisionFiles.Encode(engine.State));
+            engine = new DecisionEngine(catalog, saved, clock: clock);
+            clock.Advance(9);
+            Equal(DecisionKind.Blocked, engine.Next(needsRepair).Kind);
+            clock.Advance(1);
+            var retry = engine.Next(needsRepair).Ticket!;
+            Check(retry.WorkId != ticket.WorkId && retry.ActivityId == ticket.ActivityId);
+            engine.Report(retry, Outcome.Completed, 1);
+            Equal("walk", new DecisionEngine(catalog, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)), clock: clock)
+                .Next(new()).Ticket!.ActivityId);
+        }
+    }),
+    ("rollover policies preserve identity and charge only new minutes", () =>
+    {
+        foreach (var policy in Enum.GetValues<DayEndPolicy>())
+        {
+            var spec = normal with { MinMinutes = 20, DayEnd = policy, Requires = ["city"] };
+            var ready = new Situation { Facts = ["city"] };
+            var catalog = new ActivityCatalog([spec]);
+            var log = new List<DecisionEvent>();
+            var engine = new DecisionEngine(catalog, user, log.Add);
+            engine.OpenDay(day, ready);
+            var first = engine.Next(ready).Ticket!;
+            engine.Report(first, Outcome.Yielded, 7);
+            if (policy == DayEndPolicy.Finish)
+            {
+                Throws<InvalidOperationException>(() => engine.OpenDay(day.AddDays(1), ready));
+                engine.Report(engine.Next(ready).Ticket!, Outcome.Completed, 20);
+                engine.OpenDay(day.AddDays(1), ready);
+                continue;
+            }
+            var saved = DecisionFiles.Decode(DecisionFiles.Encode(engine.State));
+            engine.OpenDay(day.AddDays(1), new());
+            Equal(0, engine.State.Day!.SpentMinutes);
+            Equal(policy == DayEndPolicy.Resume, engine.State.Day.Paused.ContainsKey("walk"));
+            Check(log.Any(e => e.Name.StartsWith("rollover.")));
+            if (policy == DayEndPolicy.Cancel) continue;
+            engine = new DecisionEngine(catalog, saved);
+            engine.OpenDay(day.AddDays(1), ready);
+            engine = new DecisionEngine(catalog, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)));
+            var resumed = engine.Next(ready);
+            Equal(DecisionKind.Resume, resumed.Kind);
+            Equal(first.WorkId, resumed.Ticket!.WorkId);
+            Equal(day.AddDays(1), resumed.Ticket.Date);
+            engine.Report(resumed.Ticket, Outcome.Completed, 20);
+            Equal(13, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)).Day!.SpentMinutes);
+            Equal(20L, engine.State.Lifetime["walk"].Minutes);
+        }
+    }),
+    ("v1 failure migration and corrupt checkpoint never overwrites valid file", () =>
+    {
+        var engine = Engine(normal);
+        engine.OpenDay(day, new());
+        engine.Report(engine.Next(new()).Ticket!, Outcome.Failed, 0);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(DecisionFiles.Encode(engine.State))!;
+        legacy["Version"] = 1;
+        legacy.AsObject().Remove("RetryAfter");
+        var usage = legacy["Day"]!["Usage"]!["walk"]!.AsObject();
+        usage.Remove("Unsuccessful");
+        usage.Remove("CarriedMinutes");
+        var upgraded = DecisionFiles.Decode(legacy.ToJsonString());
+        Equal(2, upgraded.Version);
+        Equal(1, upgraded.Day!.Usage["walk"].Unsuccessful);
+        Equal(DecisionKind.Idle, new DecisionEngine(new ActivityCatalog([normal]), upgraded).Next(new()).Kind);
+        var folder = Directory.CreateTempSubdirectory("decision-upgrade-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "state.json");
+            DecisionFiles.Save(path, upgraded);
+            var corrupt = upgraded with { Day = upgraded.Day with { SpentMinutes = 5 } };
+            Throws<InvalidDataException>(() => DecisionFiles.Save(path, corrupt));
+            Equal(0, DecisionFiles.Load(path, user.Id).Day!.SpentMinutes);
+        }
+        finally { folder.Delete(true); }
+    }),
+    ("safety preempts finish and exhausted budget never starts unrelated work", () =>
+    {
+        var spec = normal with { DayEnd = DayEndPolicy.Finish, MinMinutes = 20 };
+        var profile = user with { MinDailyMinutes = 20, MaxDailyMinutes = 20 };
+        var catalog = new ActivityCatalog([spec, urgent with { Priority = Priority.Safety }]);
+        var engine = new DecisionEngine(catalog, profile);
+        engine.OpenDay(day, new());
+        var first = engine.Next(new()).Ticket!;
+        engine.Report(first, Outcome.Yielded, 5);
+        var guard = engine.Next(needsRepair).Ticket!;
+        Equal("repair", guard.ActivityId);
+        engine.Report(guard, Outcome.Completed, 20);
+        var resume = engine.Next(new()).Ticket!;
+        Equal(first.WorkId, resume.WorkId);
+        engine.Report(resume, Outcome.Completed, 20);
+        Equal(DecisionKind.End, engine.Next(new()).Kind);
+        Equal(40, engine.State.Day!.SpentMinutes);
+    }),
+    ("explicit paused cancellation rejects stale tickets and survives restart", () =>
+    {
+        var spec = normal with { DayEnd = DayEndPolicy.Finish, MinMinutes = 20 };
+        var engine = Engine(spec);
+        engine.OpenDay(day, new());
+        var first = engine.Next(new()).Ticket!;
+        engine.Report(first, Outcome.Yielded, 7);
+        var catalog = new ActivityCatalog([spec with { MinMinutes = 5, MaxMinutes = 5 }]);
+        engine = new DecisionEngine(catalog, engine.State);
+        Equal(DecisionKind.Blocked, engine.Next(new()).Kind);
+        Throws<InvalidOperationException>(() => engine.CancelPaused(first, "stale"));
+        engine.CancelPaused(engine.State.Day!.Paused["walk"], "limit_changed");
+        engine = new DecisionEngine(catalog, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)));
+        Equal(DecisionKind.Idle, engine.Next(new()).Kind);
+        engine.OpenDay(day.AddDays(1), new());
+        Equal(5, engine.Next(new()).Ticket!.TargetMinutes);
+    }),
+    ("prior day cooldown, missing prerequisites and multiple carry days", () =>
+    {
+        var clock = new TestClock();
+        var catalog = new ActivityCatalog([normal with { DayEnd = DayEndPolicy.Resume, MinMinutes = 20 }, urgent]);
+        var engine = new DecisionEngine(catalog, user, clock: clock);
+        engine.OpenDay(day, new());
+        var first = engine.Next(new()).Ticket!;
+        engine.Report(first, Outcome.Yielded, 6);
+        engine.Report(engine.Next(needsRepair).Ticket!, Outcome.Failed, 2);
+        engine.OpenDay(day.AddDays(1), new());
+        Equal(DecisionKind.Blocked, engine.Next(needsRepair).Kind);
+        clock.Advance(30);
+        var veto = needsRepair with { Blocked = ImmutableDictionary<string, string>.Empty.Add("repair", "closed") };
+        Equal(DecisionKind.Blocked, engine.Next(veto).Kind);
+        var second = engine.Next(new()).Ticket!;
+        Equal(first.WorkId, second.WorkId);
+        engine.Report(second, Outcome.Yielded, 10);
+        engine.OpenDay(day.AddDays(2), new());
+        engine = new DecisionEngine(catalog, DecisionFiles.Decode(DecisionFiles.Encode(engine.State)), clock: clock);
+        engine.Report(engine.Next(new()).Ticket!, Outcome.Completed, 20);
+        Equal(10, engine.State.Day!.SpentMinutes);
+        Equal(20L, engine.State.Lifetime["walk"].Minutes);
+        Equal(4, engine.State.Recent[^1].Minutes["walk"]);
+    }),
     ("entropy separates variation from identity and avoids transitions between days", () =>
     {
         var stats = new DecisionStatistics();
@@ -383,4 +611,11 @@ static void Throws<T>(Action run) where T : Exception
     try { run(); }
     catch (T) { return; }
     throw new Exception($"Expected {typeof(T).Name}.");
+}
+
+sealed class TestClock : TimeProvider
+{
+    private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(int seconds) => _now = _now.AddSeconds(seconds);
 }

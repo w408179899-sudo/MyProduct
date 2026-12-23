@@ -33,7 +33,7 @@ try
     var lines = new JsonSerializerOptions(json) { WriteIndented = false };
     var samples = new List<SampleDay>();
     long planned = 0, filled = 0, spent = 0, budgets = 0;
-    int idleDays = 0;
+    int idleDays = 0, carried = 0, cancelled = 0, pendingAtEnd = 0;
     for (int index = 0; index < scenario.Personas.Length; index++)
     {
         var profile = scenario.Personas[index];
@@ -46,7 +46,13 @@ try
                 || day.Usage.Values.Sum(p => p.Minutes) != day.SpentMinutes)
                 throw new InvalidOperationException($"Accounting mismatch for {profile.Id} on {day.Date}");
             if (engine.LastLogError is { } error) throw new IOException("Log write failed.", error);
-            if (d == scenario.Days - 1) samples.Add(sample);
+            carried += sample.Carried.Length;
+            cancelled += sample.Cancelled.Length;
+            if (d == scenario.Days - 1)
+            {
+                samples.Add(sample);
+                pendingAtEnd += day.Paused.Count;
+            }
             history.WriteLine(JsonSerializer.Serialize(sample, lines));
             statistics.AddDay(profile.Id, sample.Steps.Select(s => s.Id));
             if (day.SpentMinutes == 0) idleDays++;
@@ -65,13 +71,14 @@ try
 
     var stats = statistics.Summarize();
     var report = new Report(scenario.Personas.Length, scenario.Days, catalog.Activities.Length, idleDays,
-        spent, budgets, planned, filled, stats);
+        spent, budgets, planned, filled, carried, cancelled, pendingAtEnd, stats);
     File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(report, json));
     Dashboard.Write(output, scenario, samples, report);
     Console.WriteLine($"{report.Personas} personas x {report.Days} days, {stats.Decisions} decisions, " +
         $"{stats.Counts.Count}/{report.Activities} activities, {idleDays} inactive days.");
     Console.WriteLine($"H={stats.Entropy:F4}, H(A|P)={stats.WithinPersona:F4}, I={stats.MutualInformation:F4}, " +
         $"H(next|current)={stats.ConditionalEntropy:F4}, pairwise JS={stats.MeanPairwiseJs:F4} bits.");
+    Console.WriteLine($"Rollover: {carried} carried, {cancelled} cancelled, {pendingAtEnd} paused at simulation end.");
     Console.WriteLine(Path.Combine(output, "index.html"));
     return 0;
 }
@@ -85,7 +92,10 @@ catch (Exception ex)
 static SampleDay SimulateDay(DecisionEngine engine, DateOnly date, Situation initial, ActivityCatalog catalog)
 {
     var situation = initial;
+    var previous = engine.State.Day?.Paused;
     var start = engine.OpenDay(date, situation);
+    var carried = start.Paused.Keys.Order(StringComparer.Ordinal).ToArray();
+    var cancelled = previous?.Keys.Except(carried).Order(StringComparer.Ordinal).ToArray() ?? [];
     var steps = new List<Step>();
     while (true)
     {
@@ -95,7 +105,7 @@ static SampleDay SimulateDay(DecisionEngine engine, DateOnly date, Situation ini
             if (decision.Kind is not (DecisionKind.Idle or DecisionKind.End or DecisionKind.Blocked))
                 throw new InvalidOperationException($"Unresolved decision: {decision.Reason}");
             return new(engine.State.Profile.Id, date, start.BudgetMinutes, start.Mood, start.Energy,
-                engine.State.Day!.Energy, start.Plan.ToArray(), steps, decision.Reason);
+                engine.State.Day!.Energy, start.Plan.ToArray(), steps, decision.Reason, carried, cancelled);
         }
 
         var spec = catalog.Find(ticket.ActivityId)!;
@@ -105,7 +115,7 @@ static SampleDay SimulateDay(DecisionEngine engine, DateOnly date, Situation ini
             throw new InvalidOperationException("No progress or excessive dispatches.");
         var outcome = minutes < remaining ? Outcome.Yielded : Outcome.Completed;
         engine.Report(ticket, outcome, ticket.ElapsedMinutes + minutes);
-        steps.Add(new(spec.Id, minutes, decision.Kind.ToString(), decision.Reason, outcome.ToString()));
+        steps.Add(new(spec.Id, minutes, decision.Kind.ToString(), decision.Reason, outcome.ToString(), ticket.WorkId));
         if (outcome == Outcome.Completed)
             situation = situation with
             {
@@ -115,8 +125,8 @@ static SampleDay SimulateDay(DecisionEngine engine, DateOnly date, Situation ini
     }
 }
 
-internal sealed record Step(string Id, int Minutes, string Kind, string Reason, string Result);
+internal sealed record Step(string Id, int Minutes, string Kind, string Reason, string Result, long WorkId);
 internal sealed record SampleDay(string Id, DateOnly Date, int Budget, int Mood, double InitialEnergy,
-    double FinalEnergy, PlanItem[] Plan, List<Step> Steps, string EndReason);
+    double FinalEnergy, PlanItem[] Plan, List<Step> Steps, string EndReason, string[] Carried, string[] Cancelled);
 internal sealed record Report(int Personas, int Days, int Activities, int IdleDays, long SpentMinutes,
-    long BudgetMinutes, long PlannedMinutes, long FulfilledMinutes, Statistics Statistics);
+    long BudgetMinutes, long PlannedMinutes, long FulfilledMinutes, int Carried, int Cancelled, int PausedAtEnd, Statistics Statistics);

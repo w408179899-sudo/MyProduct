@@ -6,6 +6,9 @@ namespace DecisionPlanning;
 [JsonConverter(typeof(JsonStringEnumConverter<Priority>))]
 public enum Priority { Normal, Maintenance, Safety }
 
+[JsonConverter(typeof(JsonStringEnumConverter<DayEndPolicy>))]
+public enum DayEndPolicy { Cancel, Resume, Finish, Reevaluate }
+
 // The stable id names one variant, e.g. craft.alchemy. Modules and categories group variants.
 public sealed record ActivitySpec(
     string Id, string Category, string Module, ImmutableDictionary<string, int> Interests,
@@ -15,6 +18,8 @@ public sealed record ActivitySpec(
     public bool Repeatable { get; init; } = true;
     public bool CanPause { get; init; } = true;
     public Priority Priority { get; init; }
+    public DayEndPolicy DayEnd { get; init; } = DayEndPolicy.Cancel;
+    public int RetryDelaySeconds { get; init; } = 30;
     public int EnergyPerHour { get; init; } = 15;
     public ImmutableHashSet<string> Requires { get; init; } = [];
     public ImmutableHashSet<string> Provides { get; init; } = [];
@@ -43,6 +48,7 @@ public sealed class ActivityCatalog
                 || string.IsNullOrWhiteSpace(item.Category) || item.MinMinutes < 1
                 || item.MaxMinutes < item.MinMinutes || item.MaxMinutes > 1440
                 || item.EnergyPerHour is < -100 or > 100 || !Enum.IsDefined(item.Priority)
+                || !Enum.IsDefined(item.DayEnd) || item.RetryDelaySeconds is < 1 or > 86400
                 || item.Interests is not { Count: > 0 } || item.Interests.Any(p => string.IsNullOrWhiteSpace(p.Key) || p.Value is <= 0 or > 100)
                 || item.Requires is null || item.Provides is null
                 || item.Requires.Concat(item.Provides).Any(string.IsNullOrWhiteSpace))

@@ -31,12 +31,12 @@ internal static class Dashboard
           <header><div><h1>每日决策 · 离线仿真</h1><p id="intro"></p></div>
           <nav><a href="scenario.json">仿真配置</a><a href="summary.json">统计数据</a><a href="first-persona.jsonl">首个画像日志</a></nav></header>
           <div id="metrics"></div>
-          <section><h2>群体分布</h2><p id="group"></p></section>
+          <section><h2>群体分布</h2><p id="group"></p><p id="rollover"></p></section>
           <div class="grid">
             <section><div class="head"><h2>人物画像</h2><select aria-label="选择人物" id="person"></select></div>
               <p id="traits"></p><br><h2>活动占比 · 全周期</h2><div id="bars"></div>
             </section>
-            <section><h2 id="date"></h2><p id="energy"></p><div id="plan"></div>
+            <section><h2 id="date"></h2><p id="energy"></p><p id="carry"></p><div id="plan"></div>
               <table><thead><tr><th>活动</th><th>分钟</th><th>调度</th><th>入选因素</th><th>结果</th></tr></thead><tbody id="steps"></tbody></table>
               <p id="end"></p>
             </section>
@@ -56,6 +56,7 @@ internal static class Dashboard
           +'　一步条件熵 '+bits(s.ConditionalEntropy)+'　平均 JS 散度 '+bits(s.MeanPairwiseJs);
         const labels={Start:'开始',Continue:'继续',Resume:'恢复',interest:'兴趣',plan:'计划',goal:'目标',paused:'已暂停',
           Completed:'完成',Yielded:'可切换',budget_spent:'用完预算',no_eligible_activity:'暂无可选活动',required_unavailable:'必要活动受阻'};
+        el('rollover').textContent='跨天保留 '+r.Carried+' 次　按策略取消 '+r.Cancelled+' 次　仿真结束时仍暂停 '+r.PausedAtEnd+' 项';
         Personas.forEach((p,i)=>add(el('person'),'option',p.Label||p.Id).value=i);
         function show(){
           const i=el('person').selectedIndex,p=Personas[i],d=samples[i],dist=s.Personas[p.Id];
@@ -66,6 +67,7 @@ internal static class Dashboard
             add(add(row,'div','','track'),'div','','fill').style.width=pct(n,dist.Decisions);add(row,'span',pct(n,dist.Decisions))}
           el('date').textContent=d.Date+' · 最后一日回放';
           el('energy').textContent='预算 '+d.Budget+' 分钟　心情 '+d.Mood+'　精力 '+d.InitialEnergy+' → '+d.FinalEnergy.toFixed(1);
+          el('carry').textContent='跨天保留　'+(d.Carried.join('、')||'无')+'　跨天取消　'+(d.Cancelled.join('、')||'无');
           el('plan').textContent='计划（分钟）　'+(d.Plan.map(x=>x.Id+' '+x.Minutes).join(' · ')||'暂无计划');
           el('steps').replaceChildren();
           for(const step of d.Steps){const row=add(el('steps'),'tr','');add(row,'td',step.Id);add(row,'td',step.Minutes);

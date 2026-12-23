@@ -13,7 +13,8 @@ public sealed record Ticket(string PersonaId, DateOnly Date, long DispatchId, lo
 public sealed record Decision(DecisionKind Kind, string Reason, Ticket? Ticket = null);
 public sealed record PlanItem(string Id, int Minutes);
 public sealed record Progress(int Minutes = 0, int Starts = 0, int Completed = 0,
-    bool Suppressed = false, double Boredom = 0, int LastMinute = 0);
+    bool Suppressed = false, double Boredom = 0, int LastMinute = 0,
+    int Unsuccessful = 0, int CarriedMinutes = 0);
 public sealed record DaySummary(DateOnly Date, ImmutableDictionary<string, int> Minutes);
 public sealed record History(long Minutes = 0, int Completed = 0);
 public sealed record PendingWork(Ticket Ticket, [property: JsonRequired] Outcome Status, [property: JsonRequired] int ElapsedMinutes);
@@ -37,9 +38,10 @@ public sealed record DayState(DateOnly Date, int BudgetMinutes, int Mood, double
 
 public sealed record PlannerState(Persona Profile)
 {
-    [JsonRequired] public int Version { get; init; } = 1;
+    [JsonRequired] public int Version { get; init; } = 2;
     [JsonRequired] public long Sequence { get; init; }
     [JsonRequired] public DayState? Day { get; init; }
     public ImmutableArray<DaySummary> Recent { get; init; } = [];
     public ImmutableDictionary<string, History> Lifetime { get; init; } = ImmutableDictionary<string, History>.Empty;
+    public ImmutableDictionary<string, DateTimeOffset> RetryAfter { get; init; } = ImmutableDictionary<string, DateTimeOffset>.Empty;
 }

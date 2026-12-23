@@ -25,20 +25,38 @@ public static class DecisionFiles
         try
         {
             var state = JsonSerializer.Deserialize<PlannerState>(json, CheckpointOptions);
-            if (state is not { Version: 1, Profile: not null, Sequence: >= 0, Lifetime: not null }
-                || state.Recent.IsDefault || state.Recent.Length > 7
-                || state.Recent.Any(x => x?.Minutes is null || x.Minutes.Values.Any(v => v < 0))
-                || state.Lifetime.Values.Any(h => h is null || h.Minutes < 0 || h.Completed < 0))
-                throw new InvalidDataException("Invalid planner state or unsupported schema.");
-            state.Profile.Validate();
-            if (state.Day is { } day) ValidateDay(state, day);
-            else if (state.Sequence != 0) throw new InvalidDataException("Missing day.");
-            return state;
+            return Validate(state);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             throw new InvalidDataException("Invalid decision checkpoint.", ex);
         }
+    }
+
+    internal static PlannerState Validate(PlannerState? state)
+    {
+        if (state is not { Version: 1 or 2, Profile: not null, Sequence: >= 0, Lifetime: not null, RetryAfter: not null }
+            || state.Recent.IsDefault || state.Recent.Length > 7
+            || state.Recent.Any(x => x?.Minutes is null || x.Minutes.Values.Any(v => v < 0))
+            || state.Lifetime.Values.Any(h => h is null || h.Minutes < 0 || h.Completed < 0))
+            throw new InvalidDataException("Invalid planner state or unsupported schema.");
+        state.Profile.Validate();
+        if (state.Day is { } day)
+        {
+            // V1 stopped after the first failure/cancellation. Never infer failure from a missing ticket.
+            if (state.Version == 1 && day.Usage is not null)
+            {
+                var usage = day.Usage.ToBuilder();
+                foreach (var (id, progress) in day.Usage)
+                    if (progress is { Suppressed: true })
+                        usage[id] = progress with { Unsuccessful = 1 };
+                day = day with { Usage = usage.ToImmutable() };
+                state = state with { Day = day };
+            }
+            ValidateDay(state, day);
+        }
+        else if (state.Sequence != 0) throw new InvalidDataException("Missing day.");
+        return state.Version == 1 ? state with { Version = 2 } : state;
     }
 
     private static void ValidateDay(PlannerState state, DayState day)
@@ -58,11 +76,30 @@ public static class DecisionFiles
             && !string.IsNullOrWhiteSpace(t.ActivityId) && day.Usage.ContainsKey(t.ActivityId);
         if (day.Pending is { } pending && (!Valid(pending.Ticket) || pending.Ticket.DispatchId != state.Sequence
             || pending.Status is not (Outcome.Running or Outcome.Confirming)
-            || pending.ElapsedMinutes < pending.Ticket.ElapsedMinutes || pending.ElapsedMinutes > 1440
+            || pending.ElapsedMinutes < pending.Ticket.ElapsedMinutes
             || day.Paused.ContainsKey(pending.Ticket.ActivityId))
-            || day.Paused.Any(p => !Valid(p.Value) || p.Key != p.Value.ActivityId)
-            || day.LastYield is not null && !day.Paused.ContainsKey(day.LastYield))
+            || day.Paused.Any(p => !Valid(p.Value) || p.Key != p.Value.ActivityId || p.Value.ElapsedMinutes == 0)
+            || day.LastYield is not null && (day.Pending is not null
+                || !day.Paused.TryGetValue(day.LastYield, out var last) || last.DispatchId != state.Sequence))
             throw new InvalidDataException("Invalid decision ticket.");
+
+        var workIds = new HashSet<long>();
+        var dispatchIds = new HashSet<long>();
+        if (day.Usage.Values.Sum(p => (long)p.Starts) > state.Sequence)
+            throw new InvalidDataException("Dispatch count precedes starts.");
+        foreach (var (id, progress) in day.Usage)
+        {
+            var active = day.Pending?.Ticket.ActivityId == id ? day.Pending : null;
+            var ticket = active?.Ticket ?? day.Paused.GetValueOrDefault(id);
+            var elapsed = active?.ElapsedMinutes ?? ticket?.ElapsedMinutes ?? 0;
+            // Exactly one outstanding work item is possible for an activity, including a carried one.
+            if (progress.Unsuccessful < 0 || progress.CarriedMinutes is < 0 or >= 1440
+                || progress.Starts != (long)progress.Completed + progress.Unsuccessful + (ticket is null ? 0 : 1)
+                || progress.Suppressed && (ticket is not null || progress.Unsuccessful == 0)
+                || elapsed > (long)progress.Minutes + progress.CarriedMinutes
+                || ticket is not null && (!workIds.Add(ticket.WorkId) || !dispatchIds.Add(ticket.DispatchId)))
+                throw new InvalidDataException($"Inconsistent work history for {id}.");
+        }
     }
 
     public static PlannerState Load(string path, string personaId)
@@ -73,6 +110,7 @@ public static class DecisionFiles
 
     public static void Save(string path, PlannerState state)
     {
+        state = Validate(state);
         path = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
