@@ -20,7 +20,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
     & dotnet build WOWwow.sln -c $Configuration --no-restore --nologo
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-    foreach ($project in @('Wow.Tests', 'Hardware.Dma.Tests', 'Hardware.KmBox.Tests', 'SkillScheduling.Tests')) {
+    foreach ($project in @('DecisionPlanning.Tests', 'Wow.Tests', 'Hardware.Dma.Tests', 'Hardware.KmBox.Tests', 'SkillScheduling.Tests')) {
         & dotnet run --project $project -c $Configuration --no-build
         if ($LASTEXITCODE -ne 0) { throw "$project failed." }
     }

@@ -6,6 +6,8 @@ Windows x64 桌面应用，使用 .NET 8 Windows Desktop Runtime。`Wow` 提供 
 
 客户端字段和特征码的开发记录见 [WOW 数据资料索引](docs/game-data/README.md)。
 
+[人物画像与每日决策](docs/decision-planning.md) 提供独立的 .NET 8 决策库、离线仿真、日志和统计报告。当前未接入桌面程序或游戏业务。
+
 ## 账号管理
 
 启动程序后进入账号主界面。点击「添加账号」直接进入带「联通测试」的设备配置页，填写备注、DMA 读取编号和 KMBox 参数后，点击「保存配置」创建账号并绑定设备。角色名可稍后填写。选择已有配置的 DMA 会带入该设备的读取编号和 KMBox 参数。
