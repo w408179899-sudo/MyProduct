@@ -31,6 +31,8 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args is ["--navigation-cache-reader", var cachePath, var expectedSource])
+            return NavigationMeshCacheTests.RunReader(cachePath, expectedSource);
         if (args is ["--stream-route-pose", "fpga://devindex=12"])
             return WorkerSnapshotTests.RunRadarPositionProbeFixture();
         if (args is ["--worker", var recoveryLaunch, var recoveryPipe])
@@ -46,6 +48,11 @@ internal static partial class Program
         }
         if (args is ["--verify-stormwind-travel", var stormwindDirectory])
             return StormwindTravelTests.Verify(stormwindDirectory);
+        if (args is ["--verify-ironforge-auction", var ironforgeDirectory])
+        {
+            CollisionStepTests.VerifyIronforge(ironforgeDirectory);
+            return 0;
+        }
         if (args is ["--verify-navigation-bundle", var gameDirectory, var scriptDirectory])
         {
             NavigationBundleTests.CompareRealRoute(gameDirectory, scriptDirectory);
@@ -109,8 +116,13 @@ internal static partial class Program
             ("正式快照约束 确认逐轮新快照 挂机反馈短读与恢复", () => HuntTests.HuntFeedbackRequiresNewPublicationAsync().GetAwaiter().GetResult()),
             ("雷达地图 商人只收录当前会话正式发布", () => MerchantSaleTests.RadarMerchantPublicationAsync().GetAwaiter().GetResult()),
             ("雷达地图 正式快照约束 共享资料隔离采集器", RadarAtlasTests.Boundaries),
+            ("雷达地图 内置墙与本地墙合并、开缺口及分层", NavigationRadarTests.BuiltInIronforgeWall),
             ("雷达地图 拍卖师与飞行师实测点去重及刷新", RadarAtlasTests.Services),
+            ("雷达地图 NPC 放大后保留图标和点选", RadarAtlasTests.ZoomedNpc),
+            ("雷达地图 NPC 密集标记按最近圆点命中", RadarAtlasTests.NearbyMarkers),
+            ("雷达地图 NPC 楼层切换更新标记和命中区域", RadarAtlasTests.NpcFloorModes),
             ("雷达地图 旧资料导入和损坏隔离", RadarAtlasTests.Migration),
+            ("雷达地图 内置 NPC 首次导入和本地优先", RadarAtlasTests.BuiltInNpcs),
             ("雷达标记 三色、尺寸和楼层", NavigationRadarTests.LiveUnitColors),
             ("雷达标记 玩家隔离与会话清除", () => Task.Run(HuntTests.RadarUnitPublicationAsync).GetAwaiter().GetResult()),
             ("雷达地图 图层控制", RadarAtlasTests.Controls),
@@ -142,6 +154,8 @@ internal static partial class Program
             ("雷达实时路线由后台移动发布并按会话清除", () => HuntTests.RadarPublishesOnlyActiveNavigationRouteAsync().GetAwaiter().GetResult()),
             ("寻路数据包包含地形、模型及碰撞组并可脱离客户端读取", NavigationBundleTests.ExportsReferencedFiles),
             ("固定整备 暴风城配置保留手动绑定和炉石开关", StormwindTravelTests.FixedSettings),
+            ("固定整备 铁炉堡枪弓分层及四段衔接", StormwindTravelTests.Ironforge),
+            ("固定整备 铁炉堡挂机按装备选商人", () => HuntTests.IronforgeMerchantAsync().GetAwaiter().GetResult()),
             ("维修炉石 等待时不重启，修好后恢复", () => HuntTests.RepairWaitAsync().GetAwaiter().GetResult()),
             ("维修炉石 跨图待交易低等级和普通商人", () => HuntTests.RepairHearthstoneAsync().GetAwaiter().GetResult()),
             ("固定整备 奥格瑞玛挂机整备恢复", () => HuntTests.OrgrimmarRestartAsync().GetAwaiter().GetResult()),
@@ -150,6 +164,10 @@ internal static partial class Program
             ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
             ("固定整备 炉石仅按冷却判断，点击前复核", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("stormwind").GetAwaiter().GetResult()),
             ("精细地形网格 分层、窄门、墙体、动态避让和取消", StormwindTravelTests.GridSafety),
+            ("精细地形网格 门槛上下双向行走并复核动态避让", CollisionStepTests.PassableStep),
+            ("精细地形网格 起点纠偏不跨层穿墙", CollisionStepTests.CorrectDeparture),
+            ("精细地形网格 起点纠偏停稳确认", () => RouteExecutionTests.ConfirmCorrectionAsync().GetAwaiter().GetResult()),
+            ("精细地形网格 矮墙、断层、低顶和高台不可当作门槛", CollisionStepTests.RejectBarriers),
             ("精细地形网格 挂机整备柜台前停靠仍需复核距离", () => HuntTests.MerchantCounterAsync().GetAwaiter().GetResult()),
             ("寻路目录识别 71346 新公开的地图与 WDT", NavigationBundleTests.RegistersMapsUnlockedBy71346),
             ("流程续接 去飞行师及购票后重启", () => HuntTests.AuctionFlightRetriesAsync(true).GetAwaiter().GetResult()),
@@ -161,6 +179,52 @@ internal static partial class Program
             ("流程续接 多点打怪、休息、清空和换角隔离", () => HuntTests.PatrolWorkflowAsync().GetAwaiter().GetResult()),
             ("流程续接 楼梯中途接回同层固定路径", NavigationBundleTests.ResumeDescent),
             ("流程续接 居中复位", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 固定路线连续按住 W 及终点释放", () => SmoothRouteTests.FollowsAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 常驻地形局部绕行与动态禁行", SmoothRouteTests.Detour),
+            ("流畅寻路 移动避障 危险怪逼近退让并恢复", SmoothMovingObstacleTests.ApproachingDangerRetreatsAndResumes),
+            ("流畅寻路 移动避障 怪群逼近退让并恢复", SmoothMovingObstacleTests.ApproachingGroupRetreatsAndResumes),
+            ("流畅寻路 移动避障 持续逼近提前延长退路", SmoothMovingObstacleTests.ExtendBeforeStopping),
+            ("流畅寻路 移动避障 无路可退时停车", SmoothMovingObstacleTests.NoSafeRetreatStops),
+            ("流畅寻路 移动避障 迎面避险快速转身与反馈中断", () => SmoothMovingObstacleTests.EmergencyTurnAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 移动避障 忽略其他楼层", SmoothMovingObstacleTests.DifferentFloorDoesNotRetreat),
+            ("流畅寻路 移动避障 预测不跨会话且掉头消失立即更新", SmoothMovingObstacleTests.PredictionScope),
+            ("流畅寻路 移动避障 横穿应提前规划", SmoothMovingObstacleTests.CrossingLead),
+            ("流畅寻路 侧向截击 危险怪", SmoothSideInterceptTests.TangentialDanger),
+            ("流畅寻路 侧向截击 抱团怪", SmoothSideInterceptTests.TangentialPack),
+            ("流畅寻路 侧向截击 无地面", SmoothSideInterceptTests.NoSideExitStops),
+            ("流畅寻路 移动避障 精英巡逻封路退让", SmoothMovingObstacleTests.PatrolAcrossGoal),
+            ("流畅寻路 移动避障 观察延迟及时松键", () => SmoothMovingObstacleTests.SlowGuardReleasesForwardAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 移动避障 延迟后等新一轮守卫再走", () => SmoothMovingObstacleTests.ResumeAfterFreshGuardAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 移动避障 单次观察挂起取消", () => SmoothMovingObstacleTests.HungGuardAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 移动避障 避险点等待超时不能报告到达", () => SmoothMovingObstacleTests.RefugeNeverCompletesAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 坡面落脚后入圈不能误记地形卡死", () => SmoothHazardEdgeTests.ProjectedSlopeAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 当前朝向即将入圈先松键", () => SmoothHazardEdgeTests.BrakeBeforeSteeringAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 失效后终止后台搜索", SmoothHazardEdgeTests.InvalidationStopsPendingSearch),
+            ("流畅寻路 怪群离开后丢弃紧急绕行", SmoothHazardEdgeTests.GroupDisappearsBeforeAdoption),
+            ("流畅寻路 紧急避险保留居中点", SmoothHazardEdgeTests.ProtectCenteredCorner),
+            ("流畅寻路 远处怪群不重置同一段的进展", SmoothHazardEdgeTests.DistantConflictDoesNotResetProgress),
+            ("流畅寻路 远处怪群不能拖延真实卡死的松键", () => SmoothHazardEdgeTests.StationaryWithDistantGroupAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 接入新路线不能清零 W 停滞计时", () => SmoothRouteTests.ReplacedWhileStuckAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 后台重算要复核拼接后的尾段", SmoothHazardEdgeTests.RecheckAppendedLeg),
+            ("流畅寻路 旧绕行不能让角色调头", SmoothHazardEdgeTests.StalePlanDoesNotTurnBack),
+            ("流畅寻路 窄桥 直桥保持 W", () => SmoothNarrowBridgeTests.StraightAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 窄桥 接近断面时观察延迟提前松键", () => SmoothNarrowBridgeTests.LatePoseAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 窄桥 同步阻塞时独立松键", () => SmoothNarrowBridgeTests.LatePoseAsync(synchronous: true).GetAwaiter().GetResult()),
+            ("流畅寻路 窄桥 斜弯保持中心", SmoothNarrowBridgeTests.CenteredSlant),
+            ("流畅寻路 窄桥 直角入口预留侧向余量", SmoothNarrowBridgeTests.CornerEntrance),
+            ("流畅寻路 窄桥 斜桥沿路撤退并返回", SmoothMovingObstacleTests.SlantedBridgeRetreat),
+            ("流畅寻路 窄桥 直角拐弯不出界", () => SmoothNarrowBridgeTests.RightAngleAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 窄桥 隔缝必须绕行", () => SmoothNarrowBridgeTests.ReturnAcrossGapAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 执行反馈 连续弯道按实时朝向积分只起步一次", () => SmoothExecutionTests.BendFeedbackAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 执行反馈 保护点与跨楼层禁止切弯", SmoothExecutionTests.ProtectedCorners),
+            ("流畅寻路 穿门 前后宽路连续行走", () => SmoothExecutionTests.DoorWalkAsync(false, false).GetAwaiter().GetResult()),
+            ("流畅寻路 穿门 室内精确出门后恢复", () => SmoothExecutionTests.DoorWalkAsync(true, false).GetAwaiter().GetResult()),
+            ("流畅寻路 穿门 出门断路释放按键", () => SmoothExecutionTests.DoorWalkAsync(false, true).GetAwaiter().GetResult()),
+            ("流畅寻路 穿门 出口网格缺失不再起步", () => SmoothExecutionTests.DoorWalkAsync(false, false, true).GetAwaiter().GetResult()),
+            ("流畅寻路 雷达贴边 出口调整后重新检查起步拐点", () => SmoothExecutionTests.RecheckEntrance(false)),
+            ("流畅寻路 雷达贴边 保护落点并拒绝危险或断开的入口", () => SmoothExecutionTests.RecheckEntrance(true)),
+            ("流畅寻路 执行反馈 取消拒绝危险与断路均释放输入", () => SmoothExecutionTests.InterruptionsAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 执行反馈 正式快照换角或死亡中断", () => HuntTests.SmoothSessionChangeAsync().GetAwaiter().GetResult()),
             ("流程续接 转向有新姿态不重载", () => HuntTests.MovementWithoutReloadAsync(false, true).GetAwaiter().GetResult()),
             ("流程续接 拍卖开窗失败重试", () => HuntTests.AutomaticAuctionLastAsync("open_retry").GetAwaiter().GetResult()),
             ("流程续接 新控制器恢复维护", () => HuntTests.AutomaticAuctionLastAsync("restart").GetAwaiter().GetResult()),
@@ -171,6 +235,11 @@ internal static partial class Program
             ("寻路缓存跨重启复用、隔离门口修改和修复损坏", NavigationMeshCacheTests.PersistsAndRecovers),
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
+            ("寻路缓存跨进程等待同一块时可取消，完成后复用", NavigationMeshCacheTests.SharesBetweenProcesses),
+            ("寻路缓存只忽略地图清单变化，隔离几何修改", NavigationMeshCacheTests.SharesUnchangedGeometry),
+            ("寻路缓存流畅挂机预热普通和精细地图，查询不重复解码", NavigationMeshCacheTests.WarmsHuntCenter),
+            ("寻路缓存移除地图文件后两个独立查询连续探照 1000 次", NavigationMeshCacheTests.TracesWithoutMapAccess),
+            ("寻路缓存预生成补充精细区块并跨重启复用", NavigationMeshCacheTests.PrebuildsBothResolutions),
             ("账号默认隐藏寻路页签，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
             ("范围打怪中英文坐标增删排序和独立半径保存", AreaSettingsRoundTrip),
             ("自由打怪挂机点独立按名称保存地图和坐标", FreeHuntPointPresetPersistence),
@@ -528,6 +597,7 @@ internal static partial class Program
             ("补箭余额 优先箭种买不起时尝试买得起的报价", () => MerchantSaleTests.ArrowPurchaseUsesAffordableOfferAsync().GetAwaiter().GetResult()),
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
+            ("挂机整备 自动选商人修理及拍卖后返程", () => HuntTests.MaintenanceDirectoryAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 奥格瑞玛拍卖必达 清包后仍满包也要去拍卖行", () => HuntTests.AutomaticAuctionLastAsync("still_full").GetAwaiter().GetResult()),
@@ -672,6 +742,8 @@ internal static partial class Program
                     }
                 });
             }),
+            ("流畅移动 设置切换、账号和方案保存、双语布局", SmoothNavigationSettings),
+            ("流畅移动 手动整备、灵魂医者、邮箱和侧移使用各自的精度", () => HuntTests.CheckServiceNavigationAsync().GetAwaiter().GetResult()),
             ("寻路精度 保存方案和重新打开", () =>
             {
                 using var fixture = new Fixture();
@@ -976,7 +1048,30 @@ internal static partial class Program
             ("拾取恢复 等待尸体与掉落标志两秒并记录原因", () => HuntTests.DelayedCorpseAsync().GetAwaiter().GetResult()),
             ("拾取恢复 连续快照中断暂停计时且不重发", () => HuntTests.LootSnapshotRecoveryAsync().GetAwaiter().GetResult()),
             ("挂机同尸体拾取与剥皮回合", () => HuntTests.LootAndSkinSameCorpseAsync().GetAwaiter().GetResult()),
-            ("拾取剥皮 地图射线与地面绕行", HuntTests.LootRouteAroundObstruction),
+            ("拾取剥皮 地图射线与地面绕行", () => HuntTests.LootRouteAroundObstruction()),
+            ("流畅打怪 重算后地面失效或观察超时松键", () => SmoothExecutionTests.PursuitSwitchAsync().GetAwaiter().GetResult()),
+            ("流畅打怪 追击预测与过期保护", SmoothMovingObstacleTests.PursuitPrediction),
+            ("流畅打怪 锁定追击横移两次进入射程", () => HuntTests.LockedTargetTracksWhileWalkingAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 锁定目标失效或出现障碍立即停步", () => HuntTests.LockedTargetStopsOnUnsafeUpdateAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 目标横移持续按住 W", () => HuntTests.FreeHuntUpdatesWalkAimWhileKeepingForwardAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 绕路切回直线继承地面并持续按 W", () => HuntTests.SmoothApproachContinuityAsync(false).GetAwaiter().GetResult()),
+            ("流畅打怪 智能选怪 新目标接管路线不松 W", () => HuntTests.SmoothApproachContinuityAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 智能选怪 换怪缺失地面立即停车", () => HuntTests.SmoothApproachContinuityAsync(true, true).GetAwaiter().GetResult()),
+            ("流畅寻路 智能选怪 转向成本", () => HuntTests.SmoothSmartTurnCostAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 智能选怪 短时间回切", () => HuntTests.SmoothSmartReturnAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 智能选怪 立即可打优先", () => HuntTests.SmoothSmartImmediateAsync().GetAwaiter().GetResult()),
+            ("流畅找怪 宽地起步和直追吸附限制", () => SmoothPursuitTurnTests.RollingStartAsync().GetAwaiter().GetResult()),
+            ("流畅找怪 大角度分批转向", () => SmoothPursuitTurnTests.LargeTurnAsync().GetAwaiter().GetResult()),
+            ("流畅找怪 坡顶预瞄和切弯余量", SmoothPursuitTurnTests.GroundPreview),
+            ("流畅寻路 找怪合并短拐点并校验落点", SmoothLocalApproachTests.Widen),
+            ("流畅寻路 找怪合并保留保护与障碍", SmoothLocalApproachTests.Protected),
+            ("流畅找怪 反馈失效危险换路和窄地保护", () => SmoothPursuitTurnTests.SafetyAsync().GetAwaiter().GetResult()),
+            ("流畅打怪 追击中进战与发键顺序", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true, true, true).GetAwaiter().GetResult()),
+            ("流畅打怪 拾取地图绕行保留视线", () => HuntTests.LootRouteAroundObstruction(true)),
+            ("流畅打怪 拾取直走受阻切换绕行与三米停步", () => HuntTests.FreeLootApproachesWithinThreeMetersAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 探索遇怪中止与战后续扫", () => HuntTests.FreeHuntExplorationAsync(true).GetAwaiter().GetResult()),
+            ("流畅打怪 锁定怪物移动后重算并保留起手距离", () => HuntTests.FreeHuntContinuousApproachAsync(true, true).GetAwaiter().GetResult()),
+            ("流畅打怪 锁定静止怪投影终点与实际攻击距离", () => HuntTests.FreeHuntContinuousApproachAsync(false, true).GetAwaiter().GetResult()),
             ("拾取剥皮 隔墙三码内外绕行并复核射线", () => HuntTests.LootBehindWallAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界允许交互", () => HuntTests.LootAndSkinAtThreeMetersAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界前往尸体旁并保留待拾取尸体", () => HuntTests.FreeLootApproachesWithinThreeMetersAsync().GetAwaiter().GetResult()),
@@ -1086,6 +1181,7 @@ internal static partial class Program
             ("自由打怪回中心 A* 受阻时短步脱困，接受落脚点或等待重试", () => HuntTests.HuntNavigationRecoversFromBlockedStartAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 启动先搜合格可达怪，无目标才回中心", () => HuntTests.FreeHuntStartsWhereEligibleMonstersAreAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 启动回程发现锁距外目标后改走打怪", () => HuntTests.FreeHuntFindsTargetDuringCenterTravelAsync(afterCombat: false).GetAwaiter().GetResult()),
+            ("流畅寻路 自由打怪途中用常驻地面发现目标，停下后复核", () => HuntTests.FreeHuntFindsTargetDuringCenterTravelAsync(afterCombat: false, smooth: true).GetAwaiter().GetResult()),
             ("自由打怪回中心 战后回程发现锁距外目标后改走打怪", () => HuntTests.FreeHuntFindsTargetDuringCenterTravelAsync(afterCombat: true).GetAwaiter().GetResult()),
             ("自由打怪回中心 唯一候选锁怪满 60 秒后回中心", () => HuntTests.FreeHuntReturnsToCenterAfterFailedSelectionAsync().GetAwaiter().GetResult()),
             ("自由打怪回中心 附近仍有可打的怪时先继续打", () => HuntTests.FreeHuntKeepsFightingWhileTargetsRemainAsync().GetAwaiter().GetResult()),
@@ -1286,6 +1382,7 @@ internal static partial class Program
             ("卡点记忆 A* 绕行并恢复原路", NavigationBundleTests.GroundRouteAvoidsRememberedCollision),
             ("卡点记忆 同层绕行和清除", HuntTests.BlockMemoryLifetime),
             ("卡点记忆 重规划成功又撞回原点", () => HuntTests.RememberRepeatedBlockAsync().GetAwaiter().GetResult()),
+            ("卡点记忆 连续碰撞按实际侧移方向换边", () => HuntTests.RepeatedCollisionAlternatesSidesAsync().GetAwaiter().GetResult()),
             ("卡点记忆 飞行点纯 A* 路段", () => HuntTests.StationBlockMemoryAsync(false, 0, true).GetAwaiter().GetResult()),
             ("卡点记忆 飞行点混合路线 A* 接近段", () => HuntTests.StationBlockMemoryAsync(true, 0, true).GetAwaiter().GetResult()),
             ("卡点记忆 飞行点混合路线固定段", () => HuntTests.StationBlockMemoryAsync(true, 1, false).GetAwaiter().GetResult()),
@@ -2366,6 +2463,7 @@ internal static partial class Program
         dialog.Show();
         // Free hunting hides path diagnostics. Select a mode with that page before checking tab order.
         Find<ComboBox>(dialog, "hangupMode").SelectedIndex = (int)HuntMode.Stationary;
+        Find<RadioButton>(dialog, "smoothNavigation").PerformClick();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
         Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
             ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"]));
@@ -2392,14 +2490,21 @@ internal static partial class Program
         globalDirectory = Path.Combine(fixture.Root, "updated-shared-game");
         preview.PerformClick();
         PumpUntil(() => status.Text == "路线预览已生成。" && preview.Enabled);
-        Require(submitted is { Walk: false, CameraCalibration: null } && submitted.Destination == destination &&
+        Require(submitted is { Walk: false, CameraCalibration: null, SmoothNavigation: null } && submitted.Destination == destination &&
             submitted.ClientDirectory == globalDirectory && directory.Text == globalDirectory &&
             Find<TextBox>(dialog, "navigationWaypoints").Text.Contains("-351.4"));
 
         Find<Button>(dialog, "navigationWalk").PerformClick();
-        Require(submitted is { Walk: true, CameraCalibration: { YawPixelsPerDegree: null, PitchPixelsPerDegree: 7.5m } } && !x.Enabled);
+        Require(submitted is { Walk: true, SmoothNavigation: true, CameraCalibration: { YawPixelsPerDegree: null, PitchPixelsPerDegree: 7.5m } } && !x.Enabled);
         tabs.SelectTab("pathSettingsPage");
         Require(tabs.SelectedTab?.Name == "coordinateNavigationPage");
+        Find<Button>(dialog, "navigationStop").PerformClick();
+        PumpUntil(() => status.Text == "已停止。" && x.Enabled);
+        tabs.SelectTab("huntSettingsPage");
+        Find<RadioButton>(dialog, "preciseNavigation").PerformClick();
+        tabs.SelectTab("coordinateNavigationPage");
+        Find<Button>(dialog, "navigationWalk").PerformClick();
+        Require(submitted is { Walk: true, SmoothNavigation: false } && !x.Enabled);
         Find<Button>(dialog, "navigationStop").PerformClick();
         PumpUntil(() => status.Text == "已停止。" && x.Enabled);
         current = new(-355.125m, -2551.75m, 96.2m);
@@ -3632,9 +3737,11 @@ internal static partial class Program
                     fixedCity.Checked = true;
                     Require(!bindingRow.Enabled && city.Enabled && hearth.Enabled &&
                         city.Text == (language == UiText.Chinese ? "暴风城" : "Stormwind"));
-                    Require(city.Items.Count == 2);
+                    Require(city.Items.Count == 3);
                     city.SelectedIndex = 1;
                     Require(city.Text == (language == UiText.Chinese ? "奥格瑞玛" : "Orgrimmar"));
+                    city.SelectedIndex = 2;
+                    Require(city.Text == (language == UiText.Chinese ? "铁炉堡" : "Ironforge"));
                     foreach (var control in new Control[] { fixedCity, city, hearth })
                         Require(control.Visible && control.Parent!.ClientRectangle.Contains(control.Bounds));
                     hearth.Checked = true;

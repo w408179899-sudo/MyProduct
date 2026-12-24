@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 
 namespace Wow.Core.Paths;
 
@@ -15,11 +16,20 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     internal Func<RoutePosition, bool, CancellationToken, CoordinateRoute?>? RefreshRoute { get; init; }
     // A detour can switch to direct pursuit during the same walk. Null keeps normal route precision.
     internal Func<int?>? ChaseStartAngle { get; init; }
+    internal bool SmoothPursuit { get; init; }
+    internal Func<DateTimeOffset, HuntRoutePoint?>? PursuitHeading { get; init; }
     internal double CombatYawTolerance { get; init; } = AccountAutomationSettings.DefaultCombatYawTolerance;
     // Update a single pursuit point without restarting the walk or its progress timers.
     internal Func<HuntRoutePoint>? MovingTarget { get; init; }
     internal Action<IReadOnlyList<HuntRoutePoint>, int>? WaypointChanged { get; init; }
     internal bool ShowOnRadar { get; init; }
+    internal SmoothGround? SmoothGround { get; init; }
+    internal IReadOnlyList<int> DoorExits { get; init; } = [];
+    internal HuntRoutePoint? StartCorrection { get; init; }
+    internal Func<HuntMonsterObstacles>? MovementObstacles { get; init; }
+    internal Func<HuntMonsterObstacles>? PlanningObstacles { get; init; }
+    internal Func<long>? ObstacleScan { get; init; }
+    internal Func<RoutePosition, CoordinateRoute?>? TakeAvoidance { get; init; }
     internal TimeSpan? PreciseProgressTimeout { get; init; }
     internal decimal? NavigationReach { get; init; }
     internal Func<int, bool>? IsOrdinaryPlannedCorner { get; init; }

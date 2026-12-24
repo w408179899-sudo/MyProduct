@@ -48,6 +48,10 @@ $runtime = Join-Path $work 'staged-installation'
 $build = Join-Path $work 'build'
 $project = Join-Path $repo 'Wow\Wow.csproj'
 $buildOptions = @("-p:Version=$versionText", "-p:WowExecutableName=$ExecutableName", "-p:WowUpdaterName=$UpdaterName")
+$wallFile = Join-Path $work 'BuiltInWalls.json'
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+& (Join-Path $PSScriptRoot 'Merge-RadarWalls.ps1') -RadarDirectory (Join-Path $env:LOCALAPPDATA 'WOWwow\config\radar-maps') -Destination $wallFile
+$buildOptions += "-p:RadarWallFile=$wallFile"
 if (-not $ReactorConsole) { $buildOptions += '-p:WowFreeReleaseProtection=true' }
 & dotnet publish $project -c Release -r win-x64 --self-contained false --artifacts-path $build -o $runtime @buildOptions
 if ($LASTEXITCODE -ne 0) { throw 'WOWwow publish failed.' }

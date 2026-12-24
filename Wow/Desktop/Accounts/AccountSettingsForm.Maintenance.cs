@@ -30,7 +30,7 @@ internal sealed partial class AccountSettingsForm
     private readonly ComboBox _cityChoice = new()
     {
         Name = "maintenanceCityChoice", DropDownStyle = ComboBoxStyle.DropDownList, Width = 130,
-        Items = { UiText.Get("暴风城"), UiText.Get("奥格瑞玛") }, SelectedIndex = 0
+        Items = { UiText.Get("暴风城"), UiText.Get("奥格瑞玛"), UiText.Get("铁炉堡") }, SelectedIndex = 0
     };
     private bool _loadingCity;
     private CancellationTokenSource? _manualMaintenanceRequest;
@@ -62,16 +62,26 @@ internal sealed partial class AccountSettingsForm
         guide.Name = "maintenanceUsage";
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
-        var hint = new Label { AutoSize = true, ForeColor = SettingsPalette.Muted,
-            Text = UiText.Get("商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）") };
+        var routeHint = UiText.Get("商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）");
+        var hint = new Label { AutoSize = true, ForeColor = SettingsPalette.Muted };
         void UpdateCity()
         {
             var enabled = _fixedCity.Checked;
+            hint.Text = _cityChoice.SelectedIndex == 2
+                ? routeHint + Environment.NewLine + UiText.Get("在铁炉堡，枪找楼下的布雷塔，弓和弩找楼上的斯克米。")
+                : routeHint;
             cleanup.Enabled = repair.Enabled = auctioneer.Enabled = !enabled;
             _cityChoice.Enabled = _cityHearth.Enabled = hint.Visible = enabled;
             UpdateHunterSettings();
             if (!_loadingCity)
-                _maintenance = _maintenance with { FixedCity = enabled ? (_cityChoice.SelectedIndex == 1 ? "Orgrimmar" : "Stormwind") : null, UseCityHearthstone = _cityHearth.Checked };
+                _maintenance = _maintenance with
+                {
+                    FixedCity = enabled ? _cityChoice.SelectedIndex switch
+                    {
+                        1 => "Orgrimmar", 2 => "Ironforge", _ => "Stormwind"
+                    } : null,
+                    UseCityHearthstone = _cityHearth.Checked
+                };
         }
         _cityChoice.SelectedIndexChanged += (_, _) => UpdateCity();
         _fixedCity.CheckedChanged += (_, _) => UpdateCity();
@@ -647,7 +657,7 @@ internal sealed partial class AccountSettingsForm
         _loadingCity = true;
         try
         {
-            _cityChoice.SelectedIndex = settings.FixedCity == "Orgrimmar" ? 1 : 0;
+            _cityChoice.SelectedIndex = settings.FixedCity switch { "Orgrimmar" => 1, "Ironforge" => 2, _ => 0 };
             _fixedCity.Checked = settings.City is not null;
             _cityHearth.Checked = settings.UseCityHearthstone;
         }

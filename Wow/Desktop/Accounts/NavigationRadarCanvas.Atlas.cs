@@ -12,7 +12,8 @@ internal sealed partial class NavigationRadarCanvas
     internal bool ServiceFocus { get; set; }
     internal bool Overlay { get; set; }
     private readonly ToolTip _tip = new() { InitialDelay = 180, ReshowDelay = 60, AutoPopDelay = 12000 };
-    private readonly List<(Rectangle Hit, RadarMark Mark)> _hits = [];
+    private readonly List<(Point Center, RadarMark Mark)> _markers = [];
+    private readonly List<(Rectangle Hit, RadarMark Mark)> _labelHits = [];
     private bool EnabledLayer(RadarLayer kind) => (Layers & kind) != 0;
 
     internal void FocusServices()
@@ -98,7 +99,8 @@ internal sealed partial class NavigationRadarCanvas
 
     private void DrawLabels(Graphics g, RadarBounds bounds)
     {
-        _hits.Clear();
+        _markers.Clear();
+        _labelHits.Clear();
         if (Atlas is null) return;
         var occupied = new List<Rectangle> { new(0, 0, Width, 29), new(0, 29, 280, 27), new(0, Height - 36, Width, 36) };
         if (Player is { } player && EnabledLayer(RadarLayer.Player))
@@ -107,6 +109,7 @@ internal sealed partial class NavigationRadarCanvas
             occupied.Add(new(p.X - 9, p.Y - 14, 66, 28));
         }
         var names = new HashSet<string>();
+        var labels = new List<(RadarMark Mark, Point Center, Color Color)>();
         using var title = new Font("Microsoft YaHei UI", Math.Max(10f, Font.SizeInPoints), FontStyle.Bold);
         using var marker = new SolidBrush(Color.Gold);
         using var label = new SolidBrush(Color.FromArgb(197, 18, 29, 41));
@@ -120,9 +123,9 @@ internal sealed partial class NavigationRadarCanvas
             if (m.Place)
             {
                 if (_scale < .1 && m.Value < 500 || _scale < .32 && m.Value < 30 ||
-                    _scale < 1 && m.Value < 3 || names.Contains(m.Name)) continue;
+                    _scale < 1 && m.Value < 3) continue;
             }
-            else if (!important && !Overlay && _scale >= 3 && Math.Abs(m.Point.Z - Floor) > 4) continue;
+            else if (!important && !OnUnitFloor(m.Point)) continue;
             var p = Point.Round(Project(m.Point));
             var color = m.Place ? Color.WhiteSmoke : m.Kind.HasFlag(RadarLayer.Flight) ? Color.FromArgb(91, 232, 255) : m.Kind.HasFlag(RadarLayer.Auction) ? Color.FromArgb(255, 205, 75) :
                 m.Kind.HasFlag(RadarLayer.Creature) ? Color.Salmon : m.Kind.HasFlag(RadarLayer.Repair) ?
@@ -137,9 +140,18 @@ internal sealed partial class NavigationRadarCanvas
                     g.FillEllipse(Brushes.Black, p.X - 2, p.Y - 2, 5, 5);
                 }
                 else g.FillEllipse(marker, p.X - 3, p.Y - 3, 7, 7);
-                _hits.Add((new(p.X - 5, p.Y - 5, 11, 11), m));
+                _markers.Add((p, m));
+                occupied.Add(new(p.X - 5, p.Y - 5, 11, 11));
                 if (!important && _scale < 1.7) continue;
             }
+            labels.Add((m, p, color));
+        }
+
+        // Reserve all visible dots before laying out names in a crowded town.
+        foreach (var (m, p, color) in labels)
+        {
+            if (m.Place && names.Contains(m.Name)) continue;
+            var important = (m.Kind & priority) != 0;
             var font = m.Place || important ? title : Font;
             var text = m.Place || m.Name.StartsWith(m.Role, StringComparison.Ordinal) ? m.Name : $"{m.Role} · {m.Name}";
             if (!m.Place && Math.Abs(m.Point.Z - Floor) > 2.1m) text += m.Point.Z > Floor ? " ↑" : " ↓";
@@ -162,20 +174,36 @@ internal sealed partial class NavigationRadarCanvas
             g.FillRectangle(label, rect);
             TextRenderer.DrawText(g, text, font, new Point(rect.X + 4, rect.Y + 1), color, flags);
             occupied.Add(rect);
-            _hits.Add((rect, m));
+            _labelHits.Add((rect, m));
             if (m.Place) names.Add(m.Name);
         }
         if (EnabledLayer(RadarLayer.Map))
             TextRenderer.DrawText(g, Atlas.TitleAt(Terrain, World(new(Width / 2, Height / 2))), title, new Point(10, 33), Color.WhiteSmoke, BackColor);
     }
 
-    internal RadarMark? MarkAt(HuntRoutePoint point) =>
-        _hits.FirstOrDefault(hit => hit.Hit.Contains(Point.Round(Project(point)))).Mark;
+    internal RadarMark? MarkAt(HuntRoutePoint point) => HitMark(Point.Round(Project(point)));
+
+    private RadarMark? HitMark(Point location)
+    {
+        RadarMark? nearest = null;
+        var best = int.MaxValue;
+        foreach (var (center, mark) in _markers)
+        {
+            var dx = center.X - location.X;
+            var dy = center.Y - location.Y;
+            if (Math.Abs(dx) > 5 || Math.Abs(dy) > 5) continue;
+            var distance = dx * dx + dy * dy;
+            if (distance >= best) continue;
+            nearest = mark;
+            best = distance;
+        }
+        return nearest ?? _labelHits.FirstOrDefault(hit => hit.Hit.Contains(location)).Mark;
+    }
 
     private void ShowDetail(Point location, HuntRoutePoint point)
     {
         var detail = "";
-        if (_hits.FirstOrDefault(hit => hit.Hit.Contains(location)).Mark is { } m)
+        if (HitMark(location) is { } m)
         {
             var distance = Player is { } player ? $" · {Wow.Core.Paths.PathRecordingBuffer.Distance(player, m.Point):F1} 码" : "";
             var source = m.Place ? "地名" : m.Observed is { } time ? $"实测 {time.LocalDateTime:g}" :

@@ -5,6 +5,7 @@ using Wow.Core.Input;
 using Wow.Core.Inventory;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
+using Wow.Infrastructure.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
@@ -12,6 +13,13 @@ internal sealed partial class DmaHuntSession
 {
     private MerchantSellUi? _maintenanceWindow;
     private AuctionWindowUi? _auctionWindow;
+
+    public async Task<MaintenanceDirectory?> ReadDirectoryAsync(HuntWorld frame, CancellationToken token)
+    {
+        var survey = await snapshots.ReadCampNpcsAsync(token).ConfigureAwait(false);
+        if (survey.Session != frame.Session || frame.Position.MapId != frame.Session.Map) return null;
+        return RadarNpcDatabase.MaintenanceSites(CampDirectoryFile, logger, frame.Session.Map, survey.Npcs);
+    }
 
     public bool HasPendingTrade => snapshots.HasPendingTrade();
 
@@ -89,7 +97,8 @@ internal sealed partial class DmaHuntSession
             return true;
         }
 
-        var city = npc == StormwindMaintenance.Merchant || npc == OrgrimmarMaintenance.Merchant;
+        var city = npc == StormwindMaintenance.Merchant || npc == OrgrimmarMaintenance.Merchant ||
+            npc == IronforgeMaintenance.Gun || npc == IronforgeMaintenance.Bow;
         if (city && npc.Position is { } merchant &&
             await FaceAsync(expected, merchant, (world, _) =>
                 Task.FromResult(PathRecordingBuffer.Distance(world.Position.Point, merchant) <= MerchantInteraction.Reach),

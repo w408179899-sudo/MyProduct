@@ -20,7 +20,7 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
     private static string Manifest => $"WOWwow-navigation/1\n{WowNavigationMaps.DataBuild}\n";
     private readonly ZipArchive _zip;
     private readonly FileInfo _file;
-    private static readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Identity)> Identities =
+    private static readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Geometry, string Legacy)> Identities =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly IReadOnlyDictionary<uint, NavigationMapCoverage> _maps;
 
@@ -44,27 +44,39 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
         }
     }
 
-    internal string CacheIdentity
+    internal string CacheIdentity => CacheKeys.Geometry;
+    internal string LegacyCacheIdentity => CacheKeys.Legacy;
+
+    private (string Geometry, string Legacy) CacheKeys
     {
         get
         {
             var size = _file.Length;
             var modified = _file.LastWriteTimeUtc;
             if (Identities.TryGetValue(_file.FullName, out var prior) && prior.Size == size && prior.Modified == modified)
-                return prior.Identity;
-            using var manifest = new MemoryStream();
-            using var writer = new BinaryWriter(manifest);
-            foreach (var entry in _zip.Entries)
-            {
-                writer.Write(entry.FullName);
-                writer.Write(entry.Length);
-                writer.Write(entry.Crc32);
-            }
-            writer.Flush();
-            var identity = "zip-" + Convert.ToHexString(SHA256.HashData(manifest.GetBuffer().AsSpan(0, (int)manifest.Length)));
-            Identities[_file.FullName] = (size, modified, identity);
-            return identity;
+                return (prior.Geometry, prior.Legacy);
+            // RequireMap still enforces this archive's coverage. A changed description
+            // in maps.json does not affect the underlying terrain or its build format.
+            var geometry = Identity(includeCoverage: false);
+            var legacy = Identity(includeCoverage: true);
+            Identities[_file.FullName] = (size, modified, geometry, legacy);
+            return (geometry, legacy);
         }
+    }
+
+    private string Identity(bool includeCoverage)
+    {
+        using var manifest = new MemoryStream();
+        using var writer = new BinaryWriter(manifest);
+        foreach (var entry in _zip.Entries)
+        {
+            if (!includeCoverage && entry.FullName == MapsName) continue;
+            writer.Write(entry.FullName);
+            writer.Write(entry.Length);
+            writer.Write(entry.Crc32);
+        }
+        writer.Flush();
+        return "zip-" + Convert.ToHexString(SHA256.HashData(manifest.GetBuffer().AsSpan(0, (int)manifest.Length)));
     }
 
     public static bool Exists(string directory) => !string.IsNullOrWhiteSpace(directory) &&

@@ -336,7 +336,7 @@ internal static partial class HuntTests
         Check(input.CameraButtons.SequenceEqual(["down", "up", "down", "up", "down"]), "脱战恢复常按");
     }
 
-    internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight, bool hybrid = false)
+    internal static async Task LockedTargetCastsThroughMovementSessionAsync(bool keepRight, bool hybrid = false, bool smooth = false)
     {
         var enemy = FreeMonster("真实移动入口的模拟目标", 15, 36);
         var reader = new FakeReader
@@ -350,7 +350,7 @@ internal static partial class HuntTests
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
         var session = new DmaHuntSession(provider, input, input, keepRightMouseDown: keepRight, releaseRightInCombat: hybrid);
-        var bot = new HuntController(Settings with { KeepRightMouseDown = keepRight }, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
+        var bot = new HuntController(Settings with { KeepRightMouseDown = keepRight, SmoothNavigation = smooth }, session, NoOpAppLogger.Instance, [], [], navigation: new FakeHuntNavigation());
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await bot.TickAsync(deadline.Token);

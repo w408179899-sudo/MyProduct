@@ -54,14 +54,15 @@ internal static partial class ClientGroundNavigation
 
     internal static CoordinateRoute? PlanRecovery(IWowNavigationArchive archive, RoutePosition position, HuntRoutePoint? goal,
         IReadOnlyCollection<HuntRoutePoint> tried, NavigationRadarMap radar,
-        Func<HuntRoutePoint, bool> isClear, NavigationMeshCache? cache, CancellationToken token, bool sideStep = false)
+        Func<HuntRoutePoint, bool> isClear, NavigationMeshCache? cache, CancellationToken token, bool sideStep = false,
+        bool preferLeft = false)
     {
         var start = ToMesh(position.Point);
         const float padding = RecoveryRadius + 2;
         var map = new WowMapGeometry(archive, position.MapId);
         var surface = new RadarSurfaceProbe(map.Read(start.X - padding, start.Z - padding,
             start.X + padding, start.Z + padding, token));
-        var directions = sideStep && goal is { } blocked ? SideStepHeadings(position.Point, blocked) :
+        var directions = sideStep && goal is { } blocked ? SideStepHeadings(position.Point, blocked, preferLeft) :
             RecoveryHeadings(position.Point, goal, surface.Slice(start.X - padding, start.Z - padding,
                 start.X + padding, start.Z + padding, start.Y, token).Concat(radar.Walls));
         if (directions.Count == 0) return null;
@@ -87,13 +88,13 @@ internal static partial class ClientGroundNavigation
         return null;
     }
 
-    private static IReadOnlyList<Vector2> SideStepHeadings(HuntRoutePoint start, HuntRoutePoint blocked)
+    private static IReadOnlyList<Vector2> SideStepHeadings(HuntRoutePoint start, HuntRoutePoint blocked, bool preferLeft)
     {
         var offset = new Vector2((float)(blocked.X - start.X), (float)(blocked.Y - start.Y));
         if (offset.LengthSquared() < .0625f) return [];
         var forward = Vector2.Normalize(offset);
-        var right = new Vector2(forward.Y, -forward.X);
-        return [right, -right, Vector2.Normalize(right - forward * .6f), Vector2.Normalize(-right - forward * .6f)];
+        var first = preferLeft ? new Vector2(-forward.Y, forward.X) : new Vector2(forward.Y, -forward.X);
+        return [first, -first, Vector2.Normalize(first - forward * .6f), Vector2.Normalize(-first - forward * .6f)];
     }
 
     private static IReadOnlyList<Vector2> RecoveryHeadings(HuntRoutePoint start, HuntRoutePoint? goal, IEnumerable<RadarWall> walls)

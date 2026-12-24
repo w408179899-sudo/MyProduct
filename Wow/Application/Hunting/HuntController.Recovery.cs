@@ -295,7 +295,7 @@ internal sealed partial class HuntController
         if (route.Waypoints.Count == 0 || CreatePointWalk(route, point, reach, navigationReach: settings.NavigationReach) is not { } walk)
             return await RetryAreaPointAsync(current, point, keepMoving, "unreachable_goal", token).ConfigureAwait(false);
         LogPlannedPoint(route);
-        var progress = new HuntRouteProgress();
+        var progress = new HuntRouteProgress(WithBlocks);
         var guard = GuardMovementAgainstMonsterGroups(current, keepMoving, (next, observed) => !progress.Blocks(next, observed));
         var moved = await MoveAsync(current, progress.Track(walk), guard, token).ConfigureAwait(false);
         if (moved is HuntMove.Died or HuntMove.Interrupted) return moved;

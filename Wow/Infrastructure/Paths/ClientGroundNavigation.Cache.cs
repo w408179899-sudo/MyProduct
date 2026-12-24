@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using DotRecast.Detour;
 using DotRecast.Recast;
 using DotRecast.Recast.Geom;
 using Wow.Core.Accounts;
+using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
 
@@ -9,20 +11,75 @@ namespace Wow.Infrastructure.Paths;
 
 internal static partial class ClientGroundNavigation
 {
-    public static void WarmAround(string directory, RoutePosition position, NavigationMeshCache cache, CancellationToken token,
-        float margin = 72)
+    private const string DetailedCacheSuffix = "-local-stairs-v1";
+    public static void WarmHuntStart(Func<string> directory, AccountAutomationSettings settings,
+        NavigationMeshCache cache, IAppLogger logger, CancellationToken token)
     {
-        var center = ToMesh(position.Point);
+        if (!settings.AutoHuntEnabled || !settings.SmoothNavigation) return;
+        var anchor = settings.Mode switch
+        {
+            HuntMode.Stationary => settings.StationaryCenter,
+            HuntMode.Path => settings.HuntAreas.FirstOrDefault()?.Center,
+            _ => settings.FreeHunt.Start
+        };
+        if (anchor is null) return;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(4));
+        try
+        {
+            var path = directory();
+            if (string.IsNullOrWhiteSpace(path)) return;
+            // Free hunts can leave the centre by several tiles while pursuing a chain
+            // of targets. Warm from the centre outwards under the same startup budget.
+            var radius = settings.Mode == HuntMode.Free ? TileSize * 3.5f : TileSize;
+            WarmGround(path, anchor.MapId, anchor.Point, cache, budget.Token, radius, true, logger);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            logger.Warn("navigation.cache.warmup_timeout", new Dictionary<string, object?> { ["map"] = anchor.MapId });
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException
+            or ArgumentException or UnauthorizedAccessException)
+        {
+            logger.Warn("navigation.cache.warmup_failed", new Dictionary<string, object?>
+                { ["map"] = anchor.MapId, ["reason"] = error.Message });
+        }
+    }
+
+    public static void WarmAround(string directory, RoutePosition position, NavigationMeshCache cache, CancellationToken token,
+        float margin = 72, IAppLogger? logger = null) =>
+        WarmGround(directory, position.MapId, position.Point, cache, token, margin, false, logger);
+
+    private static void WarmGround(string directory, uint map, HuntRoutePoint point, NavigationMeshCache cache,
+        CancellationToken token, float margin, bool includeDetailed, IAppLogger? logger)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var before = cache.Statistics;
+        var center = ToMesh(point);
         token.ThrowIfCancellationRequested();
         using var archive = BundledNavigationArchive.Open(directory);
-        var source = new WowMapGeometry(archive, position.MapId);
-        var tiles = new NavigationTiles(archive, source, position.MapId, cache, token);
-        foreach (var tile in Corridor(center, center, margin))
+        var source = new WowMapGeometry(archive, map);
+        var tiles = new NavigationTiles(archive, source, map, cache, token);
+        var fine = includeDetailed ? new NavigationTiles(archive, source, map, cache, token, detailed: true) : null;
+        foreach (var tile in Corridor(center, center, margin).OrderBy(t =>
+            Math.Abs(t.X - TileIndex(center.X)) + Math.Abs(t.Z - TileIndex(center.Z))))
+        {
             _ = tiles.Get(tile.X, tile.Z);
+            _ = fine?.Get(tile.X, tile.Z);
+        }
+        var after = cache.Statistics;
+        logger?.Info("navigation.cache.warmed", new Dictionary<string, object?>
+        {
+            ["map"] = map, ["includeDetailed"] = includeDetailed, ["margin"] = margin,
+            ["elapsedMs"] = Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds, 1),
+            ["builtNavTiles"] = after.Builds - before.Builds, ["cachedNavTilesDisk"] = after.DiskHits - before.DiskHits,
+            ["cachedNavTilesMemory"] = after.MemoryHits - before.MemoryHits, ["decodes"] = after.Decodes - before.Decodes,
+            ["sharedWaits"] = after.SharedWaits - before.SharedWaits, ["storageErrors"] = after.StorageErrors - before.StorageErrors
+        });
     }
 
     public static void Prebuild(string directory, NavigationMeshCache cache, uint? mapId,
-        Action<uint, int, int>? report, CancellationToken token)
+        Action<uint, int, int>? report, CancellationToken token, bool includeDetailed = false)
     {
         using var archive = BundledNavigationArchive.Open(directory);
         var maps = mapId is uint id ? new[] { id } : archive is BundledNavigationArchive bundle
@@ -33,6 +90,7 @@ internal static partial class ClientGroundNavigation
             token.ThrowIfCancellationRequested();
             var source = new WowMapGeometry(archive, map);
             var tiles = new NavigationTiles(archive, source, map, cache, token);
+            var fine = includeDetailed ? new NavigationTiles(archive, source, map, cache, token, detailed: true) : null;
             var coordinates = new HashSet<(int X, int Z)>();
             foreach (var (minX, minZ, maxX, maxZ) in source.NavigationRegions(token))
             {
@@ -45,6 +103,7 @@ internal static partial class ClientGroundNavigation
             foreach (var (x, z) in coordinates.OrderBy(tile => tile.Z).ThenBy(tile => tile.X))
             {
                 _ = tiles.Get(x, z);
+                _ = fine?.Get(x, z);
                 completed++;
                 if (completed % 256 == 0) source.ClearTransientGeometry();
                 if (completed % 256 == 0 || completed == coordinates.Count)
@@ -58,6 +117,8 @@ internal static partial class ClientGroundNavigation
         IReadOnlySet<(int X, int Z)>? fineTiles = null)
     {
         private readonly string? _identity = cache is null ? null : NavigationMeshCache.Identity(archive);
+        private readonly string? _legacyIdentity = cache is not null && archive is BundledNavigationArchive bundle
+            ? bundle.LegacyCacheIdentity : null;
         private int _built;
         private int _disk;
         private int _memory;
@@ -83,8 +144,9 @@ internal static partial class ClientGroundNavigation
                 }
             }
             if (cache is null) return BuildTile(source, x, z, token, detailed: fine);
-            var identity = fine ? _identity + "-local-stairs-v1" : _identity!;
-            var result = cache.Get(identity, map, x, z, () => BuildTile(source, x, z, token, detailed: fine), token);
+            var identity = fine ? _identity + DetailedCacheSuffix : _identity!;
+            var legacy = fine && _legacyIdentity is not null ? _legacyIdentity + DetailedCacheSuffix : _legacyIdentity;
+            var result = cache.Get(identity, map, x, z, () => BuildTile(source, x, z, token, detailed: fine), token, legacy);
             switch (result.Source)
             {
                 case NavigationTileSource.Built: _built++; break;

@@ -28,6 +28,79 @@ internal static class RadarAtlasTests
             (!type.IsGenericType || type.GetGenericArguments().All(Allowed));
     }
 
+    internal static void ZoomedNpc()
+    {
+        var atlas = RadarAtlas.Reference(0);
+        var inn = atlas.Marks.Single(m => m.Entry == 5111 && m.Point.X == -4840.670m);
+        using var canvas = new NavigationRadarCanvas { Size = new(1094, 476), Floor = 493.47m, Atlas = atlas };
+        canvas.Center(inn.Point, null);
+        using var image = new Bitmap(canvas.Width, canvas.Height);
+        var center = new Point(canvas.Width / 2, canvas.Height / 2);
+        var wheel = typeof(NavigationRadarCanvas).GetMethod("OnMouseWheel",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        // 7 px/yd -> 2.81 (20 yd scale) -> 4.86 (10 yd scale) -> maximum zoom -> back out.
+        foreach (var ticks in new[] { -5, 3, 20, -18 })
+        {
+            wheel.Invoke(canvas, [new MouseEventArgs(MouseButtons.None, 0, center.X, center.Y, ticks * 120)]);
+            canvas.DrawToBitmap(image, canvas.ClientRectangle);
+            Check(canvas.MarkAt(inn.Point) == inn &&
+                image.GetPixel(center.X, center.Y).ToArgb() == Color.LightGreen.ToArgb(),
+                $"丹莫罗楼层 493.47 放大后旅店老板仍应可见、可点选，滚轮 {ticks}。");
+        }
+        canvas.ServiceFocus = true;
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        Check(canvas.MarkAt(inn.Point) is null, "只看拍卖和飞行时应隐藏旅店老板。");
+    }
+
+    internal static void NearbyMarkers()
+    {
+        CampNpc[] sites =
+        [
+            new(Guid.NewGuid(), 1001, "商人甲", 0, new(1, 8, 0), CampNpcServices.Vendor),
+            new(Guid.NewGuid(), 1002, "商人乙", 0, new(1, 7.3m, 0), CampNpcServices.Vendor),
+            new(Guid.NewGuid(), 1003, "商人丙", 0, new(3, 4, 0), CampNpcServices.Vendor)
+        ];
+        using var canvas = new NavigationRadarCanvas
+        {
+            Size = new(600, 300), Atlas = RadarAtlas.Reference(0).Merge(0, sites, DateTimeOffset.UnixEpoch),
+            Layers = RadarLayer.Vendor
+        };
+        canvas.Center(default, null);
+        using var image = new Bitmap(canvas.Width, canvas.Height);
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        foreach (var site in sites)
+            Check(canvas.MarkAt(site.Position)?.Entry == site.EntryId, $"相邻图标或名称不能抢占 {site.Name} 的圆点。");
+    }
+
+    internal static void NpcFloorModes()
+    {
+        var sites = new[] { -40.01m, -40m, 40m, 40.01m }.Select((z, i) =>
+            new CampNpc(Guid.NewGuid(), (uint)(1000 + i), $"商人{i}", 0, new(0, 45 - i * 30, z), CampNpcServices.Vendor)).ToArray();
+        using var canvas = new NavigationRadarCanvas
+        {
+            Size = new(1000, 420), Atlas = RadarAtlas.Reference(0).Merge(0, sites, DateTimeOffset.UnixEpoch),
+            Layers = RadarLayer.Vendor
+        };
+        canvas.Center(default, null);
+        using var image = new Bitmap(canvas.Width, canvas.Height);
+        Render(true, true, true, true);
+        canvas.ManualUnitFloor = true;
+        Render(false, true, true, false);
+        canvas.ManualUnitFloor = false;
+        Render(true, true, true, true);
+        canvas.Overlay = true;
+        Render(true, true, true, true);
+        canvas.Layers = RadarLayer.None;
+        Render(false, false, false, false);
+
+        void Render(params bool[] expected)
+        {
+            canvas.DrawToBitmap(image, canvas.ClientRectangle);
+            Check(sites.Select(s => canvas.MarkAt(s.Position)?.Entry == s.EntryId).SequenceEqual(expected),
+                $"NPC 点选与图层、手动楼层上下 40 码边界应一致，手动={canvas.ManualUnitFloor}，叠加={canvas.Overlay}。");
+        }
+    }
+
     internal static void Services()
     {
         var atlas = RadarAtlas.Reference(1);
@@ -153,6 +226,49 @@ internal static class RadarAtlasTests
             Check(canvas.Player is null && canvas.Goal is null && reads == 1, "浏览地图不读角色");
             Check(!refresh.Enabled, "浏览其他地图时禁止扫描");
             form.Close();
+        }
+        finally { root.Delete(true); }
+    }
+
+    internal static void BuiltInNpcs()
+    {
+        var root = Directory.CreateTempSubdirectory("radar-seed-");
+        try
+        {
+            var db = new RadarNpcDatabase(Path.Combine(root.FullName, "camp-npcs.json"));
+            db.ImportBuiltIn();
+            var sites = db.Load(0);
+            Check(sites.Length == 638 && db.Load(1).Length == 76, "内置站位完整");
+            var first = sites.First();
+            Check(first.ObservedAt.HasValue && !db.Observed(RadarNpcDatabase.Block(0, first.Position)),
+                "保留原时间，不标记本机已扫描");
+            var local = new RadarNpcDatabase(Path.Combine(root.FullName, "local.json"));
+            var saved = first with { Name = "本地名称" };
+            local.Save([saved], DateTimeOffset.UnixEpoch);
+            local.ImportBuiltIn();
+            local.ImportBuiltIn();
+            var merged = local.Load(0);
+            Check(merged.Length == sites.Length && merged.Single(s => s.ObjectId == saved.ObjectId).Name == saved.Name,
+                "重复启动只补缺失站位");
+            Check(local.Save([first], DateTimeOffset.UtcNow.AddDays(1)).Updated == 1, "仍能刷新站位");
+
+            var file = Path.Combine(root.FullName, "camp-npcs.json");
+            var otherAccount = new RadarNpcDatabase(file);
+            foreach (var service in new[] { CampNpcServices.Vendor, CampNpcServices.Repair, CampNpcServices.Auction })
+            {
+                var seed = sites.First(n => n.Services.HasFlag(service));
+                var old = RadarNpcDatabase.MaintenanceSites(file, null, 0, []);
+                Check(old.Find(service, seed.Position)?.EntryId == seed.EntryId, "首次可选内置站位");
+                var added = seed with { ObjectId = Guid.NewGuid(), EntryId = 900000u + (uint)service,
+                    Services = service, Position = seed.Position with { X = seed.Position.X + 50 } };
+                otherAccount.Save([added], DateTimeOffset.UtcNow);
+                var next = RadarNpcDatabase.MaintenanceSites(file, null, 0, []);
+                Check(next.Find(service, seed.Position)?.EntryId == added.EntryId, "下次整备优先使用其他账号新增站位");
+                var moved = added with { Position = added.Position with { Y = added.Position.Y + 15 } };
+                otherAccount.Save([moved], DateTimeOffset.UtcNow.AddMinutes(1));
+                Check(RadarNpcDatabase.MaintenanceSites(file, null, 0, []).Find(service, seed.Position)?.Position == moved.Position,
+                    "下次整备使用刷新后的坐标");
+            }
         }
         finally { root.Delete(true); }
     }

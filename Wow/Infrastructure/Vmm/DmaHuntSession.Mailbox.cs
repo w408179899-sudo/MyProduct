@@ -12,6 +12,8 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
     internal static TimeSpan MailCollectionLimit(bool submittedOrCollecting) =>
         TimeSpan.FromSeconds(submittedOrCollecting ? 10 : 5);
     internal static readonly TimeSpan MailVisitLimit = TimeSpan.FromSeconds(50);
+    internal static RouteExecutionRequest MailboxWalk(CoordinateRoute route) =>
+        route.ToWalkRequest() with { ReachDistance = 1.15m, SmoothGround = null };
 
     public async Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
         Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry = null)
@@ -21,6 +23,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
         {
             StormwindMaintenance.MailEntry => StormwindMaintenance.Mail,
             OrgrimmarMaintenance.MailEntry => OrgrimmarMaintenance.Mail,
+            IronforgeMaintenance.MailEntry => IronforgeMaintenance.Mail,
             _ => (HuntRoutePoint?)null
         };
         if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
@@ -119,7 +122,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 var moved = HuntMove.Blocked;
                 try
                 {
-                    moved = await MoveAsync(frame, route.ToWalkRequest() with { ReachDistance = 1.15m }, SafeAsync, token)
+                    moved = await MoveAsync(frame, MailboxWalk(route), SafeAsync, token)
                         .ConfigureAwait(false);
                 }
                 catch (RouteWalkBlockedException error)

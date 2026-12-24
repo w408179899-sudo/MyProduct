@@ -93,6 +93,31 @@ internal static class RouteExecutionTests
             observed == goal, "只执行一次已核实的侧移，随后重算并走完原目的地。");
     }
 
+    internal static async Task ConfirmCorrectionAsync()
+    {
+        var start = new HuntRoutePoint(0, 0, .98m);
+        var stand = new HuntRoutePoint(0, .8m, 0);
+        var walk = new CoordinateRoute(1, start, [stand, Points[1]], 30)
+            { StartCorrection = stand, PreciseCorners = [stand] }.ToWalkRequest(5);
+        foreach (var settled in new[] { true, false })
+        {
+            var input = new SimulatedInput(90, 10);
+            var reads = 0;
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Starts == 1 && !input.Walking) reads++;
+                var p = input.Starts switch
+                {
+                    0 => start, 1 => settled && reads > 0 ? stand : stand with { Z = start.Z }, _ => Points[1]
+                };
+                return Task.FromResult(Pose(p, input));
+            }, input, new Reports());
+            if (settled) await follower.ExecuteAsync(walk, default);
+            else await ThrowsAsync<RouteWalkBlockedException>(() => follower.ExecuteAsync(walk, default));
+            Check(reads > 0 && !input.Walking && input.Starts == (settled ? 2 : 1), "纠偏必须停稳读取位置后再继续。");
+        }
+    }
+
     public static async Task FollowsThreePointsAsync()
     {
         var input = new SimulatedInput(350, 60);

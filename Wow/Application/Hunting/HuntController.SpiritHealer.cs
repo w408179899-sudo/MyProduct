@@ -107,7 +107,8 @@ internal sealed partial class HuntController
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Ghost ||
             PathRecordingBuffer.Distance(route.Start, current.Position.Point) > 1.5) return;
-        var result = await MoveAsync(current, route.ToWalkRequest(settings.NavigationReach),
+        var walk = route.ToWalkRequest(settings.NavigationReach) with { SmoothGround = null };
+        var result = await MoveAsync(current, walk,
             (world, _) => Task.FromResult(world.Session == frame.Session && world.Life == HuntLife.Ghost), token).ConfigureAwait(false);
         if (result == HuntMove.Arrived) _nextSpiritHealerAction = default;
     }

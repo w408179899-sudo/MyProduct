@@ -19,7 +19,10 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
     [JsonIgnore] internal IEnumerable<RestSlot> Slots => Ordinary.Concat(LongRests).OrderBy(s => s.Start);
     [JsonIgnore] internal int RestCount => Ordinary.Length + ExtraLong.Length + 1;
 
-    internal static RestDay Generate(DateOnly date, int carry, Random random, RestRules? settings = null)
+    [JsonIgnore] internal int EveningHunt => Math.Max(0, 1440 - Slots.Last().End);
+
+    internal static RestDay Generate(DateOnly date, int carry, Random random, RestRules? settings = null,
+        int previousHunt = 0)
     {
         var r = settings ?? new RestRules();
         var options = r.Options(carry).ToArray();
@@ -33,6 +36,11 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
         // Only the primary long rest can cross midnight. Reserve a feasible next day.
         int spillLimit = Math.Min(Math.Min(r.LongMax - 1, max - remaining),
             Math.Min(r.DailyMax, 1440 - (n + 1) * gap) - min);
+        // A crossing rest removes the final hunt. The first hunt may continue from yesterday.
+        int headLimit = carry > 0 ? 0 : r.HuntMax - previousHunt;
+        int hunt = 1440 - target;
+        int gaps = n + (carry > 0 ? 1 : 0);
+        if (hunt > (gaps - 1) * r.HuntMax + headLimit) spillLimit = 0;
         int spill = spillLimit > 0 && random.Next(4) == 0 ? random.Next(1, spillLimit + 1) : 0;
         remaining += spill;
         var lengths = new int[n];
@@ -47,18 +55,30 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
             remaining -= lengths[i];
         }
 
-        int at = carry > 0 ? carry + gap : 0;
-        int slack = 1440 - target - (n + (carry > 0 ? 1 : 0)) * gap;
-        var order = Enumerable.Range(spill > 0 ? 1 : 0, n - (spill > 0 ? 1 : 0)).ToArray();
-        random.Shuffle(order);
-        var offsets = order.Select(_ => random.Next(slack + 1)).Order().ToArray();
-        var slots = new RestSlot[n];
-        if (spill > 0) slots[0] = new(1440 + spill - lengths[0], lengths[0]);
-        for (int i = 0; i < order.Length; i++)
+        if (spill > 0) gaps--;
+        int head = random.Next(Math.Max(0, hunt - gaps * r.HuntMax), Math.Min(headLimit, hunt - gaps * gap) + 1);
+        hunt -= head;
+        var intervals = new int[gaps];
+        for (int i = 0; i < gaps; i++)
         {
+            int left = gaps - i - 1;
+            intervals[i] = random.Next(Math.Max(gap, hunt - left * r.HuntMax),
+                Math.Min(r.HuntMax, hunt - left * gap) + 1);
+            hunt -= intervals[i];
+        }
+        random.Shuffle(intervals);
+
+        var order = Enumerable.Range(0, n).ToArray();
+        if (spill > 0) (order[0], order[^1]) = (order[^1], order[0]);
+        random.Shuffle(order.AsSpan(0, spill > 0 ? n - 1 : n));
+        var slots = new RestSlot[n];
+        int at = carry + head;
+        for (int i = 0; i < n; i++)
+        {
+            if (carry > 0 || i > 0) at += intervals[--gaps];
             int index = order[i];
-            slots[index] = new(at + offsets[i], lengths[index]);
-            at += lengths[index] + gap;
+            slots[index] = new(at, lengths[index]);
+            at += lengths[index];
         }
         return new(date, target, carry, slots[0], slots[longs..].OrderBy(s => s.Start).ToArray())
             { ExtraLong = slots[1..longs] };
@@ -76,13 +96,15 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
             ExtraLong.Append(LongRest).Any(s => !Within(s, r.LongMin, r.LongMax)) ||
             Ordinary.Any(s => !Within(s, r.OrdinaryMin, r.OrdinaryMax)) ||
             CarryOut > 0 && !r.Options(CarryOut).Any()) return false;
-        int end = CarryMinutes > 0 ? CarryMinutes : -r.HuntMin;
+        int end = CarryMinutes;
         foreach (var slot in Slots)
         {
-            if (slot.Start - end < r.HuntMin || slot.End > 1440 - r.HuntMin &&
+            if (end > 0 && slot.Start - end < r.HuntMin || version >= 5 && slot.Start - end > r.HuntMax ||
+                slot.End > 1440 - r.HuntMin &&
                 (slot != LongRest || slot.End <= 1440)) return false;
             end = slot.End;
         }
+        if (version >= 5 && 1440 - end > r.HuntMax) return false;
         return CarryMinutes + Slots.Sum(s => s.Minutes) - CarryOut == TargetMinutes;
 
         static bool Within(RestSlot s, int min, int max) =>
@@ -120,7 +142,7 @@ internal sealed record RestDay(DateOnly Date, int TargetMinutes, int CarryMinute
 
 internal sealed record WeeklyRestPlan(int Version, Guid AccountId, TimeSpan UtcOffset, RestDay[] Days)
 {
-    internal const int CurrentVersion = 4;
+    internal const int CurrentVersion = 5;
     public RestRules? Rules { get; init; }
 
     internal DailyScheduleDecision[] Transitions()
@@ -146,15 +168,18 @@ internal sealed record WeeklyRestPlan(int Version, Guid AccountId, TimeSpan UtcO
 
     internal bool Valid(Guid id)
     {
-        try { Rules?.Validate(); } catch (FormatException) { return false; }
+        var rules = Rules ?? new RestRules();
+        if (Version == 4) rules = rules with { HuntMax = 1439 };
+        try { rules.Validate(); } catch (FormatException) { return false; }
         if (Version is < 1 or > CurrentVersion || AccountId != id || Days is not { Length: 7 } ||
             UtcOffset < TimeSpan.FromHours(-14) || UtcOffset > TimeSpan.FromHours(14) || UtcOffset.Ticks % TimeSpan.TicksPerMinute != 0)
             return false;
         for (int i = 0; i < Days.Length; i++)
         {
             var day = Days[i];
-            if (day == null || !day.Valid(Version, Rules) || i > 0 &&
-                (day.Date.DayNumber != Days[i-1].Date.DayNumber + 1 || day.CarryMinutes != Days[i-1].CarryOut))
+            if (day == null || !day.Valid(Version, rules) || i > 0 &&
+                (day.Date.DayNumber != Days[i-1].Date.DayNumber + 1 || day.CarryMinutes != Days[i-1].CarryOut ||
+                 Version >= 5 && day.CarryMinutes == 0 && Days[i-1].EveningHunt + day.Slots.First().Start > rules.HuntMax))
                 return false;
         }
         return true;
@@ -172,13 +197,16 @@ internal sealed record WeeklyRestPlan(int Version, Guid AccountId, TimeSpan UtcO
         int carry = old?.Days.FirstOrDefault(d => d.Date == today)?.CarryMinutes ??
             old?.Days.LastOrDefault(d => d.Date.DayNumber == today.DayNumber - 1)?.CarryOut ?? 0;
         if (!rules.Options(carry).Any()) carry = 0;
+        int previousHunt = old?.Days.LastOrDefault(d => d.Date.DayNumber == today.DayNumber - 1)?.EveningHunt ?? 0;
+        previousHunt = Math.Min(previousHunt, rules.HuntMax);
         for (int i = 0; i < 7; i++)
         {
             var date = today.AddDays(i);
             var saved = old?.Version == CurrentVersion ? old.Days.FirstOrDefault(d => d.Date == date) : null;
             var day = saved != null && saved.CarryMinutes == carry
-                ? saved : RestDay.Generate(date, carry, random, rules);
+                ? saved : RestDay.Generate(date, carry, random, rules, previousHunt);
             days.Add(day);
+            previousHunt = day.EveningHunt;
             carry = day.CarryOut;
         }
         return new(CurrentVersion, id, offset, days.ToArray()) { Rules = rules };

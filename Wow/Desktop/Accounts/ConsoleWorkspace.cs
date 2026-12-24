@@ -46,7 +46,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         try { License = CreateLicense(product, paths, AssemblyVersion, Logger, serviceEnvironment); }
         catch { Logger.Dispose(); throw; }
         CloudPlans = new(paths, serviceEnvironment);
-        NavigationCache = new(paths.NavigationCache, Path.Combine(InstallRoot, "navigation-mesh"));
+        NavigationCache = NavigationMeshCache.ForRuntime(paths, InstallRoot);
         RadarViews = new(paths.RadarViewportCache);
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);
@@ -137,7 +137,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
                 if (string.IsNullOrWhiteSpace(directory)) return;
                 if ((position ?? hint?.Position) is { } anchor)
                 {
-                    ClientGroundNavigation.WarmAround(directory, anchor, NavigationCache, token);
+                    ClientGroundNavigation.WarmAround(directory, anchor, NavigationCache, token, logger: Logger);
                     if (position is not null) NavigationCache.SaveHint(directory, anchor);
                 }
                 else if (BundledNavigationArchive.Exists(directory))

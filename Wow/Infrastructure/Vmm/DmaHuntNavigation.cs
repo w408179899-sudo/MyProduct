@@ -17,8 +17,12 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     string? npcFile = null) : IHuntNavigation, IDisposable
 {
     public ITaxiDirectory? Taxis { get; } = npcFile is null ? null : new RadarTaxiDirectory(npcFile, logger);
+    internal bool SmoothNavigation { get; init; }
+    private readonly ObstacleSettings _wallSettings = BuiltInRadarWalls.Settings(obstacles);
     private static readonly TimeSpan HuntPlanBudget = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan DetailedPlanBudget = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan TravelPlanBudget = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan TravelPlanningDeadline = TravelPlanBudget + DetailedPlanBudget + TimeSpan.FromSeconds(5);
     private const double DetailedTravelDistance = 2000;
     private const double LocalTravelDistance = 160;
     private DateTimeOffset _nextFailureLog;
@@ -60,7 +64,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         using var navigation = new DmaHuntNavigation(() => directory,
             new CloudNavigationRadarStore(map.ClientBuild, [map]), settings, cache, logger, map.Doors);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+        deadline.CancelAfter(TravelPlanningDeadline);
         var watch = Stopwatch.StartNew();
         try
         {
@@ -200,10 +204,20 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         List<float>? detailedMargins = null)
     {
         PlanFailure? detailedFailure = null;
+        monsterObstacles = IncludeWalls(start, [destination], monsterObstacles);
+        var canUseGrid = RouteDistance(start.Point, destination) <= CollisionWalkGrid.MaxDistance &&
+            !RecordedGroundPassage.ForMap(start.MapId).Any(p => p.Near(start.Point) || p.Near(destination));
         if (tryDetailed && PlanDetailed() is { } detailed) return detailed;
 
-        var route = TryPlanRoute(start, destination, token, goalReach, monsterObstacles, false, out var failure,
-            goalHeightTolerance: goalHeightTolerance, acceptLanding: acceptLanding);
+        var planBudget = operation == "travel" ? TravelPlanBudget : HuntPlanBudget;
+        var route = TryPlanRoute(start, destination, token, goalReach, monsterObstacles, false, planBudget, out var failure,
+            goalHeightTolerance: goalHeightTolerance, acceptLanding: acceptLanding, smooth: AllowSmooth(), smoothDoors: operation == "travel",
+            recoverStart: canUseGrid && !tryDetailed ? RecoverStart : null);
+        // A* may project the start onto an eroded edge farther than the probe can safely follow.
+        // Resolve this while stationary, before publishing the surface to the movement loop.
+        if (retryDetailed && route is { SmoothGround: null, ThroughDoor: false, RecordedPassages: 0,
+            JumpWaypoints.Count: 0 } && AllowSmooth() && PlanDetailed() is { SmoothGround: not null } finer)
+            return finer;
         if (route is null && retryDetailed && failure is not null &&
             (failure.Kind == "path_unavailable" || failure.Search?.GetValueOrDefault("outcome") is "PartialCorridor" ||
              failure.Kind == "budget_exhausted" && RouteDistance(start.Point, destination) <= CollisionWalkGrid.MaxDistance) &&
@@ -218,7 +232,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
             ["goalReach"] = goalReach,
             ["reason"] = failure.Reason, ["failureKind"] = failure.Kind, ["elapsedMs"] = failure.ElapsedMs,
-            ["budgetMs"] = (int)HuntPlanBudget.TotalMilliseconds, ["searchOutcome"] = failure.Search?.GetValueOrDefault("outcome"),
+            ["budgetMs"] = (int)planBudget.TotalMilliseconds, ["searchOutcome"] = failure.Search?.GetValueOrDefault("outcome"),
             ["testedTileCount"] = failure.Search?.GetValueOrDefault("testedTileCount"),
             ["corridorPolygons"] = failure.Search?.GetValueOrDefault("corridorPolygons"),
             ["detailedFailureKind"] = detailedFailure?.Kind, ["detailedReason"] = detailedFailure?.Reason,
@@ -229,28 +243,38 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         });
         return route;
 
+        CoordinateRoute? RecoverStart()
+        {
+            return PlanCollisionGrid(start, destination, goalReach, monsterObstacles, token, verifyDeparture: true);
+        }
+
         CoordinateRoute? PlanDetailed()
         {
-            if (operation is "travel" or "start" && RouteDistance(start.Point, destination) <= CollisionWalkGrid.MaxDistance &&
-                !RecordedGroundPassage.ForMap(start.MapId).Any(p => p.Near(start.Point) || p.Near(destination)) &&
+            if (operation is "travel" or "start" && canUseGrid &&
                 PlanCollisionGrid(start, destination, goalReach, monsterObstacles, token) is { } gridRoute)
             {
                 detailedMargins?.Add(CollisionWalkGrid.Margin);
                 return gridRoute;
             }
-            return TryPlanRoute(start, destination, token, goalReach, monsterObstacles, true, out detailedFailure,
-                expandDetailedArea, goalHeightTolerance, acceptLanding, detailedMargins);
+            return TryPlanRoute(start, destination, token, goalReach, monsterObstacles, true, DetailedPlanBudget, out detailedFailure,
+                expandDetailedArea, goalHeightTolerance, acceptLanding, detailedMargins, AllowSmooth(), smoothDoors: operation == "travel");
         }
+
+        bool AllowSmooth() => SmoothNavigation && operation is "travel" or "start" or "near" or "loot";
     }
 
     private CoordinateRoute? PlanCollisionGrid(RoutePosition start, HuntRoutePoint destination, double goalReach,
-        HuntMonsterObstacles? monsters, CancellationToken token)
+        HuntMonsterObstacles? monsters, CancellationToken token, bool verifyDeparture = false)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(TimeSpan.FromSeconds(4));
         var watch = Stopwatch.StartNew();
         var result = "unreachable";
         var cached = false;
+        int? restoredSteps = null;
+        double? landingDistance = null;
+        HuntRoutePoint? correction = null;
+        float? departureZ = null;
         try
         {
             var archive = GetArchive(budget.Token);
@@ -263,16 +287,36 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 _walkGrid = entry;
             }
             else cached = true;
-            var route = entry.Grid.Search(start, destination, Math.Max(.5, goalReach), monsters, budget.Token);
+            restoredSteps = entry.Grid.RestoredStepCells;
+            departureZ = entry.Grid.DepartureHeight(start.Point);
+            if (departureZ is null)
+            {
+                result = "start_unverified";
+                return null;
+            }
+            var route = entry.Grid.Search(start, destination, Math.Max(.5, goalReach), monsters, budget.Token, verifyDeparture);
             if (route == null) return null;
-            if (monsters?.Blocks(route) == true || RespectWalls(route, LoadMap(start.MapId)) == null)
+            correction = route.StartCorrection;
+            var map = LoadMap(start.MapId);
+            if (monsters?.Blocks(route) == true || monsters?.CoversDanger(route.Waypoints[^1]) == true ||
+                RespectWalls(route, map) == null)
             {
                 result = "blocked";
                 return null;
             }
             result = "planned";
+            if (SmoothNavigation)
+            {
+                var grid = entry.Grid;
+                var passage = PassageCheck(map, _wallSettings);
+                route = route with { SmoothGround = new(() => (from, to) =>
+                    grid.Trace(from, to, correction.HasValue && RouteDistance(start.Point, from) <= 5) is { } hit &&
+                        passage(from, hit.End) ? hit : null,
+                    monsters?.ForSteering ?? HuntMonsterObstacles.Empty, route.CanReplanGround) };
+            }
             // Ordinary radar clicks allow .85 yd including the grid projection.
             var offset = RouteDistance(route.Waypoints[^1], destination);
+            landingDistance = offset;
             return offset > goalReach ? route with { FinalReach = (decimal)(goalReach + .85 - offset) } : route;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
@@ -290,6 +334,11 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             logger.Info("hunt.navigation.collision_grid", new Dictionary<string, object?>
             {
                 ["mapId"] = start.MapId, ["result"] = result, ["cached"] = cached,
+                ["startX"] = start.Point.X, ["startY"] = start.Point.Y, ["startZ"] = start.Point.Z,
+                ["groundZ"] = departureZ, ["startHeightDelta"] = (float)start.Point.Z - departureZ,
+                ["correctionX"] = correction?.X, ["correctionY"] = correction?.Y, ["correctionZ"] = correction?.Z,
+                ["correctionDistance"] = correction is { } p ? RouteDistance(start.Point, p) : null,
+                ["restoredStepCells"] = restoredSteps, ["landingDistance"] = landingDistance, ["goalReach"] = goalReach,
                 ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
                 ["elapsedMs"] = watch.ElapsedMilliseconds
             });
@@ -297,14 +346,15 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     }
 
     private CoordinateRoute? TryPlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,
-        HuntMonsterObstacles? monsterObstacles, bool detailed, out PlanFailure? failure, bool expandDetailedArea = false,
-        float? goalHeightTolerance = null, Func<HuntRoutePoint, bool>? acceptLanding = null, List<float>? margins = null)
+        HuntMonsterObstacles? monsterObstacles, bool detailed, TimeSpan planBudget, out PlanFailure? failure, bool expandDetailedArea = false,
+        float? goalHeightTolerance = null, Func<HuntRoutePoint, bool>? acceptLanding = null, List<float>? margins = null,
+        bool smooth = false, Func<CoordinateRoute?>? recoverStart = null, bool smoothDoors = false)
     {
         failure = null;
         IReadOnlyDictionary<string, object?>? lastSearch = null;
         var started = Stopwatch.GetTimestamp();
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
-        budget.CancelAfter(detailed ? DetailedPlanBudget : HuntPlanBudget);
+        budget.CancelAfter(planBudget);
         try
         {
             var map = LoadMap(start.MapId);
@@ -335,13 +385,32 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             }
             return Search(refineEndpoints: false);
 
-            CoordinateRoute Search(bool refineEndpoints) => ClientGroundNavigation.Plan(archive, start, destination, budget.Token,
-                reportSearch: details => lastSearch = details, searchMargins: margins,
-                doors: doorOverrides ?? map.Doors, cache: cache, goalReach: goalReach,
-                acceptRoute: route => RespectWalls(route, map) is not null &&
-                    acceptLanding?.Invoke(route.Waypoints.LastOrDefault(route.Start)) != false,
-                goalWalls: walls, monsterObstacles: monsterObstacles, detailed: detailed,
-                expandDetailedArea: expandDetailedArea, goalHeightTolerance: goalHeightTolerance, refineEndpoints: refineEndpoints);
+            CoordinateRoute Search(bool refineEndpoints)
+            {
+                var result = ClientGroundNavigation.Plan(archive, start, destination, budget.Token,
+                    reportSearch: details => lastSearch = details, searchMargins: margins,
+                    doors: doorOverrides ?? map.Doors, cache: cache, goalReach: goalReach,
+                    acceptRoute: route => RespectWalls(route, map) is not null &&
+                        acceptLanding?.Invoke(route.Waypoints.LastOrDefault(route.Start)) != false,
+                    goalWalls: walls, monsterObstacles: monsterObstacles, detailed: detailed,
+                    expandDetailedArea: expandDetailedArea, goalHeightTolerance: goalHeightTolerance, refineEndpoints: refineEndpoints,
+                    smoothPassage: smooth ? PassageCheck(map, _wallSettings) : null, recoverStart: recoverStart);
+                // Pursuit and loot can replace individual waypoints while walking.
+                // Only travel retains a fixed, paired entrance and exit throughout.
+                if (!smoothDoors && result.ThroughDoor) result = result with { SmoothGround = null };
+                if (smooth) logger.Info("route.smooth.prepared", new Dictionary<string, object?>
+                {
+                    ["mapId"] = result.MapId, ["length"] = result.Length, ["waypoints"] = result.Waypoints.Count,
+                    ["resident"] = result.SmoothGround is not null, ["detailed"] = detailed, ["doors"] = result.ThroughDoor,
+                    ["firstSmoothLeg"] = result.SmoothGround?.FirstSmoothLeg, ["doorExits"] = result.DoorExits,
+                    ["tiles"] = lastSearch?.GetValueOrDefault("meshTileCount"),
+                    ["built"] = lastSearch?.GetValueOrDefault("builtNavTiles"),
+                    ["disk"] = lastSearch?.GetValueOrDefault("cachedNavTilesDisk"),
+                    ["memory"] = lastSearch?.GetValueOrDefault("cachedNavTilesMemory"),
+                    ["elapsedMs"] = Stopwatch.GetElapsedTime(started).TotalMilliseconds
+                });
+                return result;
+            }
         }
         catch (OperationCanceledException error) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
         {
@@ -365,16 +434,16 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         => PlanRecovery(start, null, tried, token, monsterObstacles, sideStep: false, recoverStart: true);
 
     public CoordinateRoute? PlanBlockedSideStep(RoutePosition start, HuntRoutePoint blocked, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null)
+        HuntMonsterObstacles? monsterObstacles = null, bool preferLeft = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
-        try { return PlanRecovery(start, blocked, [], deadline.Token, monsterObstacles, sideStep: true); }
+        try { return PlanRecovery(start, blocked, [], deadline.Token, monsterObstacles, sideStep: true, preferLeft: preferLeft); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested) { return null; }
     }
 
     private CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,
-        CancellationToken token, HuntMonsterObstacles? monsterObstacles, bool sideStep, bool recoverStart = false)
+        CancellationToken token, HuntMonsterObstacles? monsterObstacles, bool sideStep, bool recoverStart = false, bool preferLeft = false)
     {
         try
         {
@@ -383,10 +452,10 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             var archive = GetArchive(token);
             return recoverStart
                 ? ClientGroundNavigation.PlanStartRecovery(archive, start, tried, recoveryMap.Doors, IsClear, cache, token)
-                : ClientGroundNavigation.PlanRecovery(archive, start, goal, tried, recoveryMap, IsClear, cache, token, sideStep);
+                : ClientGroundNavigation.PlanRecovery(archive, start, goal, tried, recoveryMap, IsClear, cache, token, sideStep, preferLeft);
 
             bool IsClear(HuntRoutePoint point) => monsterObstacles?.Blocks(start.Point, point) != true &&
-                (!obstacles.Enabled || HandDrawnRadar.IsDirect(start.Point, point, map, obstacles));
+                HandDrawnRadar.IsDirect(start.Point, point, map, _wallSettings);
         }
         catch (Exception error) when (IsNavigationFailure(error))
         {
@@ -402,13 +471,52 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         try
         {
             var map = LoadMap(start.MapId);
-            return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token, monsterObstacles)
+            var recoveryAttempted = false;
+            monsterObstacles = IncludeWalls(start, destinations, monsterObstacles);
+            return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token, monsterObstacles,
+                    SmoothNavigation ? PassageCheck(map, _wallSettings) : null, Recover)
                 .Select(route => route is null ? null : RespectWalls(route, map)).ToArray();
+
+            CoordinateRoute? Recover(HuntRoutePoint goal)
+            {
+                if (RouteDistance(start.Point, goal) > CollisionWalkGrid.MaxDistance ||
+                    RecordedGroundPassage.ForMap(start.MapId).Any(p => p.Near(start.Point) || p.Near(goal))) return null;
+                // One grid build per batch, even when many pursuit candidates fail together.
+                if (recoveryAttempted && (_walkGrid is not { } entry || entry.Map != start.MapId ||
+                    !entry.Grid.Covers(start.Point) || !entry.Grid.Covers(goal))) return null;
+                recoveryAttempted = true;
+                return PlanCollisionGrid(start, goal, 0, monsterObstacles, token, verifyDeparture: true);
+            }
         }
         catch (Exception error) when (IsNavigationFailure(error))
         {
             LogFailure(start.MapId, error);
             return new CoordinateRoute?[destinations.Count];
+        }
+    }
+
+    public CoordinateRoute RefineApproach(CoordinateRoute route, HuntMonsterObstacles monsters, CancellationToken token)
+    {
+        if (!SmoothNavigation) return route;
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            var result = ClientGroundNavigation.RefineApproach(route, monsters, () =>
+                cache is null || _archive is null ? null :
+                    ClientGroundNavigation.ResidentApproach(_archive, cache, route,
+                        PassageCheck(LoadMap(route.MapId), _wallSettings), token), token);
+            if (result != route)
+                logger.Info("route.smooth.approach_refined", new Dictionary<string, object?>
+                {
+                    ["mapId"] = route.MapId, ["before"] = route.Waypoints.Count, ["after"] = result.Waypoints.Count,
+                    ["detailed"] = result.DetailedGround, ["elapsedMs"] = Stopwatch.GetElapsedTime(started).TotalMilliseconds
+                });
+            return result;
+        }
+        catch (Exception error) when (IsNavigationFailure(error))
+        {
+            LogFailure(route.MapId, error);
+            return route;
         }
     }
 
@@ -453,17 +561,31 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         }
     }
 
+    public GroundTrace? OpenPursuitTrace(RoutePosition start, HuntRoutePoint target, CancellationToken token)
+    {
+        if (!SmoothNavigation) return null;
+        try
+        {
+            return ClientGroundNavigation.OpenPursuitTrace(GetArchive(token), start, target, cache,
+                PassageCheck(LoadMap(start.MapId), _wallSettings), token);
+        }
+        catch (Exception error) when (IsNavigationFailure(error))
+        {
+            LogFailure(start.MapId, error);
+            return null;
+        }
+    }
+
     public int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token)
     {
         if (destinations.Count == 0) return -1;
         try
         {
-            if (!obstacles.Enabled)
-                return ClientGroundNavigation.FindDirect(GetArchive(token), start, destinations, cache, token);
-
             var map = LoadMap(start.MapId);
+            if (map.Walls.Length == 0 && _wallSettings.Segments.Count == 0)
+                return ClientGroundNavigation.FindDirect(GetArchive(token), start, destinations, cache, token);
             var allowed = destinations.Select((point, index) => (Point: point, Index: index))
-                .Where(candidate => HandDrawnRadar.IsDirect(start.Point, candidate.Point, map, obstacles)).ToArray();
+                .Where(candidate => HandDrawnRadar.IsDirect(start.Point, candidate.Point, map, _wallSettings)).ToArray();
             if (allowed.Length == 0) return -1;
             var match = ClientGroundNavigation.FindDirect(GetArchive(token), start,
                 allowed.Select(candidate => candidate.Point).ToArray(), cache, token);
@@ -502,7 +624,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             bool Clear(HuntRoutePoint point)
             {
                 var reason = danger.Blocks(start.Point, point) ? "circleBlocked" :
-                    obstacles.Enabled && !HandDrawnRadar.IsDirect(start.Point, point, map, obstacles) ? "wallBlocked" : null;
+                    !HandDrawnRadar.IsDirect(start.Point, point, map, _wallSettings) ? "wallBlocked" : null;
                 if (reason is null) return true;
                 trace[reason] = trace.TryGetValue(reason, out var n) ? (int)n! + 1 : 1;
                 return false;
@@ -564,7 +686,47 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
 
     public void Dispose() => ReleaseArchive();
 
-    private NavigationRadarMap LoadMap(uint mapId) => radar?.Load(mapId) ?? new(mapId, 0, [], []);
+    private NavigationRadarMap LoadMap(uint mapId) => BuiltInRadarWalls.Merge(
+        radar?.Load(mapId) ?? new(mapId, WowNavigationMaps.DataBuild.Revision, [], []), obstacles.Enabled);
+
+    // Use the existing temporary A* exclusion volumes, never mutate shared mesh tiles.
+    // Keep the exact segment checks as the final authority on both paths and steering.
+    private HuntMonsterObstacles? IncludeWalls(RoutePosition start, IReadOnlyList<HuntRoutePoint> goals,
+        HuntMonsterObstacles? existing)
+    {
+        var walls = LoadMap(start.MapId).Walls;
+        if (walls.Length == 0) return existing;
+        var minX = start.Point.X;
+        var maxX = minX;
+        var minY = start.Point.Y;
+        var maxY = minY;
+        foreach (var p in goals)
+        {
+            minX = Math.Min(minX, p.X);
+            maxX = Math.Max(maxX, p.X);
+            minY = Math.Min(minY, p.Y);
+            maxY = Math.Max(maxY, p.Y);
+        }
+        const int margin = CollisionWalkGrid.Margin + 2;
+        List<HuntMonsterCircle> volumes = [];
+        foreach (var wall in walls)
+        {
+            var a = wall.Start;
+            var b = wall.End;
+            if (Math.Max(a.X, b.X) < minX - margin || Math.Min(a.X, b.X) > maxX + margin ||
+                Math.Max(a.Y, b.Y) < minY - margin || Math.Min(a.Y, b.Y) > maxY + margin) continue;
+            var count = Math.Max(1, (int)Math.Ceiling(RouteDistance(a, b) / .65));
+            for (int i = 0; i <= count; i++)
+            {
+                var t = (decimal)i / count;
+                var x = a.X + (b.X - a.X) * t;
+                var y = a.Y + (b.Y - a.Y) * t;
+                if (x < minX - margin || x > maxX + margin || y < minY - margin || y > maxY + margin) continue;
+                volumes.Add(new(new(x, y, a.Z + (b.Z - a.Z) * t), 1.1m, 1.75m, false));
+            }
+        }
+        return volumes.Count == 0 ? existing : (existing ?? HuntMonsterObstacles.Empty).WithWallMargins(volumes);
+    }
 
     private void ReleaseArchive()
     {
@@ -577,15 +739,19 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     }
 
     public bool AllowsFixedRoute(CoordinateRoute route) =>
-        !obstacles.Enabled || RespectWalls(route, LoadMap(route.MapId)) is not null;
+        RespectWalls(route, LoadMap(route.MapId)) is not null;
+
+    private static Func<HuntRoutePoint, HuntRoutePoint, bool> PassageCheck(NavigationRadarMap map, ObstacleSettings settings) =>
+        !settings.Enabled ? static (_, _) => true :
+            (from, to) => HandDrawnRadar.IsDirect(from, to, map, settings) && !CrossesWallOnSlope(from, to, map.Walls);
 
     private CoordinateRoute? RespectWalls(CoordinateRoute route, NavigationRadarMap map)
     {
-        if (!obstacles.Enabled) return route;
+        if (map.Walls.Length == 0 && _wallSettings.Segments.Count == 0) return route;
         var prior = route.Start;
         foreach (var point in route.Waypoints)
         {
-            if (!HandDrawnRadar.IsDirect(prior, point, map, obstacles) ||
+            if (!HandDrawnRadar.IsDirect(prior, point, map, _wallSettings) ||
                 CrossesWallOnSlope(prior, point, map.Walls)) return null;
             prior = point;
         }
@@ -618,7 +784,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
 
     private RadarWall[] PlanningWalls(NavigationRadarMap map, decimal floor) => obstacles.Enabled
         ? [.. map.Walls, .. obstacles.Segments.Select(s => new RadarWall(new(s.X1, s.Y1, floor), new(s.X2, s.Y2, floor)))]
-        : [];
+        : map.Walls;
 
     private static bool IsNavigationFailure(Exception error) =>
         error is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException;

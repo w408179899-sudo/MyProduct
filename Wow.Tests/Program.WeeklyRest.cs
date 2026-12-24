@@ -21,14 +21,14 @@ internal static partial class Program
         int previousEnd = -1440;
         for (int i = 0; i < 30000; i++)
         {
-            var day = RestDay.Generate(date.AddDays(i), carry, random);
+            var day = RestDay.Generate(date.AddDays(i), carry, random, previousHunt: i == 0 ? 0 : Math.Max(0, i * 1440 - previousEnd));
             Require(day.Valid() && day.LongRest.Minutes is >= 180 and <= 270 && day.Ordinary.All(s => s.Minutes is >= 20 and < 180));
             Require(day.TargetMinutes == carry + day.Ordinary.Sum(x => x.Minutes) +
                 Math.Min(day.LongRest.Minutes, 1440 - day.LongRest.Start));
             Require(day.TargetMinutes is >= 480 and <= 600 && day.Ordinary.Length is >= 5 and <= 7);
             foreach (var slot in day.Ordinary.Append(day.LongRest).OrderBy(s => s.Start))
             {
-                Require(i * 1440 + slot.Start - previousEnd >= 35);
+                Require(previousEnd < 0 || i * 1440 + slot.Start - previousEnd is >= 35 and <= 270);
                 previousEnd = i * 1440 + slot.End;
             }
             counts.Add(day.RestCount);
@@ -70,11 +70,12 @@ internal static partial class Program
         var reloaded = await new WeeklyRestPlanStore(fixture.Root, clock).LoadAsync(customId, offset, default, rules);
         Require(JsonSerializer.Serialize(preview) == JsonSerializer.Serialize(reloaded));
         var fixedRule = new RestRules { DailyMin = 240, DailyMax = 240, LongMin = 240, LongMax = 240,
-            CountMin = 1, CountMax = 1, OrdinaryCountMin = 0, OrdinaryCountMax = 0, HuntMin = 1200 };
+            CountMin = 1, CountMax = 1, OrdinaryCountMin = 0, OrdinaryCountMax = 0, HuntMin = 1200, HuntMax = 1200 };
         schedule.RestRules = fixedRule;
         var fixedEdges = (await store.ResolveAsync(customId, schedule, default)).RestTransitions;
         Require(fixedEdges.Count == 14 && fixedEdges[1].Occurrence - fixedEdges[0].Occurrence == TimeSpan.FromHours(4));
         foreach (var invalid in new[] { rules with { LongMax = 60 }, rules with { HuntMin = 250 },
+            rules with { HuntMax = 59 }, rules with { HuntMax = 197 },
             rules with { CountMin = 6, CountMax = 8 }, rules with { DailyMin = 700, DailyMax = 720 } })
         {
             try { invalid.Validate(); throw new Exception("Accepted an impossible plan"); }
@@ -90,7 +91,7 @@ internal static partial class Program
         string legacyFile = Path.Combine(folder, "weekly-rest.json");
         await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(legacy));
         var upgraded = await store.LoadAsync(legacyId, offset, default);
-        Require(upgraded != null && upgraded.Version == 4 && upgraded.Valid(legacyId) &&
+        Require(upgraded != null && upgraded.Version == 5 && upgraded.Valid(legacyId) &&
             upgraded.Days.All(d => d.Valid()));
         var v2 = new WeeklyRestPlan(2, legacyId, offset, Enumerable.Range(0, 7).Select(i =>
             new RestDay(date.AddDays(i), 480, i == 0 ? 120 : 0, new(150, 180),
@@ -98,9 +99,17 @@ internal static partial class Program
         Require(v2.Valid(legacyId));
         await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(v2));
         upgraded = await store.LoadAsync(legacyId, offset, default);
-        Require(upgraded is { Version: 4 } && upgraded.Valid(legacyId) && upgraded.Days[0].CarryMinutes == 120);
+        Require(upgraded is { Version: 5 } && upgraded.Valid(legacyId) && upgraded.Days[0].CarryMinutes == 120);
         Require(File.ReadAllText(legacyFile) == File.ReadAllText(legacyFile + ".bak"));
         Require(JsonSerializer.Serialize(await store.LoadAsync(legacyId, offset, default)) == JsonSerializer.Serialize(upgraded));
+        // Each day fits on its own, but 170 evening minutes plus 150 morning minutes exceeds 270.
+        var v4 = new WeeklyRestPlan(4, legacyId, offset, Enumerable.Range(0, 7).Select(i =>
+            new RestDay(date.AddDays(i), 480, 0, new(1090,180),
+                [new(150,60), new(340,60), new(530,60), new(720,60), new(910,60)])).ToArray());
+        Require(v4.Valid(legacyId) && v4.Days.All(d => d.Valid()) && !(v4 with { Version = 5 }).Valid(legacyId));
+        await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(v4));
+        upgraded = await store.LoadAsync(legacyId, offset, default);
+        Require(upgraded is { Version: 5 } && upgraded.Valid(legacyId) && upgraded.Days[0].CarryMinutes == 0);
         var copies = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Read()));
         var original = copies.First();
         Require(original.Valid(id) && original.Days[0].Date == date &&

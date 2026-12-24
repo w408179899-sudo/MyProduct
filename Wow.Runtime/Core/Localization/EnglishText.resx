@@ -245,6 +245,10 @@
   </data>
   <data name="常规选怪" xml:space="preserve"><value>Standard targeting</value></data>
   <data name="智能选怪" xml:space="preserve"><value>Smart targeting</value></data>
+  <data name="寻路方式" xml:space="preserve"><value>Navigation</value></data>
+  <data name="精准移动" xml:space="preserve"><value>Precise movement</value></data>
+  <data name="流畅移动" xml:space="preserve"><value>Smooth movement</value></data>
+  <data name="精准移动按原路线逐点转向。流畅移动在空旷处尽量按住 W 转弯，窄路、门口和终点仍按原精度通过或停下。" xml:space="preserve"><value>Precise movement follows each waypoint. Smooth movement keeps W held through turns when there is enough room. Narrow paths, doorways and final stops keep their usual precision.</value></data>
   <data name="原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。" xml:space="preserve"><value>All hunting modes share this setting. Smart targeting respects the current hunting area and compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, switch if you can attack immediately or save at least 3 yards.</value></data>
   <data name="优先攻击主动怪" xml:space="preserve">
     <value>Prioritize Aggressive Mobs</value>
@@ -568,6 +572,9 @@
   </data>
   <data name="启用定时计划前，请先填写游戏角色名。" xml:space="preserve">
     <value>Enter the game character name before enabling the schedule.</value>
+  </data>
+  <data name=" · 红虚线 内置墙" xml:space="preserve">
+    <value> · Dashed red: built-in wall</value>
   </data>
   <data name="启用绕障" xml:space="preserve">
     <value>Enable Obstacle Avoidance</value>
@@ -2373,6 +2380,9 @@
   <data name="角色与宝宝技能" xml:space="preserve">
     <value>Character and Pet Skills</value>
   </data>
+  <data name="前方未找到连续可通行的地面，已停止移动。" xml:space="preserve">
+    <value>Movement stopped because no continuous walkable ground was found ahead.</value>
+  </data>
   <data name="角色与航点高度不符，寻路已停止。" xml:space="preserve">
     <value>The character is at a different height from the waypoint. Navigation stopped.</value>
   </data>
@@ -3283,6 +3293,8 @@
   <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
   <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
   <data name="奥格瑞玛" xml:space="preserve"><value>Orgrimmar</value></data>
+  <data name="铁炉堡" xml:space="preserve"><value>Ironforge</value></data>
+  <data name="在铁炉堡，枪找楼下的布雷塔，弓和弩找楼上的斯克米。" xml:space="preserve"><value>In Ironforge, visit Bretta downstairs for guns or Skolmin upstairs for bows and crossbows.</value></data>
   <data name="所有账号共享名单。按物品全名匹配，保留、丢弃和拍卖行优先于出售。" xml:space="preserve"><value>All accounts share these lists. Exact names only. Keep, Discard and Auction override Sell.</value></data>
   <data name="混合" xml:space="preserve"><value>Mixed</value></data>
   <data name="鼠标" xml:space="preserve"><value>Mouse</value></data>

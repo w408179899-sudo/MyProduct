@@ -43,12 +43,14 @@ internal sealed partial class NavigationRadarCanvas : Control
     public HuntRoutePoint? Goal { get; set; }
     public HuntRoutePoint? StrokeStart { get; set; }
     public RadarWall[] Walls { get; set; } = [];
+    public RadarWall[] BuiltInWalls { get; set; } = [];
     public RadarWall[] LegacyWalls { get; set; } = [];
     public RadarDoor[] Doors { get; set; } = [];
     public NearbyMonster[] Monsters { get; set; } = [];
     internal bool ManualUnitFloor { get; set; }
+    private bool OnUnitFloor(HuntRoutePoint point) => !ManualUnitFloor || Math.Abs(point.Z - Floor) <= 40m;
     internal bool UnitVisible(HuntRoutePoint point) =>
-        EnabledLayer(RadarLayer.Monsters) && (!ManualUnitFloor || Math.Abs(point.Z - Floor) <= 40m);
+        EnabledLayer(RadarLayer.Monsters) && OnUnitFloor(point);
 
     internal HuntRoutePoint[] EnemyPlayers { get; set; } = [];
     internal static readonly Color PassiveColor = Color.FromArgb(48, 220, 112);
@@ -130,6 +132,7 @@ internal sealed partial class NavigationRadarCanvas : Control
         using var grid = new Pen(Color.FromArgb(37, 54, 72));
         using var collision = new Pen(Color.FromArgb(138, 167, 188));
         using var wall = new Pen(Color.FromArgb(254, 147, 96), 2.6f);
+        using var builtIn = new Pen(Color.FromArgb(255, 78, 90), 3f) { DashStyle = DashStyle.Dash };
         using var oldWall = new Pen(Color.FromArgb(164, 117, 96), 1.5f) { DashStyle = DashStyle.Dash };
         using var selection = new Pen(Color.White, 3.5f);
         using var door = new Pen(Color.FromArgb(94, 232, 246), 2.6f);
@@ -154,6 +157,8 @@ internal sealed partial class NavigationRadarCanvas : Control
         }
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (EnabledLayer(RadarLayer.Walls)) foreach (var edge in LegacyWalls) Draw(oldWall, edge.Start, edge.End);
+        if (EnabledLayer(RadarLayer.Walls)) foreach (var edge in BuiltInWalls)
+            if (edge.IsOnFloor(Floor)) Draw(edge == SelectedWall ? selection : builtIn, edge.Start, edge.End);
         if (EnabledLayer(RadarLayer.Walls)) foreach (var edge in Walls)
             if (edge.IsOnFloor(Floor)) Draw(edge == SelectedWall ? selection : wall, edge.Start, edge.End);
         foreach (var marked in Doors)
@@ -384,7 +389,7 @@ internal sealed partial class NavigationRadarCanvas : Control
         var padX = tracking ? Width / 7 : 0;
         var padY = tracking ? Height / 7 : 0;
         var size = new Size(Width + 2 * padX, Height + 2 * padY);
-        var key = new MapLayerKey(size, _x, _y, _scale, step, Floor, BackColor, Terrain, Scene, Layers, Atlas, Overlay, ServiceFocus, tracking);
+        var key = new MapLayerKey(size, _x, _y, _scale, step, Floor, BackColor, Terrain, Scene, Layers, Atlas, Overlay, ManualUnitFloor, ServiceFocus, tracking);
         // Reuse the padded ground raster for short movements. Labels and hit targets stay in screen space.
         if (tracking && _mapLayer is not null &&
             _mapLayerKey == (key with { X = _mapLayerKey.X, Y = _mapLayerKey.Y, Scale = _mapLayerKey.Scale }))
@@ -454,7 +459,8 @@ internal sealed partial class NavigationRadarCanvas : Control
     }
 
     private readonly record struct MapLayerKey(Size Size, double X, double Y, double Scale, int Step, decimal Floor, Color Background,
-        RadarTerrainScene? Terrain, RadarScene? Scene, RadarLayer Layers, RadarAtlas? Atlas, bool Overlay, bool ServiceFocus, bool Tracking);
+        RadarTerrainScene? Terrain, RadarScene? Scene, RadarLayer Layers, RadarAtlas? Atlas, bool Overlay, bool ManualUnitFloor,
+        bool ServiceFocus, bool Tracking);
 
     private void DrawTerrain(Graphics graphics, RadarTerrainScene terrain, RadarBounds visible)
     {

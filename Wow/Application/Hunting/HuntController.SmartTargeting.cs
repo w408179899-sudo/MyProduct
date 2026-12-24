@@ -1,6 +1,8 @@
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -10,6 +12,9 @@ internal sealed partial class HuntController
     private static readonly TimeSpan SmartPlanInterval = TimeSpan.FromMilliseconds(500);
     private const int SmartPlanLimit = 3;
     private const double SmartSwitchGain = 3;
+    private const double RunYardsPerSecond = 7;
+    private static readonly TimeSpan SmartReturnWindow = TimeSpan.FromSeconds(3);
+    private (SkillGameSession Session, Guid From, Guid To, long Started)? _lastSmartChange;
     private double SmartRange => (double)Math.Min(settings.TargetAcquireDistance, settings.AttackDistance);
 
     private FreeCandidate? SmartShot(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles obstacles,
@@ -36,12 +41,13 @@ internal sealed partial class HuntController
 
         var best = current;
         var retained = current;
+        var bestCost = current?.AttackWalk ?? double.PositiveInfinity;
         var budget = current is null ? SmartPlanLimit : SmartPlanLimit - 1;
         var detours = new List<NearbyMonster>();
         foreach (var unit in ordered.OrderByDescending(unit => unit.Id == _nominated))
         {
             var target = unit.Position!.Value;
-            if (best?.AttackWalk is { } limit && PathRecordingBuffer.Distance(frame.Position.Point, target) - SmartRange > limit) continue;
+            if (PathRecordingBuffer.Distance(frame.Position.Point, target) - SmartRange > bestCost) continue;
             if (CanReachFreeTargetDirectly(frame, target, obstacles, token)) Consider(unit, null);
             else detours.Add(unit);
             if (--budget == 0) break;
@@ -56,7 +62,7 @@ internal sealed partial class HuntController
                 else if (excludeUnreachable && obstacles.Circles.Count == 0) Skip(detours[i].Id);
             }
         }
-        if (best is not null && retained is not null && best.AttackWalk + SmartSwitchGain > retained.AttackWalk)
+        if (retained?.AttackWalk is { } remaining && bestCost + SmartSwitchGain > remaining)
             return retained;
         return best;
 
@@ -66,11 +72,46 @@ internal sealed partial class HuntController
             var walk = AttackWalk(frame, target, route?.Waypoints ?? [target], 0, obstacles, token);
             var candidate = new FreeCandidate(unit, route, AttackWalk: walk);
             if (unit.Id == _nominated) retained = candidate;
-            if (best is null || walk < best.AttackWalk) best = candidate;
+            var cost = walk;
+            if (settings.SmoothNavigation && unit.Id != _nominated)
+            {
+                // Price only the change of approach. Reach and visibility always use the
+                // real position, and immediate shots have already returned above.
+                var aim = route is { Waypoints.Count: > 0 } ? route.Waypoints[0] : target;
+                var turnCost = TurnCost(frame, aim);
+                // For the last pair, require another two seconds of savings to reverse
+                // a recent choice. A much shorter path can still win immediately.
+                var returnCost = _lastSmartChange is { } last && last.Session == frame.Session &&
+                    last.From == unit.Id && last.To == _nominated && _clock.GetElapsedTime(last.Started) < SmartReturnWindow
+                    ? 2 * RunYardsPerSecond : 0;
+                cost += turnCost + returnCost;
+                if (current?.AttackWalk is { } previous && walk + SmartSwitchGain <= previous && cost + SmartSwitchGain > previous)
+                    logger.Info("hunt.smart.retain", new Dictionary<string, object?>
+                    {
+                        ["targetId"] = current.Monster.Id, ["candidateId"] = unit.Id,
+                        ["remaining"] = previous, ["candidateWalk"] = walk,
+                        ["turnCost"] = turnCost, ["returnCost"] = returnCost
+                    });
+            }
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = candidate;
+            }
         }
     }
 
-    private async Task<bool> BetterTargetAsync(HuntWorld frame, NearbyMonster original,
+    private static double TurnCost(HuntWorld frame, HuntRoutePoint aim)
+    {
+        if (frame.ForwardYaw is not { } yaw || !double.IsFinite(yaw)) return 0;
+        var from = frame.Position.Point;
+        if (from.X == aim.X && from.Y == aim.Y) return 0;
+        var bearing = Math.Atan2((double)(aim.Y - from.Y), (double)(aim.X - from.X)) * 180 / Math.PI;
+        // ~7 yd/s and ~75 degrees/s for stationary corrections on the observed client.
+        return Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) * RunYardsPerSecond / 75;
+    }
+
+    private async Task<FreeCandidate?> BetterTargetAsync(HuntWorld frame, NearbyMonster original,
         IReadOnlyList<NearbyMonster> nearby, HuntMonsterObstacles obstacles, IReadOnlyList<HuntRoutePoint> route,
         int nextPoint, bool plan, CancellationToken token)
     {
@@ -80,7 +121,7 @@ internal sealed partial class HuntController
             _monsterRanks.GetValueOrDefault(unit.Name, int.MaxValue) == rank &&
             (!settings.PreferAggressiveMonster || unit.Aggressive == original.Aggressive) &&
             (plan || PathRecordingBuffer.Distance(frame.Position.Point, unit.Position!.Value) <= SmartRange)).ToArray();
-        if (candidates.Length == 0) return false;
+        if (candidates.Length == 0) return null;
         var started = _clock.GetTimestamp();
         var view = candidates.Any(unit => PathRecordingBuffer.Distance(frame.Position.Point, unit.Position!.Value) <= SmartRange)
             ? await SelectionViewAsync(frame, token).ConfigureAwait(false) : null;
@@ -96,7 +137,10 @@ internal sealed partial class HuntController
                 ["remaining"] = remaining, ["candidateWalk"] = better?.AttackWalk,
                 ["planningMs"] = _clock.GetElapsedTime(started).TotalMilliseconds
             });
-        return change;
+        if (!change || better is null) return null;
+        if (settings.SmoothNavigation)
+            _lastSmartChange = (frame.Session, original.Id, better.Monster.Id, _clock.GetTimestamp());
+        return better;
     }
 
     // Intersect each walking segment with the 3D range sphere, then probe sight inside it.

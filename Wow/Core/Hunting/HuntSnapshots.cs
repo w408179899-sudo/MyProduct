@@ -167,7 +167,10 @@ internal interface IHuntNavigation
     CoordinateRoute? PlanStartRecovery(RoutePosition start, IReadOnlyCollection<HuntRoutePoint> tried,
         CancellationToken token, HuntMonsterObstacles? monsterObstacles = null) => null;
     CoordinateRoute? PlanBlockedSideStep(RoutePosition start, HuntRoutePoint blocked, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null) => null;
+        HuntMonsterObstacles? monsterObstacles = null, bool preferLeft = false) => null;
+    GroundTrace? OpenPursuitTrace(RoutePosition start, HuntRoutePoint target, CancellationToken token) => null;
+    // Refine only the selected walk, never every candidate considered by smart targeting.
+    CoordinateRoute RefineApproach(CoordinateRoute route, HuntMonsterObstacles obstacles, CancellationToken token) => route;
     // Returns the first directly reachable destination in input order, or -1.
     int FindDirect(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations, CancellationToken token);
     bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token);

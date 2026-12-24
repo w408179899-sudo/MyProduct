@@ -446,6 +446,46 @@ internal static partial class HuntTests
         Check(game.World.Position.Point == goal, "临时避让到期后原路应重新可走。");
     }
 
+    internal static async Task RepeatedCollisionAlternatesSidesAsync()
+    {
+        foreach (var firstRight in new[] { true, false })
+        {
+            var goal = new HuntRoutePoint(980, 0, 0);
+            var settings = Settings with { Mode = HuntMode.Free, SmoothNavigation = true, FreeHunt = new() { Start = new(Scope.Map, goal) } };
+            var game = FreeGame();
+            var clock = new Clock();
+            var nav = new FakeHuntNavigation
+            {
+                Start = (from, to) => GroundRoute(from, to) with { SmoothGround = SmoothExecutionTests.OpenFloor }
+            };
+            nav.RecoverSide = (position, _, _) =>
+            {
+                // Either side can be the only safe one on the first attempt.
+                var right = nav.SideStepPreferences.Count == 1 ? firstRight : !nav.SideStepPreferences[^1];
+                return GroundRoute(position, position.Point with { Y = right ? -2m : 2m });
+            };
+            game.FollowMovement = (request, _, _) =>
+            {
+                var end = request.Route.Points[^1];
+                if (end == goal)
+                {
+                    game.World = game.World with { Position = Position(Start) };
+                    throw new RouteWalkBlockedException("blocked") { BlockedWaypoint = goal };
+                }
+                game.World = game.World with { Position = Position(end) };
+                return Task.FromResult(HuntMove.Arrived);
+            };
+            var bot = FreeBot(game, clock, nav, settings);
+            for (var i = 0; i < 2; i++)
+            {
+                await bot.TickAsync(default);
+                clock.Advance(3100);
+            }
+            Check(nav.SideStepPreferences.SequenceEqual([false, firstRight]),
+                "再次撞回原点时优先尝试上次实际侧移的另一侧。");
+        }
+    }
+
     internal static async Task StationaryEscapeAsync()
     {
         var goal = new HuntRoutePoint(980, 0, 0);

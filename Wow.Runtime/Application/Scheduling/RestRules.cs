@@ -16,6 +16,7 @@ public sealed record RestRules
     public int OrdinaryMin { get; init; } = 20;
     public int OrdinaryMax { get; init; } = 179;
     public int HuntMin { get; init; } = 35;
+    public int HuntMax { get; init; } = 270;
     public int? PreviewSeed { get; init; }
     public DateOnly? PreviewStart { get; init; }
 
@@ -32,7 +33,7 @@ public sealed record RestRules
         Range(OrdinaryCountMin, OrdinaryCountMax, 0, 720, "普通休息次数");
         Range(LongMin, LongMax, 1, 1439, "长休息分钟");
         Range(OrdinaryMin, OrdinaryMax, 1, 1439, "普通休息分钟");
-        Range(HuntMin, HuntMin, 1, 1439, "打怪分钟");
+        Range(HuntMin, HuntMax, 1, 1439, "打怪分钟");
         if (LongCountMin + OrdinaryCountMin > CountMax || LongCountMax + OrdinaryCountMax < CountMin)
             throw new FormatException("长休息和普通休息次数之和必须能满足每日总次数。");
         if (!Options(0).Any())
@@ -43,11 +44,13 @@ public sealed record RestRules
     {
         for (int n = CountMin; n <= CountMax; n++)
         {
-            int available = Math.Min(DailyMax, 1440 - (n + (carry > 0 ? 1 : 0)) * HuntMin);
+            int gaps = n + (carry > 0 ? 1 : 0);
+            int available = Math.Min(DailyMax, 1440 - gaps * HuntMin);
+            int required = Math.Max(DailyMin, 1440 - gaps * HuntMax);
             if (available < DailyMin) yield break;
             for (int l = Math.Max(LongCountMin, n - OrdinaryCountMax); l <= Math.Min(LongCountMax, n - OrdinaryCountMin); l++)
             {
-                int low = Math.Max(DailyMin, carry + l * LongMin + (n - l) * OrdinaryMin);
+                int low = Math.Max(required, carry + l * LongMin + (n - l) * OrdinaryMin);
                 int high = Math.Min(available, carry + l * LongMax + (n - l) * OrdinaryMax);
                 if (low <= high) yield return (l, n - l, low, high);
             }

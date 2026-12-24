@@ -93,6 +93,8 @@ internal sealed record AccountAutomationSettings
     public DeathStopSettings DeathStop { get; init; } = new();
     public int AttackBuffer { get; init; } = 5;
     internal int AttackLimit => AttackDistance + AttackBuffer;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SmoothNavigation { get; init; }
     public decimal NavigationReach { get; init; } = 3m;
     public decimal PathReachDistance { get; init; } = 5;
     public decimal PathPointSpacing { get; init; } = 5;

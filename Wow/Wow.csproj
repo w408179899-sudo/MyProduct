@@ -8,9 +8,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
+    <RadarWallFile Condition="'$(RadarWallFile)' == ''">Core/Radar/BuiltInWalls.json</RadarWallFile>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Core/Hunting/TaxiStations.json" LogicalName="Wow.TaxiStations.json" />
+    <EmbeddedResource Include="$(RadarWallFile)" LogicalName="Wow.BuiltInWalls.json" />
     <Reference Include="BehaviorEngine">
       <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
       <Private>true</Private>
@@ -30,6 +32,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Infrastructure/Paths/RadarAtlas.dat" LogicalName="RadarAtlas.dat" />
+    <EmbeddedResource Include="Infrastructure/Paths/CampNpcs.json.gz" LogicalName="Wow.CampNpcs.json.gz" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="Wow.Desktop.Shared.ApplicationIcon.ico" />
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />
     <None Remove="Native\MemProcFS\**\*;Native\Casc\**\*" />

@@ -75,6 +75,40 @@ internal static class NavigationRadarTests
         Check(navigator.Prepare(pose, requested, room, settings, default) is null, "封闭区域不可发出穿墙移动。");
     }
 
+    internal static void BuiltInIronforgeWall()
+    {
+        var blank = new NavigationRadarMap(0, 71139, [], []);
+        var wall = new RadarWall(new(-4863.654m,-1109.207m,502.83m), new(-4866.677m,-1109.938m,502.83m));
+        var enabled = BuiltInRadarWalls.Merge(blank, false);
+        Check(enabled.Walls.Contains(wall), "首次启动默认使用铁炉堡墙");
+        var a = new HuntRoutePoint(-4865, -1112, 502.21m);
+        var b = new HuntRoutePoint(-4865, -1106, 502.21m);
+        var settings = new ObstacleSettings();
+        var second = new RadarWall(new(-4889.368m, -899.688m, 501.66m), new(-4890.849m, -896.635m, 501.66m));
+        Check(enabled.Walls.Contains(second) &&
+            !HandDrawnRadar.IsDirect(new(-4894, -898, 501.66m), new(-4886, -898, 501.66m), enabled, settings) &&
+            BuiltInRadarWalls.Merge(blank with { Walls = [second] }, true).Walls.Count(w => w == second) == 1,
+            "铁炉堡第二条墙默认阻挡穿越，与本地同一条墙去重");
+        var third = new RadarWall(new(-4779.996m, -1042.018m, 502.21m), new(-4779.018m, -1038.751m, 502.21m));
+        Check(enabled.Walls.Contains(third) &&
+            !HandDrawnRadar.IsDirect(new(-4783, -1040, 502.21m), new(-4776, -1040, 502.21m), enabled, settings) &&
+            BuiltInRadarWalls.Merge(blank with { Walls = [third] }, true).Walls.Count(w => w == third) == 1,
+            "铁炉堡第三条墙默认阻挡穿越，与本地同一条墙去重");
+        Check(!HandDrawnRadar.IsDirect(a, b, enabled, settings) &&
+            HandDrawnRadar.IsDirect(a with { Z = 506 }, b with { Z = 506 }, enabled, settings), "内置墙按层生效");
+        Check(!BuiltInRadarWalls.Merge(blank with { MapId = 1 }, true).Walls.Contains(wall) &&
+            !BuiltInRadarWalls.Merge(blank with { ClientBuild = 2 }, true).Walls.Contains(wall), "地图和构建隔离");
+        var local = new RadarWall(new(1,2,3), new(2,3,3));
+        var edited = BuiltInRadarWalls.Merge(blank with { Walls = [new(wall.End, wall.Start), local] }, true);
+        Check(edited.Walls.Count(w => w == wall) == 1 && !edited.Walls.Contains(new(wall.End, wall.Start)) &&
+            edited.Walls.Contains(local) && !BuiltInRadarWalls.Merge(edited, false).Walls.Contains(local), "反向去重和开关");
+        var gap = NavigationRadarForm.SplitWall(wall, new(-4864.1m,-1109.315m,502.83m), new(-4866.2m,-1109.823m,502.83m));
+        var saved = BuiltInRadarWalls.LocalOnly(edited with { Walls = [.. edited.Walls.Where(w => w != wall), .. gap] });
+        var reopened = BuiltInRadarWalls.Merge(JsonSerializer.Deserialize<NavigationRadarMap>(JsonSerializer.Serialize(saved))!, true);
+        Check(!reopened.Walls.Contains(wall) && gap.All(reopened.Walls.Contains) &&
+            HandDrawnRadar.IsDirect(a,b,reopened,settings), "保存缺口后内置墙不会自动补回");
+    }
+
     public static void DoorGeometry()
     {
         var geometry = new TriangleGeometry();
@@ -651,6 +685,8 @@ internal static class NavigationRadarTests
         Publish(0, position.Point);
         Wait(() => canvas.Player == position.Point && canvas.Terrain?.MapId == 0 && canvas.Scene?.MapId == 0);
         Check(floor.Value == 15 && canvas.Walls.Length == 0 && canvas.Route.Length == 0, "切换到新地图并加载地形和楼层。");
+        Check(canvas.BuiltInWalls.Any(w => w.IsOnFloor(502.83m)) && !canvas.BuiltInWalls.Any(w => w.IsOnFloor(floor.Value)),
+            "地图 0 的内置墙不写入本地编辑，也不显示在其他楼层。");
 
         live.Checked = false;
         Wait(() => active == 0);

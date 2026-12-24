@@ -418,7 +418,7 @@ internal sealed partial class HuntController
                 walkingStraight = true;
                 var guard = GuardMovementAgainstMonsterGroups(start, KeepCorpseAsync,
                     (current, observed) => !observed.Blocks(current.Position.Point, position));
-                var request = SinglePoint(start, position, .85m) with { PreciseNavigation = true };
+                var request = SinglePoint(start, position, .85m) with { PreciseNavigation = true, SmoothPursuit = settings.SmoothNavigation };
                 return await MoveAsync(start, request, guard, token).ConfigureAwait(false);
             }
 
@@ -432,7 +432,7 @@ internal sealed partial class HuntController
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
                 PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
                 !await KeepCorpseAsync(current, token).ConfigureAwait(false)) return HuntMove.Interrupted;
-            var progress = new HuntRouteProgress();
+            var progress = new HuntRouteProgress(WithBlocks);
             var follow = GuardMovementAgainstMonsterGroups(current, KeepCorpseAsync,
                 (next, live) => !progress.Blocks(next, live), observedAt);
             LogPlannedPoint(route);

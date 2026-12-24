@@ -34,7 +34,7 @@ internal sealed partial class AccountSettingsForm
                 Pair("Long", en ? "Long break (min)" : "单次长休息（分钟）", r.LongMin, r.LongMax),
                 Pair("OrdinaryCount", en ? "Regular breaks" : "普通休息次数", r.OrdinaryCountMin, r.OrdinaryCountMax),
                 Pair("Ordinary", en ? "Regular break (min)" : "单次普通休息（分钟）", r.OrdinaryMin, r.OrdinaryMax),
-                Row(Title(en ? "Min. hunt (min)" : "单次打怪至少（分钟）"), Field("HuntMin", r.HuntMin)),
+                Pair("Hunt", en ? "Hunt session (min)" : "单次打怪（分钟）", r.HuntMin, r.HuntMax),
                 Row(Generate, auto), Row(_hint));
             Card.Name = "weeklyRestRules";
 
@@ -80,7 +80,7 @@ internal sealed partial class AccountSettingsForm
             LongCountMin = Read("LongCountMin"), LongCountMax = Read("LongCountMax"),
             OrdinaryMin = Read("OrdinaryMin"), OrdinaryMax = Read("OrdinaryMax"),
             OrdinaryCountMin = Read("OrdinaryCountMin"), OrdinaryCountMax = Read("OrdinaryCountMax"),
-            HuntMin = Read("HuntMin"), PreviewSeed = _seed, PreviewStart = _start
+            HuntMin = Read("HuntMin"), HuntMax = Read("HuntMax"), PreviewSeed = _seed, PreviewStart = _start
         };
     }
 }

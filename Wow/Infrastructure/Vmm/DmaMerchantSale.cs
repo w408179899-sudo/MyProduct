@@ -43,8 +43,15 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 var window = await snapshots.ReadMerchantAsync(exclusive, readSlots: false).ConfigureAwait(false);
                 if (window.BlockingPopup || window.Held != MerchantCursorItem.Empty)
                     throw new InvalidOperationException("请先处理游戏弹窗或放下鼠标携带的物品。");
+                if (settings.FixedCity == "Ironforge")
+                {
+                    var weapon = await snapshots.ReadRangedWeaponAsync(exclusive).ConfigureAwait(false);
+                    if (weapon.Session != window.Session) throw new InvalidOperationException("整备期间角色或地图已变化。");
+                    settings = CityRoute.Resolve(settings, weapon);
+                    npc = settings.CleanupNpc!;
+                }
                 using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
-                    navigationCache, logger, npcFile: npcFile);
+                    navigationCache, logger, npcFile: npcFile) { SmoothNavigation = account.Automation.SmoothNavigation };
                 var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
                     logger: logger, pointMouseMovement: account.PointMouseMovement);
                 if (window.Merchant == Guid.Empty)
@@ -248,7 +255,11 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             HuntRoutePoint? blockedWaypoint = null;
             try
             {
-                moved = await game.MoveAsync(current, route.ToWalkRequest(),
+                var walk = route.ToWalkRequest();
+                // Inside the auction area the last approach can pass counters and mailboxes.
+                if (auctioneerDestination && reachOverride is null && route.Length <= (double)IAuctionMailboxSession.AreaReach)
+                    walk = walk with { SmoothGround = null };
+                moved = await game.MoveAsync(current, walk,
                     (world, _) => Task.FromResult(SameLivingSession(world)), token).ConfigureAwait(false);
             }
             catch (RouteWalkBlockedException error) when (retry && !token.IsCancellationRequested)
@@ -266,7 +277,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 {
                     try
                     {
-                        await game.MoveAsync(departure, step.ToWalkRequest() with { ReachDistance = .30m },
+                        await game.MoveAsync(departure, step.ToWalkRequest() with { ReachDistance = .30m, SmoothGround = null },
                             (world, _) => Task.FromResult(SameLivingSession(world)), token).ConfigureAwait(false);
                         departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
                         if (!SameLivingSession(departure)) throw new InvalidOperationException("角色状态或会话已变化。");

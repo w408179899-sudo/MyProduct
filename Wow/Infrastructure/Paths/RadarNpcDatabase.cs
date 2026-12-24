@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using Wow.Core.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hunting;
 
 namespace Wow.Infrastructure.Paths;
 
@@ -83,6 +84,63 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
         transaction.Commit();
     }
 
+    internal void ImportBuiltIn()
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var mark = connection.CreateCommand();
+        mark.Transaction = transaction;
+        // Negative versions are reserved for embedded data. Legacy files use UTC ticks.
+        mark.CommandText = "INSERT OR IGNORE INTO imports VALUES($stamp)";
+        mark.Parameters.AddWithValue("$stamp", BuiltInStamp.Value);
+        if (mark.ExecuteNonQuery() == 0) return;
+        Merge(connection, transaction, BuiltIn.Value, default, fillMissingOnly: true);
+        transaction.Commit();
+    }
+
+    private static Stream OpenBuiltIn() =>
+        typeof(RadarNpcDatabase).Assembly.GetManifestResourceStream("Wow.CampNpcs.json.gz")
+            ?? throw new InvalidDataException("缺少内置 NPC 资料。");
+
+    private static readonly Lazy<long> BuiltInStamp = new(() =>
+    {
+        using var resource = OpenBuiltIn();
+        var hash = System.Security.Cryptography.SHA256.HashData(resource);
+        return System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(hash) | long.MinValue;
+    });
+
+    private static readonly Lazy<CampNpc[]> BuiltIn = new(() =>
+    {
+        using var resource = OpenBuiltIn();
+        using var gzip = new System.IO.Compression.GZipStream(resource, System.IO.Compression.CompressionMode.Decompress);
+        var sites = JsonSerializer.Deserialize<CampNpc[]>(gzip);
+        if (sites is not { Length: > 0 }) throw new InvalidDataException("内置 NPC 资料为空。");
+        return sites;
+    });
+
+    internal static MaintenanceDirectory MaintenanceSites(string? file, IAppLogger? logger, uint map,
+        IReadOnlyList<CampNpc> live)
+    {
+        var seeds = BuiltIn.Value.Where(n => n.MapId == map).ToArray();
+        if (file is not null)
+        {
+            try
+            {
+                // Read each trip so other accounts' newly saved stations are immediately eligible.
+                var saved = new RadarNpcDatabase(file, logger).Load(map);
+                // An unchanged import retains its original timestamp. A moved site replaces its seed.
+                if (saved.Length > 0)
+                    return new(map, live, saved.Except(seeds).ToArray(), seeds.Intersect(saved).ToArray());
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                SqliteException or JsonException or InvalidDataException)
+            {
+                logger?.Error("hunt.maintenance.directory_failed", error);
+            }
+        }
+        return new(map, live, [], seeds);
+    }
+
     internal CampNpc[] Load(uint map)
     {
         if (!File.Exists(FileName) && !File.Exists(legacyFile)) return [];
@@ -152,7 +210,8 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
         ? npc : throw new InvalidDataException("NPC 资料无效。");
 
     private static CampNpcSaveResult Merge(SqliteConnection connection, SqliteTransaction transaction,
-        IReadOnlyList<CampNpc> sites, DateTimeOffset time, List<(CampNpc Site, string Change)>? changes = null)
+        IReadOnlyList<CampNpc> sites, DateTimeOffset time, List<(CampNpc Site, string Change)>? changes = null,
+        bool fillMissingOnly = false)
     {
         var current = sites.Select(s => (s.MapId, s.ObjectId)).ToHashSet();
         var added = 0;
@@ -183,12 +242,14 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
                     var candidate = Decode(reader.GetString(0));
                     if (current.Contains((candidate.MapId, candidate.ObjectId)) ||
                         PathRecordingBuffer.Distance(candidate.Position, site.Position) > 3) continue;
+                    if (fillMissingOnly) { old = candidate; break; }
                     if (old is not null) { old = null; break; }
                     old = candidate;
                 }
             }
             if (old is not null)
             {
+                if (fillMissingOnly) continue;
                 if (old.ObservedAt > time || old.ObjectId == site.ObjectId && old.EntryId == site.EntryId &&
                     old.Name == site.Name && old.Services == site.Services &&
                     PathRecordingBuffer.Distance(old.Position, site.Position) <= .35) continue;
@@ -207,7 +268,8 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             // Passive merchant observations do not sample profession titles.
             var services = old?.EntryId == site.EntryId && old.Name == site.Name
                 ? site.Services | (old.Services & CampNpcServices.Skinning) : site.Services;
-            cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(site with { ObservedAt = time, Services = services }));
+            cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(fillMissingOnly
+                ? site : site with { ObservedAt = time, Services = services }));
             cmd.ExecuteNonQuery();
             if (site.Services.HasFlag(CampNpcServices.Flight))
                 changes?.Add((site, old is null ? "added" : "updated"));

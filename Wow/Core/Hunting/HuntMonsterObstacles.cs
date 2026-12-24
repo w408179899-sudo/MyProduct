@@ -25,9 +25,24 @@ internal sealed class HuntMonsterObstacles
 
     internal static HuntMonsterObstacles Empty { get; } = new([], []);
     internal IReadOnlyList<HuntMonsterCircle> Circles { get; }
+    // Preserve unit identity even when two overlapping circles collapse into one geometry.
+    // Temporary terrain exclusions and projected centers have no physical track.
+    internal IReadOnlyDictionary<Guid, HuntMonsterCircle>? MovingUnits { get; private init; }
+    internal HuntMonsterObstacles WithForecasts(List<HuntMonsterCircle> projected) =>
+        new(_grouped, [.. Circles, .. projected], ExitRisks, Patrols) { MovingUnits = MovingUnits };
+    private HuntMonsterObstacles? SteeringLimits { get; init; }
+    internal HuntMonsterObstacles ForSteering => SteeringLimits ?? this;
+    internal HuntMonsterObstacles WithWallMargins(List<HuntMonsterCircle> walls) =>
+        new(_grouped, [.. Circles, .. walls], ExitRisks, Patrols)
+        {
+            MovingUnits = MovingUnits,
+            // Reserve extra turning space when planning. A slight deviation into that
+            // margin is not a moving hazard. Real unit circles retain their full size.
+            SteeringLimits = WithForecasts(walls.Select(w => w with { Radius = .6m }).ToList())
+        };
     internal IReadOnlyList<PatrolDirection> Patrols { get; }
     internal HuntMonsterObstacles WithPatrols(IReadOnlyList<PatrolDirection> patrols) =>
-        new(_grouped, [.. Circles, .. patrols.SelectMany(p => p.Project())], ExitRisks, patrols);
+        new(_grouped, [.. Circles, .. patrols.SelectMany(p => p.Project())], ExitRisks, patrols) { MovingUnits = MovingUnits };
     internal double PatrolPenalty(HuntRoutePoint start, HuntRoutePoint end)
     {
         var cost = 0d;
@@ -40,7 +55,7 @@ internal sealed class HuntMonsterObstacles
         limits.Count == 0 ? this : new(_grouped, Circles.Select(circle =>
             limits.TryGetValue(circle, out var radius) ? circle with { Radius = radius } : circle).ToArray(), ExitRisks, Patrols);
     internal HuntMonsterObstacles WithTerrainExclusion(HuntRoutePoint point) =>
-        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)], ExitRisks, Patrols);
+        new(_grouped, [.. Circles, new(point, 3, 2.5m, false)], ExitRisks, Patrols) { MovingUnits = MovingUnits };
 
     internal bool Contains(Guid id) => _grouped.Contains(id);
     internal bool CoversDanger(HuntRoutePoint point) => BlocksDanger(point, point);
@@ -95,6 +110,7 @@ internal sealed class HuntMonsterObstacles
             }
         }
         var circles = new HashSet<HuntMonsterCircle>();
+        Dictionary<Guid, HuntMonsterCircle>? tracks = null;
         foreach (var unit in units)
         {
             if (unit.Position is not { } position) continue;
@@ -108,13 +124,19 @@ internal sealed class HuntMonsterObstacles
             }
             if (belongsToGroup && (!dangerous || settings.GroupRadius > settings.DangerRadius))
                 circles.Add(new(position, settings.GroupRadius, settings.FloorTolerance, IsDanger: false));
+            if ((belongsToGroup || dangerous) && unit.Id != Guid.Empty)
+            {
+                var dangerCircle = dangerous && (!belongsToGroup || settings.DangerRadius >= settings.GroupRadius);
+                (tracks ??= [])[unit.Id] = new(position, dangerCircle ? settings.DangerRadius : settings.GroupRadius,
+                    settings.FloorTolerance, dangerCircle);
+            }
         }
         if (circles.Count == 0) return Empty;
         var risks = circles.Any(c => c.IsDanger)
             ? units.Where(u => u.Aggressive && u.Position.HasValue && !grouped.Contains(u.Id))
                 .Select(u => new HuntMonsterCircle(u.Position!.Value, DangerExit.OrdinaryRadius, settings.FloorTolerance, false)).ToArray()
             : null;
-        return new(grouped, circles.ToArray(), risks);
+        return new(grouped, circles.ToArray(), risks) { MovingUnits = tracks };
     }
 
     internal bool Blocks(CoordinateRoute route) => Blocks(route.Start, route.Waypoints);

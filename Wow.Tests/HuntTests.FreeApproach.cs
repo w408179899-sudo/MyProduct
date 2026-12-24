@@ -83,20 +83,21 @@ internal static partial class HuntTests
                 ? GroundRoute(start, landing, 20) with { Waypoints = [new(19.75m, 0, 0), landing] }
                 : throw new InvalidOperationException("直达候选无需算 A*。")
         };
-        var bot = FreeBot(game, new Clock(), nav);
+        // This case ranks full ground routes, independently of attack-range scoring.
+        var bot = FreeBot(game, new Clock(), nav, Settings with { Mode = HuntMode.Free, SmartTargeting = false });
 
         await bot.TickAsync(default);
         Check(game.Moves.Count == 1 && game.Moves[0].Route.Points[^1] == landing && game.FacedPoints.Count == 0,
             "保留地面投影有机会缩短路线的候选，等长时用目标 GUID 打破平局。");
     }
 
-    internal static async Task FreeHuntUpdatesWalkAimWhileKeepingForwardAsync()
+    internal static async Task FreeHuntUpdatesWalkAimWhileKeepingForwardAsync(bool smooth = false)
     {
         var candidate = FreeMonster("前方横移的怪", 15, 85);
         var game = FreeGame(candidate);
         var clock = new Clock();
         var nav = new FakeHuntNavigation();
-        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45 });
+        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45, SmoothNavigation = smooth });
         var refreshed = false;
         var turnsBeforeRetarget = 0;
         var input = new RouteExecutionTests.SimulatedInput(0, 10);
@@ -143,7 +144,7 @@ internal static partial class HuntTests
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await bot.TickAsync(deadline.Token);
-        Check(refreshed && input.Moves.Count > turnsBeforeRetarget &&
+        Check(game.Moves.Single().SmoothPursuit == smooth && refreshed && input.Moves.Count > turnsBeforeRetarget &&
             input.Events.Where(item => item is "w-down" or "w-up").SequenceEqual(["w-down", "w-up"]) &&
             game.Moves.Count == 1 && nav.LocalCalls.Count == 0,
             "目标横移后更新瞄准点并微调，期间只按下一次 W。");

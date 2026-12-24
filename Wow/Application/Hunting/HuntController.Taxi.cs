@@ -352,6 +352,8 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         var maximumSeconds = city ? double.PositiveInfinity : groundSeconds - MinimumSaving ?? double.PositiveInfinity;
         var loadStart = Stopwatch.GetTimestamp();
         var stations = (navigation.Taxis?.Load(start.MapId, player) ?? TaxiStation.Catalog).Where(station => station.MapId == start.MapId).ToArray();
+        var ironforge = city && start.MapId == 0 && IronforgeMaintenance.GunRoute.InCity(
+            purpose == "city_in" ? destination : start.Point);
         if (city && start.MapId == 0)
         {
             // Slots are hints only. The live tooltip, price and current session still gate the purchase.
@@ -361,17 +363,21 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
                 new(523, 0, 2, "哨兵岭，西部荒野", "Sentinel Hill, Westfall", new(-10628.32m, 1037.265m, 34.10891m),
                     new(-10628.32m, 1037.265m, 34.10891m))
             ];
+            if (ironforge)
+                known = [.. known, new(IronforgeMaintenance.FlightEntry, 0, 0, "铁炉堡，丹莫罗", "Ironforge, Dun Morogh",
+                    IronforgeMaintenance.Flight, IronforgeMaintenance.Flight)];
             stations = stations.Where(s => s.SearchSlot > 0).Concat(known).Concat(stations).DistinctBy(s => s.EntryId).ToArray();
         }
         var loadMs = Stopwatch.GetElapsedTime(loadStart).TotalMilliseconds;
         var sources = stations.OrderBy(station => Distance(start.Point, station.Master)).Take(2).ToArray();
         bool Here(TaxiStation s) => RouteArrival.FlightMaster.Contains(start.Point, s.Master);
-        var destinations = stations.Where(s => s.SearchSlot > 0 && !Here(s)).ToArray();
+        var destinations = stations.Where(s => (s.SearchSlot > 0 || ironforge && s.EntryId == IronforgeMaintenance.FlightEntry)
+            && !Here(s)).ToArray();
         var targets = required ? destinations.Where(station => station.EntryId == TaxiStation.OrgrimmarEntry).ToArray()
             : destinations.OrderBy(station => Distance(station.Landing, destination)).Take(3).ToArray();
         if (city)
         {
-            var hub = start.MapId == 1 ? TaxiStation.OrgrimmarEntry : 352u;
+            var hub = start.MapId == 1 ? TaxiStation.OrgrimmarEntry : ironforge ? IronforgeMaintenance.FlightEntry : 352u;
             sources = purpose == "city_in" ? stations.Where(s => s.EntryId != hub)
                 .OrderBy(s => Distance(start.Point, s.Master)).Take(1).ToArray() : stations.Where(s => s.EntryId == hub).ToArray();
             targets = purpose == "city_in" ? destinations.Where(s => s.EntryId == hub).ToArray() :

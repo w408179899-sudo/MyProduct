@@ -393,7 +393,8 @@ internal sealed partial class AccountManagerForm : Form
             _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
             _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
             readInventory: _readInventory is null ? null : token => _readInventory(account, token),
-            sellInventory: _sellInventory is null ? null : (settings, token) => _sellInventory(account, settings, token),
+            sellInventory: _sellInventory is null ? null : (settings, token) =>
+                _sellInventory(ProfilesOnScreen().Single(profile => profile.Id == account.Id), settings, token),
             watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token),
             testMouse: _testMouse is null ? null : (trial, token) => _testMouse(account, trial, token),
             scanCampNpcs: _scanCampNpcs is null ? null : token => _scanCampNpcs(account, token))

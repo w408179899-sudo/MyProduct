@@ -18,7 +18,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
 {
     private static readonly TimeSpan PositionProgressInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan InitialPositionBudget = TimeSpan.FromSeconds(8);
-    private static readonly TimeSpan PlanningBudget = TimeSpan.FromSeconds(25);
+    private static readonly TimeSpan PlanningBudget = DmaHuntNavigation.TravelPlanningDeadline;
     private static readonly TimeSpan WalkBudget = TimeSpan.FromMinutes(6);
     public async Task<RoutePosition> ReadCurrentAsync(AccountProfile account, CancellationToken token)
     {
@@ -55,7 +55,8 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         var movementProgress = new NavigationMovementProgress(progress, point => lastWaypoint = point);
         var log = logger ?? NoOpAppLogger.Instance;
         using var navigation = new DmaHuntNavigation(() => request.ClientDirectory, radarMaps, account.Automation.Obstacle,
-            cache, log, request.RadarDoors, npcFile);
+            cache, log, request.RadarDoors, npcFile)
+            { SmoothNavigation = request.Walk && (request.SmoothNavigation ?? account.Automation.SmoothNavigation) };
         logger?.Info("coordinate_navigation.started", LogFields());
         try
         {
@@ -271,6 +272,9 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
 
         CoordinateRoute? FindGround(RoutePosition position, CancellationToken cancellation)
         {
+            fields["mapId"] = position.MapId;
+            AddPoint(fields, "start", position.Point);
+            fields["startCapturedAt"] = position.CapturedAt;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(PlanningBudget);
             try { return navigation.PlanTravelLeg(position, request.Destination, request.Arrival.Radius, deadline.Token); }

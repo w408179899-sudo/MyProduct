@@ -113,7 +113,8 @@ internal sealed partial class HuntController
             _maintenanceTrip = new(t.Resume, t.Stops, t.BagsFull, t.LowDurability, t.RefillArrows)
             {
                 Auctioneer = t.Auctioneer, Phase = phase, StopIndex = t.StopIndex, Waypoint = t.Waypoint,
-                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null)), AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation,
+                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null), t.Stops.FirstOrDefault()?.Npc.EntryId),
+                AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation,
                 MailboxVisited = t.MailboxVisited, UsedTaxi = t.UsedTaxi, RetryingArrows = t.RetryingArrows,
                 ArrowStockLimitReached = t.ArrowStockLimitReached, RepairUnavailable = t.RepairUnavailable,
                 StoppedEarly = t.StoppedEarly, ReopenAfterClose = t.ReopenAfterClose, DeferSupplies = t.DeferSupplies,

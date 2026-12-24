@@ -92,6 +92,31 @@ internal static partial class HuntTests
         Check(bot.State != HuntState.MaintenanceBlocked, "手动维修后解除等待");
     }
 
+    internal static async Task IronforgeMerchantAsync()
+    {
+        foreach (var gun in new[] { true, false })
+        {
+            var city = gun ? IronforgeMaintenance.GunRoute : IronforgeMaintenance.BowRoute;
+            var game = MaintenanceGame();
+            game.World = game.World with
+            {
+                Session = Scope with { Map = 0 }, PlayerLevel = 49,
+                Position = new(0, city.Flight, DateTimeOffset.UnixEpoch)
+            };
+            var clock = new Clock();
+            var service = new MaintenanceFake(game)
+            {
+                GunEquipped = gun, Supplies = Supplies(0, 2000) with { Session = game.World.Session },
+                ExpectedStand = city.Legs[0].Approach[^1]
+            };
+            game.Monsters = new(game.World.Session, []);
+            var config = Settings with { Maintenance = new() { FixedCity = "Ironforge" } };
+            var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service);
+            await TickUntilAsync(bot, clock, () => service.Events.Contains($"open:{city.Merchant.EntryId}"));
+            Check(game.World.Position.Point == city.Legs[0].Approach[^1], "铁炉堡按当前远程装备到达对应楼层。");
+        }
+    }
+
     internal static async Task OrgrimmarRestartAsync()
     {
         var city = OrgrimmarMaintenance.Route;
@@ -2274,7 +2299,68 @@ internal static partial class HuntTests
     private static HuntMaintenanceSupplies Supplies(int free, long arrows, int? quiverFreeSlots = null) =>
         new(Scope, 20, free, new(arrows, 10, quiverFreeSlots ?? (int)((2000 - arrows) / QuiverArrowStock.StackSize)));
 
-    private sealed class MaintenanceFake(Fake game) : IHuntMaintenanceSession, ISkinningSession
+    private sealed class DirectoryFake(Fake game, MaintenanceDirectory directory) : MaintenanceFake(game), IMaintenanceDirectory
+    {
+        internal int Reads;
+        public Task<MaintenanceDirectory?> ReadDirectoryAsync(HuntWorld frame, CancellationToken token)
+        {
+            Reads++;
+            return Task.FromResult<MaintenanceDirectory?>(directory);
+        }
+    }
+
+    internal static async Task MaintenanceDirectoryAsync()
+    {
+        static CampNpc Site(uint id, decimal x, CampNpcServices flags) =>
+            new(Guid.NewGuid(), id, $"商人{id}", 1, new(x, 0, 0), flags);
+        var vendor = Site(101, 40, CampNpcServices.Vendor);
+        var repair = Site(102, 60, CampNpcServices.Repair | CampNpcServices.Vendor);
+        var auction = Site(103, 100, CampNpcServices.Auction);
+        var directory = new MaintenanceDirectory(1, [vendor, repair with { MapId = 0 }],
+            [repair, vendor with { EntryId = 104, Position = Start }],
+            [auction, repair with { EntryId = 105, Position = Start }]);
+        foreach (var scenario in new[] { "sale", "repair", "both", "bound", "idle" })
+        {
+            var game = MaintenanceGame();
+            var clock = new Clock();
+            var log = new InMemoryAppLogger();
+            var service = new DirectoryFake(game, directory)
+            {
+                Supplies = Supplies(scenario is "repair" or "idle" ? 5 : 0, 2000) with
+                    { NeedsRepair = scenario is "repair" or "both" }
+            };
+            var config = Settings with
+            {
+                HunterEnabled = false, CleanupRoute = new(),
+                Maintenance = new()
+                {
+                    CleanupNpc = scenario == "bound" ? Merchant(106, 50) : null,
+                    BagFilter = new() { Auction = scenario == "sale" ? ["皮革"] : null }
+                }
+            };
+            var bot = new HuntController(config, game, log, [], [], clock, new FakeHuntNavigation(), service);
+            service.OnService = (_, _, _) =>
+            {
+                service.Supplies = Supplies(5, 2000);
+                return Task.FromResult(new MerchantSaleResult(1, [], [], null) { Repair = RepairOutcome.Repaired });
+            };
+            service.OnAuction = (_, _, _) => new AuctionListingResult(1, 1, 1) { WindowClosed = true };
+            if (scenario == "idle")
+            {
+                await bot.TickAsync(default);
+                Check(service.Reads == 0 && service.Events.Count == 0, "没有整备需求时不扫描");
+                continue;
+            }
+            await TickUntilAsync(bot, clock, () => log.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+            var id = scenario switch { "sale" => 101, "bound" => 106, _ => 102 };
+            List<string> expected = [$"open:{id}", $"service:{id}", $"close:{id}"];
+            if (scenario == "sale") expected.Add("auction:103");
+            Check(service.Events.SequenceEqual(expected) && game.World.Position.Point == Start &&
+                service.Reads == (scenario == "bound" ? 0 : 1), $"自动整备 {scenario} {string.Join(",", service.Events)}");
+        }
+    }
+
+    private class MaintenanceFake(Fake game) : IHuntMaintenanceSession, ISkinningSession
     {
         internal SkinningTraining? Training;
         public Task<SkinningTraining?> CheckSkinningAsync(HuntWorld frame, CancellationToken token) => Task.FromResult(Training);

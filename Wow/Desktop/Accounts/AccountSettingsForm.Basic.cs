@@ -66,6 +66,8 @@ internal sealed partial class AccountSettingsForm
         Width = 160, AutoSize = false, Height = 30, TickStyle = TickStyle.None
     };
 
+    private readonly RadioButton _preciseNavigation = new() { Name = "preciseNavigation", Text = UiText.Get("精准移动"), AutoSize = true };
+    private readonly RadioButton _smoothNavigation = new() { Name = "smoothNavigation", Text = UiText.Get("流畅移动"), AutoSize = true };
     private readonly TrackBar _navigationReach = new()
     {
         Name = "navigationReach", Minimum = 17, Maximum = 100, TickFrequency = 10,
@@ -114,6 +116,8 @@ internal sealed partial class AccountSettingsForm
         var returnAfterCombat = Row(_combatReturn, Caption(UiText.Get("超过")), _returnDistance, Caption(UiText.Get("米")));
         var stalled = Row(Caption(UiText.Get("卡怪排除时长")), _stalledSeconds, Caption(UiText.Get("秒")));
         var en = UiText.Language == UiText.English;
+        var movement = Row(Caption(UiText.Get("寻路方式")), _preciseNavigation, _smoothNavigation);
+        _smoothNavigation.CheckedChanged += (_, _) => MarkDirty();
         _navigationReach.AccessibleName = en ? "Navigation tolerance" : "寻路精度";
         var distance = Caption("");
         void ShowReach() => distance.Text = $"{_navigationReach.Value / 20m:0.00} {(en ? "yd" : "码")}";
@@ -142,6 +146,7 @@ internal sealed partial class AccountSettingsForm
         var rightButtonRow = Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving, _holdRightCombat);
         var combat = SectionWithHelp("战斗行为", "huntCombatHelp",
             [
+                "精准移动按原路线逐点转向。流畅移动在空旷处尽量按住 W 转弯，窄路、门口和终点仍按原精度通过或停下。",
                 "战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前按 W，近处已在射程内则只转向。",
                 "直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。",
                 "攻击距离 30 码、缓冲 5 码时，首次到 30 码就尝试发技能，原目标退到 35 码仍可续打。超过 35 码需重新接近到 30 码。技能本身的射程仍然有效。",
@@ -153,7 +158,7 @@ internal sealed partial class AccountSettingsForm
             ], Row(_loot, _preferAggressive, _counter),
             rightButtonRow,
             Row(_autoEquip, equipmentLevel, _autoEquipLevel),
-            Row(_contest), stationary, returnAfterCombat, stalled, precision,
+            Row(_contest), stationary, returnAfterCombat, stalled, movement, precision,
             ChaseRow(_chaseAngle, en ? "Chase start angle" : "转向吸附角度", "°"),
             ChaseRow(_combatYaw, en ? "Combat tolerance" : "战斗朝向容差", "°"),
             ChaseRow(_attackDistance, en ? "Attack distance" : "攻击距离", en ? " yd" : " 码"),
@@ -277,6 +282,8 @@ internal sealed partial class AccountSettingsForm
         _chaseAngle.Value = Math.Clamp(settings.ChaseStartAngle, 0, 45);
         _attackDistance.Value = Math.Clamp(settings.AttackDistance, 5, 35);
         _attackBuffer.Value = Math.Clamp(settings.AttackBuffer, 0, 10);
+        _preciseNavigation.Checked = !settings.SmoothNavigation;
+        _smoothNavigation.Checked = settings.SmoothNavigation;
         _navigationReach.Value = (int)Math.Round(Math.Clamp(settings.NavigationReach, .85m, 5m) * 20);
         _reachDistance.Value = settings.PathReachDistance;
     }
@@ -327,6 +334,7 @@ internal sealed partial class AccountSettingsForm
         ChaseStartAngle = _chaseAngle.Value,
         AttackDistance = _attackDistance.Value,
         AttackBuffer = _attackBuffer.Value,
+        SmoothNavigation = _smoothNavigation.Checked,
         NavigationReach = _navigationReach.Value / 20m,
         PathReachDistance = _reachDistance.Value
     };

@@ -25,7 +25,9 @@ internal static partial class HuntTests
                 Direct = (_, point) => point != first.Position,
                 Local = (start, point, _) => point == first.Position ? null : GroundRoute(start, point)
             };
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 };
+            // This assertion uses the configured acquisition radius. Smart targeting
+            // first approaches to attack range, which is tested separately below.
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100, SmartTargeting = false };
 
             await FreeBot(game, new Clock(), nav, settings).TickAsync(default);
 
@@ -34,6 +36,15 @@ internal static partial class HuntTests
                 nav.LocalCalls.Single().Destinations.SequenceEqual([first.Position!.Value]) &&
                 game.FacedPoints.Single() == second.Position,
                 $"相距 {distance} 米时，只有严格小于 30 米才同时过滤两只主动怪。");
+
+            var smart = FreeGame(first, second);
+            var smartNav = new FakeHuntNavigation { Direct = nav.Direct, Local = nav.Local };
+            var bot = FreeBot(smart, new Clock(), smartNav, settings with { SmartTargeting = true });
+            await bot.TickAsync(default);
+            Check(smart.Inputs.Count == 0 && (grouped
+                    ? bot.State == HuntState.Explore && smartNav.DirectCalls.Count == 0
+                    : bot.State != HuntState.Explore && smart.Moves.Count == 1 && smart.Moves[0].Route.Points[^1].X > 0),
+                $"智能选怪同样应过滤小于 30 米的怪群，未成群时先接近可达目标，间距 {distance}，状态 {bot.State}。");
         }
     }
 
@@ -123,7 +134,7 @@ internal static partial class HuntTests
             var group = new[] { GroupMonster("堵路一", new(-55, -48, 7)), GroupMonster("堵路二", new(-72, -48, 7)) };
             var game = GroupGame(origin, [blocked, safe, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100, SmartTargeting = false };
 
             // Make the blocked target the first and only candidate for one tick.
             game.Monsters = new(game.World.Session, [blocked, .. group]);
@@ -418,7 +429,7 @@ internal static partial class HuntTests
                 GroupMonster("下左", new(-52, -65, 7)), GroupMonster("下右", new(-73, -65, 7)) };
             var game = GroupGame(origin, [goal, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 120 };
+            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 120, SmartTargeting = false };
 
             FreeBot(game, new Clock(), navigation, settings, group.Select(monster => monster.Name).ToArray())
                 .TickAsync(default).GetAwaiter().GetResult();

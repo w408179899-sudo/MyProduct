@@ -382,6 +382,8 @@ internal static partial class Program
                     Find<NumericUpDown>(dialog, "restLongCountMax").Value = 2;
                     Find<NumericUpDown>(dialog, "restLongCountMin").Value = 2;
                     Find<NumericUpDown>(dialog, "restHuntMin").Value = 42;
+                    Require(Find<NumericUpDown>(dialog, "restHuntMax").Value == 270);
+                    Find<NumericUpDown>(dialog, "restHuntMax").Value = 240;
                     void Generate() => DriveDialog(() => Find<Button>(dialog, "generateWeeklyRest").PerformClick(),
                         d => d.Name == "weeklyRestViewer", d =>
                         {
@@ -396,7 +398,7 @@ internal static partial class Program
                     PumpUntil(() => form.HasSaved);
                 });
                 var saved = accounts.Load().Single().Schedule;
-                Require(saved?.RestRules is { LongCountMin: 2, LongCountMax: 2, HuntMin: 42, PreviewSeed: not null });
+                Require(saved?.RestRules is { LongCountMin: 2, LongCountMax: 2, HuntMin: 42, HuntMax: 240, PreviewSeed: not null });
                 Require(saved is { OnlineEnabled: false, OnlineRest: true, OfflineRest: true, OnlineStart: "20:00", OnlineEnd: "06:00", RestartEnabled: true } &&
                     saved.AdditionalWindows is [{ Start: "08:00", End: "10:00" }] &&
                     saved.RestartTimes.SequenceEqual(["02:10", "23:30"]));
@@ -534,7 +536,7 @@ internal static partial class Program
                     Require(onlineRest.Text.Contains("7"));
                     var card = Find<Control>(dialog, "accountDailySchedule");
                     foreach (var key in new[] { "dailyOnlineRest", "dailyOfflineRest", "weeklyRestPlan", "restLongMax", "restOrdinaryCountMax",
-                        "restHuntMin", "generateWeeklyRest", "autoWeeklyRest" })
+                        "restHuntMin", "restHuntMax", "generateWeeklyRest", "autoWeeklyRest" })
                         Require(card.RectangleToScreen(card.ClientRectangle).Contains(VisualBounds(Find<Control>(dialog, key))));
                     offline.Checked = true;
                     Require(!onlineRest.Checked);

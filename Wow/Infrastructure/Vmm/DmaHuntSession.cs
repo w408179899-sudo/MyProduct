@@ -22,7 +22,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
     MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false) :
-    IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession,
+    IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession, IMaintenanceDirectory,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
     private readonly HandDrawnRadar _radar = new();
@@ -215,11 +215,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         => await RunMovementAsync("move", expected, keepMoving, async (follower, cancellation) =>
         {
-            if (!request.PreciseNavigation && expected.Life == HuntLife.Alive && obstacles is { Enabled: true } settings && radarMaps is not null)
+            if (!request.PreciseNavigation && expected.Life == HuntLife.Alive && radarMaps is not null)
             {
                 try
                 {
-                    var prepared = _radar.Prepare(expected.Position, request, radarMaps.Load(expected.Position.MapId), settings, cancellation);
+                    var settings = obstacles ?? new();
+                    var map = BuiltInRadarWalls.Merge(radarMaps.Load(expected.Position.MapId), settings.Enabled);
+                    var prepared = _radar.Prepare(expected.Position, request, map, BuiltInRadarWalls.Settings(settings), cancellation);
                     if (prepared is null)
                     {
                         LogRadarFailure(expected.Position.MapId, "no_detour");
@@ -257,8 +259,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target)
     {
-        if (obstacles is not { Enabled: true } settings || radarMaps is null) return true;
-        try { return HandDrawnRadar.IsDirect(position.Point, target, radarMaps.Load(position.MapId), settings); }
+        if (radarMaps is null) return true;
+        var settings = obstacles ?? new();
+        try { return HandDrawnRadar.IsDirect(position.Point, target,
+            BuiltInRadarWalls.Merge(radarMaps.Load(position.MapId), settings.Enabled), BuiltInRadarWalls.Settings(settings)); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             LogRadarFailure(position.MapId, error.Message);
@@ -303,6 +307,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             // Keep the boundary across route replans and right-button resets.
             _cameraRetryAfter = lastPose ?? _cameraRetryAfter;
             await ReleaseCameraAsync().ConfigureAwait(false);
+            return HuntMove.Interrupted;
+        }
+        catch (RouteHazardException)
+        {
+            logger?.Info("hunt.navigation.hazard_interrupted");
             return HuntMove.Interrupted;
         }
         catch (MoveStopped stop)

@@ -161,7 +161,7 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task FreeLootApproachesWithinThreeMetersAsync()
+    internal static async Task FreeLootApproachesWithinThreeMetersAsync(bool smooth = false)
     {
         var clock = new Clock();
         var unit = FreeMonster("尸体旁可走", 15, 8);
@@ -171,7 +171,7 @@ internal static partial class HuntTests
         var game = FreeGame(unit);
         game.Combat = Frame(unit.Id);
         var nav = new FakeHuntNavigation();
-        var bot = FreeBot(game, clock, nav);
+        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, SmoothNavigation = smooth });
         await bot.TickAsync(default);
         game.World = game.World with { Target = new(unit.Id, 80, true, false, point, unit.Level) };
         await bot.TickAsync(default);
@@ -180,7 +180,8 @@ internal static partial class HuntTests
         var directCalls = nav.DirectCalls.Count;
         var startCalls = nav.StartCalls;
         nav.Near = (position, target, reach) =>
-            target == point && reach == 3 ? GroundRoute(position, landing) : null;
+            target == point && reach == 3 ? GroundRoute(position, landing) with
+                { SmoothGround = smooth ? SmoothExecutionTests.OpenFloor : null } : null;
         nav.Direct = (_, _) => false;
         game.World = game.World with
         {
@@ -211,6 +212,7 @@ internal static partial class HuntTests
             "保留原尸体并在进入 3 米后拾取。");
         Check(nav.StartCalls == startCalls + 1 && nav.NearObstacles.Count == 1 && nav.LocalCalls.Count == localCalls &&
             nav.DirectCalls.Count == directCalls && nav.RecoveryCalls == 0 &&
+            game.Moves[0].SmoothPursuit == smooth && (game.Moves[1].TakeAvoidance != null) == smooth &&
             game.Moves[1].Route.Points.SequenceEqual([landing]), "直走卡住后通过地面寻路接近可交互落点。");
     }
 

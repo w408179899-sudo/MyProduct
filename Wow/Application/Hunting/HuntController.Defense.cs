@@ -234,6 +234,20 @@ internal sealed partial class HuntController
             if (HasPriorityCombatTarget(frame, verified, monsterObstacles)) return Stop("priority_target");
             if (routeClear?.Invoke(frame, monsterObstacles) == false) return Stop("route_blocked");
             if (Limited) return true;
+            if (IsFreeHunt && _travelTrace is { } trace)
+            {
+                // During continuous travel only nominate a stop on the resident surface.
+                // Full shot, target ranking and approach planning run after releasing W.
+                var from = frame.Position.Point;
+                foreach (var unit in SelectFreeHuntCandidates(frame, verified, monsterObstacles))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (unit.Position is { } to && !monsterObstacles.Blocks(from, to) &&
+                        trace(from, to) is { } hit && Math.Abs(hit.End.Z - to.Z) < 1)
+                        return Stop("target_found");
+                }
+                return true;
+            }
             var clear = IsFreeHunt ? await FindFreeTravelTargetAsync(frame, verified, monsterObstacles, token).ConfigureAwait(false) is null
                 : Nominate(frame, verified, monsterObstacles) is null;
             return clear || Stop("target_found");

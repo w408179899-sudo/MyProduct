@@ -89,7 +89,8 @@ internal sealed partial class HuntController
             });
             var hasLocalMerchant = cleanup is not null || arrow is not null || repair is not null ||
                 supplier is not null && frame.PlayerLevel >= MinimumMerchantMaintenanceLevel && maintenance is ISkinningSession;
-            if (!hasLocalMerchant && (_hearthstoneTried || !HasConfiguredRepairVendor()))
+            var directory = effective.City is null ? maintenance as IMaintenanceDirectory : null;
+            if (!hasLocalMerchant && directory is null && (_hearthstoneTried || !HasConfiguredRepairVendor()))
             {
                 if (_hearthstoneResume is not null)
                 {
@@ -119,6 +120,23 @@ internal sealed partial class HuntController
             if (!stock.NeedsRepair && State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
             var resume = MaintenanceResume(frame);
             if (await TryStartHearthstoneAsync(frame, stock.NeedsRepair, !repairOnly && stock.BagsFull, resume, token).ConfigureAwait(false)) return true;
+            var auction = effective.AuctionNpc;
+            var autoAuction = !repairOnly && auction is null && effective.BagFilter.Auction is { Count: > 0 };
+            var autoSell = !repairOnly && stock.BagsFull && cleanup is null;
+            var autoRepair = stock.NeedsRepair && repair is null;
+            MaintenanceDirectory? candidates = null;
+            if (directory is not null && (autoSell || autoRepair || autoAuction && (stock.BagsFull || stock.NeedsRepair)))
+            {
+                candidates = await ReadMaintenanceAsync(ct => directory.ReadDirectoryAsync(frame, ct), token).ConfigureAwait(false);
+                if (candidates is not null)
+                {
+                    if (autoRepair) repair = candidates.Find(CampNpcServices.Repair, frame.Position.Point);
+                    if (autoSell)
+                        cleanup = stock.NeedsRepair && repair is { SellsGoods: true } ? repair :
+                            candidates.Find(CampNpcServices.Vendor, frame.Position.Point);
+                    hasLocalMerchant |= cleanup is not null || repair is not null;
+                }
+            }
             if (stock.NeedsRepair && repair is null)
             {
                 WaitForRepair(frame, "no_repair_vendor");
@@ -139,6 +157,17 @@ internal sealed partial class HuntController
             var bagsFull = !repairOnly && cleanup is not null && stock.BagsFull;
             var lowDurability = stock.NeedsRepair;
             if (!bagsFull && !lowDurability && training is null) return false;
+
+            if (effective.FixedCity == "Ironforge")
+            {
+                var weapon = await ReadMaintenanceAsync(maintenance.ReadRangedWeaponAsync, token).ConfigureAwait(false);
+                if (weapon is null || weapon.Session != frame.Session) return true;
+                effective = CityRoute.Resolve(effective, weapon);
+                cleanup = effective.CleanupNpc;
+                configuredRepair = repair = effective.RepairNpc;
+                supplier = effective.ArrowNpc;
+                arrow = settings.HunterEnabled ? supplier : null;
+            }
 
             QuiverArrowStock? quiver = null;
             var refillArrows = false;
@@ -166,10 +195,10 @@ internal sealed partial class HuntController
 
             if (_hearthstoneResume is { } before && before.MapId == frame.Position.MapId) resume = before.Point;
             var sell = !repairOnly && cleanup is not null && (bagsFull || lowDurability || training is not null);
-            var repairStop = (sell && refillArrows && SameMerchantLocation(cleanup, arrow) ? configuredRepair : null) ??
+            var repairStop = (autoSell || sell && refillArrows && SameMerchantLocation(cleanup, arrow) ? configuredRepair : null) ??
                 (sell && cleanup is { CanRepair: true } ? cleanup : null) ??
                 (refillArrows && arrow is { CanRepair: true } ? arrow : null) ?? repair ??
-                (sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
+                (autoSell ? null : sell ? cleanup : refillArrows ? arrow : cleanup ?? arrow);
             var fromInn = effective.City is { } city && city.DirectFromHearthstone(
                 _hearthstoneResume is not null, frame.Position);
             var stops = BuildMerchantStops(cleanup, sell, repairStop, refillArrows ? arrow : null, fromInn).ToList();
@@ -193,11 +222,13 @@ internal sealed partial class HuntController
             if (training is { Learned: false } && stops.Count > 0)
                 stops[^1] = stops[^1] with { Services = stops[^1].Services | MerchantServices.TrainSkinning };
             if (stops.Count == 0) return false;
+            if (autoAuction && candidates is not null && !lessonOnly)
+                auction = candidates.Find(CampNpcServices.Auction, stops[^1].Npc.Position ?? frame.Position.Point);
             _maintenanceTrip = new(resume, stops.ToArray(),
                 bagsFull, lowDurability, refillArrows)
             {
                 City = lessonOnly ? null : effective.City,
-                Auctioneer = !lessonOnly && !repairOnly && effective.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
+                Auctioneer = !lessonOnly && !repairOnly && auction is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
                     auctioneer.MapId == frame.Position.MapId ? auctioneer : null
             };
             SaveWorkflow();
@@ -206,7 +237,9 @@ internal sealed partial class HuntController
             logger.Info("hunt.maintenance.started", new Dictionary<string, object?>
             {
                 ["bagsFull"] = bagsFull, ["lowDurability"] = lowDurability, ["freeBagSlots"] = stock.FreeBagSlots,
-                ["arrows"] = quiver?.Quantity, ["stops"] = _maintenanceTrip.Stops.Length
+                ["arrows"] = quiver?.Quantity, ["stops"] = _maintenanceTrip.Stops.Length,
+                ["autoVendor"] = autoSell ? cleanup?.EntryId : null, ["autoRepair"] = autoRepair ? repair?.EntryId : null,
+                ["autoAuction"] = autoAuction ? _maintenanceTrip.Auctioneer?.EntryId : null
             });
         }
 
@@ -620,7 +653,7 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task<T?> ReadMaintenanceAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken token) where T : class
+    private async Task<T?> ReadMaintenanceAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken token) where T : class?
     {
         try { return await read(token).ConfigureAwait(false); }
         catch (HuntSnapshotTimeoutException error)
@@ -870,7 +903,7 @@ internal sealed partial class HuntController
                 ["targetX"] = walkGoal.X, ["targetY"] = walkGoal.Y, ["targetZ"] = walkGoal.Z
             });
         }
-        var progress = new HuntRouteProgress();
+        var progress = new HuntRouteProgress(WithBlocks);
         // Check for group movement close enough to affect the next steps.
         var guard = GuardMovementAgainstMonsterGroups(plannedFrom, keepWalking,
             (next, observed) => !progress.BlocksWithin(next, observed, MaintenanceMonsterLookAhead), observedAt, ignoreDanger: true);

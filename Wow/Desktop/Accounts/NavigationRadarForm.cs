@@ -163,7 +163,7 @@ internal sealed partial class NavigationRadarForm : Form
         }
         root.Controls.Add(AtlasBar(scanCampNpcs), 0, 2);
         root.Controls.Add(_canvas, 0, 3);
-        root.Controls.Add(Caption(UiText.Get("灰 可走 · 棕 陡坡与碰撞 · 深色 未确认 · 蓝 水 · 青纹 多层 · 青边 地下 · 白圈 疑似出入口 · 橙线 墙 · 青线 门 · 黄线 预览") +
+        root.Controls.Add(Caption(UiText.Get("灰 可走 · 棕 陡坡与碰撞 · 深色 未确认 · 蓝 水 · 青纹 多层 · 青边 地下 · 白圈 疑似出入口 · 橙线 墙 · 青线 门 · 黄线 预览") + UiText.Get(" · 红虚线 内置墙") +
             (watchPosition is null && navigate is null ? "" : "  ·  " + UiText.Get("紫线 正在行走"))), 0, 4);
         if (watchPosition is null) root.Controls.Add(_status, 0, 5);
         else
@@ -357,7 +357,7 @@ internal sealed partial class NavigationRadarForm : Form
         {
             if (HasChanges) throw new InvalidOperationException(UiText.Get("角色已换地图，请先保存当前的雷达地图。"));
             if (_map is not null) { _target = null; _serviceArrival = null; }
-            _map = _saved = _store.Load(next.MapId);
+            _map = _saved = BuiltInRadarWalls.Merge(_store.Load(next.MapId), true);
             _history.Clear();
             _canvas.Scene = null;
             _canvas.Terrain = null;
@@ -652,7 +652,7 @@ internal sealed partial class NavigationRadarForm : Form
     private void Apply(NavigationRadarMap next)
     {
         _history.Push(_map!);
-        _map = next;
+        _map = BuiltInRadarWalls.Edited(next);
         InvalidatePreview();
         QueueSceneRefresh();
     }
@@ -660,7 +660,7 @@ internal sealed partial class NavigationRadarForm : Form
     private async Task SaveAsync(CancellationToken token)
     {
         if (_map is null || !HasChanges) return;
-        _map = _saved = await _store.SaveAsync(_map, token);
+        _map = _saved = BuiltInRadarWalls.Merge(await _store.SaveAsync(BuiltInRadarWalls.LocalOnly(_map), token), true);
         _history.Clear();
         _status.Text = UiText.Format("地图 {0} 已保存 · {1} 段墙 · {2} 个门口。", _map.MapId, _map.Walls.Length, _map.Doors.Length);
     }
@@ -789,7 +789,10 @@ internal sealed partial class NavigationRadarForm : Form
         _canvas.Floor = _floor.Value;
         _canvas.Goal = _target;
         _canvas.StrokeStart = _anchor;
-        _canvas.Walls = _map?.Walls ?? [];
+        var walls = _map?.Walls ?? [];
+        var seeds = _map is null ? [] : BuiltInRadarWalls.For(_map);
+        _canvas.BuiltInWalls = seeds.Length == 0 ? [] : walls.Intersect(seeds).ToArray();
+        _canvas.Walls = seeds.Length == 0 ? walls : walls.Except(seeds).ToArray();
         _canvas.LegacyWalls = _obstacle.Segments.Select(segment =>
             new RadarWall(new(segment.X1, segment.Y1, 0), new(segment.X2, segment.Y2, 0))).ToArray();
         _canvas.Doors = _map?.Doors ?? [];

@@ -183,9 +183,9 @@ internal static class DailyScheduleRunnerTests
             var store = new WeeklyRestPlanStore(root.FullName, clock);
             var plan = (await store.LoadAsync(profile.Id, settings.UtcOffset, default))!;
             var first = plan.Days[0].Date;
-            plan.Days[0] = new RestDay(first, 480, 0, new(1380,180), [new(750,30), new(830,120), new(985,90), new(1110,90), new(1235,90)]);
+            plan.Days[0] = new RestDay(first, 480, 0, new(1380,180), [new(200,90), new(490,90), new(750,30), new(900,120), new(1190,90)]);
             for (int i = 1; i < 7; i++)
-                plan.Days[i] = new RestDay(first.AddDays(i), 480, 120, new(1380,180), [new(750,30), new(900,90), new(1030,60), new(1130,60), new(1230,60)]);
+                plan.Days[i] = new RestDay(first.AddDays(i), 480, 120, new(1380,180), [new(250,60), new(500,60), new(750,30), new(900,90), new(1190,60)]);
             Require(plan.Valid(profile.Id), "Valid dated fixture.");
             await File.WriteAllTextAsync(Path.Combine(root.FullName, profile.Id.ToString("N"), "weekly-rest.json"),
                 JsonSerializer.Serialize(plan));

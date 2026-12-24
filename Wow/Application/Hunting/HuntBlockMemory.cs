@@ -18,6 +18,7 @@ internal sealed class HuntBlockMemory
         internal DateTimeOffset Expires;
         internal HuntRoutePoint? Avoid;
         internal HuntRoutePoint? Progress;
+        internal bool? MovedRight;
     }
 
     private readonly List<Site> _sites = [];
@@ -63,8 +64,7 @@ internal sealed class HuntBlockMemory
     internal int Record(HuntRoutePoint at, HuntRoutePoint goal, HuntRoutePoint? heading, DateTimeOffset now)
     {
         Expire(now);
-        var site = _sites.Find(s => s.Goal == goal && Math.Abs(s.Origin.Z - at.Z) <= 2.5m &&
-            PathRecordingBuffer.Distance(s.Origin, at) <= (s.MissingRoute || heading is null ? 10 : 5));
+        var site = Find(at, goal, heading is null);
         if (site is null)
         {
             if (_sites.Count == 8) _sites.RemoveAt(0);
@@ -83,6 +83,23 @@ internal sealed class HuntBlockMemory
             site.Avoid = new(at.X + dx * scale, at.Y + dy * scale, at.Z);
         }
         return site.Attempts;
+    }
+
+    private Site? Find(HuntRoutePoint at, HuntRoutePoint goal, bool missingRoute = false) =>
+        _sites.Find(s => s.Goal == goal && Math.Abs(s.Origin.Z - at.Z) <= 2.5m &&
+            PathRecordingBuffer.Distance(s.Origin, at) <= (s.MissingRoute || missingRoute ? 10 : 5));
+
+    internal bool? PreviousSideWasRight(HuntRoutePoint at, HuntRoutePoint goal) => Find(at, goal)?.MovedRight;
+
+    internal void ObserveSide(HuntRoutePoint at, HuntRoutePoint goal, HuntRoutePoint heading, HuntRoutePoint landed)
+    {
+        if (Find(at, goal) is not { } site) return;
+        var dx = heading.X - at.X;
+        var dy = heading.Y - at.Y;
+        var cross = dx * (landed.Y - at.Y) - dy * (landed.X - at.X);
+        // Measure actual lateral displacement, not the requested direction or camera turn.
+        if (cross * cross >= .09m * (dx * dx + dy * dy) && cross != 0)
+            site.MovedRight = cross < 0;
     }
 
     internal HuntMonsterObstacles Apply(HuntMonsterObstacles obstacles, DateTimeOffset now)

@@ -14,7 +14,7 @@ internal sealed record MaintenanceSettings
     public string? FixedCity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool UseCityHearthstone { get; init; }
-    internal CityRoute? City => CityRoute.Find(FixedCity);
+    internal CityRoute? City => CityRoute.Find(FixedCity, CleanupNpc?.EntryId);
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }

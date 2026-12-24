@@ -10,6 +10,45 @@ namespace Wow.Tests;
 
 internal static class StormwindTravelTests
 {
+    internal static void Ironforge()
+    {
+        var manual = StormwindMaintenance.Merchant;
+        var saved = MaintenanceNpcSettings.From(new MaintenanceSettings
+            { FixedCity = "Ironforge", CleanupNpc = manual, UseCityHearthstone = true }).Normalize().ApplyTo(new());
+        var nav = new HuntTests.FakeHuntNavigation
+        {
+            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("固定整备路段不应重新规划。")
+        };
+        foreach (var (subclass, entry) in new[] { (3u, 5123u), (2u, 5122u), (18u, 5122u) })
+        {
+            var resolved = CityRoute.Resolve(saved, new(default, 123, 2, subclass));
+            var city = resolved.City ?? throw new InvalidOperationException();
+            if (!saved.UseCityHearthstone || saved.CleanupNpc != manual || city.Merchant.EntryId != entry ||
+                resolved.CleanupNpc != city.Merchant || resolved.RepairNpc != city.Merchant ||
+                resolved.ArrowNpc != city.Merchant || resolved.AuctionNpc?.EntryId != 8671 ||
+                city.MailEntry != 650593 || CityRoute.Find(city.Key, entry) != city)
+                throw new InvalidOperationException("铁炉堡应按枪、弓和弩分配商人，保留手工绑定。");
+            var start = new RoutePosition(0, city.Flight, DateTimeOffset.UnixEpoch);
+            var inn = start with { Point = new(-4840.232m, -860.3801m, 501.9138m) };
+            var fromInn = city.Plan(inn, city.Merchant.Position!.Value, nav, null, default, fromInn: true);
+            if (!city.DirectFromHearthstone(true, inn) || fromInn is null ||
+                fromInn.Waypoints[^1] != city.Legs[0].Approach[^1] || fromInn.Waypoints[0].Y != -870.666m)
+                throw new InvalidOperationException("铁炉堡旅店路线必须先出门，再接入正确楼层。");
+            var holidayObstacle = HuntMonsterObstacles.Empty.WithForecasts([new(new(-4924m, -984.4m, 501.45m), 4, 2, false)]);
+            foreach (var (goal, arrival) in new[] { (city.Merchant.Position!.Value, RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach)),
+                (city.Mail, RouteArrival.Ground(3)), (city.Auction.Position!.Value, RouteArrival.Auctioneer),
+                (city.Flight, RouteArrival.FlightMaster) })
+            {
+                var leg = city.Plan(start, goal, nav, holidayObstacle, default);
+                if (leg is not { Waypoints.Count: > 0 } || !arrival.Contains(leg.Waypoints[^1], goal) ||
+                    leg.Waypoints.Prepend(start.Point).Zip(leg.Waypoints, PathRecordingBuffer.Distance).Any(d => d > 32) ||
+                    city.Plan(start with { MapId = 1 }, goal, nav, null, default) is not null)
+                    throw new InvalidOperationException($"铁炉堡固定路线衔接失败 {entry} {goal}");
+                start = start with { Point = leg.Waypoints[^1] };
+            }
+        }
+    }
+
     internal static void CityFlights()
     {
         var navigation = new HuntTests.FakeHuntNavigation();
@@ -19,6 +58,8 @@ internal static class StormwindTravelTests
             PointTaxiRoute.Choose(navigation, new(0, from, DateTimeOffset.UnixEpoch), to, RouteArrival.Ground(2.25),
                 5000, null, HuntMonsterObstacles.Empty, default, out _, purpose: purpose);
         if (Choose(field, master, "city_in") is not { From.EntryId: 523, To.EntryId: 352 } ||
+            Choose(field, IronforgeMaintenance.Flight, "city_in") is not { From.EntryId: 523, To.EntryId: 1573 } ||
+            Choose(IronforgeMaintenance.Flight, field, "city_out") is not { From.EntryId: 1573, To.EntryId: 523 } ||
             Choose(master, field, "city_out") is not { From.EntryId: 352, To.EntryId: 523 } ||
             Choose(field, master, "maintenance") is not null)
             throw new InvalidOperationException("固定路线应独立选择往返航线。");

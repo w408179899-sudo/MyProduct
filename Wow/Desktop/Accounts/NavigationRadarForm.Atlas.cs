@@ -164,7 +164,7 @@ internal sealed partial class NavigationRadarForm
         }
         await RunAsync(_ =>
         {
-            var next = _store.Load(mapId);
+            var next = BuiltInRadarWalls.Merge(_store.Load(mapId), true);
             _live.Checked = false;
             _browsing = true;
             _fitOverview = true;

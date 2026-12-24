@@ -4,6 +4,8 @@ using Wow.Core.Radar;
 
 namespace Wow.Core.Paths;
 
+internal sealed class RouteHazardException() : InvalidOperationException("行进路线出现动态障碍，已中断移动。");
+
 internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message)
 {
     internal HuntRoutePoint? StalledHeading { get; init; }
@@ -14,6 +16,7 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     CameraTurnCalibration? CameraCalibration = null)
 {
     internal bool Auctioneer { get; init; }
+    internal bool? SmoothNavigation { get; init; }
     internal RouteArrival? ServiceArrival { get; init; }
     internal RouteArrival Arrival => ServiceArrival ?? RouteArrival.Coordinate(Auctioneer);
     internal RouteExecutionRequest WalkRoute(CoordinateRoute route, decimal tolerance) =>
@@ -43,11 +46,19 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     bool ThroughDoor = false)
 {
     internal HuntRoutePoint? ProjectedGoal { get; init; }
+    internal HuntRoutePoint? StartCorrection { get; init; }
+    internal SmoothGround? SmoothGround { get; init; }
+    internal bool TemporaryRetreat { get; init; }
     internal bool AtFootOfSlope { get; init; }
     internal bool DetailedGround { get; init; }
     internal IReadOnlyCollection<HuntRoutePoint> CenteredCorners { get; init; } = [];
     internal IReadOnlyList<int> JumpWaypoints { get; init; } = [];
     internal IReadOnlyCollection<HuntRoutePoint> PreciseCorners { get; init; } = [];
+    // Only explicitly paired off-mesh endpoints can bypass the continuous ground trace.
+    internal IReadOnlyList<int> DoorExits { get; init; } = [];
+    internal bool SupportsSmoothGround => RecordedPassages == 0 && JumpWaypoints.Count == 0 &&
+        (!ThroughDoor || DoorExits.Count > 0 && DoorExits.All(i => i > 0 && i < Waypoints.Count &&
+            PreciseCorners.Contains(Waypoints[i - 1]) && PreciseCorners.Contains(Waypoints[i])));
     internal int RecordedPassages { get; init; }
     // Each index describes the incoming segment. A recorded entrance can also be an A* endpoint.
     internal IReadOnlySet<int>? PlannedLegs { get; init; }
@@ -58,6 +69,9 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
 
     internal IEnumerable<int> PlannedIndices() => Enumerable.Range(0, Waypoints.Count).Where(IsPlannedLeg);
     internal decimal FinalReach { get; init; } = .85m;
+    internal bool CanReplanGround => !ThroughDoor && RecordedPassages == 0 && PlannedLegs is null &&
+        JumpWaypoints.Count == 0 && PreciseCorners.Count == 0 &&
+        !(DetailedGround && MapId == 1 && Enumerable.Range(0, Waypoints.Count).Any(i => FlightStairCornerReach(i).HasValue));
 
     // Arrival limits apply to the destination only, independently of ordinary turns.
     internal RouteExecutionRequest GroundWalk(decimal tolerance, decimal cornerTolerance)
@@ -79,6 +93,11 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
             FromStart: true, PreciseNavigation: true, CornerReachDistance: useSlider ? navigationReach : original)
         {
             NavigationReach = navigationReach,
+            StartCorrection = StartCorrection is { } stand && Waypoints.Count > 0 && Waypoints[0] == stand ? stand : null,
+            DoorExits = ThroughDoor && SupportsSmoothGround ? DoorExits : [],
+            SmoothGround = !SupportsSmoothGround || SmoothGround is null
+                ? null : SmoothGround with { AllowReplan = SmoothGround.AllowReplan && CanReplanGround,
+                    CenteredCorners = CenteredCorners },
             IsOrdinaryPlannedCorner = index => index < Waypoints.Count - 1 && IsPlannedLeg(index) &&
                 !PreciseCorners.Contains(Waypoints[index]) && !JumpWaypoints.Contains(index),
             CornerReachOverride = index => TurnReach(index) ??
@@ -89,6 +108,7 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     }
 
     private decimal? TurnReach(int index) =>
+        index == 0 && StartCorrection == Waypoints[index] ? .4m :
         DetailedGround && MapId == 1 && FlightStairCornerReach(index) is { } stairReach ? stairReach :
         CenteredCorners.Contains(Waypoints[index]) ? .35m : null;
 

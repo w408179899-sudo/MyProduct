@@ -658,18 +658,18 @@ internal static partial class HuntTests
             "离开中心打怪后，没怪时仍回同一个配置中心。");
     }
 
-    internal static void LootRouteAroundObstruction()
+    internal static void LootRouteAroundObstruction(bool smooth = false)
     {
         NavigationBundleTests.WithHuntPlatforms([(0, 40, 0, 40, 7), (17, 23, 13, 27, 7.9f)], (directory, cache) =>
         {
-            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance) { SmoothNavigation = smooth };
             var origin = new RoutePosition(34, new(-8, -20, 7), DateTimeOffset.UnixEpoch);
             var corpse = new HuntRoutePoint(-32, -20, 7);
             bool Visible(HuntRoutePoint from) => nav.HasClearShot(origin with { Point = from }, null, corpse, HuntLoot.CorpseRayHeight, default);
             Check(!Visible(origin.Point), "三维射线应被中间凸台遮挡");
             var route = nav.PlanLootApproach(origin, corpse, HuntMonsterObstacles.Empty,
                 point => PathRecordingBuffer.Distance(point, corpse) <= 3 && Visible(point), default);
-            Check(route is { Waypoints.Count: > 1 } && Visible(route.Waypoints[^1]) &&
+            Check(route is { Waypoints.Count: > 1 } && (route.SmoothGround != null) == smooth && Visible(route.Waypoints[^1]) &&
                 route.Waypoints.Any(point => Math.Abs(point.Y + 20) > 6),
                 "地面导航绕过障碍，并以视线畅通的尸体附近为终点");
             Check(nav.PlanLootApproach(origin, corpse, HuntMonsterObstacles.Empty, _ => false, default) is null,
@@ -723,17 +723,19 @@ internal static partial class HuntTests
         });
     }
 
-    internal static async Task FreeHuntExplorationAsync()
+    internal static async Task FreeHuntExplorationAsync(bool smooth = false)
     {
         var clock = new Clock();
         var game = FreeGame(FreeMonster("不合等级", 12, 3, aggressive: true));
         var nav = new FakeHuntNavigation();
         var bot = FreeBot(game, clock, nav, Settings with
         {
-            Mode = HuntMode.Free, StationaryRadius = 1, PathRadius = 1,
+            Mode = HuntMode.Free, StationaryRadius = 1, PathRadius = 1, SmoothNavigation = smooth,
             ReturnHomeWhenIdle = true, ReturnHomeAfterCombat = true, EnableLoot = false
         });
+        if (smooth) nav.Local = (start, end, _) => GroundRoute(start, end) with { SmoothGround = SmoothExecutionTests.OpenFloor };
         await bot.TickAsync(default);
+        Check((game.Moves.Single().TakeAvoidance != null) == smooth, "探索应随设置开启动态避障。");
         Check(bot.State == HuntState.Explore && nav.LocalCalls.Single().ProjectGround && game.Moves.Single().PreciseNavigation,
             "没有合格怪时主动走可达地面");
         var previous = game.World.Position.Point;
@@ -1259,14 +1261,15 @@ internal static partial class HuntTests
         Check(noForward.Moves.Count == 0 && noForward.Spells.Count == 0, "技能都不能施放且没有可接近射程时原地等待。");
     }
 
-    internal static async Task LockedTargetTracksWhileWalkingAsync()
+    internal static async Task LockedTargetTracksWhileWalkingAsync(bool smooth = false)
     {
         foreach (var clearShot in new[] { true, false })
         {
             var enemy = FreeMonster("横移目标", 15, 42);
             var game = FreeGame(enemy);
             var nav = new FakeHuntNavigation { ClearShot = clearShot };
-            var bot = FreeBot(game, new Clock(), nav);
+            var bot = FreeBot(game, new Clock(), nav, Settings with
+                { Mode = HuntMode.Free, SmartTargeting = false, SmoothNavigation = smooth });
             await bot.TickAsync(default);
             ConfirmTarget(game, enemy);
             var input = new RouteExecutionTests.SimulatedInput(0, 10);
@@ -1313,7 +1316,7 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task LockedTargetStopsOnUnsafeUpdateAsync()
+    internal static async Task LockedTargetStopsOnUnsafeUpdateAsync(bool smooth = false)
     {
         foreach (var reason in new[] { "wall", "dead", "changed", "danger", "ground" })
         {
@@ -1321,7 +1324,8 @@ internal static partial class HuntTests
             var game = FreeGame(enemy);
             var clock = new Clock();
             var nav = new FakeHuntNavigation { ClearShot = reason != "ground" };
-            var bot = FreeBot(game, clock, nav);
+            var bot = FreeBot(game, clock, nav, Settings with
+                { Mode = HuntMode.Free, SmartTargeting = false, SmoothNavigation = smooth });
             await bot.TickAsync(default);
             ConfirmTarget(game, enemy);
             game.FollowMovement = async (_, keepMoving, token) =>
@@ -1341,17 +1345,17 @@ internal static partial class HuntTests
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
-            Check(game.Moves.Count == 1 && game.Spells.Count == 0, $"停止追击后不发技能 {reason}");
+            Check(game.Moves.Count == 1 && game.Moves.Single().SmoothPursuit == smooth && game.Spells.Count == 0, $"停止追击后不发技能 {reason}");
         }
     }
 
-    internal static async Task FreeHuntContinuousApproachAsync(bool moving)
+    internal static async Task FreeHuntContinuousApproachAsync(bool moving, bool smooth = false)
     {
         var clock = new Clock();
         var monster = FreeMonster("射程边缘", 15, 39);
         var game = FreeGame(monster);
         var nav = new FakeHuntNavigation();
-        var bot = FreeBot(game, clock, nav);
+        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Free, SmartTargeting = false, SmoothNavigation = smooth });
         await bot.TickAsync(default);
         Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "测试先锁定射程外的怪物。");
         game.World = game.World with { Target = new(monster.Id, 80, true, false, monster.Position, 15) };
@@ -1369,6 +1373,7 @@ internal static partial class HuntTests
         nav.Direct = (_, _) => false;
         nav.Local = (start, destination, _) => GroundRoute(start, destination) with
         {
+            SmoothGround = smooth ? SmoothExecutionTests.OpenFloor : null,
             // Simulate an A* endpoint projected a few units nearer than the actual target.
             Waypoints = moving && start.Point.X < 3 ? [new(3, 0, 0), destination with { X = destination.X - 4 }] :
                 [destination with { X = destination.X - 4 }]
@@ -1407,6 +1412,7 @@ internal static partial class HuntTests
             input.Events.Where(item => item is "w-down" or "w-up" or "cast-while-walking" or "cast-standing")
                 .SequenceEqual(["w-down", "cast-while-walking", "w-up"]) &&
             target.X - player.X == 30 && !input.Walking, "锁怪后只按住一次 W，进入 30 码发起手再松键。");
+        Check(game.Moves.Single().SmoothPursuit == smooth, "追击必须遵循账号移动设置。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }
@@ -1433,6 +1439,9 @@ internal static partial class HuntTests
         internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
         internal Func<RoutePosition, HuntRoutePoint, HuntMonsterObstacles?, CoordinateRoute?>? RecoverSide;
         internal Func<RoutePosition, HuntRoutePoint, bool> Direct = (_, _) => true;
+        internal GroundTrace? ApproachTrace { get; init; }
+        public GroundTrace? OpenPursuitTrace(RoutePosition start, HuntRoutePoint target, CancellationToken token) =>
+            ApproachTrace;
         internal Func<RoutePosition, HuntRoutePoint, bool> ClearLoot = (_, _) => true;
         internal bool ClearShot { get; set; }
         internal bool AttackVisible = true;
@@ -1492,11 +1501,14 @@ internal static partial class HuntTests
         }
 
         public CoordinateRoute? PlanBlockedSideStep(RoutePosition start, HuntRoutePoint blocked, CancellationToken token,
-            HuntMonsterObstacles? monsterObstacles = null)
+            HuntMonsterObstacles? monsterObstacles = null, bool preferLeft = false)
         {
             token.ThrowIfCancellationRequested();
+            SideStepPreferences.Add(preferLeft);
             return RecoverSide?.Invoke(start, blocked, monsterObstacles);
         }
+
+        public List<bool> SideStepPreferences { get; } = [];
 
         public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
             bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)

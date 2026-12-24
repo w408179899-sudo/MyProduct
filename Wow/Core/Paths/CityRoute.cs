@@ -20,16 +20,26 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
 
     internal uint MapId => Merchant.MapId;
 
-    internal static CityRoute? Find(string? key) => key switch
+    internal static CityRoute? Find(string? key, uint? merchantEntry = null) => key switch
     {
         "Stormwind" => StormwindMaintenance.Route,
         "Orgrimmar" => OrgrimmarMaintenance.Route,
+        "Ironforge" => merchantEntry == IronforgeMaintenance.Bow.EntryId
+            ? IronforgeMaintenance.BowRoute : IronforgeMaintenance.GunRoute,
         _ => null
     };
 
-    internal static MaintenanceSettings Resolve(MaintenanceSettings settings) => settings.City is { } city
-        ? settings with { CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant, AuctionNpc = city.Auction }
-        : settings;
+    internal static MaintenanceSettings Resolve(MaintenanceSettings settings, EquippedRangedWeapon? weapon = null)
+    {
+        var city = settings.City;
+        if (city?.Key == "Ironforge" && weapon is not null)
+            city = weapon is { ItemClass: 2, Subclass: 2 or 18 }
+                ? IronforgeMaintenance.BowRoute : IronforgeMaintenance.GunRoute;
+        return city is null ? settings : settings with
+        {
+            CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant, AuctionNpc = city.Auction
+        };
+    }
 
     internal bool InCity(HuntRoutePoint p) => MapId == 1 ? TaxiStation.InOrgrimmar(p) :
         PathRecordingBuffer.Distance(p, Flight) < 320;

@@ -15,6 +15,7 @@ internal sealed class CollisionWalkGrid
     private const int Padding = (int)(Margin / Step);
     private readonly int _left, _bottom, _width, _height;
     private readonly Cell?[] _columns;
+    internal int RestoredStepCells { get; private set; }
 
     private sealed class Cell(int index, float z, Cell? next)
     {
@@ -22,9 +23,10 @@ internal sealed class CollisionWalkGrid
         internal readonly float Z = z;
         internal readonly Cell? Next = next;
         internal int Clearance = 6;
+        internal bool ClearAbove;
     }
 
-    private sealed record Sample(float Z, bool Floor, Sample? Next);
+    private sealed record Sample(float Z, bool Floor, Sample? Next, float RiserBase = float.NaN);
     private readonly record struct Visit(double Cost, Cell? Previous);
 
     private static Vector3 World(HuntRoutePoint point) => new((float)point.X, (float)point.Y, (float)point.Z);
@@ -53,6 +55,54 @@ internal sealed class CollisionWalkGrid
         return p.X >= _left + 8 && p.X < _left + _width - 8 && p.Y >= _bottom + 8 && p.Y < _bottom + _height - 8;
     }
 
+    // Only a raised start may use the extra vertical clearance. Never change
+    // adjacency, climb limits, or the height accepted at an ordinary waypoint.
+    private Cell? Departure(Vector3 a)
+    {
+        var i = Index(a);
+        if (At(i, a.Z) is { } normal) return normal;
+        const float limit = 1.25f;
+        if (At(i, a.Z, limit) is not { ClearAbove: true } floor || floor.Z >= a.Z) return null;
+        // The actual XY lies between four samples. Require the same continuous
+        // surface at all four, rather than snapping sideways across a gap.
+        var center = Point(floor);
+        var dx = a.X >= center.X ? 1 : -1;
+        var dy = a.Y >= center.Y ? _width : -_width;
+        bool Supports(int j) => At(j, floor.Z, ClientGroundNavigation.AgentClimb) is { ClearAbove: true } cell &&
+            Math.Abs(cell.Z - a.Z) <= limit;
+        return Supports(i + dx) && Supports(i + dy) && Supports(i + dx + dy) ? floor : null;
+    }
+
+    internal float? DepartureHeight(HuntRoutePoint point)
+    {
+        var from = World(point);
+        return Covers(point) ? Departure(from)?.Z : null;
+    }
+
+    internal GroundSample? Trace(HuntRoutePoint from, HuntRoutePoint to, bool departure = false)
+    {
+        if (!Covers(from) || !Covers(to)) return null;
+        var a = World(from);
+        var b = World(to);
+        if ((departure ? Departure(a) : At(Index(a), a.Z)) is not { } previous) return null;
+        var samples = Math.Max(1, (int)Math.Ceiling(Vector3.Distance(a, b) / (Step / 3)));
+        var margin = previous.Clearance;
+        for (var i = 1; i <= samples; i++)
+        {
+            var index = Index(Vector3.Lerp(a, b, (float)i / samples));
+            if (index == previous.Index) continue;
+            if (At(index, previous.Z) is not { } cell) return null;
+            var dx = index % _width - previous.Index % _width;
+            var dy = index / _width - previous.Index / _width;
+            if (dx != 0 && dy != 0 && (At(previous.Index + dx, previous.Z) is null ||
+                At(previous.Index + dy * _width, previous.Z) is null)) return null;
+            margin = Math.Min(margin, cell.Clearance);
+            previous = cell;
+        }
+        return Math.Abs(b.Z - previous.Z) > 1.25f ? null :
+            new GroundSample(to with { Z = (decimal)previous.Z }, (margin - 1) * Step);
+    }
+
     private void Build(TriangleGeometry mesh, CancellationToken token)
     {
         var spans = new List<(int, float, float)>();
@@ -75,6 +125,10 @@ internal sealed class CollisionWalkGrid
             if (n.LengthSquared() < 1e-10f) continue;
             var steep = n.Z * n.Z * Step * Step < .8f * (n.X * n.X + n.Y * n.Y);
             var floor = !steep && n.Z < 0;
+            // Only the padded edge of a low riser may overlap the lower tread.
+            // Actual surface intersections and tall faces retain the full headroom check.
+            var riserBase = steep && max.Z - min.Z is > .48f and <= ClientGroundNavigation.AgentClimb
+                ? min.Z : float.NaN;
             for (var y = Math.Max(1, (int)min.Y - 1); y <= Math.Min(_height - 2, max.Y + 1); y++)
             {
                 token.ThrowIfCancellationRequested();
@@ -90,8 +144,8 @@ internal sealed class CollisionWalkGrid
                         Edge(c, a);
                         if (low <= high)
                         {
-                            samples[index] = new(low, false, samples[index]);
-                            samples[index] = new(high, false, samples[index]);
+                            samples[index] = new(low, false, samples[index], riserBase);
+                            samples[index] = new(high, false, samples[index], riserBase);
                             if (high - low > 1.5f)
                                 spans.Add((index, low, high));
                         }
@@ -123,6 +177,7 @@ internal sealed class CollisionWalkGrid
                     samples[index] = new(s.Z + 1, false, samples[index]);
         }
 
+        var steps = new List<(int Index, float Floor, float Lip)>();
         for (var i = 0; i < samples.Length; i++)
         {
             if ((i & 1023) == 0) token.ThrowIfCancellationRequested();
@@ -130,10 +185,38 @@ internal sealed class CollisionWalkGrid
             {
                 if (!s.Floor || At(i, s.Z, .1f) != null) continue;
                 var clear = true;
+                var clearAbove = true;
+                var lip = s.Z;
                 for (var hit = samples[i]; hit != null; hit = hit.Next)
-                    if (hit.Z - s.Z is > .48f and < 2.1f) { clear = false; break; }
-                if (clear) _columns[i] = new(i, s.Z, _columns[i]);
+                {
+                    if (hit.Z - s.Z is > .1f and < 3.35f) clearAbove = false;
+                    if (hit.Z - s.Z is <= .48f or >= 2.1f) continue;
+                    if (Math.Abs(hit.RiserBase - s.Z) <= .02f && hit.Z - s.Z <= ClientGroundNavigation.AgentClimb)
+                        lip = Math.Max(lip, hit.Z);
+                    else { clear = false; break; }
+                }
+                if (!clear) continue;
+                if (lip > s.Z) steps.Add((i, s.Z, lip));
+                else _columns[i] = new(i, s.Z, _columns[i]) { ClearAbove = clearAbove };
             }
+        }
+
+        // Require clear treads on opposite sides of the lip. Resolve all candidates
+        // against the original columns so two unverified edges cannot support each other.
+        var supported = new List<(int Index, float Floor)>();
+        foreach (var (index, z, lip) in steps)
+        {
+            token.ThrowIfCancellationRequested();
+            bool Landing(int offset) => At(index + offset, z) is { } cell && cell.Z >= lip - .02f &&
+                At(index - offset, z, .1f) != null;
+            if (Landing(1) || Landing(-1) || Landing(_width) || Landing(-_width))
+                supported.Add((index, z));
+        }
+        foreach (var (index, z) in supported)
+        {
+            if (At(index, z, .1f) != null) continue;
+            _columns[index] = new(index, z, _columns[index]);
+            RestoredStepCells++;
         }
 
         // Penalize edges and narrow corners, keeping door thresholds traversable.
@@ -165,12 +248,13 @@ internal sealed class CollisionWalkGrid
     }
 
     internal CoordinateRoute? Search(RoutePosition start, HuntRoutePoint destination, double radius,
-        HuntMonsterObstacles? obstacles, CancellationToken token)
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool verifyDeparture = false)
     {
         token.ThrowIfCancellationRequested();
         var from = World(start.Point);
         var goal = World(destination);
-        if (!Covers(start.Point) || !Covers(destination) || At(Index(from), from.Z) is not { } first) return null;
+        if (!Covers(start.Point) || !Covers(destination) || Departure(from) is not { } first) return null;
+        var correcting = verifyDeparture || Math.Abs(first.Z - from.Z) > MaxStep;
         var visited = new Dictionary<Cell, Visit> { [first] = new(0, null) };
         var open = new PriorityQueue<Cell, double>();
         open.Enqueue(first, 0);
@@ -217,7 +301,35 @@ internal sealed class CollisionWalkGrid
         var points = new List<HuntRoutePoint>();
         var prior = start.Point;
         double length = 0;
-        for (var i = 0; i < path.Count - 1;)
+        var begin = 0;
+        if (correcting)
+        {
+            // Search only the connected path that already reaches the goal.
+            // Require a directly walkable first segment, even when smoothing is off.
+            foreach (var range in new[] { 1f, 3f, 5f })
+            {
+                for (var k = 1; k < path.Count; k++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var next = Point(path[k]);
+                    var horizontal = Vector2.Distance(new(from.X, from.Y), new(next.X, next.Y));
+                    if (horizontal > range) break;
+                    if (horizontal < .7f || path[k].Clearance < 2) continue;
+                    var stand = ToPoint(next);
+                    if (Math.Abs(next.Z - from.Z) > 1.25f ||
+                        Trace(start.Point, stand, true) is not { } hit || Math.Abs(hit.End.Z - stand.Z) > .1m ||
+                        obstacles?.Blocks(start.Point, stand) == true || obstacles?.Blocks(stand, stand) == true) continue;
+                    begin = k;
+                    break;
+                }
+                if (begin != 0) break;
+            }
+            if (begin == 0) return null;
+            prior = ToPoint(Point(path[begin]));
+            points.Add(prior);
+            length = PathRecordingBuffer.Distance(start.Point, prior);
+        }
+        for (var i = begin; i < path.Count - 1;)
         {
             token.ThrowIfCancellationRequested();
             var j = Math.Min(i + 48, path.Count - 1);
@@ -229,7 +341,12 @@ internal sealed class CollisionWalkGrid
             i = j;
         }
         if (points.Count == 0 || PathRecordingBuffer.Distance(prior, destination) > radius) return null;
-        return new(start.MapId, start.Point, points, length) { DetailedGround = true, ProjectedGoal = prior };
+        return new(start.MapId, start.Point, points, length)
+        {
+            DetailedGround = true, ProjectedGoal = prior,
+            StartCorrection = correcting ? points[0] : null,
+            PreciseCorners = correcting ? [points[0]] : []
+        };
 
         bool Clear(int i, int j)
         {

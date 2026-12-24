@@ -70,7 +70,11 @@ internal sealed record RadarTerrainScene(uint MapId, RadarTerrainView View, Rada
 
 internal delegate Task<RadarTerrainScene> ReadRadarTerrain(uint mapId, RadarTerrainView view, CancellationToken token);
 
-internal sealed record NavigationRadarMap(uint MapId, int ClientBuild, RadarWall[] Walls, RadarDoor[] Doors, Guid Revision = default);
+internal sealed record NavigationRadarMap(uint MapId, int ClientBuild, RadarWall[] Walls, RadarDoor[] Doors, Guid Revision = default)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RadarWall[]? RemovedBuiltInWalls { get; init; }
+}
 
 internal interface INavigationRadarStore
 {

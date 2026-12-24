@@ -72,7 +72,8 @@ internal static class Program
                 Console.WriteLine($"已导出 {result.Maps.Count(map => map.Included)}/{result.Maps.Count} 张地图，共 {result.Resources} 项寻路资源。");
                 return 0;
             }
-            if (args is ["--prebuild-navigation-mesh", _, _] or ["--prebuild-navigation-mesh", _, _, _])
+            if (args is ["--prebuild-navigation-mesh", _, _] or ["--prebuild-navigation-mesh", _, _, _]
+                or ["--prebuild-navigation-mesh", _, _, _, "--include-detailed"])
             {
                 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
                 Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
@@ -82,10 +83,14 @@ internal static class Program
                     eventArgs.Cancel = true;
                     cancellation.Cancel();
                 };
-                var mapId = args.Length == 4 ? uint.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : (uint?)null;
+                var detailed = args.Length > 3 && args[^1] == "--include-detailed";
+                var mapId = args.Length == 5 || args.Length == 4 && !detailed
+                    ? uint.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : (uint?)null;
                 var cache = new NavigationMeshCache(args[2], memoryTileLimit: 0, requireStorage: true);
                 ClientGroundNavigation.Prebuild(args[1], cache, mapId,
-                    (map, completed, total) => Console.WriteLine($"{map}: {completed}/{total}"), cancellation.Token);
+                    (map, completed, total) => Console.WriteLine($"{map}: {completed}/{total}"), cancellation.Token, detailed);
+                Console.WriteLine($"built={cache.Statistics.Builds} disk={cache.Statistics.DiskHits} " +
+                    $"decodes={cache.Statistics.Decodes} sharedWaits={cache.Statistics.SharedWaits}");
                 return 0;
             }
             if (args is ["--decode-log", var input, var output])
@@ -188,6 +193,11 @@ internal static class Program
                     };
                     if (activation.ShowDialog() != DialogResult.OK || !workspace.License.IsAuthorized) return 1;
                 }
+            }
+            if (args is not ["--hardware"])
+            {
+                try { new RadarNpcDatabase(workspace.Paths.CampNpcs, workspace.Logger).ImportBuiltIn(); }
+                catch (Exception error) { workspace.Logger.Error("radar.npc.builtin_import_failed", error); }
             }
             using var form = CreateForm(workspace, hardwareOnly: args is ["--hardware"]);
             System.Windows.Forms.Application.Run(form);
@@ -335,6 +345,9 @@ internal static class Program
                             return (updated, run);
                         }, logger, token, activity.Settings);
                     activity.Settings(initialStamp, false, false);
+                    var cache = NavigationMeshCache.ForRuntime(paths, AppContext.BaseDirectory);
+                    var clientSettings = new NavigationClientSettings(paths);
+                    ClientGroundNavigation.WarmHuntStart(clientSettings.Resolve, automation, cache, logger, token);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
                         attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
@@ -354,10 +367,9 @@ internal static class Program
 
                     DmaHuntNavigation CreateHuntNavigation()
                     {
-                        var cache = new NavigationMeshCache(paths.NavigationCache, Path.Combine(AppContext.BaseDirectory, "navigation-mesh"));
-                        var clientSettings = new NavigationClientSettings(paths);
                         if (automation.AutoHuntEnabled) ValidateFreeNavigation(clientSettings);
-                        return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger, npcFile: paths.CampNpcs);
+                        return new(clientSettings.Resolve, radar, automation.Obstacle, cache, logger, npcFile: paths.CampNpcs)
+                            { SmoothNavigation = automation.SmoothNavigation };
                     }
 
                     static void ValidateFreeNavigation(NavigationClientSettings clientSettings)

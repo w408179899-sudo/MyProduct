@@ -871,6 +871,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             await TryRecoverNavigationAsync(frame, point, keepMoving, token).ConfigureAwait(false) != HuntMove.Blocked;
     }
 
+    private GroundTrace? _travelTrace;
+
     private async Task<HuntMove> MoveAsync(HuntWorld frame, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token,
         Action<HuntRoutePoint>? onBlockedWaypoint = null, bool recoveryStep = false)
@@ -883,8 +885,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         deadline?.CancelAfter(FixedRouteTimeout);
         bool IsCombatMovement() => _engaged != Guid.Empty && State == HuntState.Approach;
         HuntMove result;
+        var previousTrace = _travelTrace;
         try
         {
+            _travelTrace = IsFreeHunt && !Limited ? request.SmoothGround?.Open() : null;
             result = await game.MoveAsync(frame, request, KeepMovingWithCombatPriorityAsync, token)
                 .ConfigureAwait(false);
         }
@@ -895,7 +899,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             logger.Warn("hunt.navigation.blocked", new Dictionary<string, object?> { ["state"] = State, ["reason"] = error.Message });
             return HuntMove.Blocked;
         }
-        finally { deadline?.CancelAfter(StepTimeout); }
+        finally
+        {
+            _travelTrace = previousTrace;
+            deadline?.CancelAfter(StepTimeout);
+        }
         if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         return result;
 
@@ -926,6 +934,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         SinglePoint(frame, target, reach) with
         {
             ChaseStartAngle = () => settings.ChaseStartAngle,
+            SmoothPursuit = settings.SmoothNavigation,
             CombatYawTolerance = (double)settings.CombatYawTolerance
         };
 

@@ -7,7 +7,7 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
-    internal static async Task FreeHuntFindsTargetDuringCenterTravelAsync(bool afterCombat)
+    internal static async Task FreeHuntFindsTargetDuringCenterTravelAsync(bool afterCombat, bool smooth = false)
     {
         var clock = new Clock();
         var first = FreeMonster("回中心前的怪", 15, 6);
@@ -24,8 +24,15 @@ internal static partial class HuntTests
             Direct = (_, destination) => destination != blocked.Position,
             Local = (from, destination, _) => destination == blocked.Position ? null : GroundRoute(from, destination)
         };
+        if (smooth)
+            nav.Start = (from, to) => GroundRoute(from, to) with
+            {
+                SmoothGround = new(() => (_, point) => point == blocked.Position ? null : new(point, 2),
+                    HuntMonsterObstacles.Empty)
+            };
         var bot = FreeBot(game, clock, nav, Settings with
         {
+            SmoothNavigation = smooth,
             Mode = HuntMode.Free, EnableLoot = false, TargetAcquireDistance = 45, FreeHunt = new() { Start = start }
         });
         if (afterCombat)
@@ -45,6 +52,7 @@ internal static partial class HuntTests
         var stoppedForDistantTarget = false;
         game.FollowMovement = async (request, keepMoving, token) =>
         {
+            var before = (nav.DirectCalls.Count, nav.LocalCalls.Count);
             startedCenterRoute = request.PreciseNavigation && request.Route.Points[^1] == start.Point &&
                 await keepMoving(game.World, token);
             if (!startedCenterRoute) return HuntMove.Interrupted;
@@ -56,6 +64,9 @@ internal static partial class HuntTests
             game.Monsters = new(Scope, [badLevel, blocked, target]);
             clock.Advance(750);
             stoppedForDistantTarget = !await keepMoving(game.World, token);
+            if (smooth)
+                Check(request.SmoothGround is not null && before == (nav.DirectCalls.Count, nav.LocalCalls.Count),
+                    "流畅移动途中筛选可达目标只查询已准备好的地面。");
             if (stoppedForDistantTarget) return HuntMove.Interrupted;
             game.World = game.World with { Position = Position(start.Point) };
             return HuntMove.Arrived;
