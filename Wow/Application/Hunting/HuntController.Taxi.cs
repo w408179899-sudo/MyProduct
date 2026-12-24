@@ -470,7 +470,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
                 if (limit.Contains(from.Point, to)) { result = "already_there"; return 0; }
                 try
                 {
-                    found = navigation.PlanTravelLeg(from, to, limit.Radius, slice, avoid);
+                    found = navigation.PlanArrival(from, to, limit, slice, avoid);
                     slice.ThrowIfCancellationRequested();
                 }
                 catch (OperationCanceledException) when (slice.IsCancellationRequested &&

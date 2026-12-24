@@ -73,7 +73,7 @@ internal static class DmaPointTaxi
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                var route = navigation.PlanTravelLeg(frame.Position, station, RouteArrival.FlightMaster.Radius, cancellation);
+                var route = navigation.PlanArrival(frame.Position, station, RouteArrival.FlightMaster, cancellation);
                 if (route is not { Waypoints.Count: > 0 } || route.MapId != frame.Position.MapId ||
                     !RouteArrival.FlightMaster.Contains(route.Waypoints[^1], station)) return HuntMove.Blocked;
                 var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);

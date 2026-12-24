@@ -12,6 +12,26 @@ namespace Wow.Tests;
 
 internal static class RadarAtlasTests
 {
+    internal static void NpcArrival()
+    {
+        var npc = new RadarMark(7936, "莱恩·山心", new(-4588.630m, -1225.200m, 503.465m), RadarLayer.Quest);
+        HuntRoutePoint landing = new(-4589.050m, -1224.358m, 503.5186m);
+        Check(!RouteArrival.Coordinate(false).Contains(landing, npc.Point), "普通坐标仍需精确到达");
+        foreach (var kind in new[] { RadarLayer.Quest, RadarLayer.Trainer, RadarLayer.Bank, RadarLayer.Inn,
+                     RadarLayer.Npc, RadarLayer.Vendor, RadarLayer.Repair })
+        {
+            var arrival = (npc with { Kind = kind }).ServiceArrival;
+            Check(arrival?.Contains(landing, npc.Point) == true, $"{kind} 应接受同层可达落点");
+            Check(arrival?.Contains(new(npc.Point.X, npc.Point.Y, npc.Point.Z + 2.51m), npc.Point) == false,
+                $"{kind} 不可跨层到达");
+        }
+        Check((npc with { Kind = RadarLayer.Quest | RadarLayer.Flight }).ServiceArrival == RouteArrival.FlightMaster &&
+              (npc with { Kind = RadarLayer.Quest | RadarLayer.Auction }).ServiceArrival == RouteArrival.Auctioneer,
+            "保留飞行和拍卖专用距离");
+        Check((npc with { Entry = 0 }).ServiceArrival is null &&
+              (npc with { Kind = RadarLayer.Creature }).ServiceArrival is null, "地名和生物不使用服务距离");
+    }
+
     internal static void Boundaries()
     {
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic |

@@ -20,6 +20,12 @@ internal sealed record RadarMark(uint Entry, string Name, HuntRoutePoint Point, 
     int Value = 0, DateTimeOffset? Observed = null)
 {
     internal bool Place => Entry == 0;
+    internal RouteArrival? ServiceArrival => Place ? null :
+        Kind.HasFlag(RadarLayer.Auction) ? RouteArrival.Auctioneer :
+        Kind.HasFlag(RadarLayer.Flight) ? RouteArrival.FlightMaster :
+        (Kind & (RadarLayer.Vendor | RadarLayer.Repair | RadarLayer.Inn | RadarLayer.Bank |
+                 RadarLayer.Trainer | RadarLayer.Quest | RadarLayer.Npc)) != 0
+            ? RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach) : null;
     internal string Role => Kind.HasFlag(RadarLayer.Auction) ? "拍卖" :
         Kind.HasFlag(RadarLayer.Flight) ? "飞行" : Kind.HasFlag(RadarLayer.Inn) ? "旅店" :
         Kind.HasFlag(RadarLayer.Bank) ? "银行" : Kind.HasFlag(RadarLayer.Repair) ? "修理" :

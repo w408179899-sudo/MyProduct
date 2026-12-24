@@ -19,8 +19,11 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     internal bool? SmoothNavigation { get; init; }
     internal RouteArrival? ServiceArrival { get; init; }
     internal RouteArrival Arrival => ServiceArrival ?? RouteArrival.Coordinate(Auctioneer);
+    // Only the planner can prove that an offset stand has continuous, unobstructed ground.
+    internal RouteArrival PlanningArrival => ServiceArrival ?? (Auctioneer ? RouteArrival.Auctioneer : RouteArrival.RadarCoordinate);
     internal RouteExecutionRequest WalkRoute(CoordinateRoute route, decimal tolerance) =>
         Auctioneer || ServiceArrival.HasValue || route.Waypoints.Count == 0 ? route.ToWalkRequest() :
+        PathRecordingBuffer.Distance(route.Waypoints[^1], Destination) > .85 ? route.ToWalkRequest(tolerance) :
         route.GroundWalk(tolerance - (decimal)PathRecordingBuffer.Distance(route.Waypoints[^1], Destination), tolerance);
 
     internal uint? ExpectedMapId { get; init; }

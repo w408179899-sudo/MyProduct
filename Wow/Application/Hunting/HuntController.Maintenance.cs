@@ -844,6 +844,7 @@ internal sealed partial class HuntController
             trip.City.InCity(frame.Position.Point);
         var route = fixedLeg ? trip.City!.Plan(frame.Position, destination, planner, monsterObstacles, token, fromInn) :
             cityIn || cityOut || TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null :
+            merchant ? planner.PlanArrival(frame.Position, destination, RouteArrival.Ground((double)searchReach), token, monsterObstacles) :
                 planner.PlanTravelLeg(frame.Position, destination, (double)searchReach, token, monsterObstacles);
         if (merchant)
         {

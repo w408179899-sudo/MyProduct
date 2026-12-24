@@ -117,6 +117,70 @@ internal sealed class RadarSurfaceProbe(TriangleGeometry geometry)
         return found;
     }
 
+    // A single WMO read can include the whole city. Keep only triangles that
+    // could intersect the end of this route before testing individual stands.
+    internal RadarSurfaceProbe Around(Vector3 center, float radius, CancellationToken token)
+    {
+        var local = new TriangleGeometry();
+        var extent = new Vector3(radius, 6, radius);
+        var min = center - extent;
+        var max = center + extent;
+        for (var i = 0; i < geometry.Triangles.Count; i += 3)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            var (a, b, c) = Triangle(i);
+            var lower = Vector3.Min(a, Vector3.Min(b, c));
+            var upper = Vector3.Max(a, Vector3.Max(b, c));
+            if (lower.X > max.X || lower.Y > max.Y || lower.Z > max.Z ||
+                upper.X < min.X || upper.Y < min.Y || upper.Z < min.Z) continue;
+            var index = local.VertexCount;
+            local.AddVertex(a);
+            local.AddVertex(b);
+            local.AddVertex(c);
+            local.AddTriangle(index, index + 1, index + 2);
+        }
+        return new(local);
+    }
+
+    internal bool SupportsArrival(HuntRoutePoint landing, HuntRoutePoint target, bool coordinate, bool auctioneer = false)
+    {
+        if (coordinate) return Check(new(landing, target), checkSideSupport: true);
+        // A service counter can obstruct the feet. Require continuous ground below
+        // the interaction and clear sight above it, without walking into the counter.
+        var a = ToMesh(landing);
+        var b = ToMesh(target);
+        var distance = Vector3.Distance(a, b);
+        var count = Math.Max(1, (int)MathF.Ceiling(distance / .3f));
+        var previous = a;
+        var counterStart = -1;
+        var crossedCounter = false;
+        for (var i = 0; i <= count; i++)
+        {
+            var sample = Vector3.Lerp(a, b, (float)i / count);
+            if (!FindFloor(sample, auctioneer ? 1.5f : 1.1f, out var floor)) return false;
+            var rise = floor.Y - previous.Y;
+            if (Math.Abs(rise) > NormalStep)
+            {
+                // A raised auction platform ends at the NPC. A service counter
+                // must have a broad top and return to the original floor.
+                if (auctioneer && rise is > 0 and <= 1.5f && Vector3.Distance(sample, b) <= 1.5f &&
+                    Math.Abs(floor.Y - b.Y) <= .4f) { previous = floor; continue; }
+                if (rise is > 0 and <= 1.1f && counterStart < 0 && !crossedCounter) counterStart = i;
+                else if (rise is < 0 and >= -1.1f && counterStart >= 0 && Math.Abs(floor.Y - a.Y) <= .4f &&
+                    (i - counterStart) * distance / count >= .7f)
+                {
+                    crossedCounter = true;
+                    counterStart = -1;
+                }
+                else return false;
+            }
+            previous = floor;
+        }
+        return counterStart < 0 && Math.Abs(previous.Y - b.Y) <= .85f &&
+            (crossedCounter || auctioneer || ClearShot(a + Vector3.UnitY * .75f, null, b + Vector3.UnitY * .75f)) &&
+            ClearShot(a + Vector3.UnitY * 1.45f, null, b + Vector3.UnitY * 1.45f);
+    }
+
     internal bool ClearShot(Vector3 player, Vector3? camera, Vector3 target) =>
         geometry.Triangles.Count > 0 && !Intersects(player, target) &&
         (camera is not { } eye || !Intersects(eye, target));

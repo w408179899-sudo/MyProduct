@@ -92,7 +92,7 @@ internal sealed partial class DmaMerchantSale
             if (!Ready(start, frame)) break;
             if (arrival.Contains(frame.Position.Point, goal)) return frame;
             var route = fixedLeg ? city.Plan(frame.Position, goal, navigation, null, token, fromInn) :
-                navigation.PlanTravelLeg(frame.Position, goal, arrival.Radius, token);
+                navigation.PlanArrival(frame.Position, goal, arrival, token);
             if (route is not { Waypoints.Count: > 0 } || !arrival.Contains(route.Waypoints[^1], goal)) break;
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (!Ready(start, current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .75) break;

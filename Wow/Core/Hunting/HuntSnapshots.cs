@@ -160,6 +160,8 @@ internal interface IHuntNavigation
         => PlanNear(start, corpse, (double)HuntLoot.Reach, token, obstacles);
     CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
         IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null) => PlanNear(start, corpse, approachReach, token, exclusions);
+    CoordinateRoute? PlanArrival(RoutePosition start, HuntRoutePoint destination, RouteArrival arrival, CancellationToken token,
+        HuntMonsterObstacles? monsterObstacles = null) => PlanTravelLeg(start, destination, arrival.Radius, token, monsterObstacles);
     CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,

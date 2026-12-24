@@ -223,12 +223,11 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             throw new InvalidOperationException("角色死亡，地面寻路已停止。");
         var arrival = auctioneerDestination ? RouteArrival.Auctioneer : RouteArrival.Ground(ManualMerchantReach);
         if (reachOverride is { } radiusOverride) arrival = arrival with { Radius = radiusOverride };
-        var reach = arrival.Radius;
         var interaction = auctioneerDestination ? arrival : RouteArrival.Ground(MerchantInteraction.Reach);
         if (arrival.Contains(start.Position.Point, destination)) return start;
 
         var route = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination)
-            ? null : navigation.PlanTravelLeg(start.Position, destination, reach, token);
+            ? null : navigation.PlanArrival(start.Position, destination, arrival, token);
         var departure = start;
         if (game is IHuntTaxiSession taxi)
         {
@@ -239,7 +238,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
             if (arrival.Contains(departure.Position.Point, destination)) return departure;
             if (departure.Position.Point != start.Position.Point)
-                route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
+                route = navigation.PlanArrival(departure.Position, destination, arrival, token);
         }
 
         for (var attempt = 0; ; attempt++)
@@ -293,7 +292,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                         departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
                     }
                 }
-                route = navigation.PlanTravelLeg(departure.Position, destination, reach, token);
+                route = navigation.PlanArrival(departure.Position, destination, arrival, token);
                 continue;
             }
             if (moved != HuntMove.Arrived)

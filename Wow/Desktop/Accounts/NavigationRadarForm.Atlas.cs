@@ -302,10 +302,7 @@ internal sealed partial class NavigationRadarForm
 
     private void SetServiceTarget(RadarMark mark)
     {
-        _serviceArrival = mark.Kind.HasFlag(RadarLayer.Auction) ? RouteArrival.Auctioneer :
-            mark.Kind.HasFlag(RadarLayer.Flight) ? RouteArrival.FlightMaster :
-            (mark.Kind & (RadarLayer.Vendor | RadarLayer.Repair)) != 0
-                ? RouteArrival.Ground((double)RouteArrival.MerchantInteractionReach) : null;
+        _serviceArrival = mark.ServiceArrival;
         if (!mark.Place)
             _log.Info("radar.npc.selected", new Dictionary<string, object?> {
                 ["map"] = _map?.MapId, ["entry"] = mark.Entry, ["name"] = mark.Name, ["services"] = mark.Kind.ToString(),

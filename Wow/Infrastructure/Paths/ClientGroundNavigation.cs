@@ -54,7 +54,7 @@ internal static partial class ClientGroundNavigation
         HuntMonsterObstacles? monsterObstacles = null, bool detailed = false, bool expandDetailedArea = false,
         float? goalHeightTolerance = null, List<float>? searchMargins = null, bool refineEndpoints = false,
         Func<HuntRoutePoint, HuntRoutePoint, bool>? smoothPassage = null,
-        Func<CoordinateRoute?>? recoverStart = null)
+        Func<CoordinateRoute?>? recoverStart = null, Func<HuntRoutePoint, bool>? checkStand = null)
     {
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
@@ -141,7 +141,7 @@ internal static partial class ClientGroundNavigation
                         goalHeightTolerance ?? DefaultGoalHeightTolerance,
                         candidate => !limits.ForSteering.Blocks(candidate) &&
                             !limits.CoversDanger(candidate.Waypoints.LastOrDefault(candidate.Start)) &&
-                            acceptRoute?.Invoke(candidate) != false, goalWalls, token, preferWidth, out _);
+                            acceptRoute?.Invoke(candidate) != false, goalWalls, token, preferWidth, out _, checkStand);
                     if (stand is not null)
                         return PrepareGround(stand with { DetailedGround = detailed }, nav, smoothPassage, limits, token);
                 }
@@ -162,7 +162,7 @@ internal static partial class ClientGroundNavigation
             if (goalReach > 0 && outcome != SearchOutcome.StartOutside)
             {
                 var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, goalHeightTolerance ?? DefaultGoalHeightTolerance,
-                    Accept, goalWalls ?? [], token, preferWidth, out hasNearbyGround);
+                    Accept, goalWalls ?? [], token, preferWidth, out hasNearbyGround, checkStand);
                 if (nearby is not null) return PrepareGround(nearby with { DetailedGround = detailed }, nav,
                     smoothPassage, monsterObstacles, token);
             }
@@ -181,7 +181,7 @@ internal static partial class ClientGroundNavigation
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
         float reach, float heightTolerance, Func<CoordinateRoute, bool> acceptRoute, IReadOnlyList<RadarWall> walls,
-        CancellationToken token, bool preferWidth, out bool hasGround)
+        CancellationToken token, bool preferWidth, out bool hasGround, Func<HuntRoutePoint, bool>? checkStand)
     {
         var query = new DtNavMeshQuery(mesh);
         var filter = new DtQueryDefaultFilter();
@@ -197,7 +197,9 @@ internal static partial class ClientGroundNavigation
             if (Project(query, filter, sample, out _, out var ground, heightTolerance)) AddCandidate(ground);
         var tried = new HashSet<RcVec3f>();
         hasGround = false;
-        for (var radius = Math.Min(2f, reach); ; radius = Math.Min(reach, radius * 2))
+        // Reuse the same mesh and never retry a rejected stand in a wider ring.
+        for (var radius = Math.Min(checkStand is null ? 2f : .85f, reach); ; radius = Math.Min(reach,
+            checkStand is null ? radius * 2 : radius switch { < 1.5f => 1.5f, < 2.5f => 2.5f, < 3 => 3, < 4 => 4, _ => reach }))
         {
             token.ThrowIfCancellationRequested();
             var floorTolerance = Math.Min(heightTolerance, Math.Max(DefaultGoalHeightTolerance, radius));
@@ -213,6 +215,7 @@ internal static partial class ClientGroundNavigation
                 token.ThrowIfCancellationRequested();
                 tried.Add(candidate);
                 hasGround = true;
+                if (checkStand?.Invoke(ToWorld(candidate)) == false) continue;
                 var details = new Dictionary<string, object?>();
                 if (FindPath(mesh, start, candidate, out var points, details, targetHeightTolerance: DefaultGoalHeightTolerance,
                         token: token, preferWidth: preferWidth, acceptAdjusted: Adjusted) != SearchOutcome.Reached) continue;

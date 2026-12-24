@@ -12,6 +12,68 @@ internal static class CollisionStepTests
     private static readonly RoutePosition Street = new(0, new(-4, 0, 0), DateTimeOffset.UnixEpoch);
     private static readonly HuntRoutePoint Upper = new(4, 0, .51975m);
 
+    internal static void ArrivalPriority()
+    {
+        var grid = Build();
+        var route = grid.Search(Street, Upper, 3.15, null, default, acceptLanding: _ => true);
+        if (route is null || PathRecordingBuffer.Distance(route.Waypoints[^1], Upper) > .85)
+            throw new InvalidOperationException("可直达时不应停在范围边缘");
+        var farther = grid.Search(Street, Upper, 3.15, null, default, acceptLanding: p => p.X <= 2);
+        if (farther is null || farther.Waypoints[^1].X != 2)
+            throw new InvalidOperationException("近处不可用时应选最近的安全位置");
+        var request = new CoordinateNavigationRequest("", Upper, true);
+        var walk = request.WalkRoute(farther, 5);
+        if (walk.ReachDistance != .85m || walk.CornerReachDistance != 5 ||
+            !request.PlanningArrival.Contains(farther.Waypoints[^1], Upper) ||
+            request.PlanningArrival.Contains(Upper with { X = 7.01m }, Upper) ||
+            grid.Search(Street, Upper, 3.15, null, default, acceptLanding: _ => false) is not null)
+            throw new InvalidOperationException("落点或停车容差越界");
+    }
+
+    internal static void ArrivalBarriers()
+    {
+        HuntRoutePoint from = new(-1, 0, 0), to = new(1, 0, 0);
+        foreach (var coordinate in new[] { false, true })
+        {
+            if (!Scene().SupportsArrival(from, to, coordinate) ||
+                Scene(wall: 3).SupportsArrival(from, to, coordinate) ||
+                Scene(wall: 1).SupportsArrival(from, to, coordinate) ||
+                Scene(gap: .6f).SupportsArrival(from, to, coordinate) ||
+                Scene().SupportsArrival(from, to with { Z = 3 }, coordinate) ||
+                new RadarSurfaceProbe(new()).SupportsArrival(from, to, coordinate))
+                throw new InvalidOperationException("落点必须有同层地面并且无遮挡");
+        }
+        if (Scene(width: .15f).SupportsArrival(from, to, true) ||
+            Scene(counter: true).SupportsArrival(from, to, true) ||
+            !Scene(counter: true).SupportsArrival(from, to, false))
+            throw new InvalidOperationException("坐标不能跨栏杆或悬空窄桥");
+        static RadarSurfaceProbe Scene(float wall = 0, float gap = 0, float width = 2, bool counter = false)
+        {
+            var mesh = new TriangleGeometry();
+            if (counter)
+            {
+                gap = .55f;
+                Strip(-gap, 0, -gap, .9f);
+                Strip(-gap, .9f, gap, .9f);
+                Strip(gap, .9f, gap, 0);
+            }
+            Strip(-3, 0, -gap, 0);
+            Strip(gap, 0, 3, 0);
+            if (wall > 0) Strip(0, 0, 0, wall);
+            return new(mesh);
+            void Strip(float x, float z, float nextX, float nextZ)
+            {
+                var i = mesh.VertexCount;
+                mesh.AddVertex(new(x, z, -width));
+                mesh.AddVertex(new(x, z, width));
+                mesh.AddVertex(new(nextX, nextZ, width));
+                mesh.AddVertex(new(nextX, nextZ, -width));
+                mesh.AddTriangle(i, i + 1, i + 2);
+                mesh.AddTriangle(i, i + 2, i + 3);
+            }
+        }
+    }
+
     internal static void PassableStep()
     {
         var grid = Build();
@@ -112,12 +174,22 @@ internal static class CollisionStepTests
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "ironforge-test-mesh"));
         using var preview = new DmaHuntNavigation(() => directory, null, new(), cache, log);
         using var walking = new DmaHuntNavigation(() => directory, null, new(), cache, log) { SmoothNavigation = true };
+        var quest = RadarAtlas.Reference(0).Marks.Single(m => m.Entry == 7936);
+        var plaza = start with { Point = new(-4751.365m, -1051.625m, 502.2126m) };
+        foreach (var limit in new[] { RouteArrival.RadarCoordinate, quest.ServiceArrival!.Value })
+        {
+            var shown = preview.PlanArrival(plaza, quest.Point, limit, default);
+            var path = walking.PlanArrival(plaza, quest.Point, limit, default);
+            if (shown is null || path is not { Waypoints.Count: > 0 } || !shown.Waypoints.SequenceEqual(path.Waypoints) ||
+                !limit.Contains(path.Waypoints[^1], quest.Point)) throw new InvalidOperationException("7936 预览与执行落点不一致");
+            Console.WriteLine($"7936 radius={limit.Radius} distance={PathRecordingBuffer.Distance(path.Waypoints[^1], quest.Point):F3}");
+        }
         foreach (var entry in new uint[] { 8720, 9859, 8671 })
         {
             var npc = RadarAtlas.Reference(0).Marks.Single(m => m.Entry == entry);
             var arrival = RouteArrival.Auctioneer;
-            var shown = preview.PlanTravelLeg(start, npc.Point, arrival.Radius, default);
-            var route = walking.PlanTravelLeg(start, npc.Point, arrival.Radius, default);
+            var shown = preview.PlanArrival(start, npc.Point, arrival, default);
+            var route = walking.PlanArrival(start, npc.Point, arrival, default);
             if (shown == null || route is not { Waypoints.Count: > 0, SmoothGround: { } ground } ||
                 !route.Waypoints.SequenceEqual(shown.Waypoints) || !arrival.Contains(route.Waypoints[^1], npc.Point))
                 throw new InvalidOperationException($"{npc.Name} 预览与执行路线不一致或未到交互范围。");
@@ -137,7 +209,7 @@ internal static class CollisionStepTests
             new(-4864.89m,-1109.99m,502.21m), new(-4863.732m,-1109.558m,502.6942m) })
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var detour = walking.PlanTravelLeg(start with { Point = origin }, inn, 4, deadline.Token);
+            var detour = walking.PlanArrival(start with { Point = origin }, inn, RouteArrival.Ground(4), deadline.Token);
             Console.WriteLine($"5111 from={origin} length={detour?.Length} first={detour?.Waypoints.First()}");
             if (detour is null || !RouteArrival.Ground(4).Contains(detour.Waypoints[^1], inn) ||
                 !walking.AllowsFixedRoute(detour)) throw new InvalidOperationException("铁炉堡旅店路线未绕开内置墙。");
@@ -148,7 +220,7 @@ internal static class CollisionStepTests
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();
             using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-            var leg = planner.PlanTravelLeg(departure, master, RouteArrival.FlightMaster.Radius, budget.Token);
+            var leg = planner.PlanArrival(departure, master, RouteArrival.FlightMaster, budget.Token);
             Console.WriteLine($"1573 elapsed={timer.ElapsedMilliseconds} length={leg?.Length} correction={leg?.StartCorrection} end={leg?.Waypoints.Last()}");
             if (leg?.StartCorrection is not { } first || leg.Waypoints[0] != first ||
                 !RouteArrival.FlightMaster.Contains(leg.Waypoints[^1], master))

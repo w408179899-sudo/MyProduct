@@ -248,7 +248,8 @@ internal sealed class CollisionWalkGrid
     }
 
     internal CoordinateRoute? Search(RoutePosition start, HuntRoutePoint destination, double radius,
-        HuntMonsterObstacles? obstacles, CancellationToken token, bool verifyDeparture = false)
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool verifyDeparture = false,
+        Func<HuntRoutePoint, bool>? acceptLanding = null)
     {
         token.ThrowIfCancellationRequested();
         var from = World(start.Point);
@@ -262,7 +263,8 @@ internal sealed class CollisionWalkGrid
         Cell? end = null;
         // The caller has already reserved the follower's braking distance. Do not
         // steer into a solid mailbox or counter when a usable stand is reached.
-        var standRadius = Math.Min(radius, 3.15);
+        var standRadius = Math.Min(radius, acceptLanding is null ? 3.15 : .85);
+        var bestCost = double.PositiveInfinity;
         var iterations = 0;
         while (open.TryDequeue(out var cell, out var priority))
         {
@@ -271,9 +273,13 @@ internal sealed class CollisionWalkGrid
             var remaining = Vector3.Distance(here, goal);
             var cost = visited[cell].Cost;
             if (priority > cost + remaining + .001) continue;
-            if (remaining <= radius && Math.Abs(here.Z - goal.Z) <= 2.5f && cell != first)
+            if (priority > bestCost + 2 * radius) break;
+            if (remaining <= radius && Math.Abs(here.Z - goal.Z) <= 2.5f && cell != first &&
+                (end is null || remaining < Vector3.Distance(Point(end), goal)) &&
+                acceptLanding?.Invoke(ToPoint(here)) != false)
             {
-                if (end == null || remaining < Vector3.Distance(Point(end), goal)) end = cell;
+                end = cell;
+                if (acceptLanding is not null) bestCost = Math.Min(bestCost, priority);
                 if (remaining <= standRadius) break;
             }
             for (var dy = -1; dy <= 1; dy++)

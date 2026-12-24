@@ -255,7 +255,12 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var route = known ?? FindGround(position, cancellation) ??
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             var end = route.Waypoints.LastOrDefault(route.Start);
-            if (route.MapId != position.MapId || !request.Arrival.Contains(end, request.Destination))
+            AddPoint(fields, "landing", end);
+            fields["landingDistance"] = PathRecordingBuffer.Distance(end, request.Destination);
+            fields["landingHeightDelta"] = end.Z - request.Destination.Z;
+            fields["arrivalRadius"] = request.PlanningArrival.Radius;
+            fields["arrivalMaxHeight"] = request.PlanningArrival.MaxHeight;
+            if (route.MapId != position.MapId || !request.PlanningArrival.Contains(end, request.Destination))
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             fields["planElapsedMs"] = planning.ElapsedMilliseconds;
             fields["waypointCount"] = route.Waypoints.Count;
@@ -277,7 +282,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             fields["startCapturedAt"] = position.CapturedAt;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(PlanningBudget);
-            try { return navigation.PlanTravelLeg(position, request.Destination, request.Arrival.Radius, deadline.Token); }
+            try { return navigation.PlanArrival(position, request.Destination, request.PlanningArrival, deadline.Token); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
             { throw new TimeoutException("点对点寻路超时，移动已停止。"); }
         }
