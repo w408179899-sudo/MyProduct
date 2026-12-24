@@ -7,8 +7,14 @@ var user = Persona.Generate("p1", 123) with { MinDailyMinutes = 100, MaxDailyMin
 var normal = Activity("walk");
 var urgent = Activity("repair") with { Priority = Priority.Maintenance };
 var needsRepair = new Situation { Required = ["repair"] };
-var tests = new (string Name, Action Body)[]
-{
+(string Name, Action Body)[] tests =
+[
+    .. RecoveryTests.Cases(),
+    .. CheckpointTests.Cases(),
+    .. HistoryTests.Cases(),
+    .. InputTests.Cases(),
+    .. RetryIdentityTests.Cases(),
+    .. ScheduleWriteTests.Cases(),
     ("no dependency on live clients, devices or desktop", () =>
     {
         foreach (var reference in typeof(DecisionEngine).Assembly.GetReferencedAssemblies())
@@ -457,12 +463,15 @@ var tests = new (string Name, Action Body)[]
         engine.Report(engine.Next(new()).Ticket!, Outcome.Failed, 0);
         var legacy = System.Text.Json.Nodes.JsonNode.Parse(DecisionFiles.Encode(engine.State))!;
         legacy["Version"] = 1;
+        legacy.AsObject().Remove("Revision");
+        legacy.AsObject().Remove("Checksum");
         legacy.AsObject().Remove("RetryAfter");
         var usage = legacy["Day"]!["Usage"]!["walk"]!.AsObject();
         usage.Remove("Unsuccessful");
         usage.Remove("CarriedMinutes");
+        usage.Remove("ClosedMinutes");
         var upgraded = DecisionFiles.Decode(legacy.ToJsonString());
-        Equal(2, upgraded.Version);
+        Equal(5, upgraded.Version);
         Equal(1, upgraded.Day!.Usage["walk"].Unsuccessful);
         Equal(DecisionKind.Idle, new DecisionEngine(new ActivityCatalog([normal]), upgraded).Next(new()).Kind);
         var folder = Directory.CreateTempSubdirectory("decision-upgrade-");
@@ -553,7 +562,7 @@ var tests = new (string Name, Action Body)[]
         Equal(1d, loop.Summarize().WithinPersona);
         Equal(0d, new DecisionStatistics().Summarize().Entropy);
     })
-};
+];
 
 int failed = 0;
 foreach (var test in tests)

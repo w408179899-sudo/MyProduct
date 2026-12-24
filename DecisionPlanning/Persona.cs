@@ -7,6 +7,13 @@ namespace DecisionPlanning;
 
 public sealed record Persona(string Id, int Seed, ImmutableDictionary<string, int> Interests)
 {
+    private ImmutableDictionary<string, int> _interests = DecisionText.Ordinal(Interests);
+    private ImmutableDictionary<string, int> _overrides = ImmutableDictionary<string, int>.Empty;
+    public ImmutableDictionary<string, int> Interests
+    {
+        get => _interests;
+        init => _interests = DecisionText.Ordinal(value);
+    }
     public string? Label { get; init; }
     public int? Age { get; init; }
     public string? Gender { get; init; }
@@ -16,11 +23,15 @@ public sealed record Persona(string Id, int Seed, ImmutableDictionary<string, in
     public int PlanAdherence { get; init; } = 50;
     public int MinDailyMinutes { get; init; } = 120;
     public int MaxDailyMinutes { get; init; } = 240;
-    public ImmutableDictionary<string, int> Overrides { get; init; } = ImmutableDictionary<string, int>.Empty;
+    public ImmutableDictionary<string, int> Overrides
+    {
+        get => _overrides;
+        init => _overrides = DecisionText.Ordinal(value);
+    }
 
     public static Persona Generate(string id, int seed)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        if (!DecisionText.IsValidId(id)) throw new ArgumentException("Invalid persona identifier.", nameof(id));
         var rng = CreateStream(seed, id, "profile", 0, 0);
         string[] interests = ["combat", "exploration", "economy", "production", "leisure", "collection", "social", "growth"];
         int minutes = rng.Next(90, 181);
@@ -38,13 +49,14 @@ public sealed record Persona(string Id, int Seed, ImmutableDictionary<string, in
             / activity.Interests.Values.Sum(w => (double)w);
     }
 
-    internal void Validate()
+    public void Validate()
     {
-        if (string.IsNullOrWhiteSpace(Id) || Age is < 0 or > 130 || MinDailyMinutes < 1
+        if (!DecisionText.IsValidId(Id) || Label is not null && !DecisionText.IsWellFormed(Label)
+            || Gender is not null && !DecisionText.IsWellFormed(Gender)
+            || Age is < 0 or > 130 || MinDailyMinutes < 1
             || MaxDailyMinutes < MinDailyMinutes || MaxDailyMinutes > 1440
             || new[] { Patience, Curiosity, RepetitionTolerance, PlanAdherence }.Any(x => x is < 0 or > 100)
-            || Interests is null || Overrides is null
-            || Interests.Concat(Overrides).Any(x => string.IsNullOrWhiteSpace(x.Key) || x.Value is < 0 or > 100))
+            || Interests.Concat(Overrides).Any(x => !DecisionText.IsValidId(x.Key) || x.Value is < 0 or > 100))
             throw new ArgumentException("Invalid persona settings.");
     }
 

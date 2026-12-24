@@ -16,11 +16,25 @@ try
         WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
-    var scenario = args.Length == 2
-        ? JsonSerializer.Deserialize<Scenario>(File.ReadAllText(args[1]), json) ?? throw new InvalidDataException("Empty scenario.")
-        : Scenario.Example();
-    scenario.Validate();
-    var catalog = new ActivityCatalog(scenario.Activities);
+    Scenario scenario;
+    ActivityCatalog catalog;
+    try
+    {
+        scenario = args.Length == 2 ? Scenario.Load(args[1], json) : Scenario.Example();
+        scenario.Validate();
+        catalog = new ActivityCatalog(scenario.Activities);
+    }
+    catch (InvalidDataException error)
+    {
+        // Inner parser errors may contain input text.
+        Console.Error.WriteLine($"Invalid scenario. {error.Message}");
+        return 1;
+    }
+    catch (ArgumentException)
+    {
+        Console.Error.WriteLine("Invalid scenario. Check dates, personas, activities and initial conditions.");
+        return 1;
+    }
     var output = Path.GetFullPath(args[0]);
     if (Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
         throw new IOException("Choose an empty directory to preserve existing reports.");
@@ -64,7 +78,7 @@ try
 
         string path = Path.Combine(output, "states", $"{index + 1:D4}.json");
         DecisionFiles.Save(path, engine.State);
-        var recovered = DecisionFiles.Load(path, profile.Id);
+        var recovered = DecisionFiles.Load(path, profile.Id, index == 0 ? trace.Write : null);
         if (recovered.Sequence != engine.State.Sequence || recovered.Day?.Date != engine.State.Day?.Date)
             throw new InvalidDataException("Checkpoint mismatch.");
     }

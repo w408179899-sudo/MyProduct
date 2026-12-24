@@ -9,8 +9,29 @@ public sealed class DecisionEngine
     private readonly Action<DecisionEvent>? _log;
     private readonly Action<PlannerState>? _checkpoint;
     private readonly TimeProvider _clock;
-    private string? _lastWait;
+    private sealed record HoldState(DecisionKind Kind, string Reason, List<Candidate>? Candidates,
+        DateTimeOffset LoggedAt, Ticket? Ticket);
+    private HoldState? _hold;
+    private sealed record Rejection(string Reason, Ticket? Ticket, DateTimeOffset LoggedAt, int Count);
+    private Rejection? _rejection;
+    private int _suppressedPolls;
+    private int _skippedReports;
+    private string? _feedbackReason;
+    private enum WriteKind { Feedback, CancelPaused, InvalidatePaused }
+    private sealed record PendingWrite(PlannerState Next, Ticket Ticket, Outcome Outcome,
+        int ElapsedMinutes, string? Reason, WriteKind Kind = WriteKind.Feedback);
+    private readonly List<PendingWrite> _writes = [];
+    private sealed record Opening(PlannerState Next, Situation Situation, List<Candidate> Candidates);
+    private sealed record Dispatch(PlannerState Next, DecisionKind Kind, string? Withdrawal = null, bool ReservationSaved = false)
+    {
+        public Ticket Ticket => Next.Day!.Pending!.Ticket;
+    }
+    private Opening? _opening;
+    private DateOnly? _deferredDay;
+    private Dispatch? _unissued;
     public PlannerState State { get; private set; }
+    public bool RequiresReconciliation { get; private set; }
+    public bool HasPendingCheckpoint => _deferredDay != null || _opening != null || _unissued != null || _writes.Count != 0;
     public Exception? LastLogError { get; private set; }
     private Persona Profile => State.Profile;
 
@@ -26,18 +47,39 @@ public sealed class DecisionEngine
         _checkpoint = checkpoint;
         _clock = clock ?? TimeProvider.System;
         State = DecisionFiles.Validate(saved);
-        if (saved.Day?.Pending is { } pending && catalog.Find(pending.Ticket.ActivityId) is null)
-            throw new InvalidOperationException("Cannot detach an activity with outstanding work.");
+        if (State.Day?.Pending is { } pending)
+        {
+            if (catalog.Find(pending.Ticket.ActivityId) is null)
+                throw new InvalidOperationException("Cannot detach an activity with outstanding work.");
+            // A durable dispatch may predate a submission whose confirmation write was lost.
+            if (pending.Status == Outcome.Running)
+                RequireReconciliation(pending.Ticket, "restored_dispatch");
+        }
     }
 
     public DayState OpenDay(DateOnly date, Situation situation)
     {
+        ArgumentNullException.ThrowIfNull(situation);
+        situation = situation.ValidateAndNormalize();
+        if (date == default) throw Reject("invalid_day");
+        if (date < _deferredDay || date < _opening?.Next.Day?.Date) throw Reject("day_change_blocked");
+        if (State.Day is { } current)
+        {
+            if (current.Date == date) return current;
+            if (date < current.Date || current.Pending is not null)
+                throw Reject("day_change_blocked", current.Pending?.Ticket);
+        }
+        // The requested date also survives a failure while settling the previous
+        // day's writes. A subsequent Next must not deliver yesterday's ticket.
+        _deferredDay = date;
+        if (_opening is { } opening) CompleteOpening(opening);
+        if (_unissued != null) WithdrawDispatch("day_changed");
+        FlushWrites();
+        _deferredDay = null;
+        if (State.Day is { } opened && opened.Date == date) return opened;
         var recent = State.Recent;
         if (State.Day is { } previous)
         {
-            if (previous.Date == date) return previous;
-            if (date < previous.Date || previous.Pending is not null)
-                throw Reject("day_change_blocked");
             var summary = new DaySummary(previous.Date, previous.Usage.ToImmutableDictionary(x => x.Key, x => x.Value.Minutes));
             recent = recent.Add(summary);
         }
@@ -45,8 +87,8 @@ public sealed class DecisionEngine
         var rng = Profile.Stream(date, "plan");
         var day = new DayState(date, rng.Next(Profile.MinDailyMinutes, Profile.MaxDailyMinutes + 1),
             rng.Next(-15, 16), rng.Next(65, 101), []);
-        var previousPaused = State.Day?.Paused;
-        if (previousPaused is { Count: > 0 }) day = Rollover(previousPaused, day, situation);
+        var previousDay = State.Day;
+        if (previousDay is { Paused.Count: > 0 }) day = Rollover(previousDay, day, situation);
         var candidates = Score(day, situation, Priority.Normal, recent);
         var pool = candidates.Where(c => c.Weight > 0).ToList();
         var plan = ImmutableArray.CreateBuilder<PlanItem>();
@@ -70,33 +112,50 @@ public sealed class DecisionEngine
             left -= length;
         }
         day = day with { Plan = plan.ToImmutable() };
-        Commit(State with { Day = day, Recent = recent });
-        if (previousPaused is not null)
-            foreach (var ticket in previousPaused.Values.OrderBy(t => t.WorkId))
+        return CompleteOpening(new(State with { Day = day, Recent = recent }, situation, candidates));
+    }
+
+    private DayState CompleteOpening(Opening opening)
+    {
+        var previousDay = State.Day;
+        var day = opening.Next.Day!;
+        _opening = opening;
+        Commit(opening.Next);
+        _opening = null;
+        if (previousDay is not null)
+            foreach (var ticket in previousDay.Paused.Values.OrderBy(t => t.WorkId))
                 Trace(day.Paused.ContainsKey(ticket.ActivityId) ? "rollover.resume" : "rollover.cancel",
-                    _catalog.Find(ticket.ActivityId)?.DayEnd.ToString() ?? "removed", ticket);
-        Trace("day.open", "weighted_plan", candidates: candidates, plan: day.Plan);
+                    Invalidation(ticket, opening.Situation, previousDay) ?? _catalog.Find(ticket.ActivityId)?.DayEnd.ToString() ?? "removed", ticket);
+        Trace("day.open", "weighted_plan", candidates: opening.Candidates, plan: day.Plan);
         return day;
     }
 
     public Decision Next(Situation situation)
     {
+        ArgumentNullException.ThrowIfNull(situation);
+        situation = situation.ValidateAndNormalize();
+        if (_deferredDay is { } target) OpenDay(target, situation);
+        else if (_opening is { } opening) CompleteOpening(opening);
         var day = State.Day ?? throw new InvalidOperationException("Open a day first.");
         if (day.Pending is { } pending)
-            return Hold(DecisionKind.Wait, pending.Status == Outcome.Confirming ? "await_confirmation" : "await_feedback");
+            return Hold(DecisionKind.Wait, RequiresReconciliation ? "await_reconciliation"
+                : pending.Status == Outcome.Confirming ? "await_confirmation" : "await_feedback");
 
-        var priority = Priority.Normal;
-        string? unknown = null;
-        foreach (var id in situation.Required.Order(StringComparer.Ordinal))
+        if (_unissued != null && RetryDispatch(situation) is { } retried) return retried;
+        // A paused cancellation may already be on disk even if the callback threw.
+        FlushWrites();
+        day = State.Day!;
+        // Only safely yielded work can expire. Temporary vetoes and missing prerequisites
+        // must not be mistaken for a withdrawn requirement.
+        foreach (var yielded in day.Paused.Values.OrderBy(t => t.WorkId))
         {
-            if (_catalog.Find(id) is not { Priority: > Priority.Normal } required)
-                unknown ??= id;
-            else if (required.Priority > priority) priority = required.Priority;
+            if (Invalidation(yielded, situation, day) is not { } reason) continue;
+            CancelPaused(yielded, reason, invalidated: true);
         }
-        if (unknown is not null && priority != Priority.Safety)
+        day = State.Day!;
+        var (priority, unknown, finishing) = ResolvePriority(day, situation);
+        if (unknown is not null)
             return Hold(DecisionKind.Blocked, "unknown_requirement:" + unknown);
-        bool finishing = priority == Priority.Normal && day.Paused.Keys.Any(id =>
-            _catalog.Find(id) is { DayEnd: DayEndPolicy.Finish, Priority: Priority.Normal });
         if (day.RemainingMinutes == 0 && priority == Priority.Normal && !finishing)
             return Hold(DecisionKind.End, "budget_spent");
 
@@ -130,7 +189,7 @@ public sealed class DecisionEngine
             ticket = new(Profile.Id, day.Date, sequence, sequence, choice.Id, 0, length);
             usage = usage.SetItem(choice.Id, progress with { Starts = progress.Starts + 1, Suppressed = false });
         }
-        Commit(State with
+        var next = State with
         {
             Sequence = sequence,
             RetryAfter = State.RetryAfter.Remove(spec.Id),
@@ -139,24 +198,132 @@ public sealed class DecisionEngine
                 Pending = new(ticket, Outcome.Running, ticket.ElapsedMinutes), Usage = usage,
                 LastYield = null, Paused = day.Paused.Remove(choice.Id)
             }
-        });
-        Trace("decision." + kind, choice.Reason, ticket, candidates);
-        return new(kind, choice.Reason, ticket);
+        };
+        return Deliver(new(next, kind), choice, candidates);
+    }
+
+    private (Priority Priority, string? Unknown, bool Finishing) ResolvePriority(DayState day, Situation situation)
+    {
+        var priority = Priority.Normal;
+        string? unknown = null;
+        foreach (var id in situation.Required.Order(StringComparer.Ordinal))
+        {
+            if (_catalog.Find(id) is not { Priority: > Priority.Normal } required)
+                unknown ??= id;
+            else if (required.Priority > priority) priority = required.Priority;
+        }
+        bool finishing = priority == Priority.Normal && day.Paused.Keys.Any(id =>
+            _catalog.Find(id) is { DayEnd: DayEndPolicy.Finish, Priority: Priority.Normal });
+        return (priority, priority == Priority.Safety ? null : unknown, finishing);
+    }
+
+    private Decision Deliver(Dispatch dispatch, Candidate choice, List<Candidate> candidates)
+    {
+        _unissued = dispatch;
+        Commit(dispatch.Next);
+        _unissued = null;
+        _feedbackReason = null;
+        Trace("decision." + dispatch.Kind, choice.Reason, dispatch.Ticket, candidates);
+        return new(dispatch.Kind, choice.Reason, dispatch.Ticket);
+    }
+
+    private Decision? RetryDispatch(Situation situation)
+    {
+        var dispatch = _unissued!;
+        var day = State.Day!;
+        var (priority, unknown, finishing) = ResolvePriority(day, situation);
+        string? reason = dispatch.Withdrawal ?? (unknown is null ? null : "unknown_requirement:" + unknown);
+        if (reason == null && day.Paused.Values.Any(t => Invalidation(t, situation, day) != null))
+            reason = "paused_activity_changed";
+        if (reason == null)
+        {
+            // Use today's vetoes and requirements, but do not redraw an eligible ticket
+            // merely because another candidate's retry delay has elapsed.
+            var candidates = Score(day, situation, priority, State.Recent, finishing);
+            var choice = candidates.Single(c => c.Id == dispatch.Ticket.ActivityId);
+            if (choice.Weight > 0) return Deliver(dispatch, choice, candidates);
+            reason = choice.Reason;
+        }
+        WithdrawDispatch(reason);
+        return null;
+    }
+
+    private void WithdrawDispatch(string reason)
+    {
+        // Only this live instance knows the ticket was never returned. On restart a
+        // persisted Running ticket still requires reconciliation with the executor.
+        var dispatch = _unissued!;
+        var ticket = dispatch.Ticket;
+        long attempted = checked(State.Revision + 1);
+        if (!dispatch.ReservationSaved)
+        {
+            if (dispatch.Withdrawal is null)
+                _unissued = dispatch = dispatch with { Withdrawal = reason };
+            Persist(dispatch.Next with { Revision = attempted }, ticket);
+            _unissued = dispatch = dispatch with { ReservationSaved = true };
+        }
+        // Consume the reserved dispatch number but keep the original ledger, paused
+        // work and cooldowns. A failed second write must retry this withdrawal exactly.
+        var released = State with
+        {
+            Sequence = ticket.DispatchId,
+            Revision = checked(attempted + 1),
+            Day = State.Day! with { LastYield = null }
+        };
+        Persist(released, ticket);
+        Publish(released);
+        _unissued = null;
+        Trace("dispatch.withdrawn", dispatch.Withdrawal!, ticket);
     }
 
     // Elapsed is cumulative for the work id, including earlier dispatches of a resumed activity.
     public void Report(Ticket ticket, Outcome outcome, int elapsedMinutes, string? reason = null)
     {
-        if (State.Day is not { Pending: { } active } day || active.Ticket != ticket)
-            throw Reject("unexpected_ticket");
+        if (State.Day?.Pending is not { } committed || committed.Ticket != ticket)
+            throw Reject("unexpected_ticket", ticket);
         var spec = _catalog.Find(ticket.ActivityId)!;
-        if (!Enum.IsDefined(outcome) || elapsedMinutes < active.ElapsedMinutes
+        if (!Enum.IsDefined(outcome) || elapsedMinutes < committed.ElapsedMinutes
             || outcome == Outcome.Completed && elapsedMinutes == 0)
-            throw Reject("invalid_progress");
-        if (active.Status == Outcome.Confirming && outcome is not (Outcome.Confirming or Outcome.Completed or Outcome.Failed))
-            throw Reject("confirmation_required");
+            throw Reject("invalid_progress", ticket);
+        var latest = _writes.LastOrDefault();
+        if (latest is { Kind: WriteKind.Feedback })
+        {
+            if (outcome == latest.Outcome && elapsedMinutes == latest.ElapsedMinutes)
+            {
+                FlushWrites();
+                if (reason is not null && reason != _feedbackReason)
+                {
+                    if (outcome is Outcome.Running or Outcome.Confirming)
+                        RecordReason(ticket, outcome, elapsedMinutes, reason);
+                    else
+                        Trace("result.reason_changed", reason, ticket, elapsed: elapsedMinutes);
+                }
+                return;
+            }
+            if (latest.Outcome is not (Outcome.Running or Outcome.Confirming)
+                || elapsedMinutes < latest.ElapsedMinutes
+                || latest.Outcome == Outcome.Confirming && outcome is not (Outcome.Confirming or Outcome.Completed or Outcome.Failed))
+                throw Reject("conflicting_result", ticket);
+        }
+
+        // Stage new evidence before attempting any older write. In particular, losing
+        // another confirmation write must never lose a completion received afterwards.
+        var basis = latest?.Next ?? State;
+        var day = basis.Day!;
+        var active = day.Pending!;
+        bool restored = RequiresReconciliation && latest?.Kind != WriteKind.Feedback;
+        if ((restored || active.Status == Outcome.Confirming)
+            && outcome is not (Outcome.Confirming or Outcome.Completed or Outcome.Failed))
+            throw Reject(restored ? "reconciliation_required" : "confirmation_required", ticket);
         if (outcome == Outcome.Yielded && (!spec.CanPause || elapsedMinutes >= ticket.TargetMinutes || elapsedMinutes <= ticket.ElapsedMinutes))
-            throw Reject("unsafe_yield");
+            throw Reject("unsafe_yield", ticket);
+
+        if (outcome == active.Status && elapsedMinutes == active.ElapsedMinutes)
+        {
+            FlushWrites();
+            RecordReason(ticket, outcome, elapsedMinutes, reason);
+            return;
+        }
 
         int delta = elapsedMinutes - active.ElapsedMinutes;
         int spent = checked(day.SpentMinutes + delta);
@@ -164,13 +331,15 @@ public sealed class DecisionEngine
         bool unsuccessful = outcome is Outcome.Failed or Outcome.Cancelled;
         bool retry = unsuccessful && spec.Priority != Priority.Normal;
         var retryAfter = retry
-            ? State.RetryAfter.SetItem(spec.Id, _clock.GetUtcNow().AddSeconds(spec.RetryDelaySeconds))
-            : State.RetryAfter;
+            ? basis.RetryAfter.SetItem(spec.Id, _clock.GetUtcNow().AddSeconds(spec.RetryDelaySeconds))
+            : basis.RetryAfter;
         var progress = day.Usage[spec.Id];
-        var history = State.Lifetime.GetValueOrDefault(spec.Id, new History());
+        var history = basis.Lifetime.GetValueOrDefault(spec.Id, new History());
+        bool terminal = unsuccessful || completed != 0;
         progress = progress with
         {
             Minutes = progress.Minutes + delta, LastMinute = spent,
+            ClosedMinutes = terminal ? progress.ClosedMinutes + elapsedMinutes : progress.ClosedMinutes,
             Completed = progress.Completed + completed,
             Unsuccessful = progress.Unsuccessful + (unsuccessful ? 1 : 0),
             Suppressed = unsuccessful && !retry,
@@ -185,23 +354,100 @@ public sealed class DecisionEngine
             Paused = yield ? day.Paused.SetItem(spec.Id, ticket with { ElapsedMinutes = elapsedMinutes }) : day.Paused,
             LastYield = yield ? spec.Id : null
         };
-        Commit(State with
+        var next = basis with
         {
-            Day = day, RetryAfter = retryAfter, Lifetime = State.Lifetime.SetItem(spec.Id,
+            Day = day, RetryAfter = retryAfter, Lifetime = basis.Lifetime.SetItem(spec.Id,
                 new(history.Minutes + delta, history.Completed + completed))
-        });
-        Trace("result." + outcome, reason ?? outcome.ToString(), ticket, elapsed: elapsedMinutes);
-        if (retry) Trace("retry.scheduled", retryAfter[spec.Id].ToString("O"), ticket);
+        };
+
+        // Only the head can have reached storage. Coalesce unattempted progress
+        // within each phase, keeping at most the head, Running, Confirming and a final result.
+        var write = new PendingWrite(next, ticket, outcome, elapsedMinutes, reason);
+        if (_writes.Count > 1 && latest?.Outcome == outcome && outcome is Outcome.Running or Outcome.Confirming)
+            _writes[^1] = write;
+        else
+            _writes.Add(write);
+        FlushWrites();
     }
 
-    private DayState Rollover(ImmutableDictionary<string, Ticket> previous, DayState day, Situation situation)
+    private void RecordReason(Ticket ticket, Outcome outcome, int elapsedMinutes, string? reason)
+    {
+        if (reason is null || reason == _feedbackReason)
+        {
+            _skippedReports++;
+            return;
+        }
+        Trace("result." + outcome, reason, ticket, elapsed: elapsedMinutes, skipped: _skippedReports);
+        _skippedReports = 0;
+        _feedbackReason = reason;
+    }
+
+    private void FlushWrites(bool firstOnly = false)
+    {
+        while (_writes.Count > 0)
+        {
+            var write = _writes[0];
+            try { Commit(write.Next, write.Ticket); }
+            catch
+            {
+                if (write.Kind != WriteKind.Feedback)
+                    Trace("paused.cancel_pending", write.Reason!, write.Ticket, elapsed: write.ElapsedMinutes);
+                var latest = _writes[^1];
+                if (latest.Kind == WriteKind.Feedback)
+                {
+                    RequireReconciliation(latest.Ticket, "result_write_failed");
+                    Trace("result.unsaved", latest.Outcome.ToString(), latest.Ticket, elapsed: latest.ElapsedMinutes);
+                }
+                throw;
+            }
+            _writes.RemoveAt(0);
+            RecordWrite(write);
+            if (firstOnly) return;
+        }
+    }
+
+    private void RecordWrite(PendingWrite write)
+    {
+        var (next, ticket, outcome, elapsedMinutes, reason, kind) = write;
+        if (kind != WriteKind.Feedback)
+        {
+            Trace(kind == WriteKind.InvalidatePaused ? "paused.invalidated" : "result.Cancelled",
+                reason!, ticket, elapsed: elapsedMinutes);
+        }
+        else
+        {
+            if (RequiresReconciliation && _writes.Count == 0)
+            {
+                RequiresReconciliation = false;
+                Trace("recovery.recorded", outcome.ToString(), ticket, elapsed: elapsedMinutes);
+            }
+            _feedbackReason = reason;
+            Trace("result." + outcome, reason ?? outcome.ToString(), ticket, elapsed: elapsedMinutes, skipped: _skippedReports);
+            _skippedReports = 0;
+        }
+        if (outcome is Outcome.Failed or Outcome.Cancelled && next.RetryAfter.TryGetValue(ticket.ActivityId, out var until))
+            Trace("retry.scheduled", until.ToString("O"), ticket);
+    }
+
+    private string? Invalidation(Ticket ticket, Situation situation, DayState day)
+    {
+        var spec = _catalog.Find(ticket.ActivityId);
+        if (spec is null) return "removed";
+        if (spec.DayEnd != DayEndPolicy.Finish) return null;
+        if (!spec.Enabled) return "disabled";
+        if (!spec.Repeatable && day.Usage[ticket.ActivityId].Completed > 0)
+            return "repeat_limit_changed";
+        return spec.Priority != Priority.Normal && !situation.Required.Contains(spec.Id) ? "not_required" : null;
+    }
+
+    private DayState Rollover(DayState previous, DayState day, Situation situation)
     {
         var now = _clock.GetUtcNow();
-        foreach (var (id, ticket) in previous)
+        foreach (var (id, ticket) in previous.Paused.OrderBy(x => x.Value.WorkId))
         {
             var spec = _catalog.Find(id);
-            if (spec is null || spec.DayEnd == DayEndPolicy.Cancel) continue;
-            if (spec.DayEnd == DayEndPolicy.Finish) throw Reject("finish_before_rollover:" + id);
+            if (spec is null || spec.DayEnd == DayEndPolicy.Cancel || Invalidation(ticket, situation, previous) != null) continue;
+            if (spec.DayEnd == DayEndPolicy.Finish) throw Reject("finish_before_rollover:" + id, ticket);
 
             // Retain work identity and cumulative elapsed time, but start today's ledger at zero.
             var candidate = day with
@@ -217,19 +463,37 @@ public sealed class DecisionEngine
     }
 
     // Explicitly retire a safely paused item, e.g. after lowering its maximum below elapsed time.
-    public void CancelPaused(Ticket ticket, string reason)
+    public void CancelPaused(Ticket ticket, string reason) => CancelPaused(ticket, reason, invalidated: false);
+
+    private void CancelPaused(Ticket ticket, string reason, bool invalidated)
     {
+        if (_opening != null || _unissued != null) throw Reject("schedule_write_pending", ticket);
+        var kind = invalidated ? WriteKind.InvalidatePaused : WriteKind.CancelPaused;
+        if (_writes.Count != 0)
+        {
+            // Retry this exact cancellation without committing a different ticket's feedback.
+            if (_writes[0].Kind == WriteKind.Feedback || _writes[0].Ticket != ticket)
+                throw Reject("result_write_pending", ticket);
+            if (_writes[0].Kind != kind)
+                throw Reject("cancellation_kind_mismatch", ticket);
+            FlushWrites(firstOnly: true);
+            return;
+        }
         if (State.Day is not { } day || day.Paused.GetValueOrDefault(ticket.ActivityId) != ticket)
-            throw Reject("unexpected_paused_ticket");
+            throw Reject("unexpected_paused_ticket", ticket);
         var id = ticket.ActivityId;
         var progress = day.Usage[id];
         var spec = _catalog.Find(id);
-        bool retry = spec is { Priority: > Priority.Normal };
-        var updated = progress with { Unsuccessful = progress.Unsuccessful + 1, Suppressed = !retry };
+        bool retry = !invalidated && spec is { Priority: > Priority.Normal };
+        var updated = progress with
+        {
+            Unsuccessful = progress.Unsuccessful + 1, Suppressed = !retry,
+            ClosedMinutes = progress.ClosedMinutes + ticket.ElapsedMinutes
+        };
         var retryAfter = retry
             ? State.RetryAfter.SetItem(id, _clock.GetUtcNow().AddSeconds(spec!.RetryDelaySeconds))
             : State.RetryAfter;
-        Commit(State with
+        var next = State with
         {
             RetryAfter = retryAfter,
             Day = day with
@@ -237,9 +501,9 @@ public sealed class DecisionEngine
                 Paused = day.Paused.Remove(id), Usage = day.Usage.SetItem(id, updated),
                 LastYield = day.LastYield == id ? null : day.LastYield
             }
-        });
-        Trace("result.Cancelled", reason, ticket, elapsed: ticket.ElapsedMinutes);
-        if (retry) Trace("retry.scheduled", retryAfter[id].ToString("O"), ticket);
+        };
+        _writes.Add(new(next, ticket, Outcome.Cancelled, ticket.ElapsedMinutes, reason, kind));
+        FlushWrites();
     }
 
     private List<Candidate> Score(DayState day, Situation situation, Priority priority, ImmutableArray<DaySummary> history,
@@ -330,33 +594,108 @@ public sealed class DecisionEngine
 
     private Decision Hold(DecisionKind kind, string reason, List<Candidate>? candidates = null)
     {
-        if (kind != DecisionKind.Wait || _lastWait != reason)
-            Trace("decision." + kind, reason, State.Day?.Pending?.Ticket, candidates);
-        _lastWait = kind == DecisionKind.Wait ? reason : null;
+        if (_log is null) return new(kind, reason);
+        var now = _clock.GetUtcNow();
+        var ticket = State.Day?.Pending?.Ticket;
+        var last = _hold;
+        bool same = last != null && last.Kind == kind && last.Reason == reason && last.Ticket == ticket
+            && (last.Candidates ?? []).SequenceEqual(candidates ?? []);
+        if (same && last != null && now >= last.LoggedAt && now - last.LoggedAt < TimeSpan.FromMinutes(1))
+        {
+            _suppressedPolls++;
+            return new(kind, reason);
+        }
+        if (!same && last != null && _suppressedPolls > 0)
+            Trace("decision.hold_summary", last.Reason, last.Ticket, last.Candidates, suppressed: _suppressedPolls);
+        Trace("decision." + kind, reason, ticket, candidates, suppressed: same ? _suppressedPolls : 0);
+        _hold = new(kind, reason, candidates, now, ticket);
+        _suppressedPolls = 0;
         return new(kind, reason);
     }
 
-    private void Commit(PlannerState next)
+    private void RequireReconciliation(Ticket ticket, string reason)
+    {
+        if (RequiresReconciliation) return;
+        RequiresReconciliation = true;
+        Trace("recovery.required", reason, ticket);
+    }
+
+    private void Commit(PlannerState next, Ticket? attemptedTicket = null)
+    {
+        next = next with { Revision = checked(State.Revision + 1) };
+        Persist(next, attemptedTicket);
+        Publish(next);
+    }
+
+    private void Persist(PlannerState next, Ticket? attemptedTicket)
     {
         // The durable copy must own the dispatch before Next hands it to an executor.
         try { _checkpoint?.Invoke(next); }
         catch (Exception error)
         {
-            Trace("checkpoint.failed", error.GetType().Name, next.Day?.Pending?.Ticket ?? State.Day?.Pending?.Ticket);
+            Trace("checkpoint.failed", error.GetType().Name, attemptedTicket ?? next.Day?.Pending?.Ticket ?? State.Day?.Pending?.Ticket);
+            if (_opening != null) Trace("day.open_pending", _opening.Next.Day!.Date.ToString("yyyy-MM-dd"));
+            if (_unissued is { } dispatch)
+                Trace("dispatch.pending", dispatch.Withdrawal is null ? "not_delivered" : "withdrawal_pending", dispatch.Ticket);
             throw;
         }
-        State = next;
-        _lastWait = null;
     }
 
-    private InvalidOperationException Reject(string reason)
+    private void Publish(PlannerState next)
     {
-        Trace("decision.reject", reason, State.Day?.Pending?.Ticket);
+        var previous = State;
+        bool dayChanged = previous.Day?.Date != next.Day?.Date;
+        bool ticketChanged = previous.Day?.Pending?.Ticket != next.Day?.Pending?.Ticket;
+        if (dayChanged || ticketChanged || previous.Day?.Paused != next.Day?.Paused)
+            FlushRejections();
+        // An intermediate phase can reach disk while the final result is still blocked.
+        bool phaseChanged = _writes.Count <= 1 && previous.Day?.Pending?.Status != next.Day?.Pending?.Status;
+        bool reconciliationSaved = RequiresReconciliation && _writes is [{ Kind: WriteKind.Feedback }];
+        if (_hold is { } last && (dayChanged || ticketChanged || phaseChanged || reconciliationSaved))
+        {
+            // Closing the day does not imply that the blocker was resolved.
+            if (dayChanged || last.Kind == DecisionKind.End)
+            {
+                if (_suppressedPolls > 0)
+                    Trace("decision.hold_summary", last.Reason, last.Ticket, last.Candidates, suppressed: _suppressedPolls);
+            }
+            else
+                Trace("decision.recovered", last.Reason, last.Ticket, last.Candidates, suppressed: _suppressedPolls);
+            _hold = null;
+            _suppressedPolls = 0;
+        }
+        State = next;
+    }
+
+    private InvalidOperationException Reject(string reason, Ticket? ticket = null)
+    {
+        if (_log is null) return new InvalidOperationException(reason);
+        var now = _clock.GetUtcNow();
+        int count = 0;
+        if (_rejection is { } last && last.Reason == reason && last.Ticket == ticket)
+        {
+            if (now >= last.LoggedAt && now - last.LoggedAt < TimeSpan.FromMinutes(1))
+            {
+                _rejection = last with { Count = last.Count + 1 };
+                return new InvalidOperationException(reason);
+            }
+            count = last.Count;
+        }
+        else FlushRejections();
+        Trace("decision.reject", reason, ticket, suppressed: count);
+        _rejection = new(reason, ticket, now, 0);
         return new InvalidOperationException(reason);
     }
 
+    private void FlushRejections()
+    {
+        if (_rejection is { Count: > 0 } last)
+            Trace("decision.reject_summary", last.Reason, last.Ticket, suppressed: last.Count);
+        _rejection = null;
+    }
+
     private void Trace(string name, string reason, Ticket? ticket = null, List<Candidate>? candidates = null,
-        ImmutableArray<PlanItem>? plan = null, int? elapsed = null)
+        ImmutableArray<PlanItem>? plan = null, int? elapsed = null, int suppressed = 0, int skipped = 0)
     {
         if (_log is null) return;
         var day = State.Day;
@@ -364,7 +703,7 @@ public sealed class DecisionEngine
         try
         {
             _log(new(Profile.Id, day?.Date, State.Sequence, name, reason, day?.SpentMinutes, day?.BudgetMinutes,
-                day?.Energy, day?.Mood, ticket, elapsed, candidates, plan));
+                day?.Energy, day?.Mood, ticket, elapsed, candidates, plan, suppressed, skipped, State.Revision));
         }
         catch (Exception error) { LastLogError = error; }
     }

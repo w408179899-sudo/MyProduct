@@ -1,8 +1,31 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using DecisionPlanning;
 
 internal sealed record Scenario(DateOnly Start, int Days, Persona[] Personas, ActivitySpec[] Activities, Situation Initial)
 {
+    public static Scenario Load(string path, JsonSerializerOptions options)
+    {
+        var text = DecisionFiles.ReadJsonText(path);
+        try
+        {
+            using var document = JsonDocument.Parse(text);
+            // Dictionary deserialization can overwrite an earlier key before validation.
+            DecisionFiles.ValidateJsonKeys(document.RootElement);
+            return document.RootElement.Deserialize<Scenario>(options)
+                ?? throw new InvalidDataException("The scenario is empty.");
+        }
+        catch (JsonException error)
+        {
+            var location = error.LineNumber is { } line ? $" on line {line + 1}" : "";
+            throw new InvalidDataException($"Invalid JSON or field type{location}.", error);
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidDataException("Invalid JSON value or Unicode escape.", error);
+        }
+    }
+
     public static Scenario Example()
     {
         static ActivitySpec Sample(string id, string category, string module, string interest, int cost = 15,
@@ -40,10 +63,12 @@ internal sealed record Scenario(DateOnly Start, int Days, Persona[] Personas, Ac
 
     public void Validate()
     {
-        if (Days is < 1 or > 366 || Start.DayNumber > DateOnly.MaxValue.DayNumber - (Days - 1)
+        if (Start == default || Days is < 1 or > 366 || Start.DayNumber > DateOnly.MaxValue.DayNumber - (Days - 1)
             || Personas is not { Length: > 0 } || Personas.Any(p => p is null)
             || Personas.DistinctBy(p => p.Id).Count() != Personas.Length
-            || Activities is null || Initial is not { Facts: not null, Goals: not null, Required: not null, Blocked: not null })
+            || Activities is null || Initial is null)
             throw new ArgumentException("Invalid scenario. Use unique personas, a valid date, 1..366 days and an initial situation.");
+        foreach (var persona in Personas) persona.Validate();
+        Initial.ValidateAndNormalize();
     }
 }
