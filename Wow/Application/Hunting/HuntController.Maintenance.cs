@@ -121,13 +121,11 @@ internal sealed partial class HuntController
             var resume = MaintenanceResume(frame);
             if (await TryStartHearthstoneAsync(frame, stock.NeedsRepair, !repairOnly && stock.BagsFull, resume, token).ConfigureAwait(false)) return true;
             var auction = effective.AuctionNpc;
-            var autoAuction = !repairOnly && auction is null && effective.BagFilter.Auction is { Count: > 0 };
             var autoSell = !repairOnly && stock.BagsFull && cleanup is null;
             var autoRepair = stock.NeedsRepair && repair is null;
-            MaintenanceDirectory? candidates = null;
-            if (directory is not null && (autoSell || autoRepair || autoAuction && (stock.BagsFull || stock.NeedsRepair)))
+            if (directory is not null && (autoSell || autoRepair))
             {
-                candidates = await ReadMaintenanceAsync(ct => directory.ReadDirectoryAsync(frame, ct), token).ConfigureAwait(false);
+                var candidates = await ReadMaintenanceAsync(ct => directory.ReadDirectoryAsync(frame, ct), token).ConfigureAwait(false);
                 if (candidates is not null)
                 {
                     if (autoRepair) repair = candidates.Find(CampNpcServices.Repair, frame.Position.Point);
@@ -222,8 +220,6 @@ internal sealed partial class HuntController
             if (training is { Learned: false } && stops.Count > 0)
                 stops[^1] = stops[^1] with { Services = stops[^1].Services | MerchantServices.TrainSkinning };
             if (stops.Count == 0) return false;
-            if (autoAuction && candidates is not null && !lessonOnly)
-                auction = candidates.Find(CampNpcServices.Auction, stops[^1].Npc.Position ?? frame.Position.Point);
             _maintenanceTrip = new(resume, stops.ToArray(),
                 bagsFull, lowDurability, refillArrows)
             {
@@ -239,7 +235,7 @@ internal sealed partial class HuntController
                 ["bagsFull"] = bagsFull, ["lowDurability"] = lowDurability, ["freeBagSlots"] = stock.FreeBagSlots,
                 ["arrows"] = quiver?.Quantity, ["stops"] = _maintenanceTrip.Stops.Length,
                 ["autoVendor"] = autoSell ? cleanup?.EntryId : null, ["autoRepair"] = autoRepair ? repair?.EntryId : null,
-                ["autoAuction"] = autoAuction ? _maintenanceTrip.Auctioneer?.EntryId : null
+                ["configuredAuctioneer"] = _maintenanceTrip.Auctioneer?.EntryId
             });
         }
 
@@ -408,7 +404,8 @@ internal sealed partial class HuntController
                         DeferUnresolvedSupplies(trip, trip.LowDurability);
                     return trip.LowDurability || _waitingForCriticalSupplies;
                 }
-                var visitAuction = trip.Auctioneer is not null && !trip.StoppedEarly;
+                var visitAuction = !after.NeedsRepair && !trip.StoppedEarly && await CheckAuctionAsync().ConfigureAwait(false);
+                if (!after.NeedsRepair && !visitAuction) trip.Auctioneer = null;
                 // Items reserved for the auctioneer can still occupy every bag slot after a confirmed sale.
                 trip.LowDurability = after.NeedsRepair;
                 _waitingForCriticalSupplies = after.NeedsRepair;
@@ -435,6 +432,15 @@ internal sealed partial class HuntController
                 }
                 break;
             case MaintenancePhase.AuctionTravel:
+                // Restored trips and retries must recheck the current bag before moving.
+                if (!trip.AuctionChecked && !await CheckAuctionAsync().ConfigureAwait(false))
+                {
+                    FinishTaxiLeg("maintenance");
+                    trip.Auctioneer = null;
+                    trip.Progress = null;
+                    trip.Phase = MaintenancePhase.Return;
+                    break;
+                }
                 SetState(HuntState.TravelToAuction);
                 var mailbox = trip.MailboxVisited ? null : game as IAuctionMailboxSession;
                 var toAuction = await TravelForMaintenanceAsync(trip, frame, trip.City is not null && mailbox is not null
@@ -568,6 +574,22 @@ internal sealed partial class HuntController
         }
         return true;
 
+        async Task<bool> CheckAuctionAsync()
+        {
+            var configured = CityRoute.Resolve(settings.Maintenance).AuctionNpc;
+            if (configured is not { IsValid: true, CanAuction: true, Position: not null } ||
+                configured.MapId != frame.Session.Map || configured != trip.Auctioneer)
+            {
+                logger.Info("maintenance.auction.skipped", new Dictionary<string, object?> { ["reason"] = "no_configured_auctioneer" });
+                return false;
+            }
+            // Listing inventory can require four 12-second reads including retries.
+            _stepDeadline?.CancelAfter(TimeSpan.FromMinutes(1));
+            trip.AuctionChecked = await AuctionDeparture.CanVisitAsync(maintenance, frame.Session,
+                settings.Maintenance.BagFilter, logger, token).ConfigureAwait(false);
+            return trip.AuctionChecked;
+        }
+
         async Task<bool> KeepTradingAsync(CancellationToken cancellation)
         {
             var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
@@ -589,6 +611,7 @@ internal sealed partial class HuntController
     {
         trip.Phase = trip.RetryAuction ? MaintenancePhase.AuctionTravel : MaintenancePhase.Return;
         if (!trip.RetryAuction) return;
+        trip.AuctionChecked = false;
         trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
         trip.CloseInputAt = default;
         trip.Progress = null;
@@ -686,6 +709,7 @@ internal sealed partial class HuntController
         }
         if (trip.Phase == MaintenancePhase.AuctionTravel)
         {
+            trip.AuctionChecked = false;
             logger.Warn("hunt.maintenance.auction_route_retry");
             FinishTaxiLeg("maintenance");
             trip.Progress = null;
@@ -842,7 +866,8 @@ internal sealed partial class HuntController
         var cityIn = trip.City is not null && !returning && !fixedLeg && !trip.City.InCity(frame.Position.Point);
         var cityOut = trip.City is not null && returning && trip.AtReturnStation && !trip.City.InCity(destination) &&
             trip.City.InCity(frame.Position.Point);
-        var route = fixedLeg ? trip.City!.Plan(frame.Position, destination, planner, monsterObstacles, token, fromInn) :
+        var route = fixedLeg ? trip.City!.Plan(frame.Position, destination, planner, monsterObstacles, token, fromInn,
+            fromMerchant: returning && trip.Auctioneer is null) :
             cityIn || cityOut || TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null :
             merchant ? planner.PlanArrival(frame.Position, destination, RouteArrival.Ground((double)searchReach), token, monsterObstacles) :
                 planner.PlanTravelLeg(frame.Position, destination, (double)searchReach, token, monsterObstacles);
@@ -1135,7 +1160,8 @@ internal sealed partial class HuntController
         internal LootQueue Loot { get; } = new();
         internal HuntRoutePoint Resume { get; } = resume;
         internal MerchantStop[] Stops { get; set; } = stops;
-        internal CleanupNpcBinding? Auctioneer { get; init; }
+        internal CleanupNpcBinding? Auctioneer { get; set; }
+        internal bool AuctionChecked;
         internal bool MailboxVisited;
         internal bool BagsFull { get; } = bagsFull;
         internal bool LowDurability { get; set; } = lowDurability;

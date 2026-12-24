@@ -117,7 +117,7 @@ internal static partial class HuntTests
         }
     }
 
-    internal static async Task OrgrimmarRestartAsync()
+    internal static async Task OrgrimmarRestartAsync(bool skipAuction = false)
     {
         var city = OrgrimmarMaintenance.Route;
         var game = MaintenanceGame();
@@ -145,7 +145,7 @@ internal static partial class HuntTests
             NavigationReach = 3.65m,
             Maintenance = new()
             {
-                FixedCity = "Orgrimmar", CleanupNpc = Merchant(3488, 40), BagFilter = new() { Auction = ["皮革"] }
+                FixedCity = "Orgrimmar", AuctionNpc = skipAuction ? null : city.Auction, CleanupNpc = Merchant(3488, 40), BagFilter = new() { Auction = ["皮革"] }
             }
         };
         var folder = Directory.CreateTempSubdirectory();
@@ -154,7 +154,7 @@ internal static partial class HuntTests
             HuntController Restart() => new(config, game, logger, [], [], clock, new FakeHuntNavigation(), service,
                 workflows: new WorkerWorkflowStore(folder.FullName));
             await TickUntilAsync(Restart(), clock, () => service.Events.Contains("close:3410"));
-            await TickUntilAsync(Restart(), clock, () => service.Events.Contains("auction:8673"));
+            if (!skipAuction) await TickUntilAsync(Restart(), clock, () => service.Events.Contains("auction:8673"));
             await TickUntilAsync(Restart(), clock, () => logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
             var outbound = game.Moves.First(move => move.Route.Points[^1] == city.Legs[0].Approach[^1]);
             var street = outbound.Route.Points.ToList().IndexOf(city.InnToMerchant![5]);
@@ -163,7 +163,8 @@ internal static partial class HuntTests
                 outbound.CornerReachOverride?.Invoke(outbound.Route.Points.Count - 2) == .45m &&
                 outbound.ReachDistance == .35m, "奥格道路使用账号精度，商店入口和交互终点保留原精度。");
             Check(RouteArrival.FlightMaster.Contains(game.World.Position.Point, city.Flight) &&
-                service.Events.Count(e => e == "service:3410") == 1 && service.Events.Count(e => e == "auction:8673") == 1,
+                service.Events.Count(e => e == "service:3410") == 1 && service.Events.Count(e => e == "auction:8673") == (skipAuction ? 0 : 1) &&
+                (!skipAuction || service.InventoryReads == 0 && !game.Moves.Any(m => m.Route.Points.Contains(city.Legs[2].Approach[^1]))),
                 "恢复后应沿第四段上塔，不重复交易。");
         }
         finally { folder.Delete(true); }
@@ -293,7 +294,10 @@ internal static partial class HuntTests
         var auctionPoint = auctioneer.Position!.Value;
         var stairs = new HuntRoutePoint(92, 18, 22);
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.AuctionItem = scenario switch { "empty" => "石头", "unreadable" => null, _ => "皮革" };
         var filter = new BagFilterSettings { Auction = ["皮革"] };
+        if (scenario == "manual_only") filter = filter with
+            { AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["皮革"] = AuctionPriceMode.Manual } };
         var navigation = new FakeHuntNavigation
         {
             MaintenanceLeg = (from, to, _) => to == auctionPoint || from.Point == auctionPoint
@@ -332,7 +336,7 @@ internal static partial class HuntTests
                 : new AuctionListingResult(2, 2, 21) { WindowClosed = true };
         };
 
-        if (scenario == "restart")
+        if (scenario is "restart" or "restart_empty" or "restart_unbound")
         {
             var folder = Directory.CreateTempSubdirectory();
             try
@@ -342,6 +346,17 @@ internal static partial class HuntTests
                 bot = Restart();
                 await TickUntilAsync(bot, clock, () => service.Events.Contains("close:3488"));
                 bot = Restart();
+                await TickUntilAsync(bot, clock, () => service.InventoryReads > 0);
+                if (scenario == "restart_empty") service.AuctionItem = "石头";
+                if (scenario == "restart_unbound") config = config with { Maintenance = config.Maintenance with { AuctionNpc = null } };
+                if (scenario != "restart")
+                {
+                    bot = Restart();
+                    await TickUntilAsync(bot, clock, () => logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+                    Check(!service.Events.Contains("auction:8673") && !game.Moves.Any(m => m.Route.Points.Contains(auctionPoint)) &&
+                        service.InventoryReads == (scenario == "restart_empty" ? 2 : 1), "恢复时须复核绑定和背包，禁止沿用旧拍卖行程");
+                    return;
+                }
                 await TickUntilAsync(bot, clock, () => bot.State == HuntState.TravelToAuction);
                 bot = Restart();
                 await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
@@ -379,7 +394,11 @@ internal static partial class HuntTests
 
         await TickUntilAsync(bot, clock, () => logger.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
         string[] merchantSteps = ["open:3488", "service:3488", "close:3488", "open:3290", "service:3290", "close:3290"];
-        var expectedSteps = scenario is "unbound" or "merchant_unconfirmed" ? merchantSteps : [.. merchantSteps, "auction:8673"];
+        var expectedSteps = scenario is "unbound" or "merchant_unconfirmed" or "empty" or "manual_only" or "unreadable" ? merchantSteps : [.. merchantSteps, "auction:8673"];
+        if (scenario is "empty" or "manual_only" or "unreadable")
+            Check(service.InventoryReads == 1 && !game.Moves.Any(m => m.Route.Points.Contains(auctionPoint)) &&
+                logger.Entries.Any(e => e.EventName == "maintenance.auction.skipped"), "没有可上架物品时不得前往拍卖行");
+        if (scenario == "unbound") Check(service.InventoryReads == 0, "未绑定时无需查询拍卖背包");
         if (scenario == "open_retry") expectedSteps = [.. expectedSteps, "auction:8673"];
         Check(service.Events.SequenceEqual(expectedSteps), $"实际整备顺序：{string.Join(", ", service.Events)}");
         Check(game.World.Position.Point == Start, "拍卖行最后一站处理后返回原挂机点。");
@@ -460,7 +479,7 @@ internal static partial class HuntTests
         };
         var bot = new HuntController(Settings with
         {
-            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null },
+            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null, BagFilter = new() { Auction = ["皮革"] } },
             Care = new() { Rules = [heal], Rest = new() { Enabled = true } }
         }, game, log, [], [], clock, new FakeHuntNavigation(), service);
 
@@ -924,7 +943,7 @@ internal static partial class HuntTests
         var hunt = new HuntController(Settings with
         {
             Mode = HuntMode.Free,
-            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null }
+            Maintenance = new() { CleanupNpc = merchant, AuctionNpc = toAuction ? auctioneer : null, BagFilter = new() { Auction = ["皮革"] } }
         }, game, log, [], [], clock, navigation, service);
 
         await TickUntilAsync(hunt, clock, () => stopped || game.World.Position.Point == destination);
@@ -1047,7 +1066,7 @@ internal static partial class HuntTests
         var settings = new MaintenanceSettings
         {
             CleanupNpc = merchant, AuctionNpc = scenario == "unbound" ? null : auctioneer,
-            BagFilter = scenario is "listing_not_run" or "listed" ? new() { Auction = ["皮革"] } : new()
+            BagFilter = new() { Auction = ["皮革"] }
         };
         var original = game.World.Session;
         var sale = new MerchantSaleResult(1, [new BagItem(Guid.NewGuid(), 12, "皮革", 0, null, 1, 1)], [], null)
@@ -1103,7 +1122,7 @@ internal static partial class HuntTests
             if (scenario == "session_changed") game.World = game.World with { Session = original with { ProcessId = 999 } };
             steps.Add("maintenance_completed");
             return sale;
-        }, game, planner, (world, _) =>
+        }, game, new MaintenanceFake(game) { AuctionItem = scenario == "empty" ? "石头" : "皮革" }, planner, (world, _) =>
         {
             Check(world.Session == original && world.Position.Point == merchant.Position,
                 "只关闭本次整备确认的商人窗口。");
@@ -1120,12 +1139,12 @@ internal static partial class HuntTests
             "拍卖行阶段不覆盖前面已经确认的整备结果。");
         var expected = scenario switch
         {
-            "arrived" or "face_blocked" or "face_session_changed" or "listing_not_run" =>
+            "face_blocked" or "face_session_changed" or "listing_not_run" =>
                 new[] { "sale", "maintenance_completed", "close", "plan", "walk", "face" },
-            "listed" => ["sale", "maintenance_completed", "close", "plan", "walk", "face", "list"],
-            "replan" => ["sale", "maintenance_completed", "close", "plan", "walk", "plan", "walk", "face"],
+            "arrived" or "listed" => ["sale", "maintenance_completed", "close", "plan", "walk", "face", "list"],
+            "replan" => ["sale", "maintenance_completed", "close", "plan", "walk", "plan", "walk", "face", "list"],
             "unreachable" => ["sale", "maintenance_completed", "close", "plan"],
-            "close_failed" => ["sale", "maintenance_completed", "close"],
+            "empty" or "close_failed" => ["sale", "maintenance_completed", "close"],
             _ => ["sale", "maintenance_completed"]
         };
         Check(steps.SequenceEqual(expected), $"手动整备末段顺序错误。实际：{string.Join(", ", steps)}");
@@ -1138,7 +1157,7 @@ internal static partial class HuntTests
             "arrived" or "replan" => result.AuctionTravel is { Auctioneer: "拍卖师萨苏恩", Failure: null },
             "listing_not_run" => result.AuctionTravel is { Failure: null, Listing.Failure.Length: > 0 },
             "listed" => result.AuctionTravel is { Failure: null, Listing: { Listed: 2, Quantity: 21, Failure: null } },
-            "unbound" or "unconfirmed" => result.AuctionTravel is null,
+            "empty" or "unbound" or "unconfirmed" => result.AuctionTravel is null,
             _ => result.AuctionTravel is { Failure.Length: > 0 }
         }, "拍卖行行程状态应区分成功、跳过和失败。");
     }
@@ -2354,7 +2373,7 @@ internal static partial class HuntTests
             await TickUntilAsync(bot, clock, () => log.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
             var id = scenario switch { "sale" => 101, "bound" => 106, _ => 102 };
             List<string> expected = [$"open:{id}", $"service:{id}", $"close:{id}"];
-            if (scenario == "sale") expected.Add("auction:103");
+            Check(!game.Moves.Any(move => move.Route.Points.Contains(auction.Position)), "未绑定拍卖师时不得自动从目录选择。");
             Check(service.Events.SequenceEqual(expected) && game.World.Position.Point == Start &&
                 service.Reads == (scenario == "bound" ? 0 : 1), $"自动整备 {scenario} {string.Join(",", service.Events)}");
         }
@@ -2362,6 +2381,16 @@ internal static partial class HuntTests
 
     private class MaintenanceFake(Fake game) : IHuntMaintenanceSession, ISkinningSession
     {
+        internal string? AuctionItem = "皮革";
+        internal int InventoryReads;
+        public Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token)
+        {
+            Check(session == game.World.Session && !WindowOpen, "只在同会话的商人关窗后核对背包");
+            InventoryReads++;
+            if (AuctionItem is null) throw new TimeoutException("背包未确认");
+            return Task.FromResult<BagInventory?>(new([new(Guid.NewGuid(), 12, AuctionItem, 0, null, 1, 1)]));
+        }
+
         internal SkinningTraining? Training;
         public Task<SkinningTraining?> CheckSkinningAsync(HuntWorld frame, CancellationToken token) => Task.FromResult(Training);
         public Task<CleanupNpcBinding?> FindTrainerAsync(HuntWorld frame, CancellationToken token) =>

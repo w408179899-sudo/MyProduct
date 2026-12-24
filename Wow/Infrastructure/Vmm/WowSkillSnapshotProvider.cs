@@ -33,6 +33,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal ImmutableArray<UnreadBagItem> UnreadBagItems { get; init; } = [];
     internal ImmutableHashSet<(int Slot, bool PetBar)> UnobservedSkillKeys { get; init; } = [];
     internal ImmutableHashSet<string> ConfirmedSkillKeys { get; init; } = [];
+    internal string? StartupKeyIssue { get; init; }
     internal bool SpecialActionBar { get; init; }
     internal bool SelectKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
@@ -257,6 +258,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private static readonly TimeSpan RadarPositionReuse = TimeSpan.FromMilliseconds(180);
 
     private int _petStartupAttempts;
+    private bool _startupCatalogBlocked;
     private StartupBindingSnapshot? _partialPetBindings;
     private PetRecoveryKeys? _petKeys;
 
@@ -1105,14 +1107,34 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 return null;
             if (ReferenceEquals(channel, StartupCatalog) && observed is SkillObservation<SkillCatalog> bindingCatalog)
             {
-                if (bindingCatalog.SpecialActionBar) return null;
+                void BlockStartup(string step, string reason, StartupBindingSnapshot? keys = null)
+                {
+                    _startupCatalogBlocked = true;
+                    LogReadIssue(channel.Name, step, reason, startup: (bindingCatalog, keys));
+                }
+                if (bindingCatalog.SpecialActionBar)
+                {
+                    BlockStartup("startup_page", "特殊动作条正在显示。");
+                    return null;
+                }
                 var bindings = StartupBindingSnapshot.Confirm(bindingCatalog.Value, bindingCatalog.UnobservedSkillKeys);
                 var publishedBindings = Publish(StartupBindings, Guid.Empty, bindings);
                 reader.AcceptStartupBindings(publishedBindings);
-                if (!AcceptPetBindings(publishedBindings.Value)) return null;
+                if (!AcceptPetBindings(publishedBindings.Value))
+                {
+                    BlockStartup("startup_pet", "等待召唤或复活宠物键位复核。", bindings);
+                    return null;
+                }
                 if (!bindingCatalog.Complete && (!bindingCatalog.PlayerBookComplete || bindingCatalog.UnobservedSkillKeys.IsEmpty ||
                     !publishedBindings.Value.Confirmed.Values.Any(slots => slots.Any(slot => !slot.Keys.IsDefaultOrEmpty))))
+                {
+                    if (!bindingCatalog.PlayerBookComplete)
+                        BlockStartup("startup_book", bindingCatalog.Issue ?? "已学技能簿读取不完整。", bindings);
+                    else
+                        BlockStartup("startup_keys", bindingCatalog.Issue ?? bindingCatalog.StartupKeyIssue ??
+                            "技能目录不完整，未满足部分发布条件。", bindings);
                     return null;
+                }
                 value = (T)(object)(bindingCatalog.Value with { StartupRanks = publishedBindings.Value.ResolveRankCandidates(bindingCatalog.Value.Learned) });
                 observed = observed with { Value = value };
             }
@@ -1188,6 +1210,21 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (ReferenceEquals(channel, StartupCatalog) && publication.Value is SkillCatalog ready &&
+                (_startupCatalogBlocked || previous is null))
+            {
+                logger.Info("skill.startup.catalog_ready", new Dictionary<string, object?>
+                {
+                    ["processId"] = scope.ProcessId, ["attempt"] = _petStartupAttempts,
+                    ["recovered"] = _startupCatalogBlocked, ["complete"] = observed.Complete,
+                    ["mainPage"] = ready.MainPage, ["learnedCount"] = ready.Learned.Length,
+                    ["boundSpellCount"] = ready.StartupRanks.BoundSpells.Count,
+                    ["boundSpellIds"] = string.Join(",", ready.StartupRanks.BoundSpells.Order()),
+                    ["incompleteKeySlots"] = string.Join(",", observed.UnobservedSkillKeys.Select(k => k.Slot).Order()),
+                    ["keyIssue"] = observed.StartupKeyIssue
+                });
+                _startupCatalogBlocked = false;
+            }
             if (observed.Complete && _blockages.Count != 0) CompleteBlockage(channel.Name);
             if (radarSurvey && publication is PublishedWowSnapshot<HuntMonsters> surveyPublication)
             {
@@ -1305,7 +1342,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
 
     private void LogReadIssue(string channel, string stage, string reason, Exception? error = null, MonsterSlotReadIssue? slots = null,
         SkillSessionReadIssue? sessionIssue = null, SkillGameSession? previousSession = null,
-        (uint SpellId, Guid Target, uint GameTick)? combatSkill = null, Guid? transactionPartition = null)
+        (uint SpellId, Guid Target, uint GameTick)? combatSkill = null, Guid? transactionPartition = null,
+        (SkillObservation<SkillCatalog> Catalog, StartupBindingSnapshot? Keys)? startup = null)
     {
         var trace = _deviceRead;
         var merchantRead = error as MerchantShopReadException;
@@ -1444,6 +1482,20 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             fields["slotReturnedBytes"] = slots.ReturnedBytes;
             if (slots.Address is { } address) fields["slotReadAddress"] = $"0x{address:X}";
         }
+        if (startup is { } sample)
+        {
+            var catalog = sample.Catalog;
+            fields["attempt"] = _petStartupAttempts;
+            fields["mainPage"] = catalog.Value.MainPage;
+            fields["specialActionBar"] = catalog.SpecialActionBar;
+            fields["playerBookComplete"] = !catalog.SpecialActionBar && catalog.PlayerBookComplete;
+            fields["learnedCount"] = catalog.Value.Learned.Length;
+            fields["slotCount"] = catalog.Value.Slots.Length;
+            fields["incompleteKeySlots"] = string.Join(",", catalog.UnobservedSkillKeys.Select(k => k.Slot).Order());
+            fields["keyIssue"] = catalog.StartupKeyIssue;
+            fields["boundSpellIds"] = sample.Keys is null ? null : string.Join(",", sample.Keys.Confirmed
+                .Where(pair => pair.Value.Any(slot => !slot.Keys.IsDefaultOrEmpty)).Select(pair => pair.Key).Order());
+        }
         logger.Warn("skill.snapshot.read", fields);
     }
 
@@ -1490,6 +1542,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _panelCloseBoundary = null;
         _published.Clear();
         _petStartupAttempts = 0;
+        _startupCatalogBlocked = false;
         _partialPetBindings = null;
         _petKeys = null;
         _huntWaits.Clear();

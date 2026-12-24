@@ -8,6 +8,7 @@ using Wow.Core.Input;
 using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Infrastructure.Vmm;
+using Wow.Infrastructure.Diagnostics;
 using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Tests;
@@ -196,6 +197,42 @@ internal static class SkillTests
             var current = await provider.ReadAsync(default);
             Check(current.RangedUnavailableReason(aimed) == reason, $"当前条件应限制出手 · {reason}");
         }
+    }
+
+    internal static async Task StartupCatalogDiagnosticsAsync()
+    {
+        var folder = Directory.CreateTempSubdirectory("wow-startup-");
+        try
+        {
+            var source = new StartupBindingReader(1757, 6760);
+            var catalog = new SkillCatalog(1, [], [new(1, false, SkillBarActionKind.Spell, 1757, ["D1"]),
+                new(2, false, SkillBarActionKind.Spell, 6760, [])]);
+            using (var log = new FileAppLogger(folder.FullName))
+            using (var provider = new WowSkillSnapshotProvider(source, log))
+            {
+                source.CatalogRead = () => new(catalog, false)
+                    { PlayerBookComplete = false, Issue = "bad book row", UnobservedSkillKeys = [(2, false)] };
+                using var stop = new CancellationTokenSource(300);
+                await Cancelled(() => provider.ReadStartupCatalogAsync(stop.Token));
+                source.CatalogRead = () => new(catalog, true);
+                using var deadline = new CancellationTokenSource(2000);
+                await provider.ReadStartupCatalogAsync(deadline.Token);
+            }
+            var rows = File.ReadLines(Path.Combine(folder.FullName, "latest.log"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(FileLogCodec.Decode(line))).ToArray();
+            var issue = rows.Single(row => row.GetProperty("EventName").GetString() == "skill.snapshot.read")
+                .GetProperty("Fields");
+            Check(issue.GetProperty("readStage").GetString() == "startup_book" &&
+                issue.GetProperty("reason").GetString() == "bad book row" &&
+                issue.GetProperty("incompleteKeySlots").GetString() == "2" &&
+                issue.GetProperty("boundSpellIds").GetString() == "1757" &&
+                rows.Any(row => row.GetProperty("EventName").GetString() == "skill.startup.catalog_ready" &&
+                    row.GetProperty("Fields").GetProperty("recovered").GetBoolean()) &&
+                rows.Any(row => row.GetProperty("EventName").GetString() == "skill.snapshot.wait_cancelled" &&
+                    row.GetProperty("Fields").GetProperty("lastReason").GetString() == "bad book row"),
+                "启动诊断应保留技能书异常、键位核验不完整的格子、已绑定技能及恢复记录");
+        }
+        finally { folder.Delete(true); }
     }
 
     internal static async Task StartupBindingsRecoverFromPartialReadsAsync()
@@ -1104,6 +1141,18 @@ internal static class SkillTests
         failed = false;
         var complete = book.ReadPlayerBook(header, default);
         Check(complete.Complete && complete.Skills.SetEquals([firstSpell, secondSpell]));
+        Array.Clear(buckets);
+        WriteUInt64LittleEndian(buckets.AsSpan((int)(WowSkillMemory.Mix(firstSpell) & 1) * 8), secondAddress);
+        try
+        {
+            book.ReadPlayerBook(header, default);
+            throw new InvalidOperationException("错桶记录应被拒绝。");
+        }
+        catch (InvalidDataException error)
+        {
+            Check(error.Message.Contains($"bucket_mismatch id={secondSpell} ") &&
+                error.Message.Contains("expected=") && error.Message.Contains("row="));
+        }
 
         LearnedSkill first = new(firstSpell, "普通技能一", false);
         LearnedSkill second = new(secondSpell, "普通技能二", false);

@@ -201,5 +201,6 @@ internal static class IronforgeMaintenance
     internal static readonly CityRoute GunRoute = new("Ironforge", Flight, Gun, MailEntry, Mail, Auction,
         [[.. ToShop, GunStand], [GunStand, new(-4922m, -1286m, 505.2938m), .. ToMail], ToAuction, ToFlight], [.. FromInn, GunStand]);
     internal static readonly CityRoute BowRoute = new("Ironforge", Flight, Bow, MailEntry, Mail, Auction,
-        [[.. ToShop, .. Upstairs], [.. Downstairs, .. ToMail], ToAuction, ToFlight], [.. FromInn, .. Upstairs]);
+        [[.. ToShop, .. Upstairs], [.. Downstairs, .. ToMail], ToAuction, ToFlight], [.. FromInn, .. Upstairs])
+        { MerchantToFlight = [.. Downstairs, Upstairs[1], Upstairs[0], .. ToShop.Reverse()] };
 }

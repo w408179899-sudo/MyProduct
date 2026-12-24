@@ -1,4 +1,4 @@
-﻿using Wow.Core.Accounts;
+using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Application.Hunting;
 using Wow.Core.Hunting;
@@ -10,6 +10,25 @@ namespace Wow.Tests;
 
 internal static class StormwindTravelTests
 {
+    internal static void SkipAuctionReturn()
+    {
+        var navigation = new HuntTests.FakeHuntNavigation
+        {
+            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("商人返程不应接回拍卖行路线")
+        };
+        foreach (var city in new[] { StormwindMaintenance.Route, IronforgeMaintenance.GunRoute,
+            IronforgeMaintenance.BowRoute, OrgrimmarMaintenance.Route })
+        {
+            var start = new RoutePosition(city.MapId, city.Legs[0].Approach[^1], DateTimeOffset.UtcNow);
+            var path = city.Plan(start, city.Flight, navigation, null, default, fromMerchant: true);
+            if (path is null || !RouteArrival.FlightMaster.Contains(path.Waypoints[^1], city.Flight) ||
+                path.Waypoints.Any(p => RouteArrival.Auctioneer.Contains(p, city.Auction.Position!.Value) ||
+                    RouteArrival.Ground(3).Contains(p, city.Mail)) ||
+                city.TowerJump is not null && path.JumpWaypoints.Count != 1)
+                throw new InvalidOperationException($"{city.Key} 跳过拍卖后应从商店返回飞行师");
+        }
+    }
+
     internal static void Ironforge()
     {
         var manual = StormwindMaintenance.Merchant;
@@ -25,7 +44,7 @@ internal static class StormwindTravelTests
             var city = resolved.City ?? throw new InvalidOperationException();
             if (!saved.UseCityHearthstone || saved.CleanupNpc != manual || city.Merchant.EntryId != entry ||
                 resolved.CleanupNpc != city.Merchant || resolved.RepairNpc != city.Merchant ||
-                resolved.ArrowNpc != city.Merchant || resolved.AuctionNpc?.EntryId != 8671 ||
+                resolved.ArrowNpc != city.Merchant || resolved.AuctionNpc is not null ||
                 city.MailEntry != 650593 || CityRoute.Find(city.Key, entry) != city)
                 throw new InvalidOperationException("铁炉堡应按枪、弓和弩分配商人，保留手工绑定。");
             var start = new RoutePosition(0, city.Flight, DateTimeOffset.UnixEpoch);
@@ -74,7 +93,7 @@ internal static class StormwindTravelTests
         var city = settings.City ?? throw new InvalidOperationException();
         if (saved.CleanupNpc != original.CleanupNpc || !saved.UseCityHearthstone ||
             settings.CleanupNpc?.EntryId != 3410 || settings.ArrowNpc != settings.CleanupNpc ||
-            settings.RepairNpc != settings.CleanupNpc || settings.AuctionNpc?.EntryId != 8673 || city.MailEntry != 658919)
+            settings.RepairNpc != settings.CleanupNpc || settings.AuctionNpc is not null || city.MailEntry != 658919)
             throw new InvalidOperationException("奥格瑞玛服务绑定错误。");
         var endpoints = new[] { city.Flight, city.Merchant.Position!.Value, city.Mail, city.Auction.Position!.Value, city.Flight };
         if (city.Legs.Count != 4 || city.Legs.Where((leg, i) => leg.Origin != endpoints[i] || leg.Destination != endpoints[i + 1]).Any())

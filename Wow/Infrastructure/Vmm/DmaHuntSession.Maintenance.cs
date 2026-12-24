@@ -162,6 +162,11 @@ internal sealed partial class DmaHuntSession
     public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true) =>
         TryCloseMerchantAsync(expected, npc, _maintenanceWindow, token, allowInput);
 
+    public Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token) =>
+        snapshots.ReadListingInventoryAsync(session, token);
+
+    public BagFilterSettings CurrentAuctionRules(BagFilterSettings filter) => snapshots.CurrentRules(filter);
+
     public async Task<AuctionListingResult> ServiceAuctionAsync(HuntWorld expected, CleanupNpcBinding npc,
         BagFilterSettings filter, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token)
     {

@@ -6,7 +6,10 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record VendorDialog(SkillGameSession Session, CursorSnapshot Cursor, RecoveryButton? Goods);
+internal sealed record VendorDialog(SkillGameSession Session, CursorSnapshot Cursor, RecoveryButton? Goods)
+{
+    internal static bool IsGoods(double? icon, double? status) => icon == 132060 && status == 0;
+}
 
 internal sealed partial class WowRecoveryUi
 {
@@ -16,12 +19,7 @@ internal sealed partial class WowRecoveryUi
         if (ShownDialogs(globals).Length > 0 || HasManagedPanel(globals, "TradeFrame", "MailFrame", "MerchantFrame"))
             return new(session, viewport.Cursor, null);
         var gossip = ReadGossipButton(globals, viewport, (option, _) =>
-        {
-            if (NumberField(option, "icon") != 132060 || NumberField(option, "status") != 0) return false;
-            if (NumberField(option, "gossipOptionID") == 95329) return true;
-            var name = Get(option, "name");
-            return name.Kind == String && Text(name) is "我想要看看你卖的货物。" or "我想看看你卖的货物。" or "Let me browse your goods.";
-        }, token);
+            VendorDialog.IsGoods(NumberField(option, "icon"), NumberField(option, "status")), token);
         return new(session, viewport.Cursor, gossip.Button);
     }
 }
@@ -79,7 +77,8 @@ internal sealed partial class DmaHuntSession
         await mover.MoveIntoAsync(goods.Bounds, timeout, token).ConfigureAwait(false);
         if (!await snapshots.TryChooseGoodsAsync(expected, npc, merchant, goods, ct => ClickServiceAsync(ct), token)
             .ConfigureAwait(false)) return false;
-        logger?.Info("maintenance.vendor.goods_selected");
+        logger?.Info("maintenance.vendor.goods_selected", new Dictionary<string, object?>
+            { ["entryId"] = npc.EntryId, ["optionId"] = goods.Slot });
         return true;
     }
 }

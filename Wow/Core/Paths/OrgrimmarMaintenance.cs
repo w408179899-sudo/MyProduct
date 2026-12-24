@@ -1,4 +1,4 @@
-﻿using Wow.Core.Accounts;
+using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
@@ -165,5 +165,6 @@ internal static class OrgrimmarMaintenance
 
     internal static readonly CityRoute Route = new("Orgrimmar", new(1676.252m, -4313.452m, 61.56763m), Merchant, MailEntry, Mail, Auction,
         [[.. Down, .. Road], [.. Road.Reverse(), .. ToMail], ToAuction, Up],
-        InnToMerchant: Road, TowerJump: Up[7]);
+        InnToMerchant: Road, TowerJump: Up[7])
+        { MerchantToFlight = [.. Road.Reverse(), .. Up[4..]] };
 }

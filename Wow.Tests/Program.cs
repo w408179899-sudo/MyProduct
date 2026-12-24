@@ -600,7 +600,7 @@ internal static partial class Program
             ("补箭余额 优先箭种买不起时尝试买得起的报价", () => MerchantSaleTests.ArrowPurchaseUsesAffordableOfferAsync().GetAwaiter().GetResult()),
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
-            ("挂机整备 自动选商人修理及拍卖后返程", () => HuntTests.MaintenanceDirectoryAsync().GetAwaiter().GetResult()),
+            ("拍卖出发 未绑定不自动找拍卖师，仍自动找商人和修理", () => HuntTests.MaintenanceDirectoryAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 奥格瑞玛拍卖必达 清包后仍满包也要去拍卖行", () => HuntTests.AutomaticAuctionLastAsync("still_full").GetAwaiter().GetResult()),
@@ -632,6 +632,15 @@ internal static partial class Program
             ("挂机整备拍卖行 上架待确认时保留现场且不重发", () => HuntTests.AutomaticAuctionLastAsync("pending").GetAwaiter().GetResult()),
             ("交易确认 上架超时后在同一站复查原单并返程", () => HuntTests.AutomaticAuctionLastAsync("pending_recovers").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人交易未确认时不进入上架", () => HuntTests.AutomaticAuctionLastAsync("merchant_unconfirmed").GetAwaiter().GetResult()),
+            ("拍卖出发 奥格瑞玛未绑定时整备后直接返程", () => HuntTests.OrgrimmarRestartAsync(true).GetAwaiter().GetResult()),
+            ("拍卖出发 固定城市从商人直接返回飞行师", StormwindTravelTests.SkipAuctionReturn),
+            ("拍卖出发 复核共享规则和当前背包", () => MerchantSaleTests.AuctionDepartureInventoryAsync().GetAwaiter().GetResult()),
+            ("拍卖出发 挂机清包后无匹配物品", () => HuntTests.AutomaticAuctionLastAsync("empty").GetAwaiter().GetResult()),
+            ("拍卖出发 挂机仅有手动定价物品", () => HuntTests.AutomaticAuctionLastAsync("manual_only").GetAwaiter().GetResult()),
+            ("拍卖出发 挂机背包读取超时", () => HuntTests.AutomaticAuctionLastAsync("unreadable").GetAwaiter().GetResult()),
+            ("拍卖出发 续跑时背包已无可上架物品", () => HuntTests.AutomaticAuctionLastAsync("restart_empty").GetAwaiter().GetResult()),
+            ("拍卖出发 续跑时已解除拍卖师绑定", () => HuntTests.AutomaticAuctionLastAsync("restart_unbound").GetAwaiter().GetResult()),
+            ("拍卖出发 手动整备无可上架物品", () => HuntTests.ManualAuctionTravelAsync("empty").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 未绑定时商人整备后返程", () => HuntTests.AutomaticAuctionLastAsync("unbound").GetAwaiter().GetResult()),
             ("挂机整备 满 3 级才因满包出发，低耐久可提前维修", () => HuntTests.MaintenanceWaitsForLevelThreeAsync().GetAwaiter().GetResult()),
             ("挂机整备 无商人低耐久等待修好再选怪", () => HuntTests.LowDurabilityWithoutVendorAsync().GetAwaiter().GetResult()),
@@ -830,6 +839,7 @@ internal static partial class Program
             ("启动技能绑定每会话确认一次并在换角色时重建", () => SkillTests.WorkerStartupKeepsOneConfirmedCatalogPerSessionAsync().GetAwaiter().GetResult()),
             ("启动技能绑定用于瞄准射击、重试、换目标和实时出手复核", () => SkillTests.CombatUsesConfirmedStartupBindingsAsync().GetAwaiter().GetResult()),
             ("后台首次出手前识别奥术射击的共享冷却", () => HuntTests.FreshCombatReaderRespectsSharedCooldownAsync().GetAwaiter().GetResult()),
+            ("启动技能诊断写入和解码", () => SkillTests.StartupCatalogDiagnosticsAsync().GetAwaiter().GetResult()),
             ("启动技能绑定短读支持停止，恢复后只保留已核实键位", () => SkillTests.StartupBindingsRecoverFromPartialReadsAsync().GetAwaiter().GetResult()),
             ("启动技能绑定先发布已确认的键位并继续核对其他技能", () => SkillTests.StartupPublishesConfirmedKeysBeforeFullCatalogAsync().GetAwaiter().GetResult()),
             ("启动技能其他键位未读全仍匹配并放出猛禽一击", () => SkillTests.WorkerStartupMatchesRaptorWhenOtherBindingsAreIncompleteAsync().GetAwaiter().GetResult()),
@@ -3738,6 +3748,7 @@ internal static partial class Program
                     var hearth = Find<CheckBox>(dialog, "maintenanceCityHearth");
                     Require(!fixedCity.Checked && !city.Enabled && !hearth.Enabled && bindingRow.Enabled);
                     fixedCity.Checked = true;
+                    Require(Find<Button>(dialog, "maintenanceAuctionNpcBind").Parent!.Enabled);
                     Require(!bindingRow.Enabled && city.Enabled && hearth.Enabled &&
                         city.Text == (language == UiText.Chinese ? "暴风城" : "Stormwind"));
                     Require(city.Items.Count == 3);
@@ -3755,8 +3766,8 @@ internal static partial class Program
                     Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
                         guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
                     var phrases = language == UiText.Chinese
-                        ? new[] { "绑定当前 NPC", "轻弹丸", "箭袋", "同地图", "出售并整备", "拍卖师附近" }
-                        : ["Bind Selected NPC", "Light Shot", "quiver", "same map", "Sell and Resupply", "walking to the auctioneer"];
+                        ? new[] { "绑定当前 NPC", "轻弹丸", "箭袋", "同地图", "出售并整备", "可按最低价上架" }
+                        : ["Bind Selected NPC", "Light Shot", "quiver", "same map", "Sell and Resupply", "eligible for lowest-price listing"];
                     Require(phrases.All(phrase => guide.Text.Contains(phrase, StringComparison.OrdinalIgnoreCase)));
                 });
             }

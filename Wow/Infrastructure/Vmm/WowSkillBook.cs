@@ -77,8 +77,11 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
                     break;
                 }
                 var id = ReadUInt32LittleEndian(row.AsSpan(8));
-                Require(id is > 0 and <= int.MaxValue && (Mix(id) & ((uint)count - 1)) == (uint)index && result.Add(id),
-                    "已学技能记录不一致。");
+                var expectedBucket = Mix(id) & ((uint)count - 1);
+                var fault = id is 0 or > int.MaxValue ? "invalid_id" :
+                    expectedBucket != (uint)index ? "bucket_mismatch" : !result.Add(id) ? "duplicate_id" : null;
+                if (fault is not null)
+                    throw new InvalidDataException($"已学技能记录不一致。{fault} id={id} bucket={index} expected={expectedBucket} buckets={count} row={seen.Count}/{publishedCount}");
                 node = ReadUInt64LittleEndian(row);
             }
         }

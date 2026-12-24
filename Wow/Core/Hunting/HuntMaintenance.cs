@@ -44,7 +44,13 @@ internal enum HearthstoneUseResult { Unavailable, Deferred, Sent, AtBindPoint, O
 
 internal sealed class MerchantTradingPausedException() : Exception("角色状态变化，整备已在下一笔交易前暂停。");
 
-internal interface IHuntMaintenanceSession
+internal interface IAuctionInventorySession
+{
+    Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token);
+    BagFilterSettings CurrentAuctionRules(BagFilterSettings filter) => filter;
+}
+
+internal interface IHuntMaintenanceSession : IAuctionInventorySession
 {
     bool HasPendingTrade => false;
     Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) => Task.FromResult(true);

@@ -818,8 +818,8 @@ internal static partial class HuntTests
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Knife", "KnifeShop", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
-                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Players", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
+                "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SelectionTracking", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in channels)
@@ -830,9 +830,9 @@ internal static partial class HuntTests
                 type.GetProperty("Name")?.GetValue(channel) is string name && name.Length > 0 && names.Add(name),
                 $"快照通道 {field.Name} 必须是唯一的私有固定注册。");
             Check((bool)type.GetProperty("Partitioned")!.GetValue(channel)! ==
-                (field.Name is "AuctionBag" or "CampNpcs" or "Loot" or "RepairResult" or "TransactionItem"),
+                (field.Name is "AuctionBag" or "CampNpcs" or "Loot" or "RepairResult" or "SelectionTracking" or "TransactionItem"),
                 $"快照通道 {field.Name} 分区配置错误。");
-            var partialChannels = new[] { "AccountCharacter", "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Pose", "RecoveryCharacter", "StartupCatalog", "World" };
+            var partialChannels = new[] { "AccountCharacter", "CampNpcs", "Care", "Catalog", "Character", "Combat", "Inventory", "MailboxObjects", "MaintenanceSupplies", "Nearby", "Players", "Pose", "RecoveryCharacter", "StartupCatalog", "World" };
             Check((type.GetProperty("Merge")!.GetValue(channel) is not null) == partialChannels.Contains(field.Name),
                 $"快照通道 {field.Name} 的字段合并策略未声明。");
             Check((type.GetProperty("UiReloadFailure")!.GetValue(channel) is not null) == (field.Name == "TaxiMap"),
@@ -902,6 +902,10 @@ internal static partial class HuntTests
             // VendorDialog.cs also contains an adapter. Exempt only the provider channel registration.
             if (providerDirectory && name == "VendorDialog.cs")
                 content = content.Replace("((IVendorDialogSource)source).ObserveVendorDialog(session, token)", "", StringComparison.Ordinal);
+            if (providerDirectory && name == "WowSkillSnapshotProvider.Players.cs")
+                content = content.Replace("((IWowPlayerSource)source).ObservePlayers(session, token)", "", StringComparison.Ordinal);
+            if (providerDirectory && name == "WowSkillSnapshotProvider.Tracking.cs")
+                content = content.Replace("((IWowSelectionTrackingSource)source).ObserveSelectionTracking(session, candidate, token)", "", StringComparison.Ordinal);
             if (!providerDirectory || !collectors.Contains(name))
                 Check(!captureCall.IsMatch(content), $"必须由快照提供层调用原始采集和实时会话核验 · {path}");
             if (!providerDirectory || !compositions.Contains(name))

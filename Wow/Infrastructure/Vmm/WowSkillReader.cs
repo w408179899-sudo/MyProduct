@@ -207,6 +207,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var petRows = hasPet ? _memory.Relative(layout.PetSlots, PetSlots * 4) : [];
         var slots = ImmutableArray.CreateBuilder<SkillBarEntry>();
         var confirmedCommands = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? firstKeyIssue = null;
         var incompleteKeys = ImmutableHashSet.CreateBuilder<(int Slot, bool PetBar)>();
         _bindings.RefreshReverseHints(token, force: true);
         for (var i = 0; i < SlotCount; i++)
@@ -246,6 +247,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             SkillNames = names,
             PlayerBookComplete = playerBookComplete,
             Issue = bookIssue,
+            StartupKeyIssue = firstKeyIssue,
             UnobservedSkillKeys = incompleteKeys.ToImmutable(),
             ConfirmedSkillKeys = confirmedCommands.Keys.Select(key =>
                     WowActionBindings.TryNormalize(key, out var normalized) ? normalized : key)
@@ -255,7 +257,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
         void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
         {
-            var (keys, complete) = _bindings.ObserveKeys(slot, page.Special ? -1 : page.Page, petBar, token, confirmedCommands);
+            var (keys, complete) = _bindings.ObserveKeys(slot, page.Special ? -1 : page.Page, petBar, token, confirmedCommands,
+                includePet ? null : (step, error) => firstKeyIssue ??= $"slot={slot} {step} {error?.Message}");
             if (!complete) incompleteKeys.Add((slot, petBar));
             slots.Add(new(slot, petBar, kind, id, keys));
         }

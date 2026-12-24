@@ -3044,7 +3044,7 @@
   <data name="在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。" xml:space="preserve"><value>Select an NPC in game, click Bind Selected NPC on the appropriate row, then click Save Account Settings. An NPC can be used for each service they offer.</value></data>
   <data name="请在游戏中选中一位拍卖师，再点绑定。" xml:space="preserve"><value>Select an auctioneer in game, then click Bind Selected NPC.</value></data>
   <data name="猎人在清包或修理时按远程武器补给。枪只买轻弹丸，需装备弹药袋。弓和弩补充箭袋。" xml:space="preserve"><value>Hunters restock during cleanup or repairs. Guns require an ammo pouch and only buy Light Shot. Bows and crossbows use arrows in a quiver.</value></data>
-  <data name="点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。绑定拍卖师后，整备最后会走到拍卖师附近。" xml:space="preserve"><value>Sell and Resupply visits your cleanup vendor on the same map to sell items, repair gear, and restock ammo when available. If you bind an auctioneer, it finishes by walking to the auctioneer.</value></data>
+  <data name="点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。仅在已绑定拍卖师且包内有可按最低价上架的物品时前往拍卖行。固定路线需绑定该城指定拍卖师。" xml:space="preserve"><value>Sell and Resupply visits your cleanup vendor on the same map to sell items, repair gear, and restock ammo when available. Visit the auction house only with a bound auctioneer and items eligible for lowest-price listing. Fixed routes require the designated city auctioneer.</value></data>
   <data name=" 已到达拍卖师「{0}」附近并面向拍卖师。" xml:space="preserve"><value> Reached and faced auctioneer {0}.</value></data>
   <data name=" 拍卖行已上架 {0}/{1} 格，共 {2} 件。" xml:space="preserve"><value> Listed {0}/{1} bag slots, {2} items total.</value></data>
   <data name=" 「{0}」已提交，上架结果未确认，操作已停止。" xml:space="preserve"><value> Listing for {0} was submitted but not confirmed. Processing stopped.</value></data>
@@ -3291,7 +3291,7 @@
   <data name="使用固定整备路线" xml:space="preserve"><value>Fixed service route</value></data>
   <data name="使用炉石回程" xml:space="preserve"><value>Use Hearthstone</value></data>
   <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
-  <data name="商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox → Auctioneer (manual stop) → Flight master (auto)</value></data>
+  <data name="商人 → 按需前往邮箱和拍卖师 → 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox and auctioneer if needed → Flight master (auto return)</value></data>
   <data name="奥格瑞玛" xml:space="preserve"><value>Orgrimmar</value></data>
   <data name="铁炉堡" xml:space="preserve"><value>Ironforge</value></data>
   <data name="在铁炉堡，枪找楼下的布雷塔，弓和弩找楼上的斯克米。" xml:space="preserve"><value>In Ironforge, visit Bretta downstairs for guns or Skolmin upstairs for bows and crossbows.</value></data>
@@ -3310,7 +3310,8 @@
   <data name="水平视场角（0 自动）" xml:space="preserve"><value>Horizontal FOV (0 auto)</value></data>
   <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
   <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. In mouse-only mode, an off-screen or misaligned target triggers neither a click nor Tab.</value></data>
-  <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。横向和纵向误差都不超过 5 像素时才点击。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. The mouse clicks only when the error on each axis is at most 5 pixels.</value></data>
+  <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。点击误差默认 5 像素，可设 1–20。横向和纵向偏差都在设定范围内才算对准。调小更精确，调大更容易点到旁边的怪。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. Click tolerance defaults to 5 pixels (range 1–20). Both axes must be within this limit. Lower values improve precision. Higher values increase the risk of clicking a nearby enemy.</value></data>
+  <data name="点击误差（像素）" xml:space="preserve"><value>Click tolerance (px)</value></data>
   <data name="最多吸附次数" xml:space="preserve"><value>Max aim moves</value></data>
   <data name="最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。" xml:space="preserve"><value>The limit includes the first move. The default of 20 allows up to 19 corrections after that move. The mouse clicks once as soon as it aligns. If it misses after the last move, hybrid mode switches to Tab.</value></data>
   <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>

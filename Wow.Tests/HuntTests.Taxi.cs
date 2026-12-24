@@ -196,6 +196,7 @@ internal static partial class HuntTests
             Maintenance = new()
             {
                 CleanupNpc = Merchant(12045, 0) with { Position = start },
+                BagFilter = new() { Auction = ["皮革"] },
                 AuctionNpc = Merchant(8673, 0) with { CanAuction = true, SellsGoods = false, Position = auction }
             }
         };

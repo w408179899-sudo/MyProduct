@@ -414,6 +414,21 @@ internal static partial class HuntTests
             var cursor=reader.RecoveryUi.Cursor.Position;
             reader.RecoveryUi=new(Scope,new(new(cursor.X+dx,cursor.Y+dy),bounds));
         };
+        foreach (var mode in new[] { Wow.Core.Input.PointMouseMovementMode.Standard, Wow.Core.Input.PointMouseMovementMode.Natural })
+        foreach (var tolerance in new[] { 2, 9 })
+        {
+            var custom = new DmaHuntSession(provider, input, input, logger: motionLog,
+                monsterSnap: settings with { TolerancePixels = tolerance }, pointMouseMovement: mode);
+            foreach (var offset in new[] { tolerance, tolerance + 1 })
+            {
+                input.LeftButtons.Clear();
+                steps.Clear();
+                reader.RecoveryUi = new(Scope, new(new(640 + offset, 360 - tolerance), bounds));
+                Check(await custom.TryInputAsync(reader.World, HuntInput.SelectEnemy, default, candidate: unit.Id) &&
+                    (steps.Count > 0) == (offset > tolerance) && input.LeftButtons.SequenceEqual(["down", "up"]),
+                    $"{mode} 点击误差 {tolerance} 像素，偏差 {offset} 像素");
+            }
+        }
         foreach (var (x, y, correct) in new[] { (5, -5, false), (-5, 5, false), (6, 0, true), (0, -6, true) })
         {
             input.LeftButtons.Clear();

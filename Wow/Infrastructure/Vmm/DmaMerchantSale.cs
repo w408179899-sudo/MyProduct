@@ -1,3 +1,4 @@
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -67,7 +68,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 }
 
                 return await CompleteManualMaintenanceAsync(settings, window.Session, SellAtMerchantAsync,
-                    game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
+                    game, game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
                     logger, exclusive, (frame, auctioneer, filter, cancellation) =>
                         new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement, game)
                             .ListAsync(frame, auctioneer, filter, cancellation), account.Automation.NavigationReach).ConfigureAwait(false);
@@ -86,7 +87,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
     internal static async Task<MerchantSaleResult> CompleteManualMaintenanceAsync(MaintenanceSettings settings,
         SkillGameSession session, Func<CancellationToken, Task<MerchantSaleResult>> sell, IHuntSession game,
-        IHuntNavigation navigation, Func<HuntWorld, CancellationToken, Task<bool>> closeMerchant,
+        IAuctionInventorySession inventory, IHuntNavigation navigation, Func<HuntWorld, CancellationToken, Task<bool>> closeMerchant,
         IAppLogger logger, CancellationToken token,
         Func<HuntWorld, CleanupNpcBinding, BagFilterSettings, CancellationToken, Task<AuctionListingResult>>? list = null,
         decimal? navigationReach = null)
@@ -114,6 +115,8 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             if (!await closeMerchant(start, token).ConfigureAwait(false))
                 throw new InvalidOperationException("未确认清包商人窗口已关闭。");
 
+            if (!await AuctionDeparture.CanVisitAsync(inventory, session, settings.BagFilter, logger, token).ConfigureAwait(false))
+                return result;
             var departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (departure.Session != session || departure.Life != HuntLife.Alive || departure.OnTaxi != false)
                 throw new InvalidOperationException("角色状态或会话已变化。");
@@ -133,11 +136,11 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         }
 
         var travel = new AuctionTravelResult(auctioneer.Name);
-        if (settings.BagFilter.Auction is not { Count: > 0 }) return result with { AuctionTravel = travel };
         try
         {
             if (list is null) throw new InvalidOperationException("未执行拍卖行上架。");
-            var listing = await list(arrived, auctioneer, settings.BagFilter, token).ConfigureAwait(false);
+            var rules = inventory.CurrentAuctionRules(settings.BagFilter);
+            var listing = await list(arrived, auctioneer, rules, token).ConfigureAwait(false);
             return result with { AuctionTravel = travel with { Listing = listing } };
         }
         catch (Exception error) when (!token.IsCancellationRequested &&

@@ -18,6 +18,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         new(Auction.Position.Value, Flight, paths[3])
     ];
 
+    internal HuntRoutePoint[] MerchantToFlight { get; init; } = paths[0].Reverse().ToArray();
     internal uint MapId => Merchant.MapId;
 
     internal static CityRoute? Find(string? key, uint? merchantEntry = null) => key switch
@@ -37,7 +38,9 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
                 ? IronforgeMaintenance.BowRoute : IronforgeMaintenance.GunRoute;
         return city is null ? settings : settings with
         {
-            CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant, AuctionNpc = city.Auction
+            CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant,
+            AuctionNpc = settings.AuctionNpc is { IsValid: true, CanAuction: true, Position: not null } bound &&
+                bound.EntryId == city.Auction.EntryId && bound.MapId == city.MapId ? city.Auction : null
         };
     }
 
@@ -48,7 +51,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         confirmed && landing.MapId == MapId && InCity(landing.Point);
 
     internal CoordinateRoute? Plan(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
-        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false)
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false, bool fromMerchant = false)
     {
         token.ThrowIfCancellationRequested();
         if (start.MapId != MapId) return null;
@@ -58,7 +61,8 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
         var leg = Legs.FirstOrDefault(candidate => candidate.Destination == destination);
         if (leg is null) return null;
         var merchant = destination == Merchant.Position;
-        var path = fromInn && merchant && InnToMerchant is not null ? InnToMerchant : leg.Approach;
+        var path = fromMerchant && destination == Flight ? MerchantToFlight :
+            fromInn && merchant && InnToMerchant is not null ? InnToMerchant : leg.Approach;
         var nearest = Enumerable.Range(0, path.Length).MinBy(i => PathRecordingBuffer.Distance(start.Point, path[i]));
         var distance = PathRecordingBuffer.Distance(start.Point, path[nearest]);
         var first = distance <= 1.2 && nearest < path.Length - 1 ? nearest + 1 : nearest;

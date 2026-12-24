@@ -17,7 +17,7 @@ public sealed partial class FeedbackMouseMover
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(timeout.TotalMilliseconds);
         ArgumentOutOfRangeException.ThrowIfLessThan(arrivalTolerance, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(arrivalTolerance, 5);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(arrivalTolerance, 20);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);

@@ -1714,6 +1714,10 @@ internal static class MerchantSaleTests
     {
         var point = new HuntRoutePoint(5, 5, 5);
         var npc = new CleanupNpcBinding(3488, "商人", 1) { Position = point };
+        Check(VendorDialog.IsGoods(132060, 0) && !VendorDialog.IsGoods(132060, 1) &&
+            !VendorDialog.IsGoods(132058, 0) && !VendorDialog.IsGoods(132057, 0) &&
+            !VendorDialog.IsGoods(null, 0) && !VendorDialog.IsGoods(132060, null),
+            "只匹配可用的货物图标，不依赖商人台词和选项编号。");
         foreach (var hasDialog in new[] { false, true })
         {
             var source = new DialogSource(npc, point);
@@ -1818,6 +1822,31 @@ internal static class MerchantSaleTests
         source.Quote = () => draft with { Slot = item.Slot + 1 };
         Check(await provider.ConfirmAuctionQuoteAsync(opened!, item, 6, 1163, timeout.Token) is null,
             "登记格位变化不能确认原单");
+    }
+
+    internal static async Task AuctionDepartureInventoryAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true, SellsGoods = false };
+        var source = new AuctionSource(npc, [Item("中皮", ItemQuality.Common, 2)], point);
+        var rules = new BagFilterSettings { Auction = ["中皮"] }.Normalize();
+        var current = rules;
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance) { ReadBagRules = _ => current };
+        var input = new Input(source);
+        var game = new DmaHuntSession(provider, input, input);
+        using var stop = new CancellationTokenSource(3000);
+        Task<bool> CheckBag() => AuctionDeparture.CanVisitAsync(game, source.Session, rules, NoOpAppLogger.Instance, stop.Token);
+        Check(await CheckBag(), "有符合规则的物品才出发");
+        current = new BagFilterSettings { Keep = ["中皮"], Auction = ["中皮"] }.Normalize();
+        Check(!await CheckBag(), "实时保留规则优先");
+        current = rules;
+        source.Bags = [];
+        Check(!await CheckBag() && input.Keys.Count == 0 && input.Clicks == 0, "不能复用清包前快照或发送输入");
+        var oldSession = source.Session;
+        source.Bags = [Item("中皮", ItemQuality.Common, 2)];
+        source.Session = oldSession with { Player = Guid.NewGuid() };
+        Check(!await AuctionDeparture.CanVisitAsync(game, oldSession, rules, NoOpAppLogger.Instance, stop.Token),
+            "不能使用换角后的背包出发");
     }
 
     internal static async Task ManualAuctionInputAsync(bool blockOnRecheck, string? bagReadFails = null, bool changePriceOnRecheck = false,

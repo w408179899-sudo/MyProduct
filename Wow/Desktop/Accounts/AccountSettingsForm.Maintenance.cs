@@ -56,13 +56,13 @@ internal sealed partial class AccountSettingsForm
         var guide = Caption(string.Join(Environment.NewLine,
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
             UiText.Get("猎人在清包或修理时按远程武器补给。枪只买轻弹丸，需装备弹药袋。弓和弩补充箭袋。"),
-            UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。绑定拍卖师后，整备最后会走到拍卖师附近。")));
+            UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。仅在已绑定拍卖师且包内有可按最低价上架的物品时前往拍卖行。固定路线需绑定该城指定拍卖师。")));
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");
         guide.Name = "maintenanceUsage";
         guide.ForeColor = SettingsPalette.Muted;
         guide.Margin = new Padding(3, 1, 4, 7);
-        var routeHint = UiText.Get("商人 → 邮箱 → 拍卖师（手动结束）→ 飞行师（挂机返程）");
+        var routeHint = UiText.Get("商人 → 按需前往邮箱和拍卖师 → 飞行师（挂机返程）");
         var hint = new Label { AutoSize = true, ForeColor = SettingsPalette.Muted };
         void UpdateCity()
         {
@@ -70,7 +70,7 @@ internal sealed partial class AccountSettingsForm
             hint.Text = _cityChoice.SelectedIndex == 2
                 ? routeHint + Environment.NewLine + UiText.Get("在铁炉堡，枪找楼下的布雷塔，弓和弩找楼上的斯克米。")
                 : routeHint;
-            cleanup.Enabled = repair.Enabled = auctioneer.Enabled = !enabled;
+            cleanup.Enabled = repair.Enabled = !enabled;
             _cityChoice.Enabled = _cityHearth.Enabled = hint.Visible = enabled;
             UpdateHunterSettings();
             if (!_loadingCity)
@@ -521,9 +521,7 @@ internal sealed partial class AccountSettingsForm
             try
             {
                 var settings = CityRoute.Resolve(ReadMaintenanceSettings());
-                _status.Text = UiText.Get(settings.AuctionNpc is null
-                    ? "正在前往清包商人并整备…"
-                    : settings.BagFilter.Auction is { Count: > 0 } ? "正在手动整备，随后前往拍卖行上架…" : "正在手动整备，最后前往拍卖师…");
+                _status.Text = UiText.Get("正在前往清包商人并整备…");
                 var result = await sellInventory(settings, request.Token);
                 if (IsDisposed || Disposing) return;
                 ShowMaintenanceResult(result);

@@ -16,6 +16,7 @@ internal sealed partial class AccountSettingsForm
     private MonsterSnapSettings _snapSettings = new();
     private NumericUpDown? _snapHeight;
     private Control? _snapHeightRow;
+    private readonly NumericUpDown _snapTolerance = Number("snapTolerance", 1, MonsterSnapSettings.MaxTolerancePixels);
     private readonly NumericUpDown _snapMaxMoves = Number("snapMaxMoves", 1, MonsterSnapSettings.MaxMovesLimit);
 
     private Control CreateMonsterSnapCard()
@@ -24,7 +25,7 @@ internal sealed partial class AccountSettingsForm
             "Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。",
             "混合模式每次选新目标时按比例决定先用哪种方式。鼠标点不到或未选中指定怪物时，改用 Tab。滑块只控制首次选择。",
             "两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。直走到 30 码内起手，不绕路。同一目标可续打到 35 码，超过后追回 30 码。短射程技能需要再靠近。",
-            "瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。横向和纵向误差都不超过 5 像素时才点击。",
+            "瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。点击误差默认 5 像素，可设 1–20。横向和纵向偏差都在设定范围内才算对准。调小更精确，调大更容易点到旁边的怪。",
             "自然鼠标模式沿用清包的移动设置。对准后只点击一次，松开左键后继续跟随，直到游戏确认选中。点击前后共用 3 秒，鼠标总时限更短时以该时限为准。最多吸附次数限制点击前重新对准的轮数。",
             "普通鼠标模式的最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。"
         ], Row(Caption(UiText.Get("选怪方式")), _snapTab, _snapMouse, _snapHybrid));
@@ -32,6 +33,7 @@ internal sealed partial class AccountSettingsForm
         ratio.Name = "snapRatioLabel";
         var ratioRow = Row(_snapRatio, ratio);
         card.Controls.Add(ratioRow);
+        var toleranceRow = Row(Caption(UiText.Get("点击误差（像素）")), _snapTolerance);
         var movesRow = Row(Caption(UiText.Get("最多吸附次数")), _snapMaxMoves);
         movesRow.Visible = false;
         void UpdateRatio() => ratio.Text = $"{UiText.Get("鼠标")} {_snapRatio.Value}% / Tab {100 - _snapRatio.Value}%";
@@ -58,11 +60,15 @@ internal sealed partial class AccountSettingsForm
                     card.Controls.Add(_snapHeightRow);
                     Wow.Desktop.Shared.DesktopTheme.ApplyChildren(_snapHeightRow);
                     TrackChanges(_snapHeight);
+                    card.Controls.Add(toleranceRow);
+                    Wow.Desktop.Shared.DesktopTheme.ApplyChildren(toleranceRow);
+                    TrackChanges(_snapTolerance);
                     card.Controls.Add(movesRow);
                     Wow.Desktop.Shared.DesktopTheme.ApplyChildren(movesRow);
                     TrackChanges(_snapMaxMoves);
                 }
                 if (_snapHeightRow is not null) _snapHeightRow.Visible = _snapHeightRow.Enabled = mouse;
+                toleranceRow.Visible = toleranceRow.Enabled = mouse;
                 movesRow.Visible = movesRow.Enabled = mouse;
             }
             finally { card.ResumeLayout(true); }
@@ -73,6 +79,7 @@ internal sealed partial class AccountSettingsForm
     private void ApplyMonsterSnap(MonsterSnapSettings settings)
     {
         _snapSettings = settings.Normalize();
+        _snapTolerance.Value = _snapSettings.TolerancePixels;
         _snapMaxMoves.Value = _snapSettings.MaxMoves;
         _snapTab.Checked = !_snapSettings.UseLeftClick;
         _snapMouse.Checked = _snapSettings.UseLeftClick && !_snapSettings.Hybrid;
@@ -85,6 +92,7 @@ internal sealed partial class AccountSettingsForm
         _snapSettings with
         {
             Height = _snapHeight?.Value ?? _snapSettings.Height,
+            TolerancePixels = (int)_snapTolerance.Value,
             MaxMoves = (int)_snapMaxMoves.Value,
             UseLeftClick = _snapMouse.Checked || _snapHybrid.Checked,
             Hybrid = _snapHybrid.Checked, MousePercent = _snapRatio.Value
