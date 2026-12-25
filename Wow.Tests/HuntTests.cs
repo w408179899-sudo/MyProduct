@@ -33,6 +33,7 @@ internal static partial class HuntTests
         ReturnHomeWhenIdle = false,
         StationaryRadius = 40,
         PathReachDistance = 1,
+        SmartTargeting = false,
         TargetAcquireDistance = 45,
         Skills = new() { Enabled = true, OpeningEnabled = true, Opening = [Opening], Priority = [First, Second] }
     };
@@ -818,7 +819,7 @@ internal static partial class HuntTests
             .Where(field => field.FieldType.Name == "Channel`1").OrderBy(field => field.Name, StringComparer.Ordinal).ToArray();
         Check(channels.Select(field => field.Name).SequenceEqual(new[] { "AccountCharacter", "AuctionBag", "AuctionClose", "AuctionDraftPrice", "AuctionInventory", "AuctionPostState", "AuctionSaleState", "AuctionSellTab", "AuctionWindow",
                 "BagAccessFacts", "BagExpansion", "BagUi", "CampNpcs", "Care", "CareActivityFacts", "CareFacts", "CareFeedback", "CarriedArrows", "Catalog", "Categories", "Character", "CleanupNpc", "Combat", "CombatFacts", "Defense", "DiscardList", "DiscardUi", "EquipmentItems", "GearPointer", "GearUi", "GoodsDialog", "HawkActivityFacts", "HearthstoneCd", "HearthstoneHome", "Inventory", "InventoryAccessFacts", "Knife", "KnifeShop", "Loot", "MailboxInteraction", "MailboxObjects", "MailboxWindow", "MaintenanceCheck", "MaintenanceSupplies", "MapUi", "Merchant", "MerchantCursor",
-                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Players", "Pose", "Position", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
+                "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantJunk", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Players", "Pose", "Position", "PricedDiscardList", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SelectionTracking", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" }),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -1190,17 +1191,21 @@ internal static partial class HuntTests
         }
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Combat);
         public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
-            bool opening = false, bool melee = false)
+            bool opening = false, bool melee = false, CombatPreferences style = default,
+            Func<SkillCombatFrame, bool>? confirmCast = null)
         {
+            if (confirmCast?.Invoke(Combat) == false) return Task.FromResult<SkillCombatFrame?>(null);
             Spells.Add(spellId);
             OnCast?.Invoke(spellId);
             return Task.FromResult<SkillCombatFrame?>(Combat);
         }
         internal Func<Guid, CancellationToken, Task<bool>>? AuthorizeCandidate;
+        internal bool AmbiguousSelection;
         internal bool SimulateMouseMiss;
         internal decimal? LastSelectionReach;
         public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null)
+            Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
+            Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null)
         {
             LastSelectionReach = selectionReach;
             if (SimulateMouseMiss && action == HuntInput.SelectEnemy)
@@ -1211,7 +1216,11 @@ internal static partial class HuntTests
             if (petEnemy != Guid.Empty && !World.IsPetAttacking(petEnemy)) return false;
             if (requireAttacker && !Monsters.Units.Any(unit => unit.Id == candidate && World.IsDefenseTarget(unit))) return false;
             if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&
-                !await authorize(candidate, token).ConfigureAwait(false)) return false;
+                !await authorize(candidate, token).ConfigureAwait(false))
+            {
+                if (!AmbiguousSelection) onSelectionBlocked?.Invoke();
+                return false;
+            }
             Inputs.Add(action);
             OnInput?.Invoke(action);
             return true;

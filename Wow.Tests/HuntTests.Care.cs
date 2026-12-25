@@ -717,6 +717,12 @@ internal static partial class HuntTests
         SetAura(1, 20, 100, 25);
         SetAura(2, 30, 100, 80);
         SetAura(3, 40, 100, 80);
+        WriteUInt16LittleEndian(rows.AsSpan(2*0x128+0x100),0x10);
+        var effects=new List<CombatAura>();
+        WowCareAuras.Read(unit,40,Read,false,effects);
+        Check(effects.Count==2 && effects.Contains(new(10,false,null)) && effects.Contains(new(30,true,40)),
+            "training aura duration and harmful flag");
+        Check(WowCareAuras.Read(unit,40,Read,true).SetEquals([10u]),"helpful only");
         Check(WowCareAuras.Read(unit, 40, Read).SetEquals([10u, 30u]), "读取两个光环槽组，跳过过期与未分配槽位记录。");
         Check(WowCareAuras.Read(unit, uint.MaxValue - 3, Read).Contains(20u), "客户端毫秒时钟回绕时仍识别有效光环。");
         WriteUInt32LittleEndian(header.AsSpan(8), 0);

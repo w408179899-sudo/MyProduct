@@ -23,7 +23,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     Func<IHuntActionPolicy>? createActionPolicy = null, Func<HuntRhythm>? readRhythm = null, Func<DailyScheduleAction>? scheduledAction = null,
     Action<string>? reportActivity = null, WorkerLiveSettings? live = null,
     Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null, HuntBehavior? behavior = null,
-    Action<WorkerBehavior?>? reportBehavior = null, Func<DateTimeOffset?>? restUntil = null)
+    Action<WorkerBehavior?>? reportBehavior = null, Func<DateTimeOffset?>? restUntil = null,
+    Guid learningAccount = default)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -76,6 +77,19 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             ReadPlayerCombat = automation.AutoHuntEnabled && automation.KeepRightMouseDown && automation.ReleaseRightInCombat
                         };
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
+                    var learningMode = Environment.GetEnvironmentVariable("WOWWOW_COMBAT_LEARNING")?.Trim().ToLowerInvariant() switch
+                    {
+                        null or "" or "adaptive" => CombatLearningMode.Adaptive,
+                        "shadow" => CombatLearningMode.Shadow,
+                        "collect" => CombatLearningMode.Collect,
+                        _ => CombatLearningMode.Off
+                    };
+                    await using var combatStore = learningMode != CombatLearningMode.Off &&
+                        npcFile is not null && Path.GetDirectoryName(npcFile) is { Length: > 0 } sharedDirectory
+                        ? new CombatLearningStore(sharedDirectory, logger) : null;
+                    reader.RecordCombatDetails = combatStore is not null;
+                    CombatLearningSession? learning = null;
+                    (SkillGameSession, byte)? learningOwner = null;
                     using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe,
                         petLevelLimit: automation.EffectivePetLevelLimit,
                         observeMerchant: collector is null ? null : collector.Offer) { TradeStore = workflows, ReadBagRules = live is null ? null : live.Filter };
@@ -234,8 +248,21 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     });
                                     if (selected.AutoHuntEnabled && !selected.HasSkillWork)
                                         throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
-                                    return await StartupSkillConfiguration.ResolveAsync(selected, session.ReadStartupCatalogAsync,
-                                            logger, ct).ConfigureAwait(false);
+                                    // Reuse the published catalog that resolved the configured spell ranks for every class.
+                                    var resolved = await StartupSkillConfiguration.ResolveAsync(selected, session.ReadStartupCatalogAsync,
+                                            logger, ct, published => catalog = published).ConfigureAwait(false);
+                                    if (catalog is not null && catalog.Session != character.Session) continue;
+                                    if (combatStore is not null && resolved.AutoHuntEnabled)
+                                    {
+                                        if (learningOwner != (character.Session, classId))
+                                        {
+                                            learningOwner = (character.Session, classId);
+                                            learning = StartLearning(combatStore, logger, learningMode, learningAccount,
+                                                character.Session, classId);
+                                        }
+                                        learning?.Configure(resolved.Skills, catalog, character.Level);
+                                    }
+                                    return resolved;
                                 }
                             }
 
@@ -329,7 +356,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 using var huntNavigation = createHuntNavigation?.Invoke();
                                 await new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                         navigation: huntNavigation, actions: actions, maintenance: game, bagExpansion: game,
-                                        reportActivity: reportActivity,
+                                        reportActivity: reportActivity, learning: learning,
                                         onKillConfirmed: () =>
                                         {
                                             stall.Observe(TimeSpan.Zero, progressed: true);
@@ -358,4 +385,20 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     }
                 }
             }, cancellation), token);
+    internal static CombatLearningSession StartLearning(CombatLearningStore store, IAppLogger log,
+        CombatLearningMode mode, Guid accountId, SkillGameSession owner, byte classId)
+    {
+        var version = CombatProgress.BaselineVersion;
+        var key = CombatLearningStore.Profile(accountId, owner.Player, classId, version);
+        var state = key is null || mode is CombatLearningMode.Off or CombatLearningMode.Collect
+            ? default : store.Restore(key);
+        var control = key is null ? (Revision:0L,Frozen:true) : store.Control(key);
+        var frozen = control.Frozen;
+        var history = classId == 4 && mode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+            ? store.Resume(accountId, owner.Player) : default;
+        var session = new CombatLearningSession(classId, store, log, mode, model: history.Model,
+            owner: owner, historyKey: history.Key);
+        session.Attach(key, mode==CombatLearningMode.Collect ? control.Revision : state.Revision, state.State, frozen || classId == 4 && history.Key is null);
+        return session;
+    }
 }

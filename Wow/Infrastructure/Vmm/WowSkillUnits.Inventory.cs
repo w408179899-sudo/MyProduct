@@ -13,6 +13,20 @@ internal sealed record RepairInventory(ItemDurability[] Items)
 {
     private const uint RepairThresholdPercent = 15;
 
+    // Only equipped items with durability are observed here. Ignore durability
+    // values so damage and repairs do not look like a gear change.
+    internal string? Signature
+    {
+        get
+        {
+            if (Items.Length is 0 or > 32) return null;
+            Span<byte> ids = stackalloc byte[16 * Items.Length];
+            for (int i = 0; i < Items.Length; ++i)
+                if (Items[i].Id == Guid.Empty || !Items[i].Id.TryWriteBytes(ids[(i * 16)..])) return null;
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(ids))[..16];
+        }
+    }
+
     internal IEnumerable<ItemDurability> Damaged => Items.Where(item => item.Current < item.Maximum);
     internal bool BelowRepairThreshold => Items.Any(item => (ulong)item.Current * 100 < (ulong)item.Maximum * RepairThresholdPercent);
     internal bool HasBrokenItem => Items.Any(item => item is { Current: 0, Maximum: > 0 });
@@ -149,14 +163,15 @@ internal sealed partial class WowSkillUnits
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.Supplies, token);
         return new(session, result.BagSlots, result.FreeBagSlots, result.Arrows,
-            result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem);
+            result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem)
+            { EquipmentSignature = result.Durability.Signature };
     }
 
     internal MaintenanceSupplyFields ReadMaintenanceCheck(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.MaintenanceCheck, token);
         return new(session, new(result.BagSlots, result.FreeBagSlots), null,
-            result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem);
+            result.Durability.BelowRepairThreshold, result.Durability.HasBrokenItem, result.Durability.Signature);
     }
 
     internal BagInventory ReadAuctionInventory(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
@@ -299,7 +314,7 @@ internal sealed partial class WowSkillUnits
             if (knownQuivers is { } mask && (mask & (1 << bag)) == 0) continue;
             var id = new Guid(equipped.AsSpan(bag * guidSize, guidSize));
             if (id == Guid.Empty) continue;
-            var container = ReadObject(id, 0x04);
+            var container = ReadObject(id, 0x04, bag + 1);
             if (itemOnly && id == transactionItem)
             {
                 Require(listed.Add(id), "多个背包格引用了同一物品实例。");
@@ -357,7 +372,7 @@ internal sealed partial class WowSkillUnits
             }
         }
 
-        UnitRef ReadObject(Guid id, uint mask)
+        UnitRef ReadObject(Guid id, uint mask, int bagNumber)
         {
             if (!rows.TryGetValue(id, out var offset))
             {
@@ -368,8 +383,9 @@ internal sealed partial class WowSkillUnits
             Require(Capture(address + (uint)offset, ItemObjectRowSize, mask == 0x04 ? "container_object_row" : "quiver_object_row").AsSpan().SequenceEqual(raw), "背包物品表条目已变化。");
             var item = ResolveEntity(manager, id, raw);
             var type = Read(item.Object + 0x24, 1, mask == 0x04 ? "container_object_type" : arrowsOnly ? "arrow_object_type" : "item_object_type")[0];
-            Require(type < 14 && (ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + type * 4U, 4)) & mask) != 0,
-                "背包物品对象类型不匹配。");
+            var flags = type < 14 ? ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + type * 4U, 4)) : 0;
+            if ((flags & mask) == 0)
+                throw new InvalidDataException($"背包物品对象类型不匹配。bag={bagNumber} type={type} flags=0x{flags:X} expected=0x{mask:X}");
             resolved.Add(item);
             return item;
         }
@@ -407,7 +423,7 @@ internal sealed partial class WowSkillUnits
                     ReadBagItem(id, bag, bagName, i + 1);
                     continue;
                 }
-                var item = ReadObject(id, 0x02);
+                var item = ReadObject(id, 0x02, bag);
                 if (readDurability)
                 {
                     var values = Capture(item.Object + layout.DurabilityOffset, 8, "submitted_item_durability");
@@ -469,7 +485,7 @@ internal sealed partial class WowSkillUnits
             uint? observedEntry = null;
             try
             {
-                var item = ReadObject(id, 0x02);
+                var item = ReadObject(id, 0x02, bag);
                 var entry = ReadEntry(item, "item_entry");
                 observedEntry = entry;
                 var quantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "item_quantity"));

@@ -9,10 +9,9 @@ internal sealed partial class AccountSettingsForm
 {
     private BehaviorValuesForm? _behaviorValues;
 
-    private TabPage CreateRhythmPage()
+    private void PopulateRhythmPage(TabPage page)
     {
         var en = UiText.Language == UiText.English;
-        var page = Page(en ? "Behavior" : "行为模型", "rhythmPage");
         page.AutoScroll = true;
         page.Padding = new Padding(14);
         var saved = _account.Rhythm ?? new HuntRhythm();
@@ -86,6 +85,5 @@ internal sealed partial class AccountSettingsForm
             Row(Caption(en ? "Travel and combat pause the timer. Rest resumes once the area is safe."
                 : "移动和反击期间暂停计时，周围安全后继续休息。")));
         page.Controls.Add(SettingsLayout.Column(Padding.Empty, model, rest));
-        return page;
     }
 }

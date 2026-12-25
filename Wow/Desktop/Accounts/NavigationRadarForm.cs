@@ -35,7 +35,7 @@ internal sealed partial class NavigationRadarForm : Form
     private readonly NumericUpDown _walkDistanceLimit = new()
     {
         Name = "radarWalkDistanceLimit", AccessibleName = UiText.Get("走路上限（码）"),
-        Minimum = 1, Maximum = 100_000, Value = 3_000, Increment = 100, Width = 66
+        Minimum = 1, Maximum = 100_000, Value = 30_000, Increment = 100, Width = 66
     };
     private readonly INavigationRadarStore _store;
     private ObstacleSettings _obstacle;

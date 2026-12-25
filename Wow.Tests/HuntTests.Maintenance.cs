@@ -291,6 +291,7 @@ internal static partial class HuntTests
         var repair = Merchant(3290, 65) with { SellsGoods = false };
         var auctioneer = new CleanupNpcBinding(8673, "拍卖师萨苏恩", 1)
             { CanAuction = true, SellsGoods = false, Position = new(110, 0, 0) };
+        if (scenario == "missing_flight") auctioneer = auctioneer with { Position = new(2300, 0, 0) };
         var auctionPoint = auctioneer.Position!.Value;
         var stairs = new HuntRoutePoint(92, 18, 22);
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
@@ -336,6 +337,29 @@ internal static partial class HuntTests
                 : new AuctionListingResult(2, 2, 21) { WindowClosed = true };
         };
 
+        if (scenario == "missing_flight")
+        {
+            game.World = game.World with { OnTaxi = false };
+            var taxi = new TaxiFake(game, false);
+            var searches = 0;
+            navigation.TransferProbe = (target, taxiLeg) =>
+            {
+                if (!taxiLeg && target == auctionPoint) searches++;
+            };
+            navigation.MaintenanceLeg = (from, to, _) => to == auctionPoint ? null : GroundRoute(from, to);
+            bot = new HuntController(config, game, logger, [], [], clock, navigation, service, taxi: taxi);
+            for (var i = 0; i < 40 && !logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"); i++)
+            {
+                clock.Advance(1000);
+                await bot.TickAsync(default);
+            }
+            Check(logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed") &&
+                logger.Entries.Count(e => e.EventName == "hunt.maintenance.taxi_plan_exhausted") == 1 &&
+                logger.Entries.Any(e => e.EventName == "hunt.maintenance.auction_route_deferred") &&
+                game.World.Position.Point == Start && !service.Events.Contains("auction:8673") &&
+                taxi.Attempts == 0 && searches == 3, $"航线缺失时应暂缓拍卖并返回，实际规划 {searches} 次");
+            return;
+        }
         if (scenario is "restart" or "restart_empty" or "restart_unbound")
         {
             var folder = Directory.CreateTempSubdirectory();
@@ -625,6 +649,7 @@ internal static partial class HuntTests
 
     internal static async Task MaintenanceTravelDefersAfterNoProgressAsync(bool onlyRecoverySteps = false)
     {
+        if (!onlyRecoverySteps) await MaintenanceWalkTimeoutExcludesPlanningAsync();
         var game = MaintenanceGame();
         var clock = new Clock();
         var log = new InMemoryAppLogger();
@@ -665,6 +690,38 @@ internal static partial class HuntTests
         await TickUntilAsync(hunt, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
         Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]),
             "安全路线恢复后只服务一次并继续挂机。");
+    }
+
+    private static async Task MaintenanceWalkTimeoutExcludesPlanningAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) =>
+            {
+                clock.Advance(20_000);
+                return GroundRoute(from, to);
+            }
+        };
+        game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = Merchant(3488, 640) } },
+            game, log, [], [], clock, navigation, service);
+        await hunt.TickAsync(default);
+        clock.Advance(8_480);
+        await hunt.TickAsync(default);
+        Check(game.Moves.Count == 2 && !log.Entries.Any(e => e.EventName == "hunt.maintenance.route_stalled"),
+            "两次各 20 秒的规划结束时共经过 48.48 秒，实际停滞仅 8.48 秒，仍可沿原行程出发。");
+        clock.Advance(21_519);
+        await hunt.TickAsync(default);
+        Check(!log.Entries.Any(e => e.EventName == "hunt.maintenance.route_stalled"),
+            "扣除多次规划耗时后，实际停滞 29,999 毫秒时仍未超时。");
+        clock.Advance(1);
+        await hunt.TickAsync(default);
+        Check(log.Entries.Single(e => e.EventName == "hunt.maintenance.route_stalled").Fields["elapsedMs"] is 30_000d &&
+            service.Events.Count == 0, "反复规划不能重置真实的停滞时间，累计满 30 秒时必须报告且不交易。");
     }
 
     internal static async Task MaintenanceReplansFromVerifiedSideStepAsync()

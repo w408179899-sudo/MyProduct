@@ -70,6 +70,43 @@ internal sealed class BehaviorValuesForm : Form
 
     internal static string Explanation(BehaviorDefinition item, bool en)
     {
+        if (item.Group == BehaviorGroup.Combat)
+        {
+            var about = en
+                ? "This is a base value. Each character and encounter adjusts it within 0–100. Defense keeps its usual priority.\n\n"
+                : "这里显示模型基础值。角色和本次接战会在 0～100 内调整偏好。自卫仍按原规则优先处理。\n\n";
+            return about + (item.Socket switch
+            {
+                CombatDistance => en
+                    ? "Smart targeting favors closer enemies when the cost of reaching them is similar."
+                    : "智能选怪时，接敌成本相近的几只怪中，值越高越偏向距离近的。",
+                CombatDirection => en
+                    ? "Higher values favor targets requiring less turning, such as a target just ahead."
+                    : "值越高，越偏向少转身。例如相近的两只怪中优先选前方的。",
+                CombatCenter => en
+                    ? "Higher values favor targets near your hunting center. Has no effect without a center on this map."
+                    : "值越高越偏向靠近挂机中心的怪。当前地图没有中心点时不生效。",
+                CombatEngage => en
+                    ? "Favor less walking before the first attack. The attack range and buffer stay unchanged."
+                    : "值越高，越偏向能少走几步就出手的目标。攻击距离和缓冲保持原设置。",
+                CombatOpener => en
+                    ? "Above 50, a hunter can use the next shot early during a long cooldown if it is also the primary attack. Two ready openers keep their order."
+                    : "实际偏好超过 50 时，猎人起手还在长冷却，下一项是已就绪的首选毒蛇钉刺或震荡射击时可提前用一次。两项都就绪时顺序不变。",
+                CombatResource => en
+                    ? "A rogue near a kill may spend 35 energy on a finisher instead of waiting for 45 for a builder. Actual costs come from the rogue settings."
+                    : "盗贼接近斩杀时，值越高越偏向省能量。例如用 35 能量的刺骨，减少等待 45 能量的时间。实际消耗按盗贼设置计算。",
+                CombatFinisher => en
+                    ? "Higher values favor an earlier finisher near a kill with at least two points. Set damage per point to zero to disable early finishes."
+                    : "接近斩杀且至少两星时，值越高越倾向提前终结。每星估伤设为 0 可关闭提前终结。",
+                CombatSustain => en
+                    ? "Higher values favor Slice and Dice. In a short fight, a rogue can favor direct damage instead. Only configured skills are used."
+                    : "值越高越倾向保留切割。短战中若有可用的伤害技能，可优先输出。只使用已配置的技能。",
+                CombatDuration => en
+                    ? "Higher values favor longer fights. A rogue is more likely to keep Slice and Dice and save combo points until the usual threshold."
+                    : "值越高越偏向长战。盗贼更倾向保留切割，并攒到设置的终结星数。",
+                _ => throw new ArgumentOutOfRangeException(nameof(item))
+            });
+        }
         if (item.Shortcut is { } key)
             return en
                 ? $"The model picks two options. A higher value gives the {key} key a better chance of being picked.\n\nFor example, 60 gives it twice the weight of a key at 30. Once picked, this value has no effect on how often it opens."

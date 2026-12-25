@@ -47,9 +47,23 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
                     x INTEGER NOT NULL, y INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
                     PRIMARY KEY(map,entry));
                 CREATE TABLE IF NOT EXISTS imports(stamp INTEGER PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS npc_overrides(map INTEGER NOT NULL, seed TEXT NOT NULL,
+                    PRIMARY KEY(map,seed));
                 CREATE TABLE IF NOT EXISTS observations(block TEXT PRIMARY KEY, observed INTEGER, count INTEGER);
+                SELECT 1 FROM pragma_table_info('taxi_stations') WHERE name='landing';
                 """;
-            setup.ExecuteNonQuery();
+            if (setup.ExecuteScalar() is null)
+            {
+                using var migration = connection.BeginTransaction();
+                setup.Transaction = migration;
+                setup.CommandText = "SELECT 1 FROM pragma_table_info('taxi_stations') WHERE name='landing'";
+                if (setup.ExecuteScalar() is null)
+                {
+                    setup.CommandText = "ALTER TABLE taxi_stations ADD COLUMN landing TEXT";
+                    setup.ExecuteNonQuery();
+                }
+                migration.Commit();
+            }
             if (File.Exists(legacyFile))
             {
                 try { Import(connection); }
@@ -87,15 +101,45 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
     internal void ImportBuiltIn()
     {
         using var connection = Open();
-        using var transaction = connection.BeginTransaction();
+        ImportBuiltIn(connection);
+    }
+
+    private static void ImportBuiltIn(SqliteConnection connection)
+    {
         using var mark = connection.CreateCommand();
+        mark.CommandText = "SELECT 1 FROM imports WHERE stamp=$stamp";
+        mark.Parameters.AddWithValue("$stamp", BuiltInStamp.Value);
+        if (mark.ExecuteScalar() is not null) return;
+        using var transaction = connection.BeginTransaction();
         mark.Transaction = transaction;
         // Negative versions are reserved for embedded data. Legacy files use UTC ticks.
         mark.CommandText = "INSERT OR IGNORE INTO imports VALUES($stamp)";
-        mark.Parameters.AddWithValue("$stamp", BuiltInStamp.Value);
         if (mark.ExecuteNonQuery() == 0) return;
-        Merge(connection, transaction, BuiltIn.Value, default, fillMissingOnly: true);
+        // Older packages used the original object key. Preserve a local relocation even
+        // if it is already outside the position-based match radius.
+        mark.CommandText = "SELECT map,guid,0 FROM sites UNION ALL SELECT map,seed,1 FROM npc_overrides";
+        var existing = new HashSet<(uint, Guid)>();
+        using (var reader = mark.ExecuteReader())
+            while (reader.Read())
+                if (Guid.TryParse(reader.GetString(1), out var id))
+                {
+                    var map = (uint)reader.GetInt64(0);
+                    existing.Add((map, reader.GetBoolean(2) ? id : SiteKey(map, id)));
+                }
+        Merge(connection, transaction, BuiltIn.Value.Where(n => !existing.Contains((n.MapId, n.ObjectId))).ToArray(),
+            default, fillMissingOnly: true);
         transaction.Commit();
+    }
+
+    // RFC 4122 URL namespace, matching the portable site IDs in Build/Export-RadarCatalog.py.
+    private static Guid SiteKey(uint map, Guid id)
+    {
+        ReadOnlySpan<byte> ns = [0x6b,0xa7,0xb8,0x11,0x9d,0xad,0x11,0xd1,0x80,0xb4,0x00,0xc0,0x4f,0xd4,0x30,0xc8];
+        var name = System.Text.Encoding.UTF8.GetBytes(FormattableString.Invariant($"wowwow/site/{map}/{id}"));
+        var hash = System.Security.Cryptography.SHA1.HashData([..ns, ..name]);
+        hash[6] = (byte)((hash[6] & 0x0f) | 0x50);
+        hash[8] = (byte)((hash[8] & 0x3f) | 0x80);
+        return new Guid(hash.AsSpan(0, 16), bigEndian: true);
     }
 
     private static Stream OpenBuiltIn() =>
@@ -127,8 +171,9 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             try
             {
                 // Read each trip so other accounts' newly saved stations are immediately eligible.
-                var saved = new RadarNpcDatabase(file, logger).Load(map);
-                // An unchanged import retains its original timestamp. A moved site replaces its seed.
+                var saved = new RadarNpcDatabase(file, logger).Load(map, includePackage: true);
+                // Use only the seeds that survived the merge. A local replacement may
+                // have changed object key, position or service since the initial import.
                 if (saved.Length > 0)
                     return new(map, live, saved.Except(seeds).ToArray(), seeds.Intersect(saved).ToArray());
             }
@@ -141,10 +186,11 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
         return new(map, live, [], seeds);
     }
 
-    internal CampNpc[] Load(uint map)
+    internal CampNpc[] Load(uint map, bool includePackage = false)
     {
         if (!File.Exists(FileName) && !File.Exists(legacyFile)) return [];
         using var connection = Open();
+        if (includePackage) ImportBuiltIn(connection);
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT payload FROM sites WHERE map=$map";
         cmd.Parameters.AddWithValue("$map", (long)map);
@@ -228,7 +274,8 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             cmd.Parameters.AddWithValue("$x", (double)site.Position.X);
             cmd.Parameters.AddWithValue("$y", (double)site.Position.Y);
             cmd.Parameters.AddWithValue("$z", (double)site.Position.Z);
-            cmd.CommandText = "SELECT payload FROM sites WHERE map=$map AND guid=$guid";
+            cmd.Parameters.AddWithValue("$seed", fillMissingOnly ? DBNull.Value : SiteKey(site.MapId, site.ObjectId).ToString("N"));
+            cmd.CommandText = "SELECT payload FROM sites WHERE map=$map AND guid IN ($guid,$seed) ORDER BY guid=$guid DESC LIMIT 1";
             var old = cmd.ExecuteScalar() is string json ? Decode(json) : null;
             if (old is null)
             {
@@ -249,10 +296,16 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             }
             if (old is not null)
             {
-                if (fillMissingOnly) continue;
+                if (fillMissingOnly)
+                {
+                    if (old.ObjectId != site.ObjectId) RememberOverride(site.ObjectId);
+                    continue;
+                }
                 if (old.ObservedAt > time || old.ObjectId == site.ObjectId && old.EntryId == site.EntryId &&
                     old.Name == site.Name && old.Services == site.Services &&
                     PathRecordingBuffer.Distance(old.Position, site.Position) <= .35) continue;
+                if (old.ObjectId != site.ObjectId && BuiltIn.Value.Any(n => n.ObjectId == old.ObjectId && n.MapId == old.MapId))
+                    RememberOverride(old.ObjectId);
                 cmd.CommandText = """
                     UPDATE sites SET guid=$guid, entry=$entry, x=$x, y=$y, z=$z, payload=$payload
                     WHERE map=$map AND guid=$old
@@ -276,6 +329,14 @@ internal sealed class RadarNpcDatabase(string legacyFile, IAppLogger? log = null
             if (old?.Services.HasFlag(CampNpcServices.Flight) == true &&
                 (old.EntryId != site.EntryId || !site.Services.HasFlag(CampNpcServices.Flight)))
                 changes?.Add((old, "removed"));
+
+            // A later relocation may take this local replacement beyond proximity matching.
+            void RememberOverride(Guid seed)
+            {
+                cmd.CommandText = "INSERT OR IGNORE INTO npc_overrides(map,seed) VALUES($map,$override)";
+                cmd.Parameters.AddWithValue("$override", seed.ToString("N"));
+                cmd.ExecuteNonQuery();
+            }
         }
         return new(sites.Count, added, updated);
     }

@@ -50,10 +50,13 @@ internal sealed partial class DmaHuntSession
         }
     }
 
+    public string? LastEquipmentSignature { get; private set; }
+
     public async Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token)
     {
         var equipment = await snapshots.ReadHuntEquipmentDurabilityAsync(token).ConfigureAwait(false);
         if (equipment.Session != expected.Session) throw new IOException("核对装备耐久时角色会话已变化。");
+        LastEquipmentSignature = equipment.EquipmentSignature;
         return equipment.NeedsRepair;
     }
 

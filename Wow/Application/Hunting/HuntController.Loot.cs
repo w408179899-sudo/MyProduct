@@ -14,6 +14,8 @@ internal sealed partial class HuntController
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LootWindowTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan MaintenanceLootTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LootPlanLimit = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan LootFailureLimit = TimeSpan.FromSeconds(5);
     private readonly LootQueue _huntLoot = new();
     // Keep pre-trip corpses separate unless the full-bag departure already owns the hunt queue.
     private LootQueue? TravelLoot => _maintenanceTrip switch
@@ -62,6 +64,13 @@ internal sealed partial class HuntController
             queue.Active?.Pause(_clock.GetUtcNow());
             return false;
         }
+        // Reconsider an interrupted walk only before input. A submitted interaction owns its feedback.
+        if (!bestEffort && queue.Active is { Paused: true, Phase: LootPhase.Find, WasSubmitted: false } paused &&
+            (queue.InterruptedTargets.Count != 0 || queue.Pending.Count != 0))
+        {
+            queue.Active = null;
+            queue.Enqueue(paused.Target, null);
+        }
         if (queue.Active is null)
         {
             if (queue.InterruptedTargets.Count != 0)
@@ -70,7 +79,7 @@ internal sealed partial class HuntController
             var pending = bestEffort
                 ? queue.TakeAt(Math.Max(0, queue.Pending.FindIndex(pending => pending.Target == frame.Target.Id)))
                 : await TakeNearestLootAsync(frame, queue, token).ConfigureAwait(false);
-            queue.Active = new(pending.Target);
+            queue.Active = new(pending.Target) { QueueSize = queue.Pending.Count + 1 };
         }
         var attempt = queue.Active;
         attempt.Resume(_clock.GetUtcNow());
@@ -111,7 +120,11 @@ internal sealed partial class HuntController
             if (bestEffort) queue.InterruptedTargets.Remove(target);
             var loot = await game.ReadLootAsync(target, token).ConfigureAwait(false);
             if (!bestEffort) queue.InterruptedTargets.Remove(target);
-            if (loot.Session != frame.Session || loot.Id != target || loot.Corpse is not { } corpse) continue;
+            if (loot.Session != frame.Session || loot.Id != target || loot.Corpse is not { } corpse)
+            {
+                learning?.FinishDeferred(target, killed: false);
+                continue;
+            }
 
             RecordConfirmedKill(target);
             if (settings.EnableLoot) queue.Enqueue(target, corpse.Position);
@@ -156,6 +169,7 @@ internal sealed partial class HuntController
     {
         var nearest = 0;
         var bestDistance = double.PositiveInfinity;
+        var bestRank = int.MaxValue;
         if (queue.Pending.Count > 1)
         {
             for (var index = 0; index < queue.Pending.Count; index++)
@@ -178,7 +192,10 @@ internal sealed partial class HuntController
                 }
 
                 var distance = PathRecordingBuffer.Distance(frame.Position.Point, position);
-                if (distance >= bestDistance) continue;
+                var rank = !ClearLootLine(frame.Position, position, token) ? 2 :
+                    distance <= (double)HuntLoot.Reach ? 0 : 1;
+                if (rank > bestRank || rank == bestRank && distance >= bestDistance) continue;
+                bestRank = rank;
                 bestDistance = distance;
                 nearest = index;
             }
@@ -343,11 +360,27 @@ internal sealed partial class HuntController
         attempt.Approaching = approaching;
         var walkingStraight = false;
         var reachedInteractionRange = false;
+        var planFailed = false;
+        var planTimedOut = false;
         if (approaching)
         {
+            if (attempt.FailedFrom is { } origin &&
+                (PathRecordingBuffer.Distance(origin, loot.Position.Point) > 1.5 ||
+                 PathRecordingBuffer.Distance(attempt.FailedGoal, position) >= .5))
+                attempt.ResetFailures();
             if (now < attempt.NextApproach) return true;
             attempt.Faced = false;
             var moved = await ApproachCorpseAsync().ConfigureAwait(false);
+            if (planFailed)
+            {
+                attempt.PlanFailures++;
+                LogLoot("hunt.loot.plan_failed", attempt, loot, planTimedOut ? "plan_timeout" : "no_valid_route");
+                if (attempt.PlanFailures >= 2 || _clock.GetUtcNow() - attempt.PlanStarted >= LootFailureLimit)
+                {
+                    LogLootEnd(attempt, "approach_failed", "hunt.loot.unconfirmed", loot, LootFailureLimit);
+                    return false;
+                }
+            }
             if (walkingStraight && moved == HuntMove.Blocked) attempt.PlanApproach = true;
             if (!interruptedForDefense && !reachedInteractionRange && moved is HuntMove.Blocked or HuntMove.Interrupted)
             {
@@ -366,6 +399,7 @@ internal sealed partial class HuntController
             }
             return true;
         }
+        attempt.ResetFailures();
         attempt.NextApproach = default;
         if (!loot.CanDirectInteraction(action))
         {
@@ -424,9 +458,40 @@ internal sealed partial class HuntController
 
             var observedAt = _clock.GetTimestamp();
             var avoid = WithBlocks(obstacles);
-            var route = navigation.PlanLootApproach(start.Position, position, avoid, AcceptLanding, token);
-            if (route is null || route.MapId != start.Position.MapId || route.Waypoints.Count == 0 ||
-                avoid.Blocks(route) || !AcceptLanding(route.Waypoints[^1])) return HuntMove.Blocked;
+            var bounded = !bestEffort && action == HuntLootAction.Loot;
+            CoordinateRoute? route;
+            if (bounded)
+            {
+                var started = _clock.GetUtcNow();
+                attempt.PlanStarted ??= started;
+                attempt.FailedFrom = start.Position.Point;
+                attempt.FailedGoal = position;
+                var left = LootFailureLimit - (started - attempt.PlanStarted.Value);
+                if (left <= TimeSpan.Zero)
+                {
+                    planFailed = planTimedOut = true;
+                    return HuntMove.Blocked;
+                }
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                deadline.CancelAfter(left < LootPlanLimit ? left : LootPlanLimit);
+                try
+                {
+                    route = Plan(deadline.Token);
+                    deadline.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    planFailed = planTimedOut = true;
+                    return HuntMove.Blocked;
+                }
+            }
+            else route = Plan(token);
+            if (route is null)
+            {
+                planFailed = bounded;
+                return HuntMove.Blocked;
+            }
+            attempt.ResetFailures();
 
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
@@ -440,9 +505,16 @@ internal sealed partial class HuntController
             return await MoveAsync(current, progress.Track(walk with { ReachDistance = Math.Min(.3m, walk.ReachDistance) }),
                 follow, token).ConfigureAwait(false);
 
-            bool AcceptLanding(HuntRoutePoint point) =>
-                PathRecordingBuffer.Distance(point, position) <= (double)HuntLoot.Reach &&
-                ClearLootLine(start.Position with { Point = point }, position, token);
+            CoordinateRoute? Plan(CancellationToken planning)
+            {
+                var path = navigation.PlanLootApproach(start.Position, position, avoid, AcceptLanding, planning);
+                return path is not null && path.MapId == start.Position.MapId && path.Waypoints.Count > 0 &&
+                    !avoid.Blocks(path) && AcceptLanding(path.Waypoints[^1]) ? path : null;
+
+                bool AcceptLanding(HuntRoutePoint point) =>
+                    PathRecordingBuffer.Distance(point, position) <= (double)HuntLoot.Reach &&
+                    ClearLootLine(start.Position with { Point = point }, position, planning);
+            }
         }
 
         async Task<bool> KeepCorpseAsync(HuntWorld current, CancellationToken cancellation)
@@ -506,6 +578,9 @@ internal sealed partial class HuntController
     private Dictionary<string, object?> LootFields(LootAttempt attempt, HuntLoot? snapshot) => new()
     {
         ["stepId"] = _stepId, ["processId"] = _scope?.ProcessId, ["mapId"] = _scope?.Map,
+        ["queueSize"] = attempt.QueueSize, ["planFailures"] = attempt.PlanFailures,
+        ["distance"] = snapshot?.Corpse is { } corpse ? PathRecordingBuffer.Distance(snapshot.Position.Point, corpse.Position) : null,
+        ["heightDelta"] = snapshot?.Corpse is { } body ? body.Position.Z - snapshot.Position.Point.Z : null,
         ["target"] = attempt.Target, ["phase"] = attempt.Phase.ToString(),
         ["submitted"] = attempt.WasSubmitted, ["elapsedMs"] = (_clock.GetUtcNow() - attempt.Since)?.TotalMilliseconds,
         ["windowSeen"] = attempt.WindowSeen, ["skinCastSeen"] = attempt.SkinCastSeen,
@@ -558,6 +633,19 @@ internal sealed partial class HuntController
         internal bool Faced;
         internal bool PlanApproach;
         internal bool Approaching;
+        internal int QueueSize;
+        internal bool Paused => _pausedAt.HasValue;
+        internal int PlanFailures;
+        internal DateTimeOffset? PlanStarted;
+        internal HuntRoutePoint? FailedFrom;
+        internal HuntRoutePoint FailedGoal;
+
+        internal void ResetFailures()
+        {
+            PlanFailures = 0;
+            PlanStarted = null;
+            FailedFrom = null;
+        }
         private DateTimeOffset? _pausedAt;
 
         internal void Pause(DateTimeOffset now) => _pausedAt ??= now;
@@ -567,6 +655,7 @@ internal sealed partial class HuntController
             if (_pausedAt is not { } started) return;
             var pause = now - started;
             Since += pause;
+            PlanStarted += pause;
             SkinResultAt += pause;
             WindowOpenedAt += pause;
             _pausedAt = null;
@@ -574,6 +663,7 @@ internal sealed partial class HuntController
 
         internal void SetPhase(LootPhase phase, DateTimeOffset now)
         {
+            ResetFailures();
             Phase = phase;
             Since = now;
             WindowOpenedAt = null;

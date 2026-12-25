@@ -77,6 +77,11 @@ internal sealed class HuntActionEngine(IHuntActionPolicy policy, TimeProvider? c
 {
     internal HuntBehavior Behavior { get; } = behavior ?? new(selectionRandom);
     internal void UpdateModel() => model?.Tick(Behavior, Rhythm.DynamicBehavior, Environment.TickCount64);
+    internal CombatPreferences CombatStyle(Guid player, Guid target)
+    {
+        var style = Behavior.Current.Profile.Combat;
+        return model is null ? style : style.ForEncounter(player, target);
+    }
     internal int MousePreference(int configured)
     {
         if (Behavior.Current.Profile[BehaviorSocket.MousePreference] is not { } value) return configured;

@@ -199,6 +199,7 @@ internal sealed partial class WowSkillSnapshotProvider
     internal async Task<bool> ClearActionPanelsAsync(SkillGameSession session,
         Func<CancellationToken, Task> close, CancellationToken token, string action)
     {
+        const int closeWindowMs = 2200;
         var movement = action is "move" or "face";
         var nextClose = 0L;
         var attempts = 0;
@@ -219,7 +220,10 @@ internal sealed partial class WowSkillSnapshotProvider
             });
             return false;
         }
-        while (Environment.TickCount64 - start < 2200)
+        // A transient dialog can outlive the last Escape. Give it a short passive
+        // confirmation window without sending another key or relaxing freshness.
+        while (Environment.TickCount64 - start < closeWindowMs +
+            (movement && attempts > 0 && lastOpen?.Blocked == true ? 2000 : 0))
         {
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
@@ -245,14 +249,21 @@ internal sealed partial class WowSkillSnapshotProvider
                     lastOpen = current.Value;
                     timeout = "still_open";
                     if (HasPendingTrade()) return Failed("pending_trade");
-                    if (Environment.TickCount64 >= nextClose)
+                    if (Environment.TickCount64 >= nextClose && Environment.TickCount64 - start < closeWindowMs)
                     {
-                        if (attempts >= 6) return Failed("close_limit");
-                        token.ThrowIfCancellationRequested();
-                        _panelCloseBoundary = current.Stamp;
-                        await close(token).ConfigureAwait(false);
-                        attempts++;
-                        nextClose = Environment.TickCount64 + 300;
+                        if (attempts >= 6)
+                        {
+                            if (!movement || !current.Value.Blocked) return Failed("close_limit");
+                            nextClose = long.MaxValue;
+                        }
+                        else
+                        {
+                            token.ThrowIfCancellationRequested();
+                            _panelCloseBoundary = current.Stamp;
+                            await close(token).ConfigureAwait(false);
+                            attempts++;
+                            nextClose = Environment.TickCount64 + 300;
+                        }
                     }
                 }
                 else

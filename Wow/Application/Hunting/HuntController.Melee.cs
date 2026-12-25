@@ -166,7 +166,7 @@ internal sealed partial class HuntController
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return false;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
-        return StillFacingTarget(current) && await ConfirmAttackAvoidanceAsync(current, token).ConfigureAwait(false);
+        return StillFacingTarget(current) && await ConfirmAttackAvoidanceAsync(current, combat, token).ConfigureAwait(false);
 
         bool StillFacingTarget(HuntWorld next) => TryGetCombatTarget(next, combat, out var target) &&
             WithinAttackDistance(next) &&

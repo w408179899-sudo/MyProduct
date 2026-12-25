@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 
 namespace Wow.Core.Skills;
@@ -68,7 +69,11 @@ internal sealed record SkillCombatFrame(
     ImmutableDictionary<uint, string?> Keys,
     float? ApproachRange = null)
 {
+    internal CareResource? EnemyHealth { get; init; }
+    internal CombatPower? ObservedPower { get; init; }
+    internal CombatEffects? Effects { get; init; }
     internal RogueState? Rogue { get; init; }
+    public CareResource? PlayerHealth { get; init; }
     internal MeleeStart? Attack { get; init; }
     internal string? MeleeStartKey => CanFight && !BlockedByClaim &&
         Attack is { Mode: 0, Distance: >= 0 and <= MeleeStart.Reach } start ? start.Key : null;
@@ -78,6 +83,7 @@ internal sealed record SkillCombatFrame(
     internal HunterRange? HunterRange { get; init; }
     internal ImmutableDictionary<uint, HunterRange> ShotRanges { get; init; } = ImmutableDictionary<uint, HunterRange>.Empty;
     internal float? MeleeDistance { get; init; }
+    internal float? TargetDistance { get; init; }
     internal ImmutableDictionary<uint, RangedSkillStatus> RangedReadiness { get; init; } =
         ImmutableDictionary<uint, RangedSkillStatus>.Empty;
     internal ImmutableDictionary<uint, OpeningSkillStatus>? OpeningSkills { get; init; }
@@ -110,9 +116,14 @@ internal sealed record SkillCombatFrame(
 
 internal interface ISkillCombatSession
 {
+    // Diagnostic receipt only. A lost acknowledgement cannot authorize a retry.
+    bool? LastCastAcknowledged => null;
+
     Task<SkillCombatFrame> ReadAsync(CancellationToken token);
 
     // Returns the pre-input baseline when the action was handed to the input adapter.
+    // The optional veto sees the same-session, same-target publication before dispatch.
     Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
-        bool opening = false, bool melee = false);
+        bool opening = false, bool melee = false, CombatPreferences style = default,
+        Func<SkillCombatFrame, bool>? confirmCast = null);
 }

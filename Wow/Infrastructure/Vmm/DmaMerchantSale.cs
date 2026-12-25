@@ -232,6 +232,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         var route = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination)
             ? null : navigation.PlanArrival(start.Position, destination, arrival, token);
         var departure = start;
+        var taxiLeg = false;
         if (game is IHuntTaxiSession taxi)
         {
             departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
@@ -240,8 +241,9 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
             if (departure.OnTaxi == true)
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
             if (arrival.Contains(departure.Position.Point, destination)) return departure;
-            if (departure.Position.Point != start.Position.Point)
-                route = navigation.PlanArrival(departure.Position, destination, arrival, token);
+            taxiLeg = departure.Position.Point != start.Position.Point;
+            if (taxiLeg)
+                route = navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: true);
         }
 
         for (var attempt = 0; ; attempt++)
@@ -295,7 +297,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                         departure = await game.ReadWorldAsync(token).ConfigureAwait(false);
                     }
                 }
-                route = navigation.PlanArrival(departure.Position, destination, arrival, token);
+                route = navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: taxiLeg);
                 continue;
             }
             if (moved != HuntMove.Arrived)

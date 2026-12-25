@@ -72,19 +72,28 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
         Func<RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? replan, CancellationToken token,
         Func<RouteWalkBlockedException, CancellationToken, Task<RouteExecutionRequest?>>? sideStep = null)
     {
-        try { await follow(request, token).ConfigureAwait(false); }
-        catch (RouteWalkBlockedException error) when (replan is not null && !token.IsCancellationRequested)
+        var retries = new WalkReplans();
+        while (true)
         {
-            if (sideStep is not null && await sideStep(error, token).ConfigureAwait(false) is { } escape)
+            try
             {
-                token.ThrowIfCancellationRequested();
-                try { await follow(escape, token).ConfigureAwait(false); }
-                catch (RouteWalkBlockedException) when (!token.IsCancellationRequested) { }
+                await follow(request, token).ConfigureAwait(false);
+                return;
             }
-            token.ThrowIfCancellationRequested();
-            if (await replan(error, token).ConfigureAwait(false) is not { } replacement) return;
-            token.ThrowIfCancellationRequested();
-            await follow(replacement, token).ConfigureAwait(false);
+            catch (RouteWalkBlockedException error) when (replan is not null && !token.IsCancellationRequested)
+            {
+                if (!retries.TryAdd(error.StoppedAt)) throw;
+                if (sideStep is not null && await sideStep(error, token).ConfigureAwait(false) is { } escape)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try { await follow(escape, token).ConfigureAwait(false); }
+                    catch (RouteWalkBlockedException) when (!token.IsCancellationRequested) { }
+                }
+                token.ThrowIfCancellationRequested();
+                if (await replan(error, token).ConfigureAwait(false) is not { } replacement) return;
+                token.ThrowIfCancellationRequested();
+                request = replacement;
+            }
         }
     }
 }

@@ -2,6 +2,7 @@ using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
+using Wow.Core.Skills;
 
 namespace Wow.Application.Hunting;
 
@@ -28,6 +29,11 @@ internal sealed partial class HuntController
     private HuntRoutePoint? _freeCenterLanding;
     private bool _freeStarted;
     private int _freeSelectAttempts;
+    private static readonly TimeSpan BlockedSelectionRetry = TimeSpan.FromMilliseconds(800);
+    private static readonly TimeSpan SelectionDeferral = TimeSpan.FromSeconds(5);
+    private (SkillGameSession Session, Guid Id, long Started, long? LastVeto)? _blockedSelection;
+    private readonly Dictionary<Guid, long> _selectionDeferred = [];
+    private SkillGameSession? _selectionScope;
     private DateTimeOffset _freeTargetStartedAt;
     private (Guid Target, string Result)? _reportedPetCandidate;
     // The worker supplies navigation for all three modes.
@@ -281,6 +287,7 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles, CancellationToken token)
     {
         var units = SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray();
+        learning?.Search(frame, nearby, units);
         var view = units.Length == 0 ? null : await SelectionViewAsync(frame, token).ConfigureAwait(false);
         return FindFreeTargetWithLowAggressor(frame, units, nearby, token, monsterObstacles, view, excludeUnreachable: false);
     }
@@ -454,9 +461,11 @@ internal sealed partial class HuntController
 
     private void NominateFreeTarget(HuntWorld frame, FreeCandidate choice, bool defense, long started)
     {
+        if (!defense) learning?.Nominate(frame, choice.Monster);
         if (!defense) _nextFreeCenterRetry = default;
         if (_nominated != choice.Monster.Id)
         {
+            _blockedSelection = null;
             var position = choice.Monster.Position!.Value;
             var inStopRange = InAcquireRange(frame, position, choice.Monster.Id);
             _selectingTarget = Guid.Empty;
@@ -969,22 +978,85 @@ internal sealed partial class HuntController
         _straightShotTarget = Guid.Empty;
         if (IsSelectedFreeCandidate(frame, target))
         {
+            _blockedSelection = null;
             if (directShot) _straightShotTarget = target;
             _selectedAt = _clock.GetUtcNow();
             return;
         }
+        // Only pace a repeatedly vetoed fallback. New targets, defense and
+        // existing selection confirmations continue on every normal tick.
+        if (_blockedSelection is { LastVeto: { } last } pending && pending.Session == frame.Session &&
+            pending.Id == target && CanDeferSelection(target) && _clock.GetElapsedTime(last) < BlockedSelectionRetry)
+            return;
+        var blocked = false;
         if (!await SelectEnemyAsync(frame, token,
             selectionReach: _nominatedDefense && !requireAttacker ? null : settings.TargetAcquireDistance,
-            requireAttacker: requireAttacker, directShot: directShot).ConfigureAwait(false))
+            requireAttacker: requireAttacker, directShot: directShot, onSelectionBlocked: () => blocked = true).ConfigureAwait(false))
         {
+            if (blocked && CanDeferSelection(target))
+                NoteBlockedSelection(frame, target);
+            else _blockedSelection = null;
             LogFreeSelection("input_rejected", frame.Target.Id, _clock.GetElapsedTime(started));
             return;
         }
+        _blockedSelection = null;
+        _selectionDeferred.Remove(target);
 
         if (directShot) _straightShotTarget = target;
         _freeSelectAttempts++;
         _selectedAt = _clock.GetUtcNow();
         LogFreeSelection("sent", frame.Target.Id, _clock.GetElapsedTime(started));
+    }
+
+    private bool CombatSelectionEnabled => settings.SmartTargeting &&
+        actions?.Behavior.Current.Profile.Combat is { Enabled: true, Targeting: true };
+
+    private bool CanDeferSelection(Guid target) => _nominated == target && !_nominatedDefense &&
+        _nominatedClearsFor == Guid.Empty && _engaged == Guid.Empty && _selectedAt is null &&
+        _freeSelectAttempts == 0 && CombatSelectionEnabled;
+
+    private bool HasDeferredSelections(HuntWorld frame)
+    {
+        if (_selectionScope != frame.Session || !CombatSelectionEnabled)
+        {
+            _selectionScope = frame.Session;
+            _selectionDeferred.Clear();
+            _blockedSelection = null;
+        }
+        if (_selectionDeferred.Count == 0) return false;
+        // A reachable replacement may be more than five seconds away. Don't
+        // reverse a live approach for the same unverified unit halfway there.
+        // The original remains a fallback when no alternative is reachable.
+        var now = _clock.GetTimestamp();
+        var approaching = _nominated != Guid.Empty && CanDeferSelection(_nominated);
+        foreach (var pair in _selectionDeferred)
+        {
+            var limit = approaching && pair.Key != _nominated ? FreeApproachProgressTimeout : SelectionDeferral;
+            if (_clock.GetElapsedTime(pair.Value, now) >= limit) _selectionDeferred.Remove(pair.Key);
+        }
+        return _selectionDeferred.Count != 0;
+    }
+
+    private void NoteBlockedSelection(HuntWorld frame, Guid id)
+    {
+        var deferred = HasDeferredSelections(frame) && _selectionDeferred.ContainsKey(id);
+        var now = _clock.GetTimestamp();
+        if (_blockedSelection is not { } pending || pending.Session != frame.Session || pending.Id != id)
+        {
+            _blockedSelection = (frame.Session, id, now, null);
+            return;
+        }
+        var elapsed = _clock.GetElapsedTime(pending.Started, now);
+        if (elapsed < TimeSpan.FromSeconds(2)) return;
+        _blockedSelection = (frame.Session, id, pending.Started, now);
+        if (deferred) return;
+        _selectionDeferred[id] = now;
+        logger.Info("hunt.smart.selection_deferred", new Dictionary<string, object?>
+        {
+            ["targetId"] = id, ["elapsedMs"] = elapsed.TotalMilliseconds, ["deferMs"] = SelectionDeferral.TotalMilliseconds,
+            ["approachLimitMs"] = FreeApproachProgressTimeout.TotalMilliseconds,
+            ["retryMs"] = BlockedSelectionRetry.TotalMilliseconds
+        });
     }
 
     private static bool IsSelectedFreeCandidate(HuntWorld frame, Guid target) =>
@@ -1062,6 +1134,7 @@ internal sealed partial class HuntController
             : await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session == frame.Session)
         {
+            learning?.Survey(frame, snapshot.Units);
             if (_clearedLowAggressor != Guid.Empty && !snapshot.Units.Any(unit => unit.Id == _clearedLowAggressor))
                 _clearedLowAggressor = Guid.Empty;
             ReportPetCandidate(frame, snapshot.Units);

@@ -31,7 +31,7 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
             if (expected.Action == LoginAction.OpenBattleNet) return true;
             await Task.Delay(TimeSpan.FromSeconds(offlineRest ? 12 : 8), token).ConfigureAwait(false);
             return await LaunchAsync(input, expected.Bounds, ct => snapshots.VerifyAsync(expected, ct),
-                CheckAuthorization, token, offlineRest).ConfigureAwait(false);
+                CheckAuthorization, token).ConfigureAwait(false);
         }
         if (expected.Bounds.IsEmpty) return false;
         var bounds = expected.Bounds;
@@ -80,20 +80,19 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
     }
 
     internal static async Task<bool> LaunchAsync(IKeyboardInput input, Rectangle bounds,
-        Func<CancellationToken, Task<bool>> verify, Action<CancellationToken> authorize, CancellationToken token, bool offlineRest = false)
+        Func<CancellationToken, Task<bool>> verify, Action<CancellationToken> authorize, CancellationToken token)
     {
         if (bounds.IsEmpty || !new Rectangle(0, 0, 1280, 720).Contains(bounds)) return false;
         // Single display, 1:1 pointer speed, acceleration off. Recheck the same launcher before each input.
-        var target = offlineRest ? new Point(151, 572) : new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        var target = new Point(151, 572);
         if (!bounds.Contains(target)) return false;
-        var steps = offlineRest ? RestLaunchSteps(target) : new[] { (-1280, -720), (target.X, target.Y) };
-        foreach (var (dx, dy) in steps)
+        foreach (var (dx, dy) in LaunchSteps(target))
         {
             if (!await verify(token).ConfigureAwait(false)) return false;
             authorize(token);
             if (!(await input.MoveMouseRelativeAsync(dx, dy, token).ConfigureAwait(false)).Success)
                 throw new InvalidOperationException("战网鼠标定位未获得设备确认。");
-            await Task.Delay(offlineRest ? 25 : 100, token).ConfigureAwait(false);
+            await Task.Delay(25, token).ConfigureAwait(false);
         }
         if (!await verify(token).ConfigureAwait(false)) return false;
         authorize(token);
@@ -101,7 +100,7 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
         return true;
     }
 
-    private static IEnumerable<(int, int)> RestLaunchSteps(Point target)
+    private static IEnumerable<(int, int)> LaunchSteps(Point target)
     {
         // Anchor at the lower left of the calibrated 1280 x 720 desktop.
         for (int i = 0; i < 24; i++) yield return (-80, 80);

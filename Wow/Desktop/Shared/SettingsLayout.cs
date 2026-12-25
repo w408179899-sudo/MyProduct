@@ -243,6 +243,7 @@ internal static class SettingsLayout
             public override bool Layout(object container, LayoutEventArgs layoutEventArgs)
             {
                 var panel = (VerticalPanel)container;
+                if (!panel.IsHandleCreated) return false;
                 var preferred = panel.MeasureRows(panel.ClientSize.Width, arrange: true);
                 return panel.AutoSize && panel.Height != preferred.Height;
             }

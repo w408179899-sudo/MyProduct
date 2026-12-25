@@ -67,6 +67,7 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     public bool HasActivePet { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     public CareResource? PlayerMana { get; init; }
+    public CareResource? PlayerHealth { get; init; }
     public bool? PlayerInCombat { get; init; }
     internal double? ForwardYaw { get; init; }
     internal bool? OnTaxi { get; init; }
@@ -119,6 +120,7 @@ internal sealed record MonsterView(CameraProjection Camera, System.Drawing.Recta
 
 internal interface IHuntSession : ISkillCombatSession
 {
+    long LastWorldVersion => 0;
     Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token) => Task.CompletedTask;
     Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) => step(token);
     Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token) =>
@@ -133,7 +135,8 @@ internal interface IHuntSession : ISkillCombatSession
         await ReadLootAsync(id, token).ConfigureAwait(false);
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null);
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
+        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
@@ -161,7 +164,7 @@ internal interface IHuntNavigation
     CoordinateRoute? PlanCorpseApproach(RoutePosition start, HuntRoutePoint corpse, double approachReach, double searchReach,
         IReadOnlyCollection<HuntRoutePoint> tried, CancellationToken token, HuntMonsterObstacles? exclusions = null) => PlanNear(start, corpse, approachReach, token, exclusions);
     CoordinateRoute? PlanArrival(RoutePosition start, HuntRoutePoint destination, RouteArrival arrival, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null) => PlanTravelLeg(start, destination, arrival.Radius, token, monsterObstacles);
+        HuntMonsterObstacles? monsterObstacles = null, bool taxiLeg = false) => PlanTravelLeg(start, destination, arrival.Radius, token, monsterObstacles);
     CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null) => PlanNear(start, destination, reach, token, monsterObstacles);
     CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,

@@ -20,14 +20,17 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         return mode;
     }
 
+    private (SkillGameSession,Guid)? _effectSource;
+    private uint _effectTick;
     private UnitRef? _target;
     private UnitRef? _lootCorpse;
     private WowMonsterFactionTemplates? _summonFactions;
 
     internal (TargetReadings Target, uint Casting, uint CastStart, uint CastEnd, uint Channel, uint ChannelStart,
-        uint ChannelEnd, float Distance, float Reach, RogueState? Rogue) Read(
+        uint ChannelEnd, float Distance, float Reach, RogueState? Rogue, CareResource? PlayerHealth,
+        CareResource? EnemyHealth, CombatPower? Power, CombatEffects? Effects) Read(
         SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null,
-        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null)
+        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null, uint? detailTick = null, bool sampleEffects = false)
     {
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new Guid(selector.AsSpan(0, 16));
@@ -36,7 +39,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         if (group == 4 || target == Guid.Empty || type is not (8 or 10))
         {
             _target = null;
-            return (TargetReadings.Empty(contest), 0, 0, 0, 0, 0, 0, 0, 0, null);
+            return (TargetReadings.Empty(contest), 0, 0, 0, 0, 0, 0, 0, 0, null, null, null, null, null);
         }
 
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -44,7 +47,8 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var unit = Resolve(ref _target, manager, 0x88, target, token);
         var hp = Health(unit.Object, rogueClock.HasValue);
         var hit = hp.Alive;
-        var life = Health(player.Object).Alive && (hunt is null || !IsGhost(player.Object, hunt));
+        var playerHealth = Health(player.Object);
+        var life = playerHealth.Alive && (hunt is null || !IsGhost(player.Object, hunt));
         var tag = memory.Read(unit.Object, 0x98);
         var entry = ReadUInt32LittleEndian(tag.AsSpan(0x90));
         var kind = tag[0x24];
@@ -70,6 +74,25 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var active = sliceIds is { Length: > 0 } && ReadCareAuras(player.Object, tick, true).Overlaps(sliceIds);
             rogue = new(power.Energy, power.Maximum, power.Points, hp.Current, hp.Maximum, active);
         }
+        CombatPower? resource=null;
+        CombatEffects? effects=null;
+        if (attackable && detailTick is { } clock)
+        {
+            if (rogue is null)
+                resource=Observe<CombatPower?>(()=>ManaLayout.ActivePower(player.Object,memory),null);
+            if (sampleEffects && (_effectSource!=(session,target) || unchecked(clock-_effectTick)>=1500))
+            {
+                _effectSource=(session,target);
+                _effectTick=clock;
+                effects=new(clock, Sample(player.Object), Sample(unit.Object));
+                CombatAura[]? Sample(ulong obj) => Observe<CombatAura[]?>(() =>
+                {
+                    var list=new List<CombatAura>();
+                    ReadCareAuras(obj,clock,false,list);
+                    return list.Count>64 ? null : list.Distinct().ToArray();
+                },null);
+            }
+        }
         var reach = attackable ? CombatReach(player.Object) + CombatReach(unit.Object) : 0;
         Require(Valid(player) && Valid(unit) &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
@@ -77,7 +100,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             "监测期间锁定目标发生变化。");
         return (new(target, attackable, claimed, contest, targetOfTarget, pets), casting,
             ReadUInt32LittleEndian(castTimes), ReadUInt32LittleEndian(castTimes.AsSpan(4)),
-            channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach, rogue);
+            channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach, rogue,
+            new CareResource(playerHealth.Current, playerHealth.Maximum),new CareResource(hp.Current,hp.Maximum),
+            resource,effects);
     }
 
     internal SkillObservation<HuntWorld> ReadHunt(SkillGameSession session, WowHuntLayout layout,
@@ -87,7 +112,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
         var player = Resolve(ref _player, manager, 0x60, session.Player, token);
-        var life = Life(player, layout);
+        var ghost = IsGhost(player.Object, layout);
+        var health = ghost ? default : Health(player.Object);
+        var life = ghost ? HuntLife.Ghost : health.Alive ? HuntLife.Alive : HuntLife.Dead;
         var hasActivePet = false;
         var pets = life == HuntLife.Alive && petCombat is not null
             ? ReadLocalPets(session, manager, petCombat, token, out hasActivePet) : [];
@@ -146,6 +173,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             playerLevel)
         {
             LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
+            PlayerHealth = ghost ? null : new CareResource(health.Current, health.Maximum),
             PlayerMana = readPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
             OnTaxi = ReadTaxiFlag(player, taxi), PlayerInCombat = inCombat
         };

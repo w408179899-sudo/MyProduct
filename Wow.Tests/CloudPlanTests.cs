@@ -127,13 +127,23 @@ internal static class CloudPlanTests
             var accounts = new JsonAccountProfileStore(paths.Accounts);
             var schemeStore = new JsonAccountSchemeStore(paths.AccountSchemes);
             var account = new AccountProfile(Guid.NewGuid(), "本地角色", "", null)
-            { SchemeName = "本地方案", Automation = Settings(8).Automation };
+            {
+                SchemeName = "本地方案",
+                Automation = Settings(8).Automation with
+                {
+                    Maintenance = new() { AuctionNpc = new(22, "拍卖师", 1) { CanAuction = true, Position = new(1, 2, 3) } }
+                }
+            };
+            var radar = new CloudNavigationRadarStore(71139, [
+                BuiltInRadarWalls.LocalOnly(new(0, 71139, [], [])),
+                BuiltInRadarWalls.LocalOnly(new(1, 71139, [], []))
+            ]);
             accounts.Update(_ => [account]);
             schemeStore.Update(_ => [new AccountScheme("本地方案", account.Automation)]);
             var setup = new AccountSetup(accounts, null!, new WindowsLoginPasswordProtector());
             var transport = new FormCloudEndpoint();
             using var client = Client(paths, "https://wow.example.test/", Server.TokenA, transport);
-            using var form = new AccountSettingsForm(account, setup, schemeStore, cloud: client)
+            using var form = new AccountSettingsForm(account, setup, schemeStore, cloud: client, radarMaps: radar)
             { Opacity = 0, ShowInTaskbar = false };
             form.Show();
             var local = Find<RadioButton>(form, "localConfigurationSource");
@@ -159,6 +169,9 @@ internal static class CloudPlanTests
             Check(local.Checked && accounts.Load().Single().CloudPlan is null, "Uploading changed the selected source.");
             var uploaded = transport.Saved ?? throw new InvalidOperationException("The upload was not committed.");
             Check(CloudPlanSettings.Read(uploaded).Automation.CleanupRoute.Points[0].X == 8, "Upload omitted route data.");
+            var maps = CloudPlanSettings.Read(uploaded).RadarMaps;
+            Check(maps.Length == 2 && maps[0].RemovedBuiltInWalls?.Length > 0 && maps[1].RemovedBuiltInDoors?.Length > 0,
+                "Upload omitted removed wall or auction map door overrides.");
             cloud.Checked = true;
             var choices = Find<ComboBox>(form, "cloudAccountSchemes");
             WaitFor(() => choices.Items.Count == 1 && bind.Enabled);

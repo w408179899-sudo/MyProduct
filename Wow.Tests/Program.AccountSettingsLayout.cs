@@ -90,6 +90,8 @@ internal static partial class Program
         }
 
         using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
+        reopened.Show();
+        Find<TabControl>(reopened, "huntSettingsTabs").SelectTab("monsterAvoidancePage");
         Require(Find<NumericUpDown>(reopened, "monsterDangerRadius").Value == 31.5m &&
             Find<NumericUpDown>(reopened, "monsterGroupDistance").Value == 22);
         var scheme = System.Text.Json.JsonSerializer.SerializeToElement(schemes.Load().Single().Settings, CloudPlanSettings.Json);

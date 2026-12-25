@@ -51,7 +51,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         var stage = request.Walk ? "acquire_devices" : "read_position";
         long lastPositionReport = 0;
         RouteExecutionProgress? lastWaypoint = null;
-        CoordinateRoute? preparedGround = null;
+        (RoutePosition Start, Lazy<CoordinateRoute?> Route)? preparedGround = null;
         var movementProgress = new NavigationMovementProgress(progress, point => lastWaypoint = point);
         var log = logger ?? NoOpAppLogger.Instance;
         using var navigation = new DmaHuntNavigation(() => request.ClientDirectory, radarMaps, account.Automation.Obstacle,
@@ -105,14 +105,14 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             if (start.OnTaxi == true) throw new InvalidOperationException(UiText.Get("角色正在飞行，请落地后再开始移动。"));
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", start.Position.MapId), PlanningStart: start.Position));
             var initial = TaxiStation.RequiresOrgrimmarFlight(start.Position, request.Destination)
-                ? null : FindGround(start.Position, exclusive);
+                ? null : new Lazy<CoordinateRoute?>(() => FindGround(start.Position, exclusive));
             var reportedFlight = false;
             var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
                 request.Destination, request.Arrival, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
-                initial, log, exclusive, ReportFlight, releaseInput: true).ConfigureAwait(false);
+                null, log, exclusive, ReportFlight, releaseInput: true, deferredGround: initial).ConfigureAwait(false);
             if (end.Position.Point == start.Position.Point)
             {
-                preparedGround = initial;
+                if (initial is { IsValueCreated: true }) preparedGround = (start.Position, initial);
                 return false;
             }
 
@@ -121,9 +121,10 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var walkToken = walking.Token;
             try
             {
-                for (var attempt = 0; ; attempt++)
+                var retries = new WalkReplans();
+                while (true)
                 {
-                    var route = Plan(end.Position, walkToken);
+                    var route = Plan(end.Position, walkToken, taxiLeg: true);
                     if (route.Waypoints.Count == 0) return true;
                     var current = await ReadPointWorldAsync(game, walkToken).ConfigureAwait(false);
                     if (!StillMoving(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 0.75)
@@ -136,8 +137,9 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
                             throw new InvalidOperationException(UiText.Get("规划期间角色状态或地图已变化。"));
                         return true;
                     }
-                    catch (RouteWalkBlockedException error) when (attempt == 0 && !walkToken.IsCancellationRequested)
+                    catch (RouteWalkBlockedException error) when (!walkToken.IsCancellationRequested)
                     {
+                        if (!retries.TryAdd(error.StoppedAt)) throw;
                         end = await ReadPointWorldAsync(game, walkToken).ConfigureAwait(false);
                         if (!StillMoving(end)) throw;
                         if (PlanSideStep(end.Position, error, walkToken) is { } escape)
@@ -219,14 +221,18 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
         };
 
         async Task<RouteExecutionRequest?> PrepareGroundAsync(Func<CancellationToken, Task<RouteFollowPose>> read,
-            CoordinateRoute? candidate, CancellationToken exclusive)
+            (RoutePosition Start, Lazy<CoordinateRoute?> Route)? candidate, CancellationToken exclusive)
         {
             stage = "read_position";
             var start = await read(exclusive).ConfigureAwait(false);
             if (start.IsDead) throw new InvalidOperationException(UiText.Get("角色死亡，地面寻路已停止。"));
-            var known = candidate is not null && candidate.MapId == start.Position.MapId &&
-                RouteFollower.Distance(candidate.Start, start.Position.Point) <= 0.75 && Math.Abs(candidate.Start.Z - start.Position.Point.Z) <= 0.75m
-                ? candidate : null;
+            // Reuse a failed search only at the same point. A successful plan still
+            // needs its own start checked against the latest published position.
+            var known = candidate is { } saved && (saved.Route.Value is { } planned
+                ? planned.MapId == start.Position.MapId && RouteFollower.Distance(planned.Start, start.Position.Point) <= 0.75 &&
+                    Math.Abs(planned.Start.Z - start.Position.Point.Z) <= 0.75m
+                : saved.Start.MapId == start.Position.MapId && saved.Start.Point == start.Position.Point)
+                ? saved.Route : null;
             var route = Plan(start.Position, exclusive, known);
             stage = "confirm_start";
             var current = await read(exclusive).ConfigureAwait(false);
@@ -240,7 +246,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             return request.WalkRoute(route, account.Automation.NavigationReach) with { CameraCalibration = request.CameraCalibration };
         }
 
-        CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation, CoordinateRoute? known = null)
+        CoordinateRoute Plan(RoutePosition position, CancellationToken cancellation, Lazy<CoordinateRoute?>? known = null, bool taxiLeg = false)
         {
             stage = "plan";
             fields["mapId"] = position.MapId;
@@ -252,7 +258,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             progress.Report(new(UiText.Format("正在规划 · 地图 {0}", position.MapId), PlanningStart: position));
             logger?.Info("coordinate_navigation.plan_started", LogFields());
             var planning = Stopwatch.StartNew();
-            var route = known ?? FindGround(position, cancellation) ??
+            var route = (known is null ? FindGround(position, cancellation, taxiLeg) : known.Value) ??
                 throw new InvalidOperationException(UiText.Get("目标没有可达的同层地面路线，请检查目标坐标和 Z 高度。"));
             var end = route.Waypoints.LastOrDefault(route.Start);
             AddPoint(fields, "landing", end);
@@ -275,14 +281,14 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             return route;
         }
 
-        CoordinateRoute? FindGround(RoutePosition position, CancellationToken cancellation)
+        CoordinateRoute? FindGround(RoutePosition position, CancellationToken cancellation, bool taxiLeg = false)
         {
             fields["mapId"] = position.MapId;
             AddPoint(fields, "start", position.Point);
             fields["startCapturedAt"] = position.CapturedAt;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(PlanningBudget);
-            try { return navigation.PlanArrival(position, request.Destination, request.PlanningArrival, deadline.Token); }
+            try { return navigation.PlanArrival(position, request.Destination, request.PlanningArrival, deadline.Token, taxiLeg: taxiLeg); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
             { throw new TimeoutException("点对点寻路超时，移动已停止。"); }
         }

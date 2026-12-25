@@ -16,6 +16,7 @@ internal record HuntMaintenanceCheck(SkillGameSession Session, int BagSlots, int
     bool NeedsRepair, bool HasBrokenEquipment)
 {
     internal bool BagsFull => BagSlots > 0 && FreeBagSlots == 0;
+    internal string? EquipmentSignature { get; init; }
 }
 
 internal sealed record HuntMaintenanceSupplies(SkillGameSession Session, int BagSlots, int FreeBagSlots, QuiverArrowStock Arrows,
@@ -55,6 +56,7 @@ internal interface IHuntMaintenanceSession : IAuctionInventorySession
     bool HasPendingTrade => false;
     Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) => Task.FromResult(true);
     Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token);
+    string? LastEquipmentSignature => null;
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
     Task<HuntMaintenanceCheck> ReadMaintenanceCheckAsync(CancellationToken token);
     Task<QuiverArrowStock?> ReadRefillQuiverAsync(SkillGameSession expected, CancellationToken token);

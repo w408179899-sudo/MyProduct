@@ -103,6 +103,7 @@ internal sealed partial class HuntController
             var repairOnly = frame.PlayerLevel is not >= MinimumMerchantMaintenanceLevel;
             if (repairOnly && !await maintenance.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false))
             {
+                learning?.ObserveEquipment(frame.Session, maintenance.LastEquipmentSignature);
                 _waitingForCriticalSupplies = false;
                 if (State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
                 ResetHearthstone();
@@ -116,6 +117,7 @@ internal sealed partial class HuntController
                 SetState(HuntState.MaintenanceBlocked);
                 return true;
             }
+            learning?.ObserveEquipment(stock.Session, stock.EquipmentSignature);
             _waitingForCriticalSupplies = stock.NeedsRepair;
             if (!stock.NeedsRepair && State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
             var resume = MaintenanceResume(frame);
@@ -469,6 +471,17 @@ internal sealed partial class HuntController
                 }
                 else if (toAuction == HuntMove.Blocked)
                 {
+                    if (trip.City is null && _pointTaxi?.PlanningExhausted == true)
+                    {
+                        // A missing cross-zone route affects the mailbox and auction alike.
+                        FinishTaxiLeg("maintenance");
+                        trip.Progress = null;
+                        trip.RouteFailures = 0;
+                        trip.DeferSupplies = true;
+                        trip.Phase = MaintenancePhase.Return;
+                        logger.Warn("hunt.maintenance.auction_route_deferred");
+                        break;
+                    }
                     if (mailbox is null) return RetryMaintenanceRoute(trip);
                     trip.MailboxVisited = true;
                     trip.RouteFailures = 0;
@@ -631,6 +644,7 @@ internal sealed partial class HuntController
     private async Task<bool> CheckRepairReturnAsync(HuntWorld frame, string reason, CancellationToken token)
     {
         _waitingForCriticalSupplies = await maintenance!.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false);
+        learning?.ObserveEquipment(frame.Session, maintenance.LastEquipmentSignature);
         _nextSupplyCheck = _clock.GetUtcNow() + SupplyCheckInterval;
         if (_waitingForCriticalSupplies)
         {
@@ -794,6 +808,12 @@ internal sealed partial class HuntController
         }
         else if (progress.Advance(remaining, now)) trip.RouteFailures = 0;
 
+        if (trip.City is null && _pointTaxi?.WaitingForMaintenancePlan(destination) == true)
+        {
+            progress.Pause(now);
+            progressMonitor?.WaitingForTaxiRoute();
+            return HuntMove.Interrupted;
+        }
         var moved = await TryTravelForMaintenanceAsync(trip, frame, destination, reach, token).ConfigureAwait(false);
         if (moved == HuntMove.Interrupted && _pointTaxi?.WaitingForRoute == true)
         {
@@ -866,11 +886,13 @@ internal sealed partial class HuntController
         var cityIn = trip.City is not null && !returning && !fixedLeg && !trip.City.InCity(frame.Position.Point);
         var cityOut = trip.City is not null && returning && trip.AtReturnStation && !trip.City.InCity(destination) &&
             trip.City.InCity(frame.Position.Point);
+        CoordinateRoute? PlanGround(HuntMonsterObstacles avoid) => merchant || trip.UsedTaxi
+            ? planner.PlanArrival(frame.Position, destination, RouteArrival.Ground((double)searchReach), token, avoid, taxiLeg: trip.UsedTaxi)
+            : planner.PlanTravelLeg(frame.Position, destination, (double)searchReach, token, avoid);
         var route = fixedLeg ? trip.City!.Plan(frame.Position, destination, planner, monsterObstacles, token, fromInn,
             fromMerchant: returning && trip.Auctioneer is null) :
-            cityIn || cityOut || TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null :
-            merchant ? planner.PlanArrival(frame.Position, destination, RouteArrival.Ground((double)searchReach), token, monsterObstacles) :
-                planner.PlanTravelLeg(frame.Position, destination, (double)searchReach, token, monsterObstacles);
+            cityIn || cityOut || TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ? null : PlanGround(monsterObstacles);
+        var planningTicks = _clock.GetTimestamp() - observedAt;
         if (merchant)
         {
             // Only allow the extra stopping distance when a counter forces a stand away from the NPC.
@@ -889,9 +911,11 @@ internal sealed partial class HuntController
                 }, keepApproaching: keepWalking, ignoreDanger: true).ConfigureAwait(false) is { } flight)
             return flight;
         if (cityIn || cityOut) return HuntMove.Blocked;
+        var detourStarted = _clock.GetTimestamp();
         var detour = !fixedLeg && route is null && trip.Phase == MaintenancePhase.Travel && monsterObstacles.Circles.Count > 0 &&
             trip.Progress is { } routeProgress && RouteFollower.Distance(frame.Position.Point, destination) > MaintenanceDetourRadii[^1]
             ? PlanMaintenanceDetour(frame.Position, destination, routeProgress, monsterObstacles, token) : null;
+        if (detour is not null) planningTicks += _clock.GetTimestamp() - detourStarted;
         var walkRoute = route ?? detour;
         var walkGoal = detour?.Waypoints[^1] ?? destination;
         if (walkRoute is null || walkRoute.MapId != frame.Position.MapId || walkRoute.Waypoints.Count == 0 ||
@@ -900,7 +924,7 @@ internal sealed partial class HuntController
                 preciseEnd: fixedLeg || detour is not null) is not { } request)
         {
             if (liveObstacles.Circles.Count > 0 &&
-                planner.PlanTravelLeg(frame.Position, destination, (double)reach, token, WithBlocks(HuntMonsterObstacles.Empty)) is not null)
+                PlanGround(WithBlocks(HuntMonsterObstacles.Empty)) is not null)
             {
                 trip.RetryAt = _clock.GetUtcNow() + ExplorationRetry;
                 return HuntMove.Interrupted;
@@ -913,6 +937,8 @@ internal sealed partial class HuntController
             return await TryRecoverMaintenanceNavigationAsync(trip, frame, destination, keepWalking, "no_route", token)
                 .ConfigureAwait(false);
         }
+        // Discount only the cost of planning a usable walk. Replanning must not reset time already spent stuck.
+        if (trip.Progress is { } travelProgress) travelProgress.Pause(travelProgress.LastProgress + planningTicks);
         var plannedFrom = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (plannedFrom.Session != frame.Session || plannedFrom.Life != HuntLife.Alive ||
             !AtMaintenancePoint(plannedFrom.Position.Point, walkRoute.Start, 1.5m))

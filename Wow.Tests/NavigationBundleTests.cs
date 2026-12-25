@@ -183,6 +183,14 @@ internal static class NavigationBundleTests
         var reads = 0;
         string NoMap() { reads++; return ""; }
         using var nav = new DmaHuntNavigation(NoMap, null, new(), null, NoOpAppLogger.Instance);
+        using var counter = new DmaHuntNavigation(NoMap, null, new ObstacleSettings
+            { Enabled = true, Segments = [new(1680, -4463, 1690, -4463)] }, null, NoOpAppLogger.Instance);
+        Check(counter.PlanArrival(landing, auction, RouteArrival.Auctioneer, default) is null &&
+            counter.PlanTravelLeg(landing, auction, RouteArrival.Auctioneer.Radius, default) is null &&
+            nav.PlanArrival(landing, auction, RouteArrival.Auctioneer, default) is { RecordedPassages: 1 } && reads == 0,
+            "已测下塔终点接驳要使用内置站位，并保持拍卖师前的手绘墙限制。");
+        Check(nav.PlanArrival(landing, auction with { RecordedAt = landing.CapturedAt }, RouteArrival.Auctioneer, default)
+                is { RecordedPassages: 1 } && reads == 0, "记录时间不应改变同一坐标的内置柜台接驳。");
         foreach (var reach in new[] { (double)IAuctionMailboxSession.AreaReach, CleanupNpcBinding.AuctionApproachReach })
         {
             var actual = landing with { Point = new(1677.59m, -4315.71m, 61.16795m) };
@@ -198,6 +206,8 @@ internal static class NavigationBundleTests
                 800, null, HuntMonsterObstacles.Empty, default, out _);
             Check(plan?.From == village && plan.To == city && reads == 0, "起飞前应直接算出葬影村至奥格瑞玛的接驳。");
         }
+        Check(nav.PlanArrival(landing, auction with { X = auction.X + .05m }, RouteArrival.Auctioneer, default) is null,
+            "缺少现场地形时，未测柜台偏移不能继承已测交互许可，也不能抛出寻路异常。");
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
         try

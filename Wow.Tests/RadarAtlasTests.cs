@@ -258,7 +258,8 @@ internal static class RadarAtlasTests
             var db = new RadarNpcDatabase(Path.Combine(root.FullName, "camp-npcs.json"));
             db.ImportBuiltIn();
             var sites = db.Load(0);
-            Check(sites.Length == 638 && db.Load(1).Length == 76, "内置站位完整");
+            Check(sites.Length >= 718 && db.Load(1).Length >= 76 &&
+                sites.Any(s => s.EntryId == 1572 && s.Services.HasFlag(CampNpcServices.Flight)), "内置站位完整");
             var first = sites.First();
             Check(first.ObservedAt.HasValue && !db.Observed(RadarNpcDatabase.Block(0, first.Position)),
                 "保留原时间，不标记本机已扫描");

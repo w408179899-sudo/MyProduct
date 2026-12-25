@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -15,6 +17,12 @@ internal static class CollisionStepTests
     internal static void ArrivalPriority()
     {
         var grid = Build();
+        // The float estimate from -3.2 rounds to .5, but the published point is outside.
+        var precise = new HuntRoutePoint(-2.69999999m, 0, 0);
+        var near = grid.Search(Street, precise, .5, null, default);
+        if (near is null || near.Waypoints[^1].X != -2.8m ||
+            PathRecordingBuffer.Distance(near.Waypoints[^1], precise) > .5)
+            throw new InvalidOperationException("候选站位复算超出半径时应继续寻找更近的落点。");
         var route = grid.Search(Street, Upper, 3.15, null, default, acceptLanding: _ => true);
         if (route is null || PathRecordingBuffer.Distance(route.Waypoints[^1], Upper) > .85)
             throw new InvalidOperationException("可直达时不应停在范围边缘");
@@ -86,10 +94,14 @@ internal static class CollisionStepTests
             grid.Search(Street, Upper, .5, exclusion, default) is not null ||
             grid.Search(Street, Upper, .5, null, default) is null)
             throw new InvalidOperationException("台阶应支持双向行走，每次搜索仍需单独检查动态障碍。");
+        var narrow = HuntMonsterObstacles.Empty.WithForecasts([new(new(-3.8m, 0, 0), .04m, 1, true)]);
+        if (grid.Search(Street, Upper, .5, narrow, default) is not { } detour || narrow.Blocks(detour))
+            throw new InvalidOperationException("相邻两格之间的小禁区不能漏检。");
     }
 
     internal static void RejectBarriers()
     {
+        CheckGridCorners();
         Reject("只有矮墙", Build(fence: true), Upper with { Z = 0 });
         Reject("缺少上层落脚面", Build(gap: true), Upper);
         Reject("踏面上方有低顶", Build(ceiling: true), Upper);
@@ -99,6 +111,55 @@ internal static class CollisionStepTests
         {
             if (grid.Trace(Street.Point, goal) is not null || grid.Search(Street, goal, .5, null, default) is not null)
                 throw new InvalidOperationException($"{name}时不应接通两侧地面。");
+        }
+    }
+
+    private static void CheckGridCorners()
+    {
+        // The A* detour around the missing middle cell must survive waypoint shortening.
+        var mesh = new TriangleGeometry();
+        for (var x = -5; x <= 5; x++)
+        for (var y = -5; y <= 5; y++)
+            if (x != 0 || y != 0) Cell(x, y, 0);
+        var grid = new CollisionWalkGrid(new(-2,-2,0), new(2,2,0), (_, _, _, _) => mesh, default);
+        Walkable(grid, new(-.8m,-.4m,0), new(0,.4m,0), .05);
+
+        // The side cells connect to the low corner, but not to the opposite raised corner.
+        mesh = new TriangleGeometry();
+        Cell(0, 0, 0);
+        Cell(1, 0, -.5f);
+        Cell(0, 1, -.5f);
+        Cell(1, 1, .5f);
+        var high = new HuntRoutePoint(.4m, .4m, .5m);
+        grid = new(default, high, (_, _, _, _) => mesh, default);
+        if (grid.Trace(default, high) is not null || grid.Trace(high, default) is not null ||
+            grid.Search(new(0, default, default), high, .05, null, default) is not null)
+            throw new InvalidOperationException("对角两侧落差过大，不得从低层斜穿至高层。");
+
+        void Cell(int x, int y, float height)
+        {
+            var px = x * .4f;
+            var py = y * .4f;
+            var i = mesh.VertexCount;
+            mesh.AddVertex(new(px - .18f, height, py - .18f));
+            mesh.AddVertex(new(px - .18f, height, py + .18f));
+            mesh.AddVertex(new(px + .18f, height, py + .18f));
+            mesh.AddVertex(new(px + .18f, height, py - .18f));
+            mesh.AddTriangle(i, i + 1, i + 2);
+            mesh.AddTriangle(i, i + 2, i + 3);
+        }
+    }
+
+    private static void Walkable(CollisionWalkGrid grid, HuntRoutePoint start, HuntRoutePoint end, double radius)
+    {
+        var leg = grid.Search(new(0, start, default), end, radius, null, default)
+            ?? throw new InvalidOperationException($"缺少可达路线 {start} -> {end}");
+        var prior = start;
+        foreach (var point in leg.Waypoints)
+        {
+            if (grid.Trace(prior, point, leg.StartCorrection == point) is not { } hit || Math.Abs(hit.End.Z - point.Z) > .1m)
+                throw new InvalidOperationException($"压缩后的拐角无法连续行走 {prior} -> {point}");
+            prior = point;
         }
     }
 
@@ -167,8 +228,121 @@ internal static class CollisionStepTests
         }
     }
 
+    internal static void VerifyIronforgeTaxi(string directory)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(folder.FullName, "camp-npcs.json");
+            var log = new InMemoryAppLogger();
+            var cursor = 0;
+            using var nav = new DmaHuntNavigation(() => directory, null, new(), new NavigationMeshCache(folder.FullName),
+                log, npcFile: file) { SmoothNavigation = true };
+            Check(new(-5345.445m,-2933.259m,324.361m), new(-4963.188m,-904.619m,505.0881m), 38, 1572, 1573);
+            Check(new(-4960.676m,-908.723m,503.8368m), new(-5138.221m,-2774.372m,332.4728m), 2.25, 1573, 1572);
+            var hub = TaxiStation.Catalog.Single(s => s.EntryId == 1573);
+            var exact = hub.Landing with { X = hub.Landing.X + 196.8m, Y = hub.Landing.Y + 262.4m };
+            var far = hub.Landing with { X = hub.Landing.X + 228, Y = hub.Landing.Y + 304 };
+            if (!CollisionWalkGrid.WithinDistance(hub.Landing, exact, CollisionWalkGrid.MaxDistance) ||
+                !CollisionWalkGrid.WithinDistance(hub.Landing, far, CollisionWalkGrid.MaxTaxiDistance) ||
+                CollisionWalkGrid.WithinDistance(hub.Landing, far with { X = far.X + .01m }, CollisionWalkGrid.MaxTaxiDistance))
+                throw new InvalidOperationException("接驳网格应包括 328 和 380 码边界，不能扩大到更远目标。");
+            var trainer = RadarAtlas.Reference(0).Marks.Single(m => m.Entry == 5147);
+            var stand = ColdWalk("1573 -> 5147", hub.Landing, trainer.Point, trainer.ServiceArrival!.Value);
+            ColdWalk("5147 -> 1573", stand, hub.Master, RouteArrival.FlightMaster);
+            var mage = RadarAtlas.Reference(0).Marks.Single(m => m.Entry == 7312);
+            var beside = new RoutePosition(0, new(-4612.839m, -928.1461m, 501.0674m), DateTimeOffset.UtcNow);
+            var range = mage.ServiceArrival!.Value;
+            if (nav.PlanArrival(beside, mage.Point, range, default) is not { Waypoints.Count: 0 })
+                throw new InvalidOperationException("同层已在训练师交互范围，应原地到达。");
+            if (nav.PlanArrival(beside with { Point = beside.Point with { Z = 504.2m } }, mage.Point, range, default)
+                is { Waypoints.Count: 0 })
+                throw new InvalidOperationException("训练师在另一层时不可原地到达。");
+
+            HuntRoutePoint ColdWalk(string stage, HuntRoutePoint start, HuntRoutePoint goal, RouteArrival limit)
+            {
+                using var cold = new DmaHuntNavigation(() => directory, null, new(), null, log) { SmoothNavigation = true };
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var timer = Stopwatch.StartNew();
+                try
+                {
+                    var leg = cold.PlanArrival(new(0, start, DateTimeOffset.UtcNow), goal, limit, budget.Token, taxiLeg: true);
+                    if (leg is not { Waypoints.Count: > 0, SmoothGround: { } ground } || !limit.Contains(leg.Waypoints[^1], goal))
+                        throw new InvalidOperationException($"长距离斜向接驳失败 {stage}");
+                    var trace = ground.Open();
+                    var prior = start;
+                    foreach (var waypoint in leg.Waypoints)
+                    {
+                        if (trace(prior, waypoint) is not { } hit || Math.Abs(hit.End.Z - waypoint.Z) > .1m)
+                            throw new InvalidOperationException($"斜向接驳地面断开 {stage} {prior} -> {waypoint}");
+                        prior = waypoint;
+                    }
+                    return prior;
+                }
+                finally { Report($"cold {stage}", timer.ElapsedMilliseconds); }
+            }
+
+            void Check(HuntRoutePoint start, HuntRoutePoint end, double reach, uint from, uint to)
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                var timer = Stopwatch.StartNew();
+                var plan = PointTaxiRoute.Choose(nav, new(0, start, DateTimeOffset.UtcNow), end, RouteArrival.Ground(reach),
+                    800, null, HuntMonsterObstacles.Empty, budget.Token, out var reason, Guid.NewGuid(), (stage, fields) =>
+                    {
+                        if (stage == "leg") Report($"choose {fields["stage"]} {fields["station"]}", fields["legMs"]);
+                    }, purpose: "maintenance");
+                Console.WriteLine($"Choose {from} -> {to} {reason} elapsedMs={timer.ElapsedMilliseconds}");
+                if (plan?.From.EntryId != from || plan.To.EntryId != to || plan.To.Verified || File.Exists(Path.ChangeExtension(file, ".db")))
+                    throw new InvalidOperationException($"缺少本地资料时接驳失败 {from} -> {to} {reason}");
+                // The worker replans both walks from fresh coordinates, outside PointTaxiRoute.Choose.
+                Walk($"departure {from}", start, plan.From.Master, RouteArrival.FlightMaster);
+                Walk($"landing {to}", plan.To.Landing, end, RouteArrival.Ground(reach));
+                Console.WriteLine($"Verified {from} -> {to}, estimated travel {plan.Seconds:F1}s");
+            }
+
+            void Walk(string stage, HuntRoutePoint origin, HuntRoutePoint to, RouteArrival limit)
+            {
+                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var timer = Stopwatch.StartNew();
+                var first = cursor;
+                try
+                {
+                    var actual = origin with { X = origin.X + .05m };
+                    var leg = nav.PlanArrival(new(0, actual, DateTimeOffset.UtcNow), to, limit, budget.Token, taxiLeg: true);
+                    if (leg is not { Waypoints.Count: > 0 } || leg.Start != actual || !limit.Contains(leg.Waypoints[^1], to))
+                        throw new InvalidOperationException($"实际步行阶段接驳失败 {stage} {actual} -> {to}");
+                    if (!log.Entries.Skip(first).Any(e => e.EventName == "hunt.navigation.collision_grid" &&
+                        e.Fields["cached"] is true && e.Fields["result"] is "planned"))
+                        throw new InvalidOperationException($"接驳重规划未复用选站的静态网格 {stage}");
+                }
+                finally { Report($"walk {stage}", timer.ElapsedMilliseconds); }
+            }
+
+            void Report(string stage, object? elapsed)
+            {
+                var entries = log.Entries;
+                var grid = entries.Skip(cursor).LastOrDefault(e => e.EventName == "hunt.navigation.collision_grid");
+                var detail = grid?.Fields is { } f ? $"gridMs={f["elapsedMs"]} gridReadyMs={f["gridReadyMs"]} " +
+                    $"margin={f["gridMargin"]} cached={f["cached"]} phase={f["phase"]} result={f["result"]}" : "grid=none";
+                Console.WriteLine($"{stage} elapsedMs={elapsed:F0} {detail}");
+                cursor = entries.Count;
+            }
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static void VerifyIronforge(string directory)
     {
+        using (var archive = BundledNavigationArchive.Open(directory))
+        {
+            var terrain = new WowMapGeometry(archive, 0);
+            var grid = new CollisionWalkGrid(new(-4821,-1157,502), new(-4740,-1116,502),
+                (x, y, x2, y2) => terrain.Read(x, y, x2, y2, default), default);
+            Walkable(grid, new(-4752.1m,-1143.8m,502.208m), new(-4758.2m,-1133.4m,502.3182m), .5);
+            Walkable(grid, new(-4753.5m,-1138.4m,502.5164m), new(-4737.2m,-1116.1m,502.2126m), .5);
+            Walkable(grid, new(-4820.6m,-1156.6m,502.2114m), new(-4796.5m,-1161m,502.5164m), .5);
+            Walkable(grid, new(-4860m,-1138.3m,502.1792m), new(-4846.1m,-1154m,502.1789m), .5);
+        }
         var start = new RoutePosition(0, new(-4926.515m, -950.5002m, 501.56m), DateTimeOffset.UnixEpoch);
         var log = new InMemoryAppLogger();
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "ironforge-test-mesh"));

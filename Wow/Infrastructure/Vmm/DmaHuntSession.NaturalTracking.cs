@@ -14,7 +14,7 @@ internal sealed partial class DmaHuntSession
 
     private async Task<bool> SelectWithNaturalTrackingAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
         decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard,
-        Action? onSelectionOutOfRange, Action? onMouseMiss, CancellationToken token)
+        Action? onSelectionOutOfRange, Action? onMouseMiss, Action? onSelectionBlocked, CancellationToken token)
     {
         var timer = Stopwatch.StartNew();
         var samples = 0;
@@ -24,7 +24,7 @@ internal sealed partial class DmaHuntSession
         var blockReason = "tracking_target_changed";
         await snapshots.TryHuntInputAsync(expected, static (_, _) => Task.FromResult(false), token,
             action: HuntInput.SelectEnemy, selection: candidate, selectionReach: reach, requireAttacker: requireAttacker,
-            onSelectionOutOfRange: onSelectionOutOfRange,
+            onSelectionOutOfRange: onSelectionOutOfRange, onSelectionBlocked: onSelectionBlocked,
             aim: (now, _, _) => { initialized = CanSelect(expected, now, petEnemy, candidate, true); return Task.FromResult(false); })
             .ConfigureAwait(false);
         if (!initialized) return false;

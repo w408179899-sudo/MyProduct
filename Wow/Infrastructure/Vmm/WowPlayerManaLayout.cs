@@ -34,20 +34,36 @@ internal sealed record WowPlayerManaLayout(uint ClassOffset, uint IndexTable, ui
         }
     }
 
-    internal CareResource ReadPlayerMana(ulong player, WowSkillMemory memory)
+    internal CareResource ReadPlayerMana(ulong player, WowSkillMemory memory) => ReadPower(player,memory,0);
+
+    internal CombatPower? ActivePower(ulong player, WowSkillMemory memory)
     {
-        const int manaPowerType = 0;
+        // Keep native units (including rage). Never assume the visible resource is mana.
+        var identity=memory.ReadUncached(player + ClassOffset,5);
+        var type=identity[4];
+        if (type >= TypesPerClass) return null;
+        var value=ReadPower(player,memory,type,identity[0]);
+        if (value.Maximum<=0) return null;
+        var verified=memory.ReadUncached(player + ClassOffset,5);
+        return verified[0]==identity[0] && verified[4]==type ? new(type,value.Current,value.Maximum) : null;
+    }
+
+    private CareResource ReadPower(ulong player, WowSkillMemory memory, byte powerType, byte? observedClass=null)
+    {
         const int maxClassId = 13;
         const int powerSlots = 7;
-        var classId = memory.Read(player + ClassOffset, 1)[0];
+        var classId = observedClass ?? memory.Read(player + ClassOffset, 1)[0];
         Require(classId is > 0 and <= maxClassId, "蓝量读取的角色职业无效。");
         var table = Pointer(memory.Relative(IndexTable, sizeof(ulong)));
-        var entry = (uint)((classId - 1) * TypesPerClass + manaPowerType);
+        var entry = (uint)((classId - 1) * TypesPerClass + powerType);
         var index = ReadInt32LittleEndian(memory.Read(table + entry * sizeof(int), sizeof(int)));
         if (index == -1) return default;
         Require(index is >= 0 and < powerSlots, "该职业没有有效的蓝量索引。");
         var slot = (uint)index * sizeof(int);
-        return ReadSlot(player, memory, slot);
+        if(observedClass is null) return ReadSlot(player, memory, slot);
+        var maximum=ReadInt32LittleEndian(memory.ReadUncached(player+MaximumOffset+slot,4));
+        var current=ReadInt32LittleEndian(memory.ReadUncached(player+CurrentOffset+slot,4));
+        return current>=0 && current<=maximum ? new(current,maximum) : default;
     }
 
     internal (int Energy, int Maximum, int Points)? ReadRogue(ulong player, WowSkillMemory memory)

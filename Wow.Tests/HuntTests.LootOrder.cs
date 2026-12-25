@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Application.Skills;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -7,6 +8,12 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    private sealed class BattleResults : ICombatSink
+    {
+        public List<CombatRecord> Completed { get; } = [];
+        public void Enqueue(CombatRecord record) => Completed.Add(record);
+    }
+
     internal static async Task HuntsLootAfterDefenseInterruptsTargetLossAsync(bool enableLoot, bool originalDead)
     {
         var original = FreeMonster("丢锁的原怪", 15, 0.5m);
@@ -15,8 +22,11 @@ internal static partial class HuntTests
         var game = FreeGame(original);
         var clock = new Clock();
         var kills = 0;
+        var samples = new BattleResults();
+        var learner = new CombatLearningSession(4, samples, NoOpAppLogger.Instance, CombatLearningMode.Shadow, clock);
         var bot = new HuntController(Settings with { Mode = HuntMode.Free, EnableLoot = enableLoot },
-            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), onKillConfirmed: () => kills++);
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation(), onKillConfirmed: () => kills++,
+            learning: learner);
 
         await bot.TickAsync(default);
         ConfirmTarget(game, original);
@@ -52,6 +62,8 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
         }
         Check(kills == (originalDead ? 3 : 2), $"清完防守后只统计已确认的死亡，实际为 {kills}。");
+        Check(samples.Completed.Count == 3 && samples.Completed.Count(x => x.Outcome == "kill") == kills &&
+              samples.Completed.All(x => x.Contested), "延迟确认的原目标应独立结算，防守交叉战斗不参与学习。");
         Check(game.LootTargets.SequenceEqual(expected), "启用拾取时按距离拾取同一批已确认的尸体，每具只发一次。");
 
         async Task EngageThreatAsync(NearbyMonster threat)
@@ -78,13 +90,108 @@ internal static partial class HuntTests
         await VerifyNearestLootOrderAsync([first, second, nearest], [nearest, second, first]);
     }
 
-    private static async Task VerifyNearestLootOrderAsync(NearbyMonster[] kills, NearbyMonster[] expected, Guid skinOnly = default)
+    internal static async Task LootBlockedTwiceAsync(bool slow = false, bool stop = false, bool relocated = false)
+    {
+        var unit = FreeMonster("墙后", 15, 8);
+        var game = FreeGame(unit);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation { ClearLoot = (_, _) => false, Near = (_, _, _) => null };
+        var log = new InMemoryAppLogger();
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free }, game, log, [], [], clock, nav);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, unit);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
+        game.Monsters = new(Scope, []);
+        game.Corpses[unit.Id] = new(unit.Position!.Value, true, false);
+        using var cancel = new CancellationTokenSource();
+        if (slow || stop)
+            nav.BeforeNear = token =>
+            {
+                if (stop) cancel.Cancel();
+                Check(token.WaitHandle.WaitOne(TimeSpan.FromSeconds(3)), "单次寻路应在两秒左右取消");
+                token.ThrowIfCancellationRequested();
+            };
+        try
+        {
+            for (var i = 0; i < 5; i++)
+            {
+                await bot.TickAsync(cancel.Token);
+                if (i == 0 && relocated)
+                    game.World = game.World with { Position = game.World.Position with { Point = new(3, 0, 0) } };
+                clock.Advance(600);
+            }
+        }
+        catch (OperationCanceledException) when (stop && cancel.IsCancellationRequested)
+        {
+            Check(nav.NearObstacles.Count == 1 && game.LootActions.Count == 0, "主动取消不得重试");
+            return;
+        }
+        Check(!stop && nav.NearObstacles.Count == (relocated ? 3 : 2) && game.LootActions.Count == 0,
+            $"连续两次找不到路应跳过，实际规划 {nav.NearObstacles.Count} 次");
+        var failures = log.Entries.Where(e => e.EventName == "hunt.loot.plan_failed").ToArray();
+        var end = log.Entries.Single(e => e.EventName == "hunt.loot.unconfirmed").Fields;
+        Check(failures.Length == nav.NearObstacles.Count &&
+            failures.All(e => Equals(e.Fields["evidence"], slow ? "plan_timeout" : "no_valid_route")) &&
+            end["reason"] is "approach_failed" && end["queueSize"] is 1 && end["planFailures"] is 2 &&
+            end["distance"] is double && end["heightDelta"] is decimal && end["submitted"] is false,
+            "日志应区分规划超时与无路，包含距离、高差、队列数量、失败次数和未提交状态");
+    }
+
+    internal static async Task LootResumeDefenseAsync(bool submitted)
+    {
+        var original = FreeMonster("第一只", 15, 2);
+        var threat = FreeMonster("反击目标", 15, 1) with { Target = Scope.Player };
+        var game = FreeGame(original);
+        var clock = new Clock();
+        var nav = new FakeHuntNavigation { ClearLoot = (_, _) => submitted, Near = (_, _, _) => null };
+        var bot = FreeBot(game, clock, nav);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, original);
+        await bot.TickAsync(default);
+        game.Corpses[original.Id] = new(original.Position!.Value, true, false);
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+        Check(submitted ? game.LootTargets.SequenceEqual([original.Id]) : nav.NearObstacles.Count == 1,
+            "打断前已发键或正在规划");
+        game.Monsters = new(Scope, [threat]);
+        await bot.TickAsync(default);
+        ConfirmTarget(game, threat);
+        game.World = game.World with { Target = game.World.Target with { Defending = true } };
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.Fight, "拾取时优先反击");
+        clock.Advance(22000);
+        nav.ClearLoot = (_, _) => true;
+        game.Corpses[threat.Id] = new(threat.Position!.Value, true, false);
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, []);
+        for (var i = 0; i < 12; i++)
+        {
+            foreach (var id in game.LootTargets) game.Corpses[id] = game.Corpses[id] with { Lootable = false };
+            clock.Advance(650);
+            await bot.TickAsync(default);
+        }
+        Guid[] expected = submitted ? [original.Id, threat.Id] : [threat.Id, original.Id];
+        Check(game.LootTargets.SequenceEqual(expected), "未发键的重新排序，已发键的不得重发");
+    }
+
+    internal static async Task LootVisibleFirstAsync()
+    {
+        var blocked = FreeMonster("墙后", 15, 5);
+        var clear = FreeMonster("可直达", 15, 10);
+        await VerifyNearestLootOrderAsync([blocked, clear], [clear, blocked], blockedAtOrigin: blocked.Position);
+    }
+
+    private static async Task VerifyNearestLootOrderAsync(NearbyMonster[] kills, NearbyMonster[] expected, Guid skinOnly = default, HuntRoutePoint? blockedAtOrigin = null)
     {
         var pet = Guid.NewGuid();
         var game = FreeGame(kills[0]);
         game.World = game.World with { LocalPets = [new(pet, Guid.Empty, InCombat: false)] };
         var clock = new Clock();
-        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
+        var origin = game.World.Position.Point;
+        var nav = new FakeHuntNavigation { ClearLoot = (from, target) => from.Point != origin || target != blockedAtOrigin };
+        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
 
         await bot.TickAsync(default);
         for (var i = 0; i < kills.Length; i++)

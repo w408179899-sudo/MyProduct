@@ -60,17 +60,16 @@ internal static class GameAutoLoginTests
         var checks = 0;
         Task<bool> Launch(int allowed) => WowGameLoginSession.LaunchAsync(input, button,
             _ => Task.FromResult(++checks <= allowed), ct => ct.ThrowIfCancellationRequested(), default);
-        Require(!await Launch(2) && input.LeftButtons.Count == 0);
-        Require(moves.SequenceEqual([(-1280, -720), (151, 585)]));
-        checks = 0;
-        Require(await Launch(3) && input.LeftButtons.SequenceEqual(["down", "up"]));
+        Require(!await Launch(2) && moves.Count == 2 && input.LeftButtons.Count == 0);
         moves.Clear();
         checks = 0;
-        Require(await WowGameLoginSession.LaunchAsync(input, button, _ => Task.FromResult(++checks <= 45),
-            ct => ct.ThrowIfCancellationRequested(), default, offlineRest: true));
+        Require(!await Launch(44) && moves.Count == 44 && input.LeftButtons.Count == 0);
+        moves.Clear();
+        checks = 0;
+        Require(await Launch(45));
         Require(checks == 45 && moves.Count == 44 && moves.Take(24).All(m => m == (-80, 80)));
         Require(moves.Skip(24).Sum(m => m.Item1) == 151 && 719 + moves.Skip(24).Sum(m => m.Item2) == 572);
-        Require(input.LeftButtons.SequenceEqual(["down", "up", "down", "up"]));
+        Require(input.LeftButtons.SequenceEqual(["down", "up"]));
     }
 
     internal static void SelectionUsesGameCursor()

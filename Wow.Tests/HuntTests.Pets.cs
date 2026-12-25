@@ -1263,8 +1263,33 @@ internal static partial class HuntTests
             "目标在发键前重新拉远时，远程许可不能用于近战动作。");
 
         memory.SetMonsterPosition(6);
-        Check((await provider.ReadAsync(token)).ReadyKey(hawk.SpellId) is null,
-            "在远程与近战出手距离之间时，雄鹰等待接近。");
+        // The shot button selects the mode. Summon Hawk itself is not a shot.
+        var inRange = true;
+        source.CombatRead = () =>
+        {
+            var observed = reader.ObserveCombat(Scope, default);
+            var actions = observed.CombatActions!;
+            return observed with { CombatActions = actions with
+            {
+                Spells = actions.Spells.Select(spell => spell.SpellId == aimed.SpellId
+                    ? spell with { CheckShot = true, HotkeyInRange = inRange } : spell).ToImmutableArray()
+            } };
+        };
+        var gray = await provider.ReadAsync(token);
+        Check(gray.HunterRange == HunterRange.InRange && gray.ReadyKey(hawk.SpellId) == "D2" &&
+            !gray.IsMeleeReady(hawk.SpellId), "6 码射击仍在射程内时，雄鹰保留远程许可。");
+        await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(gray, token);
+        Check(input.Keys.SequenceEqual(["D2", "D2", "D2"]), "6 码保持远程轮转时应能召唤雄鹰。");
+
+        inRange = false;
+        var red = await provider.ReadAsync(token);
+        Check(red.HunterRange == HunterRange.TooClose &&
+            red.MeleeUnavailableReason(hawk.SpellId) == SkillReadiness.OutsideMeleeReach,
+            "6 码射击变红时转入近战接近，尚未达到 2.5 码。");
+        await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(red, token, melee: true);
+        Check(await provider.TryCastAsync(red, hawk.SpellId, token, melee: true) is null && input.Keys.Count == 3,
+            "近战轮转和临发复核不能借用雄鹰的远程许可。");
+        source.CombatRead = () => reader.ObserveCombat(Scope, default);
         memory.SetCombatTick(2000);
         foreach (var distance in new[] { 15, 2 })
         {

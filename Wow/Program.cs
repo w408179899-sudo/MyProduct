@@ -3,7 +3,9 @@ using System.Text.Json;
 using Wow.Application.Accounts;
 using Wow.Application.Hardware;
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using Wow.Core.Localization;
+using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Desktop.Hardware;
 using Wow.Desktop.Shared;
@@ -22,9 +24,108 @@ namespace Wow;
 
 internal static class Program
 {
+    private static long VerifyGuidedComparison(CombatStep step)
+    {
+        // Isolated in-memory self-test. No encounter or credit enters a role profile.
+        const string kit="check-gear", scope=kit+".13";
+        var policy=new CombatEvolution(1);
+        var model=new CombatSequenceModel();
+        for (int i=0;i<9;i++)
+        {
+            var observation=policy.Choose("sequence",scope+".n3.p2.h"+i+".m2.e1.s1757",
+                "1757",["1757","6760"],false,true);
+            policy.Observe(observation,2500,false,true);
+            model.Learn(kit,[step with {Health=160},
+                step with {OffsetMs=500,Tick=491,Points=3,Health=100},
+                step with {OffsetMs=3300,Tick=3291,Points=4,Health=45,SpellId=6760}],3800);
+        }
+        var discovery=model.Discover(kit,[1757],100,287,55,3,1757,6760);
+        var arm=policy.Choose("sequence",scope+".n3.p3.h3.m2.e1.s1757","1757",["1757","6760"],
+            true,true,discover:discovery.Eligible);
+        policy.Observe(arm,2100,false,true);
+        var recovered=CombatEvolution.Restore(policy.Save());
+        var trace=new CombatSequenceTrace {Discovery=discovery};
+        var encoded=JsonSerializer.SerializeToUtf8Bytes(trace);
+        if (arm is not {Guided:true,SharedCredits:9,Trial:true,Selected:"6760"} ||
+            recovered is not {LoadFailed:false,Trials:1} || recovered.ReadyToExplore(scope,"1757","6760") ||
+            JsonSerializer.Deserialize<CombatSequenceTrace>(encoded)?.Discovery is not
+                {Eligible:true,LocalBuilders:9,Followups:9})
+            throw new InvalidDataException("Guided trial or credit restoration failed.");
+        return recovered.Trials;
+    }
+
+    // The release pipeline runs the actual apphost without a game, account, database or trainer.
+    private static int VerifyCombatModel()
+    {
+        using var output = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false));
+        try
+        {
+            var model = RogueLearningModel.Load();
+            var state = new RogueObservation(36, 287, 55, 2, 1757, 6760);
+            var prediction = model.Predict(state);
+            if (model.Samples <= 0 || !(prediction.BuildMs > 0 && prediction.FinishMs > 0))
+                throw new InvalidDataException("Embedded model must predict both configured rogue actions.");
+            var step = new CombatStep(10, 1, 36, 287, 55, 2, 1757, 6760, 1757, 0, 1757, "Build", "confirmed")
+                { Candidates = [1757, 6760] };
+            var encoded = JsonSerializer.SerializeToUtf8Bytes(new[] { step });
+            using var payload = JsonDocument.Parse(encoded);
+            if (payload.RootElement[0].GetProperty("SpellId").GetUInt32() != step.SpellId ||
+                JsonSerializer.Deserialize<CombatStep[]>(encoded) is not { } steps ||
+                RogueLearningModel.TrainingRows(steps, 250).Count() != 1)
+                throw new InvalidDataException("Combat learning record failed round trip.");
+            var evolution = new CombatEvolution(42);
+            var choice = evolution.Choose("melee", "self-check", "build", ["build","finish"], false, true);
+            var timeline = new BattleTimeline { Actions = { new(choice, 10, 1, 36, 2, 55, 1.5) { Result = "confirmed" } } };
+            var seed = CombatSequenceModel.LoadSeed();
+            var personal = new CombatSequenceModel();
+            var second = step with { OffsetMs = 250, Tick = 241, Health = 21, Points = 3, SpellId = 6760 };
+            if (personal.Learn("self", [step, second], 650) != 2)
+                throw new InvalidDataException("Sequence update failed.");
+            var ranking = personal.Rank("self", [1757], 21, 287, 55, 3, [1757,6760]);
+            timeline.Sequences.Add(new() { Prefix = [1757], Baseline = 1757, Suggested = 6760,
+                Selected = 1757, Actual = 1757, Estimates = ranking });
+            var recovered = JsonSerializer.Deserialize<BattleTimeline>(JsonSerializer.SerializeToUtf8Bytes(timeline));
+            evolution.Observe(choice, 240, false, true);
+            var checkpoint = new CombatProgress { Battles = 1, Sequences = personal }.Save(evolution);
+            var progress = CombatProgress.Read(checkpoint);
+            var restored = CombatEvolution.Restore(progress.Policy);
+            if (progress.Sequences?.Samples != 2 || recovered?.Sequences is not
+                [{ Prefix:[1757], Estimates:[{ SpellId:6760, MatchedDepth:1, ExpectedMs:400 }, _] }])
+                throw new InvalidDataException("Sequence ranking or checkpoint failed self-check.");
+            if (recovered?.Actions is not [{ Choice.Selected: "build", Result: "confirmed" }] ||
+                restored.LoadFailed || restored.Samples != 1 ||
+                !CombatEvolution.Restore([255, 255, 255]).LoadFailed)
+                throw new InvalidDataException("Online combat model or timeline failed self-check.");
+            using var resource = typeof(RogueLearningModel).Assembly.GetManifestResourceStream(RogueLearningModel.ResourceName)
+                ?? throw new InvalidDataException("Missing embedded rogue model.");
+            using var sequences = typeof(CombatSequenceModel).Assembly.GetManifestResourceStream(CombatSequenceModel.Resource)
+                ?? throw new InvalidDataException("Missing embedded sequences.");
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                model = RogueLearningModel.ModelName,
+                evolution = CombatEvolution.Version, onlineRoundTrip = restored.Samples,
+                guidedRoundTrip = VerifyGuidedComparison(step),
+                sequence = seed.Version, sequenceSamples = seed.Samples, sequencePatterns = seed.Patterns,
+                sequenceSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(sequences)),
+                samples = model.Samples,
+                sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(resource)),
+                buildMs = prediction.BuildMs, finishMs = prediction.FinishMs, trusted = prediction.Trusted
+            }));
+            return 0;
+        }
+        catch (Exception error)
+        {
+            using var errors = new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false));
+            errors.WriteLine(error.Message);
+            return 1;
+        }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--verify-combat-model"])
+            return VerifyCombatModel();
         if (args is ["--probe-ft601", var endpoint])
         {
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
@@ -351,7 +452,7 @@ internal static class Program
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
                         attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
-                        restUntil: rhythm.RestUntil,
+                        restUntil: rhythm.RestUntil, learningAccount: id,
                         reportActivity: activity.Report, reportBehavior: activity.ReportBehavior, live: live, updateNavigation: run =>
                         {
                             automation = run.Automation;

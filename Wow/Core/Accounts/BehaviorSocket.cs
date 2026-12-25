@@ -3,7 +3,7 @@ using System.Reflection;
 namespace Wow.Core.Accounts;
 
 internal enum PanelKey { M, L, P, O, U, C, J, K }
-internal enum BehaviorGroup { Movement, Panels, Bags, Rest, Selection }
+internal enum BehaviorGroup { Movement, Panels, Bags, Rest, Selection, Combat }
 
 // Keep IDs and enum names stable: IPC uses IDs, seeded model streams use names.
 internal enum BehaviorSocket
@@ -58,6 +58,25 @@ internal enum BehaviorSocket
 
     [Slider(BehaviorGroup.Selection, "混合选怪鼠标偏好", "Mouse preference in mixed mode")]
     MousePreference = 23,
+
+    [Slider(BehaviorGroup.Combat, "偏好近处目标", "Prefer nearby targets", "positioning", .35)]
+    CombatDistance = 24,
+    [Slider(BehaviorGroup.Combat, "偏好朝向内目标", "Prefer targets ahead", "positioning", .35)]
+    CombatDirection = 25,
+    [Slider(BehaviorGroup.Combat, "偏好区域中心", "Prefer area center")]
+    CombatCenter = 26,
+    [Slider(BehaviorGroup.Combat, "提前接敌倾向", "Early engagement")]
+    CombatEngage = 27,
+    [Slider(BehaviorGroup.Combat, "猎人起手冷却替补", "Hunter opener on cooldown")]
+    CombatOpener = 28,
+    [Slider(BehaviorGroup.Combat, "节省能量倾向", "Conserve energy")]
+    CombatResource = 29,
+    [Slider(BehaviorGroup.Combat, "提前终结倾向", "Early finisher", "sustained", -.35)]
+    CombatFinisher = 30,
+    [Slider(BehaviorGroup.Combat, "切割收益偏好", "Slice and Dice preference", "sustained", .35)]
+    CombatSustain = 31,
+    [Slider(BehaviorGroup.Combat, "长战倾向", "Long fights", "sustained", .40)]
+    CombatDuration = 32,
 }
 
 [AttributeUsage(AttributeTargets.Field)]
@@ -86,6 +105,7 @@ internal sealed record BehaviorDefinition(BehaviorSocket Socket, BehaviorGroup G
         BehaviorGroup.Bags => english ? "Bags" : "背包",
         BehaviorGroup.Rest => english ? "Rest" : "休息",
         BehaviorGroup.Selection => english ? "Selection" : "选怪",
+        BehaviorGroup.Combat => english ? "Combat" : "战斗",
         _ => throw new InvalidOperationException($"Unknown behavior group {Group}")
     };
 }

@@ -32,6 +32,17 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
             !(walk.MovementObstacles?.Invoke() ?? ground.Obstacles).Blocks(from, hit.End);
     }
 
+    internal HuntRoutePoint? NextStand(RouteExecutionRequest walk, HuntRoutePoint from, HuntRoutePoint next)
+    {
+        var length = Distance(from, next);
+        if (length < 1.5) return null;
+        var point = Along(from, next, Math.Min(2, length - .5));
+        _queries++;
+        if (_trace(from, point) is not { Clearance: >= .35 } hit || from.Z - hit.End.Z is <= .69m or > 1.25m ||
+            (walk.MovementObstacles?.Invoke() ?? ground.Obstacles).Blocks(from, hit.End)) return null;
+        return Connects(walk, hit.End, next) ? hit.End : null;
+    }
+
     internal bool CanLeaveCorner(RouteExecutionRequest walk, HuntRoutePoint from, HuntRoutePoint next)
     {
         if (!Connects(walk, from, Along(from, next, 2))) return false;

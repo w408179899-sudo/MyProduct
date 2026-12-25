@@ -13,6 +13,7 @@ internal static class BagExpansionTests
 {
     internal static async Task DiscardGuardsAsync()
     {
+        await PoorItemsAsync();
         var fixture = Bag(1, "历史书", 0, 1, 0);
         var source = new Source([fixture]);
         var item = source.Carried = new BagItem(fixture.Item.Id, 1, "历史书", 0, null, 1, 1);
@@ -314,6 +315,60 @@ internal static class BagExpansionTests
         Check(await Click() && clicks == 1, "其他编号满足条件也能打开。");
     }
 
+    private static async Task PoorItemsAsync()
+    {
+        var fixture = Bag(1, "碎片", 0, 1, 0);
+        var source = new Source([fixture]);
+        var item = new BagItem(fixture.Item.Id, 1, "碎片", 0, null, 1, 1)
+            { Quality = ItemQuality.Poor, VendorSellPriceCopper = 50 };
+        var other = item with { Id = Guid.NewGuid(), Slot = 2 };
+        var batch = new PoorItemBatch(new Random(42));
+        HashSet<Guid> submitted = [];
+        HashSet<int> thresholds = [];
+        Check(batch.Next(source.Scope, 29, [item with { Quantity = 20 }], new(), submitted) is null, "低等级不清理。");
+        foreach (var invalid in new[] { item with { Quality = ItemQuality.Common }, item with { Quality = null },
+            item with { VendorSellPriceCopper = null }, item with { VendorSellPriceCopper = 51 } })
+            Check(!PoorItemBatch.Eligible(invalid, new()), "只清理已知低价灰色物品。");
+        Check(!PoorItemBatch.Eligible(item, new() { Keep = ["碎片"] }) &&
+            !PoorItemBatch.Eligible(item, new() { Auction = ["碎片"] }) &&
+            !PoorItemBatch.Eligible(item, new() { Sell = ["碎片"] }), "名单优先。");
+        for (var round = 0; round < 100; round++)
+        {
+            Check(batch.Next(source.Scope, 30, [item], new(), submitted) is null, "单件不触发。");
+            var threshold = batch.Threshold;
+            thresholds.Add(threshold);
+            var stack = item with { Quantity = (uint)threshold - 1 };
+            Check(batch.Next(source.Scope, 30, [stack], new(), submitted) is null &&
+                batch.Threshold == threshold, "不足时门槛不变。");
+            Check(batch.Next(source.Scope, 30, [stack, other], new(), submitted) == stack, "堆叠累计达标。");
+            submitted.Add(stack.Id);
+            Check(batch.Next(source.Scope, 30, [stack, other], new(), submitted) == other, "不重发，继续处理尾件。");
+            submitted.Clear();
+        }
+        Check(thresholds.SetEquals(Enumerable.Range(3, 8)), "每批重抽，覆盖三至十件。");
+        Check(batch.Next(source.Scope with { Player = Guid.NewGuid() }, 30, [other], new(), submitted) is null,
+            "换角色不延续批次。");
+
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        source.Carried = item;
+        var current = await provider.ReadDiscardCandidatesAsync(source.Scope, timeout.Token, true);
+        Check(current.SequenceEqual([item]), "候选包含单件价格和品质。");
+        var bounds = Source.Bounds(fixture.Item);
+        Task<bool> Drag() => provider.TryDiscardStepAsync(source.Scope, new(), item, bounds, null,
+            (_, _, _) => Task.CompletedTask, timeout.Token, 30);
+        source.Carried = item with { VendorSellPriceCopper = 51 };
+        Check(!await Drag(), "拖动前价格变化须拦截。");
+        source.Carried = item;
+        Check(await Drag(), "无丢弃名单也可自动清理。");
+        source.Prompt = new(1, "DELETE_QUEST_ITEM", "是", bounds);
+        var view = await provider.ReadDiscardUiAsync(source.Scope, null, timeout.Token);
+        Check(!await provider.TryConfirmDiscardAsync(source.Scope, view!.Stamp, _ => Task.CompletedTask,
+            timeout.Token, ordinaryOnly: true), "内置清理不放弃任务。");
+        Check(await provider.TryCancelQuestDiscardAsync(source.Scope, view.Stamp, 1, _ => Task.FromResult(true),
+            timeout.Token), "取消同一任务销毁框。");
+    }
+
     private sealed record BagFixture(BagExpansionCandidate Item, int Slots);
     private static BagFixture Bag(uint entryId, string name, int bag, int slot, int slots) =>
         new(new(Guid.NewGuid(), entryId, name, bag, slot), slots);
@@ -339,7 +394,8 @@ internal static class BagExpansionTests
             TransactionReads++;
             return new(new(session, id, Carried is null ? null : Carried with { Name = null }), Complete);
         }
-        public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
+        public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
+            new(new([Carried!]), true);
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged, CancellationToken token) => throw new NotSupportedException();
         internal Guid[] Equipped = new Guid[4];

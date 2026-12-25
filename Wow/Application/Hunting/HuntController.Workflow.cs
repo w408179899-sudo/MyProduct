@@ -32,9 +32,11 @@ internal sealed partial class HuntController
         Checkpoint? saved;
         try { saved = store.Read<Checkpoint>("hunt"); }
         catch (InvalidDataException) { return; } // RestoreWorkflow handles invalid checkpoints.
-        if (saved is not { FreeStarted: true } || saved.Mode != HuntMode.Free && saved.Area is null ||
-            saved.Player != session.Player || saved.Map != session.Map) return;
-        store.Save("hunt", saved with { FreeStarted = false });
+        if (saved is null || saved.Player != session.Player || saved.Map != session.Map) return;
+        var restart = saved.FreeStarted && (saved.Mode == HuntMode.Free || saved.Area is not null);
+        if (!restart && saved.Flight is null) return;
+        // A confirmed hearthstone arrival supersedes the old flight, but not the outstanding trip.
+        store.Save("hunt", saved with { FreeStarted = !restart && saved.FreeStarted, Flight = null });
         logger.Info("hunt.free.restart_after_rest");
     }
 

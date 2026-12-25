@@ -18,12 +18,13 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         IWowWalletObservationSource, IWowCarriedArrowObservationSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
         IWowStatusObservationSource
 {
+    internal bool RecordCombatDetails { get; set; }
     private const int SlotCount = 408;
     private const int PetSlots = 18;
     private const int ActionBytes = SlotCount * 8;
     private static readonly uint WorldPointer = (uint)WowClientOffsets.Current.FindSection("world")!
         .RequireObserved("WorldPointerRva").Value;
-    internal AccountSkillSettings? RogueSkills { get; private set; }
+    public AccountSkillSettings? RogueSkills { get; private set; }
     private uint[] _sliceIds = [];
     private bool _hunterAttack;
     private uint[] _configured = [];
@@ -279,7 +280,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
         var selector = _memory.Relative(layout.SelectedTarget, 20);
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
-            _huntSession == session ? _petCombat : null, RogueSkills is not null ? now : null, _sliceIds);
+            _huntSession == session ? _petCombat : null, RogueSkills is not null ? now : null, _sliceIds,
+            RecordCombatDetails && _huntSession == session ? now : null, inputSpellId is null);
         var cooldowns = ReadCooldowns(token);
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
@@ -387,6 +389,10 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             units.CastEnd, units.ChannelStart, units.ChannelEnd, false, cooldowns, ImmutableDictionary<uint, string?>.Empty)
         {
             Rogue = units.Rogue,
+            PlayerHealth = units.PlayerHealth,
+            EnemyHealth = units.EnemyHealth,
+            ObservedPower = units.Power,
+            Effects = units.Effects,
             PlayerLife = observeCombatLife ? ReadCombatLife(session, token) : null
         };
         return new(frame, true)

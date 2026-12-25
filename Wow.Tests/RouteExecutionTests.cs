@@ -19,6 +19,39 @@ internal static class RouteExecutionTests
 {
     private static readonly HuntRoutePoint[] Points = [new(0, 0, 0), new(0, 30, 0), new(30, 30, 0)];
 
+    internal static async Task DistinctStallsAsync()
+    {
+        var mine = new HuntRoutePoint(-4703.149m, -1123.367m, 507.5027m);
+        var trainer = new HuntRoutePoint(-4639.534m, -1131.414m, 507.1609m);
+        var goal = new HuntRoutePoint(-4647.56m, -1124.38m, 501.967m);
+        var walk = new CoordinateRoute(0, mine, [goal], 340).ToWalkRequest();
+        await Verify([mine, trainer], 2, true);
+        await Verify([mine, mine with { X = mine.X + 3.5m }], 1, false);
+        await Verify([mine, trainer, mine], 2, false);
+        await Verify([.. Enumerable.Range(0, 5).Select(i => mine with { X = mine.X + i * 10 })], 4, false);
+
+        async Task Verify(HuntRoutePoint[] stops, int expected, bool success)
+        {
+            var retries = 0;
+            var done = false;
+            try
+            {
+                await DmaRouteExecutor.ExecutePreparedRouteAsync(walk, (_, _) =>
+                {
+                    if (retries < stops.Length) throw new RouteWalkBlockedException("楼梯") { StoppedAt = stops[retries] };
+                    return Task.CompletedTask;
+                }, (error, _) =>
+                {
+                    Check(error.StoppedAt == stops[retries++], "本次停下的位置应跟随新的失败信息");
+                    return Task.FromResult<RouteExecutionRequest?>(walk);
+                }, default);
+                done = true;
+            }
+            catch (RouteWalkBlockedException) when (!success) { }
+            Check(retries == expected && done == success, "不同路段各自恢复，同一障碍、往返循环和持续失败有界停止");
+        }
+    }
+
     public static async Task CoordinateTravelRelocatesAtMostOnceAsync(bool stillBlocked)
     {
         var blocked = new HuntRoutePoint(-1700, 3111, 32.64m);
@@ -97,10 +130,11 @@ internal static class RouteExecutionTests
     {
         var start = new HuntRoutePoint(0, 0, .98m);
         var stand = new HuntRoutePoint(0, .8m, 0);
-        var walk = new CoordinateRoute(1, start, [stand, Points[1]], 30)
-            { StartCorrection = stand, PreciseCorners = [stand] }.ToWalkRequest(5);
+        foreach (var last in new[] { false, true })
         foreach (var settled in new[] { true, false })
         {
+            var walk = new CoordinateRoute(1, start, last ? [stand] : [stand, Points[1]], last ? .8 : 30)
+                { StartCorrection = stand, PreciseCorners = [stand] }.ToWalkRequest(5);
             var input = new SimulatedInput(90, 10);
             var reads = 0;
             var follower = new RouteFollower(_ =>
@@ -114,7 +148,8 @@ internal static class RouteExecutionTests
             }, input, new Reports());
             if (settled) await follower.ExecuteAsync(walk, default);
             else await ThrowsAsync<RouteWalkBlockedException>(() => follower.ExecuteAsync(walk, default));
-            Check(reads > 0 && !input.Walking && input.Starts == (settled ? 2 : 1), "纠偏必须停稳读取位置后再继续。");
+            Check(reads > 0 && !input.Walking && input.Starts == (settled && !last ? 2 : 1),
+                $"纠偏点即使是终点也要先走到并停稳，只有确认落脚后才能继续。末点 {last}，落脚 {settled}");
         }
     }
 

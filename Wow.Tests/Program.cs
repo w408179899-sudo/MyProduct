@@ -48,6 +48,13 @@ internal static partial class Program
         }
         if (args is ["--verify-stormwind-travel", var stormwindDirectory])
             return StormwindTravelTests.Verify(stormwindDirectory);
+        if (args is ["--verify-ironforge-roaming", var cityDirectory])
+            return IronforgeRoamingTests.Verify(cityDirectory).GetAwaiter().GetResult();
+        if (args is ["--verify-ironforge-taxi", var taxiDirectory])
+        {
+            CollisionStepTests.VerifyIronforgeTaxi(taxiDirectory);
+            return 0;
+        }
         if (args is ["--verify-ironforge-auction", var ironforgeDirectory])
         {
             CollisionStepTests.VerifyIronforge(ironforgeDirectory);
@@ -126,6 +133,9 @@ internal static partial class Program
             ("雷达地图 NPC 楼层切换更新标记和命中区域", RadarAtlasTests.NpcFloorModes),
             ("雷达地图 旧资料导入和损坏隔离", RadarAtlasTests.Migration),
             ("雷达地图 内置 NPC 首次导入和本地优先", RadarAtlasTests.BuiltInNpcs),
+            ("整备飞行 内置资料 无本地数据库也可规划", RadarCatalogTests.Portable),
+            ("整备飞行 内置资料 无站位表时保存新航点与返程", RadarCatalogTests.Learn),
+            ("雷达地图 内置 NPC 旧库同位置换实例后不恢复旧站", RadarCatalogTests.Legacy),
             ("雷达标记 三色、尺寸和楼层", NavigationRadarTests.LiveUnitColors),
             ("雷达标记 玩家隔离与会话清除", () => Task.Run(HuntTests.RadarUnitPublicationAsync).GetAwaiter().GetResult()),
             ("雷达地图 图层控制", RadarAtlasTests.Controls),
@@ -151,7 +161,7 @@ internal static partial class Program
             ("雷达跟随平移复用底图且保持标记对齐", NavigationRadarTests.TrackingReusesGroundRaster),
             ("雷达实时路线重算替换、独立预览和停止清除", NavigationRadarTests.LiveRouteReplacesPlannedPathWithoutErasingPreview),
             ("雷达走路交接位置读取，停止和关闭都取消移动", NavigationRadarTests.WalkStopsAndRestoresLivePosition),
-            ("雷达走路距离默认 3000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
+            ("雷达走路距离默认 30000 码且可调整", NavigationRadarTests.WalkUsesConfigurableDistanceLimit),
             ("雷达中英文导航文案", NavigationRadarTests.NavigationLabelsAreLocalized),
             ("雷达复用已发布位置，忙时保留，空闲时补读", () => HuntTests.RadarReusesPublishedPoseWithoutWaitingForCombatAsync().GetAwaiter().GetResult()),
             ("雷达实时路线由后台移动发布并按会话清除", () => HuntTests.RadarPublishesOnlyActiveNavigationRouteAsync().GetAwaiter().GetResult()),
@@ -165,6 +175,9 @@ internal static partial class Program
             ("固定整备 奥格瑞玛站点、绕车、飞行和上塔", StormwindTravelTests.Orgrimmar),
             ("固定整备 暴风城四段路线衔接", StormwindTravelTests.FixedLegs),
             ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
+            ("通用航线 铁炉堡普通拍卖往返和无槽位站名", HuntTests.AuctionFlightDirectory),
+            ("通用航线 拍卖返程途中在线休息炉石落地后恢复", HuntTests.RestAfterAuctionFlight),
+            ("通用航线 休息结束已落地不覆盖实测耗时", HuntTests.RestoredLandingTime),
             ("固定整备 炉石仅按冷却判断，点击前复核", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("stormwind").GetAwaiter().GetResult()),
             ("精细地形网格 分层、窄门、墙体、动态避让和取消", StormwindTravelTests.GridSafety),
             ("精细地形网格 门槛上下双向行走并复核动态避让", CollisionStepTests.PassableStep),
@@ -183,6 +196,8 @@ internal static partial class Program
             ("流程续接 楼梯中途接回同层固定路径", NavigationBundleTests.ResumeDescent),
             ("流程续接 居中复位", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("流畅寻路 固定路线连续按住 W 及终点释放", () => SmoothRouteTests.FollowsAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 附魔店离地后停稳再判地面", () => SmoothRouteTests.SettleBeforeReplanAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 站上高物后沿已确认路线延伸一次纠偏", () => SmoothRouteTests.RaisedObjectAsync().GetAwaiter().GetResult()),
             ("流畅寻路 常驻地形局部绕行与动态禁行", SmoothRouteTests.Detour),
             ("流畅寻路 移动避障 危险怪逼近退让并恢复", SmoothMovingObstacleTests.ApproachingDangerRetreatsAndResumes),
             ("流畅寻路 移动避障 怪群逼近退让并恢复", SmoothMovingObstacleTests.ApproachingGroupRetreatsAndResumes),
@@ -377,6 +392,8 @@ internal static partial class Program
             ("营地扫描 新点击不会保存上一次快照", () => CampNpcScanTests.ClickUsesItsOwnPublicationAsync().GetAwaiter().GetResult()),
             ("营地扫描 去重并保留已登记和同类不同位置的 NPC", CampNpcScanTests.SavedScansKeepEarlierSitesAndDistinctSpawns),
             ("整备飞行比较距离兼容旧配置", HuntTests.MaintenanceTaxiDefaults),
+            ("整备飞行 无槽位按名称识别往返站点", () => Task.Run(HuntTests.TaxiNamedStopsAsync).GetAwaiter().GetResult()),
+            ("整备飞行 无槽位按名称识别不可达站点", () => Task.Run(HuntTests.TaxiNamedStopRequiresFareAsync).GetAwaiter().GetResult()),
             ("整备飞行 自动补齐 手动停止", () => Task.Run(() => HuntTests.TaxiSurveyInterruptedAsync(true)).GetAwaiter().GetResult()),
             ("整备飞行 自动补齐 按钮消失继续选站", () => Task.Run(() => HuntTests.TaxiSurveyInterruptedAsync(false)).GetAwaiter().GetResult()),
             ("整备飞行 自动补齐 增量共享及后续绑定", () => Task.Run(() => HuntTests.TaxiAutoSurveyAsync(false)).GetAwaiter().GetResult()),
@@ -387,6 +404,7 @@ internal static partial class Program
             ("整备飞行 坐标兜底 余额不足", () => Task.Run(() => HuntTests.TaxiHintAsync("balance")).GetAwaiter().GetResult()),
             ("整备飞行 续跑记住出发站", HuntTests.TaxiReturnAfterRestart),
             ("整备飞行 单条超时与等待保护", HuntTests.TaxiBudgetAndRetry),
+            ("整备飞行 连续只有站前路线时停止空转", () => HuntTests.TaxiPartialRouteStopsAsync().GetAwaiter().GetResult()),
             ("整备飞行 艾萨拉旧数据故障回放", HuntTests.TaxiAzsharaReplay),
             ("整备飞行 莫沙彻悬停只记录本站", () => HuntTests.TaxiLearnsOriginAsync().GetAwaiter().GetResult()),
             ("整备飞行 莫沙彻刷新飞行师与返程", HuntTests.MojacheTaxi),
@@ -473,6 +491,7 @@ internal static partial class Program
             ("寻路回归 地面无法到达时飞行仍可接驳", HuntTests.TaxiCanReachDestinationWhenNoGroundRouteExists),
             ("整备飞行日志区分落地后无步行路线", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
             ("整备飞行 奥格瑞玛拍卖必达 接近受阻与落地后重试", () => HuntTests.AuctionFlightRetriesAsync().GetAwaiter().GetResult()),
+            ("点对点飞行 确认节时后免算全程步行并保留失败回退", () => HuntTests.PointTaxiDefersGroundAsync().GetAwaiter().GetResult()),
             ("点对点飞行 奥格瑞玛拍卖必达 禁止登机失败转陆路", () => HuntTests.OrgrimmarFlightCannotFallBackAsync().GetAwaiter().GetResult()),
             ("整备飞行特征码解析和不匹配保护", HuntTests.TaxiLayoutComesFromVerifiedInstructions),
             ("整备飞行门槛内的同坐标跨楼层往返", () => HuntTests.MaintenanceTaxiWalksShortStairsBothWaysAsync().GetAwaiter().GetResult()),
@@ -542,6 +561,8 @@ internal static partial class Program
             ("压缩页 拍卖行与商人及批量进度", InventoryTests.ClosedAuction),
             ("压缩页 退出只检查活动弹窗", InventoryTests.HiddenExitPopup),
             ("炉石背包 交易和邮件原生页不可读时按活动面板判断", InventoryTests.ReadsBagsWithUnmappedTradeAndMailFrames),
+            ("拍卖登记乱序且优先续接草稿", MerchantSaleTests.AuctionOrder),
+            ("商人出售一键卖灰与乱序出售", () => MerchantSaleTests.JunkSaleAsync().GetAwaiter().GetResult()),
             ("商人出售灰色和名单物品，核对格位及出售结果", () => MerchantSaleTests.SellAsync().GetAwaiter().GetResult()),
             ("交易准备重试 持续失败", () => MerchantSaleTests.SaleRetryStopsAsync(false).GetAwaiter().GetResult()),
             ("交易准备重试 手动停止", () => MerchantSaleTests.SaleRetryStopsAsync(true).GetAwaiter().GetResult()),
@@ -602,6 +623,7 @@ internal static partial class Program
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("拍卖出发 未绑定不自动找拍卖师，仍自动找商人和修理", () => HuntTests.MaintenanceDirectoryAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
+            ("挂机整备拍卖行 跨区无完整航线时暂缓并返回挂机点", () => HuntTests.AutomaticAuctionLastAsync("missing_flight").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 奥格瑞玛拍卖必达 清包后仍满包也要去拍卖行", () => HuntTests.AutomaticAuctionLastAsync("still_full").GetAwaiter().GetResult()),
             ("整备去程血蓝 途中停步恢复后继续去商人", () => HuntTests.MaintenanceOutboundRestoresVitalsAsync(toAuction: false).GetAwaiter().GetResult()),
@@ -722,7 +744,9 @@ internal static partial class Program
             ("A* 奥格瑞玛上塔先走到转角再上楼", () => RouteExecutionTests.WalksIntoOrgrimmarUphillTurnBeforeClimbingAsync().GetAwaiter().GetResult()),
             ("A* 记录过渡只跳一次并连续走到终点", () => RouteExecutionTests.JumpsOnlyAtRecordedPassageAsync().GetAwaiter().GetResult()),
             ("路径精准朝向 松开右键后复核并处理回偏", () => RouteExecutionTests.PreciseFacingConfirmsAfterMouseReleaseAsync().GetAwaiter().GetResult()),
+            ("NPC 点对点复测 跨区楼梯独立受阻可重算且不循环", () => RouteExecutionTests.DistinctStallsAsync().GetAwaiter().GetResult()),
             ("点对点飞行楼梯受阻后从实际坐标重规划", () => HuntTests.PointTaxiReplansBlockedStationApproachAsync().GetAwaiter().GetResult()),
+            ("点对点飞行两处楼梯先后受阻仍只尝试一次登机", () => HuntTests.PointTaxiReplansBlockedStationApproachAsync(twoStairs: true).GetAwaiter().GetResult()),
             ("点对点飞行前进受阻后先侧移再重规划", () => HuntTests.PointTaxiReplansBlockedStationApproachAsync(true).GetAwaiter().GetResult()),
             ("寻路页签读取坐标、预览及取消移动", CoordinateNavigationFlow),
             ("路径执行坐标发布独立于相机并阻止跨角色续跑", () => RouteExecutionTests.PublishesTrustedPoseAsync().GetAwaiter().GetResult()),
@@ -830,7 +854,40 @@ internal static partial class Program
             ("盗贼起手快捷键红色跳过和发键复核", () => SkillTests.RogueOpeningColorAsync().GetAwaiter().GetResult()),
             ("盗贼投掷后主动接近远程怪", () => HuntTests.RogueApproachesAfterThrowAsync().GetAwaiter().GetResult()),
             ("盗贼投掷起手后进入动态决策", () => SkillTests.RogueOpeningAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷起手无反馈后限补一次并复核", () => SkillTests.RogueOpeningRetryAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷移动起手与25到30码补放", () => HuntTests.MovingThrowRetryAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷追击中保留短暂冷却", () => HuntTests.MovingThrowRetryAsync(true).GetAwaiter().GetResult()),
+            ("盗贼投掷临发越界后回到缓冲区仍要追到内圈", () => HuntTests.ThrowCrossedLimitAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷转向途中看到读条或掉血后禁止补放", () => HuntTests.ThrowFeedbackDuringTurnAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷补放临发反馈与距离时限", () => SkillTests.ThrowRetryPreflightAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷晚到冷却后立即击杀仍记录成功", () => SkillTests.ThrowConfirmedBeforeKillAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷补放后时钟回绕、延迟确认与换怪换会话", () => SkillTests.ThrowRetryLifecycleAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷挂机超距保留起手和补放训练记录", () => SkillTests.ThrowRetryAcrossAttackLimitAsync().GetAwaiter().GetResult()),
             ("盗贼动态技能决策", RogueTests.Decisions),
+            ("战斗偏好 盗贼资源与终结", RoguePreferenceTests.Decisions),
+            ("战斗学习 快照与动作反馈隔离", () => RoguePreferenceTests.LearningAsync().GetAwaiter().GetResult()),
+            ("战斗学习 V2 资源类型和长战斗光环", RoguePreferenceTests.TrainingSampling),
+            ("战斗学习 V2 多职业快照和伤害归因", RoguePreferenceTests.TrainingV2),
+            ("战斗学习 快照边界与执行隔离", RoguePreferenceTests.LearningBoundary),
+            ("战斗学习 模型与训练数据边界", () => RogueLearningModelTests.RunAsync().GetAwaiter().GetResult()),
+            ("战斗学习 存储与留存", () => CombatStoreTests.RunAsync().GetAwaiter().GetResult()),
+            ("战斗学习 整场决策与隔离", () => CombatJourneyTests.RunAsync().GetAwaiter().GetResult()),
+            ("战斗学习 序列预测与重启", CombatSequenceTests.Model),
+            ("战斗学习 从真实出招到序列决策", CombatSequenceTests.Worker),
+            ("战斗学习 稀疏组合自主试用", CombatSequenceTests.Discovery),
+            ("战斗学习 对照缺失保护", CombatEvolutionTests.MissingBaseline),
+            ("战斗学习 对照后到评估", CombatEvolutionTests.ControlArrivesLast),
+            ("战斗学习 抽签顺序与不完整周期", CombatEvolutionTests.RandomizedOrder),
+            ("战斗学习 改招临发前增援复核", () => HuntTests.SequenceDispatchSafetyAsync().GetAwaiter().GetResult()),
+            ("战斗学习 组合候选与发键核验", () => RogueSequenceGuardTests.RunAsync().GetAwaiter().GetResult()),
+            ("战斗学习 盗贼残血追击与投掷", () => RoguePreferenceTests.ThrowPursuitAsync().GetAwaiter().GetResult()),
+            ("战斗学习 账号监控中英文和运行期保护", CombatLearningMonitor),
+            ("战斗学习 受控探索、晋升与回滚", () => CombatEvolutionTests.RunAsync().GetAwaiter().GetResult()),
+            ("战斗偏好 盗贼临发复核", () => RoguePreferenceTests.RecheckAsync().GetAwaiter().GetResult()),
+            ("战斗偏好 猎人起手", () => CombatOpeningTests.PreferenceAsync().GetAwaiter().GetResult()),
+            ("战斗偏好 智能选怪", () => HuntTests.CombatPreferenceAsync().GetAwaiter().GetResult()),
+            ("战斗偏好 角色隔离与变化范围", BehaviorProfileTests.CombatVariation),
+            ("战斗偏好 同职业固定条件回放", RoguePreferenceTests.SameClassReplay),
             ("盗贼发键前核验与延迟确认", () => SkillTests.RogueFeedbackAsync().GetAwaiter().GetResult()),
             ("盗贼中英文策略设置与方案保存", RogueSettingsFlow),
             ("技能配置兼容、等级刷新和保存顺序", SkillTests.CatalogAndRules),
@@ -1089,6 +1146,13 @@ internal static partial class Program
             ("拾取剥皮三米边界允许交互", () => HuntTests.LootAndSkinAtThreeMetersAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界前往尸体旁并保留待拾取尸体", () => HuntTests.FreeLootApproachesWithinThreeMetersAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界发键前复核实际距离", () => HuntTests.LootInputChecksThreeDimensionalDistanceAsync().GetAwaiter().GetResult()),
+            ("拾取 反击后重排未发键尸体", () => HuntTests.LootResumeDefenseAsync(false).GetAwaiter().GetResult()),
+            ("拾取 反击后不重复发键", () => HuntTests.LootResumeDefenseAsync(true).GetAwaiter().GetResult()),
+            ("拾取 单次规划限时", () => HuntTests.LootBlockedTwiceAsync(slow: true).GetAwaiter().GetResult()),
+            ("拾取 主动取消穿透规划", () => HuntTests.LootBlockedTwiceAsync(stop: true).GetAwaiter().GetResult()),
+            ("拾取 位置改变重新规划", () => HuntTests.LootBlockedTwiceAsync(relocated: true).GetAwaiter().GetResult()),
+            ("拾取 连续两次无路跳过", () => HuntTests.LootBlockedTwiceAsync().GetAwaiter().GetResult()),
+            ("拾取 可直达优先于隔墙", () => HuntTests.LootVisibleFirstAsync().GetAwaiter().GetResult()),
             ("拾取顺序 后击杀的近尸体先拾取剥皮", () => HuntTests.HuntsLootNearestCorpseFirstAsync(false).GetAwaiter().GetResult()),
             ("拾取顺序 每次处理完按新位置重算", () => HuntTests.HuntsLootReordersAtNewPositionAsync().GetAwaiter().GetResult()),
             ("拾取顺序 最近尸体只需剥皮也优先", () => HuntTests.HuntsLootNearestCorpseFirstAsync(true).GetAwaiter().GetResult()),
@@ -1109,6 +1173,7 @@ internal static partial class Program
             ("WOWwow 正式快照约束 模块消失清除旧会话发布", () => HuntTests.ModuleLossInvalidatesPublicationsAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 拒绝的采集不改变防守或冷却", () => HuntTests.RejectedObservationDoesNotChangeDefenseOrCooldownAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 发键判断使用合并后的角色快照", () => HuntTests.InputPredicateReceivesPublishedWorldAsync().GetAwaiter().GetResult()),
+            ("WOWwow 正式快照约束 投掷补放复核只见同目标发布且不能越过键位核验", () => SkillTests.ThrowVetoUsesPublicationAsync().GetAwaiter().GetResult()),
             ("WOWwow 正式快照约束 选角滚动进度只随正式快照前进", () => GameAutoLoginTests.CharacterListProgressRequiresPublishedWindowAsync().GetAwaiter().GetResult()),
             ("角色、坐标和复活窗口快照校验会话及完整性", () => HuntTests.StableSnapshotScopeAndAtomicChannelsAsync().GetAwaiter().GetResult()),
             ("选怪发键日志 分开记录复核拦截和键鼠盒回执", () => HuntTests.SelectionInputDiagnosticsAsync().GetAwaiter().GetResult()),
@@ -1443,6 +1508,7 @@ internal static partial class Program
             ("关窗前置 转向、移动和鼠标选怪前关闭所有游戏窗口", () => Task.Run(HuntTests.CloseWindowsBeforeInputAsync).GetAwaiter().GetResult()),
             ("关窗前置 背包显示短读诊断限频和恢复", HuntTests.BagVisibilityLog),
             ("关窗前置 不用短读或换角后的窗口状态放行动作", () => Task.Run(HuntTests.PanelClosureConfirmationAsync).GetAwaiter().GetResult()),
+            ("关窗前置 暂时阻挡消失后继续且不追加按键", () => Task.Run(HuntTests.DelayedMovementPanelAsync).GetAwaiter().GetResult()),
             ("RandomActions", RandomActionTests.Check),
             ("Rhythm engine", () => Task.Run(HuntTests.RhythmAsync).GetAwaiter().GetResult()),
             ("Live settings", LiveSettings),
@@ -2183,7 +2249,16 @@ internal static partial class Program
             dialog.Opacity = 0;
             var mode = Find<ComboBox>(dialog, "hangupMode");
             Require(mode is { Visible: true, Enabled: true, SelectedIndex: (int)HuntMode.Free });
+            var login = Find<TextBox>(dialog, "autoLoginCharacter");
+            var distance = Find<NumericUpDown>(dialog, "targetAcquireDistance");
+            var modeBounds = mode.RectangleToScreen(mode.ClientRectangle);
+            Require(dialog.RectangleToScreen(dialog.ClientRectangle).Contains(modeBounds) &&
+                login.RectangleToScreen(login.ClientRectangle).Bottom <= modeBounds.Top &&
+                distance.RectangleToScreen(distance.ClientRectangle).Left >= modeBounds.Right);
             Require(Find<TabPage>(dialog, "skillSettingsPage").Controls.Count == 0);
+            Require(Find<TabPage>(dialog, "monsterAvoidancePage").Controls.Count == 0);
+            Require(Find<TabPage>(dialog, "rhythmPage").Controls.Count == 0);
+            Require(dialog.Controls.Find("restLongMax", true).Length == 0);
             dialog.Close();
         }
 
@@ -2806,8 +2881,16 @@ internal static partial class Program
                 Require(visited);
                 Find<CheckBox>(dialog,"skillRotationEnabled").Checked = true;
                 Find<TextBox>(dialog,"accountSchemeName").Text = "盗贼";
-                Find<Button>(dialog,"saveAccountSettings").PerformClick();
-                PumpUntil(() => dialog.HasSaved);
+                var save = Find<Button>(dialog, "saveAccountSettings");
+                var previous = SynchronizationContext.Current;
+                try
+                {
+                    if (previous is not WindowsFormsSynchronizationContext)
+                        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                    save.PerformClick();
+                    PumpUntil(() => dialog.HasSaved && save.Enabled);
+                }
+                finally { SynchronizationContext.SetSynchronizationContext(previous); }
                 var skills = schemes.Load().Single().Settings.Skills;
                 Require(skills.Rogue.FinishAt == 3 && skills.Priority.Count == 0);
                 dialog.Close();
@@ -2853,8 +2936,17 @@ internal static partial class Program
             Require(melee.GetItemText(melee.Items[1]) == "猛禽一击  [F8]");
             Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
             Find<TextBox>(dialog, "accountSchemeName").Text = "近战测试";
-            Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            PumpUntil(() => dialog.HasSaved);
+            var save = Find<Button>(dialog, "saveAccountSettings");
+            // DoEvents may leave a plain context. Keep the save callback on the UI thread until the form is idle.
+            var previous = SynchronizationContext.Current;
+            try
+            {
+                if (previous is not WindowsFormsSynchronizationContext)
+                    SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                save.PerformClick();
+                PumpUntil(() => dialog.HasSaved && save.Enabled);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
             dialog.Close();
         }
         var saved = accounts.Load().Single(x => x.Id == id);

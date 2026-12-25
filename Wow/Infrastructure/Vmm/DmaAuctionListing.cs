@@ -62,10 +62,9 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                 filter = snapshots.CurrentRules(filter);
                 var before = completed.Count;
                 var registered = snapshots.RegisteredItem(arrived.Session);
-                var remaining = inventory.Items.Where(item => !completed.Contains(item.Id))
-                    .OrderByDescending(item => item.Id == registered?.Id).ToArray();
+                var remaining = RegistrationOrder(inventory.Items.Where(item => !completed.Contains(item.Id)), filter, registered);
                 if (review) logger?.Info("maintenance.auction.review", new Dictionary<string, object?>
-                    { ["listed"] = before, ["remaining"] = remaining.Count(filter.CanAuctionAtLowestPrice) });
+                    { ["listed"] = before, ["remaining"] = remaining.Length });
                 var batch = await RunQueueAsync(new(remaining), filter, ListItemAsync, token, snapshots.ReadBagRules).ConfigureAwait(false);
                 quantity += batch.Quantity;
                 return batch with { Listed = completed.Count, Candidates = before + batch.Candidates, Quantity = quantity };
@@ -118,6 +117,15 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             arrived = restored;
             return true;
         }
+    }
+
+    internal static BagItem[] RegistrationOrder(IEnumerable<BagItem> items, BagFilterSettings filter, BagItem? registered)
+    {
+        var queue = items.Where(filter.CanAuctionAtLowestPrice).ToArray();
+        var draft = registered is null ? -1 : Array.FindIndex(queue, i => i.Id == registered.Id);
+        if (draft >= 0) (queue[0], queue[draft]) = (queue[draft], queue[0]);
+        TradeOrder.Shuffle(queue.AsSpan(draft >= 0 ? 1 : 0));
+        return queue;
     }
 
     internal static async Task<AuctionListingResult> RunQueueAsync(BagInventory inventory, BagFilterSettings filter,

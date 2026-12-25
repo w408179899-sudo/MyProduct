@@ -60,6 +60,7 @@ internal sealed partial class AccountManagerForm
         if (_released) return;
         _released = true;
         foreach (var radar in _radarWindows.Values.ToArray()) radar.Dispose();
+        foreach (var monitor in _combatWindows.Values.ToArray()) monitor.Dispose();
         foreach (var form in _settingsWindows.Values.ToArray()) form.Dispose();
         _workspace.License.StateChanged -= LicenseChanged;
         _poll.Dispose();
@@ -79,16 +80,20 @@ internal sealed partial class AccountManagerForm
             var selection = ids.ToHashSet();
             var profiles = ProfilesOnScreen().Where(profile => selection.Contains(profile.Id)).ToArray();
             if (profiles.Length == 0) return;
+            if (start && profiles.Any(p => p.Id == _combatEditorAccountId))
+                throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
             if (toggleAccountId is Guid accountId && !_workerToggles.Add(accountId)) return;
             string[] errors;
             try
             {
                 SetStatus(start ? UiText.Get("正在启动后台任务…") : UiText.Get("正在停止后台任务…"));
+                if (start) TrackLaunches(profiles, 1);
                 errors = await Task.Run(() => _workspace.Schedules.RunBatchAsync(profiles, start, token), token);
             }
             finally
             {
                 if (toggleAccountId is Guid completed) _workerToggles.Remove(completed);
+                if (start) TrackLaunches(profiles, -1);
             }
             RefreshWorkerRows();
             if (errors.Length > 0)
@@ -99,11 +104,17 @@ internal sealed partial class AccountManagerForm
         });
     }
 
-    private Task TickSchedulesAsync() => RunUiAsync(token =>
+    private Task TickSchedulesAsync() => RunUiAsync(async token =>
     {
-        var profiles = ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId).ToArray();
-        return Task.Run(() => Task.WhenAll(_workspace.Schedules.TickAsync(profiles, token),
-            _workspace.RestPlans.EnsureAsync(profiles.Where(p => p.Schedule?.OnlineRest != true), _workspace.Logger, token)), token);
+        var profiles = ProfilesOnScreen().Where(profile => profile.Id != _hardwareEditorAccountId &&
+            profile.Id != _combatEditorAccountId).ToArray();
+        TrackLaunches(profiles, 1);
+        try
+        {
+            await Task.Run(() => Task.WhenAll(_workspace.Schedules.TickAsync(profiles, token),
+                _workspace.RestPlans.EnsureAsync(profiles.Where(p => p.Schedule?.OnlineRest != true), _workspace.Logger, token)), token);
+        }
+        finally { TrackLaunches(profiles, -1); }
     });
 
     private AccountProfile[] ProfilesOnScreen() => _grid.Rows.Cast<DataGridViewRow>()

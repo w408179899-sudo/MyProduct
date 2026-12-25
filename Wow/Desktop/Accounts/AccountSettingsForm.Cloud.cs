@@ -180,7 +180,8 @@ internal sealed partial class AccountSettingsForm
             var local = AccountRunConfiguration.FromLocal(scheme.Settings, _monsterRoutes, _monsterFilters, _maintenanceSchemes);
             var automation = local.Automation;
             var maps = new[] { automation.StationaryCenter?.MapId, automation.FreeHunt.Start?.MapId, automation.ReviveRoute.MapId, automation.HuntRoute.MapId, automation.CleanupRoute.MapId,
-                automation.Maintenance.CleanupNpc?.MapId, automation.Maintenance.RepairNpc?.MapId, automation.Maintenance.ArrowNpc?.MapId }
+                automation.Maintenance.CleanupNpc?.MapId, automation.Maintenance.RepairNpc?.MapId, automation.Maintenance.ArrowNpc?.MapId,
+                automation.Maintenance.AuctionNpc?.MapId }
                 .OfType<uint>().Concat(automation.HuntAreas.Select(a => a.Center.MapId)).Distinct();
             return new CloudPlanSettings
             {
@@ -190,7 +191,8 @@ internal sealed partial class AccountSettingsForm
                 Schedule = _account.Schedule,
                 ManagerDefaults = _workspace?.CurrentSettings,
                 RadarMaps = local.RadarMaps ?? (_localRadar is null ? [] : maps.Select(_localRadar.Load)
-                    .Where(map => map.Walls.Length > 0 || map.Doors.Length > 0).ToArray())
+                    .Where(map => map.Walls.Length > 0 || map.Doors.Length > 0 ||
+                        map.RemovedBuiltInWalls is { Length: > 0 } || map.RemovedBuiltInDoors is { Length: > 0 }).ToArray())
             };
         });
         var existing = (await _cloud!.ListAsync()).SingleOrDefault(item => AccountScheme.NameComparer.Equals(item.Name, name));

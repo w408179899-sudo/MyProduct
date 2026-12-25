@@ -382,9 +382,15 @@ internal sealed partial class AccountSettingsForm : Form
         var page = Page(UiText.Get("挂机"), "huntSettingsPage");
         var tabs = new SkyTabs { Name = "huntSettingsTabs", Dock = DockStyle.Fill };
         var targets = Page(UiText.Get("打哪些怪"), "targetSettingsPage");
-        var avoidance = CreateMonsterAvoidancePage();
+        var avoidance = Page(UiText.Get("躲怪"), "monsterAvoidancePage");
         tabs.TabPages.AddRange([CreateBasicPage(), targets, avoidance]);
-        if (_cloudDraft is null) tabs.TabPages.Add(CreateRhythmPage());
+        if (_cloudDraft is null)
+        {
+            var rhythm = Page(UiText.Language == UiText.English ? "Behavior" : "行为模型", "rhythmPage");
+            tabs.TabPages.Add(rhythm);
+            BuildOnSelection(tabs, rhythm, () => PopulateRhythmPage(rhythm));
+        }
+        BuildOnSelection(tabs, avoidance, () => PopulateMonsterAvoidancePage(avoidance));
         BuildOnSelection(tabs, targets, () =>
         {
             if (_cloudDraft is null) PopulateTargetsPage(targets);
@@ -726,8 +732,20 @@ internal sealed partial class AccountSettingsForm : Form
     private void UpdateSettingsUi(Action update)
     {
         if (IsDisposed || Disposing) return;
-        if (InvokeRequired) Invoke(update);
-        else update();
+        if (!InvokeRequired) { update(); return; }
+        // The delayed free-hunt card refresh can race closing the account window
+        // while Invoke is queued. Only suppress cancellation of the dispatch.
+        var entered = false;
+        try
+        {
+            Invoke(() =>
+            {
+                if (IsDisposed || Disposing) return;
+                entered = true;
+                update();
+            });
+        }
+        catch (InvalidOperationException) when (!entered && (IsDisposed || Disposing || !IsHandleCreated)) { }
     }
 
     private void MarkDirty()
@@ -769,9 +787,18 @@ internal sealed partial class AccountSettingsForm : Form
 
     private static Button Button(string text, string name, bool primary = false) => DesktopTheme.Button(text, name, primary);
 
+    private sealed class SettingsRow : FlowLayoutPanel
+    {
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            // The first native layout has the final font and width of the containing tab.
+            if (IsHandleCreated) base.OnLayout(e);
+        }
+    }
+
     private static FlowLayoutPanel Row(params Control[] fields)
     {
-        var row = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 1, 0, 2) };
+        var row = new SettingsRow { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 1, 0, 2) };
         SettingsLayout.AddRowFields(row, fields);
         return row;
     }

@@ -12,6 +12,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Core/Hunting/TaxiStations.json" LogicalName="Wow.TaxiStations.json" />
+    <EmbeddedResource Include="Core/Skills/RogueBaseline.json" LogicalName="Wow.RogueBaseline.json" />
+    <EmbeddedResource Include="Core/Skills/RogueSequences.json" LogicalName="Wow.RogueSequences.json" />
     <EmbeddedResource Include="$(RadarWallFile)" LogicalName="Wow.BuiltInWalls.json" />
     <Reference Include="BehaviorEngine">
       <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
@@ -42,4 +44,23 @@
     <Content Include="Native\Casc\CascLib.dll;Native\Casc\CascLib-LICENSE.txt" Condition="Exists('Native\Casc\CascLib.dll')"
              Link="%(Filename)%(Extension)" Visible="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- The daily shortcut starts this Debug apphost. Its self-test exits before
+       opening accounts, the learning store or input devices. -->
+  <Target Name="VerifyDailyCombatModels" AfterTargets="Rebuild"
+          Condition="'$(OS)' == 'Windows_NT' and '$(Configuration)' == 'Debug' and '$(DesignTimeBuild)' != 'true'
+                     and '$(TargetDir)' == '$(MSBuildProjectDirectory)\bin\Debug\$(TargetFramework)\'">
+    <GetFileHash Files="Core/Skills/RogueBaseline.json" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_DailyBaselineHash" />
+    </GetFileHash>
+    <GetFileHash Files="Core/Skills/RogueSequences.json" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_DailySequenceHash" />
+    </GetFileHash>
+    <Exec Command="&quot;$(TargetDir)$(TargetName).exe&quot; --verify-combat-model"
+          WorkingDirectory="$(TargetDir)" ConsoleToMSBuild="true" StandardOutputImportance="Low" Timeout="30000">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_DailyModelReport" />
+    </Exec>
+    <Error Condition="!$(_DailyModelReport.Contains('$(_DailyBaselineHash)')) or !$(_DailyModelReport.Contains('$(_DailySequenceHash)'))"
+           Text="The daily executable does not contain both current combat models." />
+    <Message Importance="High" Text="Verified daily combat models in $(TargetDir)$(TargetName).exe" />
+  </Target>
 </Project>

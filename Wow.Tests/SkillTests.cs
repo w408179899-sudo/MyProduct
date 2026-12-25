@@ -5,6 +5,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
+using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Infrastructure.Vmm;
@@ -285,8 +286,11 @@ internal static class SkillTests
         {
             Skills = new() { Enabled = true, Priority = [configuredAimed] }
         };
+        SkillCatalog? trainingCatalog = null;
         var resolved = await StartupSkillConfiguration.ResolveAsync(saved, provider.ReadStartupCatalogAsync,
-            NoOpAppLogger.Instance, deadline.Token);
+            NoOpAppLogger.Instance, deadline.Token, value => trainingCatalog = value);
+        Check(trainingCatalog?.Session == source.Scope && trainingCatalog.Learned.Any(s => s.SpellId == aimed),
+            "Hunter training uses the same published catalog as rank resolution.");
         Check(resolved.Skills.Priority.SequenceEqual([configuredAimed]), "一个同名等级的键位未核实时，不能用另一个等级替换。");
 
         source.CatalogRead = () => new(catalog with { Slots = catalog.Slots.SetItem(0, catalog.Slots[0] with { Keys = ["D6"] }) }, true);
@@ -610,12 +614,23 @@ internal static class SkillTests
         Check(state.Sent.SequenceEqual([3044u, 1978u]));
     }
 
+    private sealed class RetryTrainingSink : ICombatSink
+    {
+        public CombatRecord? Battle;
+        public void Enqueue(CombatRecord record) => Battle=record;
+    }
+
     internal static async Task RangedPriorityRetriesUntilConfirmationAsync()
     {
         var clock = new TestClock();
         var state = new FakeSession(Frame(100));
         var log = new InMemoryAppLogger();
-        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, log, clock);
+        var sink=new RetryTrainingSink();
+        var learning=new CombatLearningSession(3,sink,log,CombatLearningMode.Collect,clock);
+        learning.Begin(new(Game,new(0,new(1,2,3),DateTimeOffset.UtcNow),HuntLife.Alive,
+            new(Monster,100,true,false),null,14),null,false);
+        var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, log, clock)
+            { Learning=learning };
         await rotation.TickAsync(default);
         clock.Advance(79);
         await rotation.TickAsync(default);
@@ -641,6 +656,10 @@ internal static class SkillTests
         Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u, 3044u, 1978u]));
         var confirmed = log.Entries.Single(entry => entry.EventName == "skill.cast.confirmed");
         Check(Equals(confirmed.Fields["pressCount"], 4) && Equals(confirmed.Fields["targetId"], Monster));
+        learning.End();
+        var captured=JsonSerializer.Deserialize<BattleTimeline>(sink.Battle!.Timeline!)!;
+        Check(captured.Observations[0] is {SubmittedSpellId:3044,RetryCount:3,LastRetryTick:100,After.Tick:700} &&
+            sink.Battle.Steps.Count(s=>s.SpellId==3044)==1,"retries stay on one training action");
         Check(Equals(confirmed.Fields["confirmation"], "spell_or_category_cooldown"));
     }
 
@@ -960,6 +979,271 @@ internal static class SkillTests
         Check(far.OpeningKey(2764) is null && far.OpeningSkills![2764].ApproachRange>0 && far.HunterRange is null);
     }
 
+    internal static async Task ThrowVetoUsesPublicationAsync()
+    {
+        var first = Frame(100) with
+        {
+            OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+        };
+        var reader = new FakeReader { Combat = new(first, true) };
+        var input = new HuntTests.RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var game = new DmaHuntSession(provider, input, input);
+        var expected = await game.ReadAsync(default);
+        var seen = new List<SkillCombatFrame>();
+        Task<SkillCombatFrame?> Cast(bool accept) => game.TryCastAsync(expected, 2764, default, opening: true,
+            confirmCast: snapshot => { seen.Add(snapshot); return accept; });
+        reader.Combat = new(first with { GameTick = 200, OpeningSkills = first.OpeningSkills!.Clear() }, false);
+        Check(await Cast(true) is null && seen.Single().GameTick == 200 && seen[0].OpeningKey(2764) == "D4");
+        reader.Combat = new(first with { GameTick = 300 }, true);
+        Check(await Cast(false) is null && seen.Count == 2 && seen[1].GameTick == 300);
+        reader.Combat = new(first with { GameTick = 400, Target = Guid.NewGuid() }, true);
+        Check(await Cast(true) is null && seen.Count == 2);
+        reader.Scope = Game with { ProcessId = Game.ProcessId + 1 };
+        reader.Combat = new(first with { GameTick = 500, Session = reader.Scope.Value }, true);
+        Check(await Cast(true) is null && seen.Count == 2 && input.Keys.Count == 0);
+    }
+
+    internal static async Task ThrowRetryAcrossAttackLimitAsync()
+    {
+        SkillObservation<SkillCombatFrame> Sample(uint tick, float distance, bool confirmed = false)
+        {
+            ImmutableArray<SkillCooldown> cds = confirmed ? [new(2764, 3500, 700, 0, 0, 0, 0, 0, 0)] : [];
+            var frame = Frame(tick) with { Rogue = new(105, 105, 0, 55, 55, false), Cooldowns = cds };
+            return new(frame, true)
+            {
+                TargetReadings = new(frame.Target, true, false, false, Guid.Empty, []),
+                CombatActions = new(tick, cds, distance, 3, false, true, 1, false, 1, [1], [0],
+                    [new(2764, false, [new(1, false, SkillBarActionKind.Spell, 2764, ["D4"])],
+                        new(5, 30, 0), true, Opening: true, HotkeyInRange: distance is >= 5 and <= 30,
+                        CheckOpeningRange: true)], AttackLimit: 30)
+            };
+        }
+        var clock = new TestClock();
+        var reader = new FakeReader { Combat = Sample(100, 25) };
+        var input = new HuntTests.RecordingInput();
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, log, input);
+        var game = new DmaHuntSession(provider, input, input);
+        var sink = new RetryTrainingSink();
+        var learning = new CombatLearningSession(4, sink, log, CombatLearningMode.Collect, clock);
+        learning.Begin(new(Game, new(0, new(1,2,3), DateTimeOffset.UtcNow), HuntLife.Alive,
+            new(Monster,55,true,false),null,13), null, false);
+        var rotation = new SkillRotation(new() { Enabled = true, Rogue = new() { Enabled = true },
+            OpeningEnabled = true, Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] },
+            game, log, clock, huntOpening: true) { Learning = learning, OpeningThrowLimit = 30 };
+        await rotation.TickAsync(await game.ReadAsync(default), default);
+        Check(input.Keys.SequenceEqual(["D4"]));
+        clock.Advance(3100);
+        reader.Combat = Sample(3200, 31);
+        var far = await game.ReadAsync(default);
+        await rotation.TickAsync(far, default, allowedSpells: new HashSet<uint>(), allowPriority: false);
+        Check(rotation.OpeningThrowPending && rotation.OpeningApproachRange(far) == 30,
+            "挂机超过距离上限应重新接近，不能按贴脸跳过");
+        clock.Advance(200);
+        reader.Combat = Sample(3400, 25);
+        await rotation.TickAsync(await game.ReadAsync(default), default);
+        Check(input.Keys.SequenceEqual(["D4", "D4"]));
+        clock.Advance(150);
+        reader.Combat = Sample(3550, 25, confirmed: true);
+        await rotation.TickAsync(await game.ReadAsync(default), default);
+        learning.End();
+        var record = sink.Battle!;
+        Check(record.Steps is [{ SpellId: 2764, Feedback: "confirmed" }]);
+        Check(JsonSerializer.Deserialize<BattleTimeline>(record.Timeline!)!.Observations is
+            [{ SubmittedSpellId: 2764, RetryCount: 1, LastRetryTick: 3400, After.Tick: 3550 }]);
+        Check(log.Entries.Count(e => e.EventName == "skill.opening.throw_retry") == 1);
+    }
+
+    internal static async Task ThrowRetryLifecycleAsync()
+    {
+        var first = Frame(uint.MaxValue - 2000) with
+        {
+            Keys = ImmutableDictionary<uint, string?>.Empty.Add(2764, "D4"), TargetDistance = 23,
+            Rogue = new(105, 105, 0, 55, 55, false),
+            OpeningSkills = ImmutableDictionary<uint, OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+        };
+        var settings = new AccountSkillSettings { Enabled = true, Rogue = new() { Enabled = true },
+            OpeningEnabled = true, Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] };
+        foreach (var mode in new[] { "late", "target", "session" })
+        {
+            var clock = new TestClock();
+            var session = new FakeSession(first);
+            var log = new InMemoryAppLogger();
+            var rotation = new SkillRotation(settings, session, log, clock, huntOpening: true);
+            await rotation.TickAsync(first, default);
+            clock.Advance(3200);
+            session.Frame = first with { GameTick = 1199 };
+            await rotation.TickAsync(session.Frame, default);
+            Check(session.Sent.SequenceEqual([2764u, 2764u]));
+            var old = session.Frame;
+            if (mode == "late")
+            {
+                await rotation.TickAsync(old with { Cooldowns = [new(2764,1199,500,0,0,0,0,0,0)] }, default);
+                Check(rotation.HasPendingAction);
+                clock.Advance(3050);
+                await rotation.TickAsync(old with { GameTick = 4249, Cooldowns = [new(2764,4000,500,0,0,0,0,0,0)] }, default);
+                Check(!rotation.HasPendingAction && session.Sent.Count == 2);
+                Check(log.Entries.Count(e => e.EventName == "skill.cast.confirmed" && Equals(e.Fields["pressCount"], 2)) == 1);
+                continue;
+            }
+            session.Frame = mode == "target" ? old with { Target = Guid.NewGuid() }
+                : old with { Session = old.Session with { ProcessId = old.Session.ProcessId + 1 } };
+            await rotation.TickAsync(session.Frame, default);
+            Check(session.Sent.Count == 3 && rotation.OpeningThrowPending);
+            rotation.ObserveOpeningThrow(old with { GameTick = 1400, Cooldowns = [new(2764,1300,500,0,0,0,0,0,0)] });
+            clock.Advance(3100);
+            session.Frame = session.Frame with { GameTick = 4299 };
+            await rotation.TickAsync(session.Frame, default);
+            Check(session.Sent.Count == 4 && log.Entries.Count(e => e.EventName == "skill.opening.throw_retry") == 2);
+        }
+    }
+
+    internal static async Task ThrowConfirmedBeforeKillAsync()
+    {
+        foreach (var preflight in new[] { true, false })
+        {
+            var clock = new TestClock();
+            var input = new HuntTests.RecordingInput();
+            var first = Frame(100) with
+            {
+                Rogue = new(105, 105, 0, 55, 55, false), TargetDistance = 25,
+                OpeningSkills = ImmutableDictionary<uint, OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+            };
+            var reader = new FakeReader { Combat = new(first, true) };
+            var sink = new RetryTrainingSink();
+            var log = new InMemoryAppLogger();
+            var learning = new CombatLearningSession(4, sink, log, CombatLearningMode.Collect, clock);
+            learning.Begin(new(Game, new(0, new(1,2,3), DateTimeOffset.UtcNow), HuntLife.Alive,
+                new(Monster,55,true,false),null,13), null, false);
+            using var provider = new WowSkillSnapshotProvider(reader, log, input);
+            var game = new DmaHuntSession(provider, input, input);
+            var rotation = new SkillRotation(new() { Enabled = true, Rogue = new() { Enabled = true },
+                OpeningEnabled = true, Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] },
+                game, log, clock, huntOpening: true) { Learning = learning };
+            await rotation.TickAsync(await game.ReadAsync(default), default);
+            clock.Advance(3200);
+            reader.Combat = new(first with { GameTick = 3300 }, true);
+            var tick = await game.ReadAsync(default);
+            reader.Combat = new(first with { GameTick = 3350, Cooldowns = [new(2764, 3200, 800, 0, 0, 0, 0, 0, 0)] }, true);
+            if (preflight) await rotation.TickAsync(tick, default);
+            else rotation.ObserveOpeningThrow(await game.ReadAsync(default));
+            learning.Kill(Game, Monster);
+            Check(input.Keys.Count == 1 && sink.Battle!.Steps is [{ SpellId: 2764, Feedback: "confirmed" }],
+                $"首发冷却已确认，不能误记为 kill_pending，临发={preflight}");
+            var timeline = JsonSerializer.Deserialize<BattleTimeline>(sink.Battle!.Timeline!)!;
+            Check(timeline.Observations is [{ RetryCount: 0, After.Tick: 3350 }]);
+        }
+    }
+
+    internal static async Task ThrowRetryPreflightAsync()
+    {
+        var settings = new AccountSkillSettings { Enabled = true, Rogue = new() { Enabled = true },
+            OpeningEnabled = true, Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] };
+        var first = Frame(100) with
+        {
+            Keys = ImmutableDictionary<uint,string?>.Empty.Add(2764, "D4"), TargetDistance = 25,
+            Rogue = new(105, 105, 0, 55, 55, false),
+            OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+        };
+        var failures = new List<string>();
+        foreach (var mode in new[] { "cooldown", "damage", "casting", "distance", "late_guard", "late_game",
+            "binding", "short_read", "target", "red", "partial" })
+        {
+            var clock = new TestClock();
+            var reader = new FakeReader { Combat = new(first, true) };
+            var keyboard = new RecordingKeyboard();
+            var log = new InMemoryAppLogger();
+            using var provider = new WowSkillSnapshotProvider(reader, log, keyboard);
+            var rotation = new SkillRotation(settings, provider, log, clock, huntOpening: true);
+            await rotation.TickAsync(await provider.ReadAsync(default), default);
+            Check(keyboard.Keys.SequenceEqual(["D4"]));
+            clock.Advance(3100);
+            var next = first with { GameTick = 3200 };
+            reader.Combat = new(next, true);
+            var decision = await provider.ReadAsync(default);
+            var last = next with { GameTick = 3300 };
+            reader.Combat = new(mode switch
+            {
+                "cooldown" => last with { Cooldowns = [new(2764, 3100, 800, 0, 0, 0, 0, 0, 0)] },
+                "damage" => last with { Rogue = first.Rogue! with { Health = 45 } },
+                "casting" => last with { CastingSpell = 2764, CastStart = 3200, CastEnd = 3700 },
+                "distance" => last with { TargetDistance = 30.1f },
+                "late_game" => last with { GameTick = 8100 },
+                "target" => last with { Target = Guid.NewGuid() },
+                "red" => last with { OpeningSkills = first.OpeningSkills!.SetItem(2764, new(null, SkillReadiness.OutsideSkillRange)) },
+                "partial" => last with { OpeningSkills = first.OpeningSkills!.Clear() },
+                "binding" => last with { OpeningSkills = first.OpeningSkills!.SetItem(2764, new("D7", SkillReadiness.Ready)) },
+                _ => last
+            }, mode != "partial");
+            reader.Error = mode == "short_read";
+            await rotation.TickAsync(decision, default, beforeOpeningInput: _ =>
+            {
+                if (mode == "late_guard") clock.Advance(5100);
+                return Task.FromResult(true);
+            });
+            if (keyboard.Keys.Count != 1) failures.Add(mode + " dispatched");
+            if (mode is "distance" or "late_game" or "late_guard" or "target" or "red") continue;
+            reader.Error = false;
+            reader.Combat = new(next with { GameTick = 4500 }, true);
+            clock.Advance(1300);
+            await rotation.TickAsync(await provider.ReadAsync(default), default);
+            if (keyboard.Keys.Count != (mode is "binding" or "short_read" or "partial" ? 2 : 1)) failures.Add(mode + " next frame");
+            if (mode == "cooldown" && !log.Entries.Any(e => e.EventName == "skill.cast.confirmed"))
+                failures.Add("missing late confirmation");
+        }
+        Check(failures.Count == 0, string.Join(", ", failures));
+    }
+
+    internal static async Task RogueOpeningRetryAsync()
+    {
+        var settings = new AccountSkillSettings { Enabled = true, Rogue = new() { Enabled = true },
+            OpeningEnabled = true, Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] };
+        var first = Frame(100) with
+        {
+            Keys = ImmutableDictionary<uint,string?>.Empty.Add(2764, "D4"), TargetDistance = 25,
+            Rogue = new(105, 105, 0, 55, 55, false),
+            OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+        };
+        foreach (var mode in new[] { "retry", "timeout", "confirmed", "casting", "damage", "near", "far", "guard", "blocked" })
+        {
+            var clock = new TestClock();
+            var session = new FakeSession(first);
+            var rotation = new SkillRotation(settings, session, NoOpAppLogger.Instance, clock, huntOpening: true);
+            await rotation.TickAsync(first, default);
+            clock.Advance(3100);
+            await rotation.TickAsync(first, default);
+            Check(session.Sent.Count == 1);
+            var next = first with { GameTick = 3200, TargetDistance = 28 };
+            session.Frame = mode switch
+            {
+                "confirmed" => next with { Cooldowns = [new(2764,0,0,0,0,0,133,3000,1500)] },
+                "casting" => next with { CastingSpell = 2764, CastStart = 3150, CastEnd = 3650 },
+                "damage" => next with { Rogue = first.Rogue! with { Health = 40 } },
+                "blocked" => next with { BlockedByClaim = true },
+                "near" or "far" => next with { OpeningSkills = first.OpeningSkills!.SetItem(2764,
+                    new(null, SkillReadiness.OutsideSkillRange, mode == "near" ? null : 30f)) },
+                _ => next
+            };
+            await rotation.TickAsync(session.Frame, default, beforeOpeningInput: _ => Task.FromResult(mode != "guard"));
+            if (mode is "far" or "guard")
+            {
+                Check(session.Sent.Count == 1 && rotation.HasPendingAction);
+                session.Frame = next with { GameTick = 3400, TargetDistance = 25 };
+                await rotation.TickAsync(session.Frame, default);
+            }
+            var retry = mode is "retry" or "timeout" or "far" or "guard";
+            Check(session.Sent.Count == (retry ? 2 : 1));
+            if (mode is "confirmed" or "near") Check(rotation.RogueMeleePhase(next));
+            if (!retry) continue;
+            clock.Advance(3200);
+            session.Frame = next with { GameTick = 6600, Cooldowns = mode == "timeout" ? [] :
+                [new(2764,0,0,0,0,0,133,3600,1500)] };
+            await rotation.TickAsync(session.Frame, default);
+            Check(session.Sent.Count == 2 && rotation.RogueMeleePhase(next));
+        }
+    }
+
     internal static async Task RogueOpeningAsync()
     {
         var settings = new AccountSkillSettings { Enabled=true, Rogue=new(){Enabled=true},
@@ -1033,6 +1317,34 @@ internal static class SkillTests
         Check(!rotation.HasPendingAction);
         for (uint i=0;i<20;i++) await Tick(baseline with { GameTick=2000+i*1000 });
         Check(session.Sent.Count == 5);
+        Check(!rotation.HasPendingAction, "第三次无效果仍应结束等待，不得无限挂起。");
+        await Tick(baseline with { GameTick = 22000, Rogue = baseline.Rogue with { Health = 45, Energy = 80 } });
+        Check(session.Sent.Count == 5 && !rotation.HasPendingAction, "普通掉血和能量变化不能重启失败循环。");
+        var rebound = baseline with { GameTick = 23000, Keys = baseline.Keys.SetItem(1752, "D8") };
+        await Tick(rebound);
+        Check(session.Sent.Count == 6 && rotation.HasPendingAction, "已有新绑定时允许重新决策。");
+        await Tick(rebound with { GameTick = 23100, Rogue = gained.Rogue });
+        Check(!rotation.HasPendingAction, "新绑定反馈应恢复正常轮转。");
+
+        foreach (var recovery in new[] { "points", "execute", "target" })
+        {
+            rotation.Reset();
+            session.Sent.Clear();
+            var two = baseline with { Rogue = baseline.Rogue with { Points = 2 } };
+            for (uint i = 0; i < 12; i++) await Tick(two with { GameTick = 25000 + i * 1000 });
+            Check(session.Sent.Count == 3 && !rotation.HasPendingAction, "未改绑的失败技能只允许两次重新决策。");
+            var fresh = recovery switch
+            {
+                "points" => two with { Rogue = two.Rogue with { Points = 3 } },
+                "execute" => two with { Rogue = two.Rogue with { Health = 8 } },
+                _ => two with { Target = Guid.NewGuid() }
+            };
+            await Tick(fresh with { GameTick = 38000 });
+            await Tick(fresh with { GameTick = 38100 });
+            Check(session.Sent.Count == 4 && session.Sent[^1] == (recovery == "execute" ? 2098u : 1752u) &&
+                rotation.HasPendingAction, $"真实状态变化后应恢复原有技能决策 {recovery}");
+        }
+        await RoguePreferenceTests.ExhaustedRogueFeedbackAsync();
     }
 
     internal static async Task ProviderAndGuardAsync()
@@ -1177,8 +1489,10 @@ internal static class SkillTests
         public List<uint> Sent { get; } = [];
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Frame);
         public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
-            bool opening = false, bool melee = false)
+            bool opening = false, bool melee = false, CombatPreferences style = default,
+            Func<SkillCombatFrame, bool>? confirmCast = null)
         {
+            if (confirmCast?.Invoke(Frame) == false) return Task.FromResult<SkillCombatFrame?>(null);
             Check(expected.ReadyKey(spellId) is not null);
             Sent.Add(spellId);
             return Task.FromResult<SkillCombatFrame?>(Frame);

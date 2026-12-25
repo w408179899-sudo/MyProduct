@@ -635,7 +635,7 @@ internal static partial class HuntTests
 
     internal static async Task StableSnapshotScopeAndAtomicChannelsAsync()
     {
-        var world = FrameWorld() with { Life = HuntLife.Dead };
+        var world = FrameWorld() with { Life = HuntLife.Dead, PetKeys = default };
         var next = Scope with { World = Scope.World + 1, Map = Scope.Map + 1, Player = Guid.NewGuid() };
         var nextWorld = world with { Session = next, Position = world.Position with { MapId = next.Map }, Life = HuntLife.Alive };
         var reader = new FakeReader { World = world };

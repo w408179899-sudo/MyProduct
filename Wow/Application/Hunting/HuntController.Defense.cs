@@ -53,7 +53,8 @@ internal sealed partial class HuntController
         if (selectedThreat)
         {
             _stalledAttacker = Guid.Empty;
-            await EngageAsync(frame, pressedAt, defense: true, token).ConfigureAwait(false);
+            await EngageAsync(frame, pressedAt, defense: true, token,
+                monster: nearby.FirstOrDefault(unit => unit.Id == selected.Id)).ConfigureAwait(false);
             return true;
         }
 
@@ -114,7 +115,8 @@ internal sealed partial class HuntController
     }
 
     private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, bool directShot = false)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, bool directShot = false,
+        Action? onSelectionBlocked = null)
     {
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
         if (settings.MonsterSnap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)
@@ -129,7 +131,7 @@ internal sealed partial class HuntController
             selectionReach, requireAttacker, directShot || checkArea ? CheckSelection : null,
             onSelectionOutOfRange: _selectingTarget != Guid.Empty && candidate == _selectingTarget
                 ? () => _selectingTarget = Guid.Empty : null,
-            onMouseMiss: mixed ? () => _hybridTab = true : null).ConfigureAwait(false);
+            onMouseMiss: mixed ? () => _hybridTab = true : null, onSelectionBlocked: onSelectionBlocked).ConfigureAwait(false);
         // The next attempt is only allowed after the existing target-confirmation wait.
         if (mixed && sent) _hybridTab = true;
         if (travelPetEnemy != Guid.Empty)
@@ -187,6 +189,7 @@ internal sealed partial class HuntController
         _nextUrgentDefenseScan = now + MovingScanInterval;
         var snapshot = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session != frame.Session) return false;
+        learning?.Survey(frame, snapshot.Units);
         var attackers = snapshot.Units.Where(frame.IsDefenseTarget).ToArray();
         if (attackers.Any(unit => unit.Id == currentEngagement) || !attackers.Any(unit =>
             (currentEngagement == Guid.Empty || unit.Target == frame.Session.Player) && IsSelectable(frame, unit))) return false;

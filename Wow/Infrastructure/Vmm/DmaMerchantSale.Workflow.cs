@@ -73,23 +73,52 @@ internal sealed partial class DmaMerchantSale
         var resumed = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
         if (resumed is not null)
         {
-            ReportSale(resumed.Item, resumed.Outcome, resumed: true);
+            foreach (var item in resumed.Junk ?? [resumed.Item]) ReportSale(item, resumed.Outcome, resumed: true);
             if (resumed.Outcome == SaleOutcome.Unconfirmed) return new(1, [], [], resumed.Item);
-            if (resumed.Outcome == SaleOutcome.Confirmed) sold.Add(resumed.Item);
+            if (resumed.Outcome == SaleOutcome.Confirmed) sold.AddRange(resumed.Junk ?? [resumed.Item]);
             else skipped++;
         }
-        var resumedCount = sold.Count;
+        var submissions = 0;
         using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
         opening.CancelAfter(snapshots.SalePreparationTimeout);
         var open = opening.Token;
         var inventory = await snapshots.ReadSaleInventoryAsync(merchant.Session, open).ConfigureAwait(false);
+        if (resumed?.Junk is null && resumed?.Outcome != SaleOutcome.Skipped &&
+            inventory.Items.Any(i => i.Quality == ItemQuality.Poor && i.HasNoVendorValue == false))
+        {
+            var window = await snapshots.ReadJunkWindowAsync(open).ConfigureAwait(false);
+            if (window?.Controls is not { SellJunk.IsEmpty: false } controls || !CurrentMerchant(merchant, window) ||
+                window.Held != MerchantCursorItem.Empty)
+                throw new InvalidOperationException("未找到可用的出售所有垃圾物品按钮，已停止出售。");
+            await MoveToMerchantControlAsync(window, controls.SellJunk, snapshots, input, pointMouseMovement, open).ConfigureAwait(false);
+            await CheckSafetyAsync(open).ConfigureAwait(false);
+            var prompt = await snapshots.OpenJunkPromptAsync(window, controls.SellJunk,
+                ct => ClickAsync(input, InputMouseButton.Left, ct), open).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("未确认出售所有垃圾物品的弹窗，已停止出售。");
+            await MoveToMerchantControlAsync(prompt, prompt.ConfirmJunk, snapshots, input, pointMouseMovement, open).ConfigureAwait(false);
+            await CheckSafetyAsync(open).ConfigureAwait(false);
+            var batch = await snapshots.TrySellJunkAsync(prompt, prompt.ConfirmJunk,
+                ct => ClickAsync(input, InputMouseButton.Left, ct), open).ConfigureAwait(false);
+            if (batch is null) throw new InvalidOperationException("卖灰确认按钮或背包已变化，已停止出售。");
+            submissions++;
+            logger.Info("maintenance.sale.junk_submitted", new Dictionary<string, object?> { ["slots"] = batch.Length });
+            var feedback = await snapshots.ConfirmPendingSaleAsync(token, CheckSafetyAsync).ConfigureAwait(false);
+            var result = feedback?.Outcome ?? SaleOutcome.Unconfirmed;
+            foreach (var item in batch) ReportSale(item, result, resumed: false);
+            if (result == SaleOutcome.Unconfirmed) return new(batch.Length, [], [], batch[0]);
+            if (result == SaleOutcome.Confirmed) sold.AddRange(batch);
+            else skipped += batch.Length;
+            opening.CancelAfter(snapshots.SalePreparationTimeout);
+            inventory = await snapshots.ReadSaleInventoryAsync(merchant.Session, open).ConfigureAwait(false);
+        }
         var candidates = inventory.Items.Where(snapshots.CurrentRules(settings.BagFilter).MatchesSaleRule)
-            .OrderByDescending(item => item.Quality == ItemQuality.Poor).ToArray();
+            .Where(i => i.Quality != ItemQuality.Poor || submissions == 0 && resumed?.Junk is null).ToArray();
         var noValue = candidates.Where(item => item.HasNoVendorValue == true).ToArray();
-        var candidateCount = candidates.Length + resumedCount;
+        var candidateCount = candidates.Length + sold.Count;
+        candidates = candidates.Where(item => item.HasNoVendorValue != true).ToArray();
+        TradeOrder.Shuffle(candidates);
         var unmatchedSlots = 0;
         var inputRejected = 0;
-        var submissions = 0;
         int? visibleSlots = null;
         long? bagBeforeVersion = null, bagFeedbackVersion = null;
         var bagFeedbackCount = 0;
@@ -98,9 +127,9 @@ internal sealed partial class DmaMerchantSale
         var outcome = "interrupted";
         try
         {
-            if (candidates.Length == noValue.Length)
+            if (candidates.Length == 0)
             {
-                outcome = candidates.Length == 0 ? "no_candidates" : "no_vendor_value";
+                outcome = sold.Count > 0 ? "completed" : noValue.Length == 0 ? "no_candidates" : "no_vendor_value";
                 return new(candidateCount, sold.ToArray(), noValue, null);
             }
 
@@ -128,7 +157,6 @@ internal sealed partial class DmaMerchantSale
 
             foreach (var item in candidates)
             {
-                if (item.HasNoVendorValue == true) continue;
                 if (resumed is { Outcome: SaleOutcome.Skipped } &&
                     (item.Id == resumed.Item.Id || (item.Bag, item.Slot) == (resumed.Item.Bag, resumed.Item.Slot))) continue;
                 ui = await snapshots.ReadSaleWindowAsync(token).ConfigureAwait(false);
@@ -222,7 +250,8 @@ internal sealed partial class DmaMerchantSale
         return new FeedbackMouseMover(input, async cancellation =>
         {
             var current = await snapshots.ReadSaleWindowAsync(cancellation, readSlots: false).ConfigureAwait(false);
-            if (!CurrentMerchant(merchant, current)) throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
+            if (!WowSkillSnapshotProvider.SameMerchant(merchant, current) || current.BlockingPopup != merchant.BlockingPopup)
+                throw new InvalidOperationException("移动鼠标时商人窗口已变化。");
             return current.Cursor;
         }, movementMode: pointMouseMovement, logger: snapshots.MotionLogger, context: "merchant").MoveAsync(center, token, arrivalTolerance: 3, targetSize: bounds.Size);
     }

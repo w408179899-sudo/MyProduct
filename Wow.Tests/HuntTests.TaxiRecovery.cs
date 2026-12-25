@@ -10,13 +10,68 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task TaxiNamedStopsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = Path.Combine(root.FullName, "camp-npcs.json");
+            var log = new InMemoryAppLogger();
+            var source = TaxiStation.Catalog.Single(s => s.EntryId == 12616) with { EntryId = 98001, Slot = 0, HintSlot = 0 };
+            var target = TaxiStation.Catalog.Single(s => s.EntryId == 3615) with { EntryId = 98002, Slot = 0, HintSlot = 0 };
+            RadarNpcCollector.Save(file, [new CampNpc(Guid.NewGuid(), source.EntryId, "出发管理员", 1, source.Master,
+                CampNpcServices.Flight), new CampNpc(Guid.NewGuid(), target.EntryId, "到达管理员", 1, target.Master,
+                CampNpcServices.Flight)], log, "manual");
+            var stale = new TaxiButton(23, new(231, 169, 15, 15));
+            var known = new TaxiButton(10, new(263, 225, 15, 15));
+            var fixture = new TaxiBoardingFixture();
+            fixture.ObserveWindow = ui => !ui.MapOpen ? ui : ui with
+            {
+                Buttons = [stale, ui.Buttons[1], known, ui.Buttons[0] with { Slot = 24 }],
+                Label = stale.Bounds.Contains(ui.Cursor.Position) ? "另一个营地" :
+                    known.Bounds.Contains(ui.Cursor.Position) ? "血毒河，费伍德森林" : ui.Label,
+                Detail = stale.Bounds.Contains(ui.Cursor.Position) ? "你在这里" :
+                    known.Bounds.Contains(ui.Cursor.Position) ? "20|A:coin-copper:14:14:2:0|a" : ui.Detail
+            };
+            await fixture.BoardAsync(directory: new RadarTaxiDirectory(file, log), source: source, destination: target);
+            Check(fixture.TicketClicks == 1 && fixture.Submissions == 1, "无槽位也应按完整站名和票价只购票一次");
+            var loaded = new RadarTaxiDirectory(file, log).Load(1, Scope.Player);
+            var origin = loaded.Single(s => s.EntryId == source.EntryId);
+            Check(origin.SearchSlot == 24 && origin.MatchesName(source.ChineseName),
+                "不能把其他站的本站提示写进返程站点");
+            Check(loaded.Single(s => s.EntryId == target.EntryId) is { Slot: 3, Verified: true },
+                "按名称找到的真实目的站槽位应被当前角色复用");
+            Check(fixture.Logs.Count(e => e.EventName == "hunt.maintenance.taxi_button_hover") == 1,
+                "寻找本站时已检查过的按钮不应在选站时全部重复悬停");
+            Check(!fixture.Logs.Any(e => e.EventName == "taxi.station.tooltip" && e.Fields["slot"] is 10),
+                "无槽位出发站优先查找完整内置目录外的按钮");
+        }
+        finally { root.Delete(true); }
+    }
+
+    internal static async Task TaxiNamedStopRequiresFareAsync()
+    {
+        var fixture = new TaxiBoardingFixture();
+        var target = TaxiStation.Catalog.Single(s => s.EntryId == 3615) with { Slot = 0, HintSlot = 0 };
+        fixture.ObserveWindow = ui => !ui.MapOpen ? ui : ui with
+        {
+            Buttons = [..ui.Buttons.Reverse()],
+            Detail = target.MatchesName(ui.Label) ? "无法直达" : ui.Detail
+        };
+        await fixture.BoardAsync(destination: target);
+        Check(fixture.TicketClicks == 0 && fixture.Submissions == 0 && fixture.ReloadCommands == 0,
+            "无有效航线时不可提交、重载或更换目的站");
+        Check(fixture.Logs.Count(e => e.EventName == "hunt.maintenance.taxi_button_hover") == 1,
+            "已按站名找到目的地且等待报价超时，不再遍历其他航点");
+    }
+
     internal static async Task TaxiAutoSurveyAsync(bool fail)
     {
         var root = Directory.CreateTempSubdirectory();
         try
         {
             var file = Path.Combine(root.FullName, "camp-npcs.json");
-            TaxiButton[] extra = [new(5, new(310,459,15,15)), new(7, new(340,496,15,15)), new(10, new(185,180,15,15))];
+            TaxiButton[] extra = [new(5, new(312,459,15,15)), new(7, new(342,496,15,15)), new(10, new(185,180,15,15))];
             async Task<int[]> Run()
             {
                 var fixture = new TaxiBoardingFixture();
@@ -68,7 +123,7 @@ internal static partial class HuntTests
             var file = Path.Combine(root.FullName, "camp-npcs.json");
             var directory = new RadarTaxiDirectory(file, new InMemoryAppLogger());
             var fixture = new TaxiBoardingFixture();
-            var extra = new TaxiButton(5, new(310,459,15,15));
+            var extra = new TaxiButton(5, new(312,459,15,15));
             using var stop = new CancellationTokenSource();
             var interrupted = false;
             fixture.ObserveWindow = ui =>
@@ -108,6 +163,37 @@ internal static partial class HuntTests
         await fixture.BoardAsync(destination: target);
         int expected = scenario == "ok" ? 1 : 0;
         Check(fixture.TicketClicks == expected && fixture.Submissions == expected, "历史悬停校验 " + scenario);
+    }
+
+    internal static async Task TaxiPartialRouteStopsAsync()
+    {
+        var clock = new Clock();
+        var game = new Fake { World = FrameWorld() with { OnTaxi = false,
+            Position = new(0, new(-5345.445m, -2933.259m, 324.361m), clock.GetUtcNow()) } };
+        var goal = new HuntRoutePoint(-4963.188m, -904.619m, 505.0881m);
+        var calls = 0;
+        var nav = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (from, to, _) =>
+            {
+                calls++;
+                return to == goal ? null : GroundRoute(from, to);
+            }
+        };
+        var taxi = new TaxiFake(game, false);
+        var travel = new TaxiTravel(game, taxi, nav, new InMemoryAppLogger(), clock, 800);
+        Task<HuntMove?> Plan() => travel.TryTravelAsync("maintenance", game.World, goal, RouteArrival.Ground(38),
+            null, HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
+            (_, _, _) => throw new InvalidOperationException("只有站前路不能登机"), default);
+        for (var i = 0; i < 2; i++)
+        {
+            Check(await Plan() == HuntMove.Interrupted && travel.WaitingForRoute, "允许短暂失败恢复");
+            var previous = calls;
+            Check(await Plan() == HuntMove.Interrupted && calls == previous, "等待时不重复选站");
+            clock.Advance(3000);
+        }
+        Check(await Plan() == HuntMove.Blocked && !travel.WaitingForRoute && taxi.Attempts == 0,
+            "连续三次没有落地路线必须交还整备处理，不能无限等待选站");
     }
 
     internal static void TaxiBudgetAndRetry()

@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
@@ -17,8 +17,18 @@ internal sealed partial class WowSkillSnapshotProvider
             return new(new(inventory.Value.Items.Where(i => !string.IsNullOrEmpty(i.Name)).ToArray()), true);
         });
 
-    internal async Task<BagItem[]> ReadDiscardCandidatesAsync(SkillGameSession session, CancellationToken token) =>
-        (await ReadAuctionStepAsync(DiscardList, session, token).ConfigureAwait(false))?.Items ?? [];
+    private static readonly Channel<DiscardCandidates> PricedDiscardList = new("inventory.discard_prices",
+        (source, session, _, token) =>
+        {
+            var inventory = ((IWowInventoryObservationSource)source).ObserveBagInventory(session, token);
+            return new(new(inventory.Value.Items.Where(i => !string.IsNullOrEmpty(i.Name))
+                .Select(i => inventory.UnobservedBagDetails.Contains(i.Id) || inventory.UnobservedBagPrices.Contains(i.Id)
+                    ? i with { VendorSellPriceCopper = null } : i).ToArray()), true);
+        });
+
+    internal async Task<BagItem[]> ReadDiscardCandidatesAsync(SkillGameSession session, CancellationToken token,
+        bool includePrices = false) =>
+        (await ReadAuctionStepAsync(includePrices ? PricedDiscardList : DiscardList, session, token).ConfigureAwait(false))?.Items ?? [];
 
     private bool CanHandleBag(SkillGameSession session, CancellationToken token) =>
         Capture(BagAccessFacts, token, requireComplete: true) is
@@ -51,14 +61,22 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal async Task<bool> TryDiscardStepAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
         Rectangle target, WowSnapshotStamp? after,
-        Func<WowSnapshotStamp, WowSnapshotStamp, CancellationToken, Task> send, CancellationToken token)
+        Func<WowSnapshotStamp, WowSnapshotStamp, CancellationToken, Task> send, CancellationToken token, int? automaticLevel = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (item.Name is null || CurrentRules(filter).MatchListedRule(item.Name) != BagRuleKind.Discard ||
-                !CanHandleBag(session, token)) return false;
+            if (item.Name is null || !CanHandleBag(session, token)) return false;
             var generation = _publicationGeneration;
+            var rules = CurrentRules(filter);
+            if (automaticLevel.HasValue)
+            {
+                if (automaticLevel < 30 || !PoorItemBatch.Eligible(item, rules) ||
+                    Capture(PricedDiscardList, token, requireComplete: true)?.Items.Any(now =>
+                        (now.Id, now.EntryId, now.Bag, now.Slot, now.Name) == (item.Id, item.EntryId, item.Bag, item.Slot, item.Name) &&
+                        PoorItemBatch.Eligible(now, rules)) != true) return false;
+            }
+            else if (rules.MatchListedRule(item.Name) != BagRuleKind.Discard) return false;
             var bags = LocateDiscard(session, item, token);
             if (bags is null) return false;
             var view = CapturePublication(DiscardUi, token, requireComplete: true);
@@ -77,8 +95,22 @@ internal sealed partial class WowSkillSnapshotProvider
         finally { _gate.Release(); }
     }
 
+    internal async Task<bool> TryCancelQuestDiscardAsync(SkillGameSession session, WowSnapshotStamp after,
+        ulong dialog, Func<CancellationToken, Task<bool>> escape, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var view = CapturePublication(DiscardUi, token, requireComplete: true);
+            return view is not null && view.Stamp.IsAfter(after) && view.Value.Session == session &&
+                view.Value.Discard is { Kind: "DELETE_QUEST_ITEM" } prompt && prompt.Dialog == dialog &&
+                await escape(token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<bool> TryConfirmDiscardAsync(SkillGameSession session, WowSnapshotStamp after,
-        Func<CancellationToken, Task> click, CancellationToken token)
+        Func<CancellationToken, Task> click, CancellationToken token, bool ordinaryOnly = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -86,7 +118,7 @@ internal sealed partial class WowSkillSnapshotProvider
             var view = CapturePublication(DiscardUi, token, requireComplete: true);
             if (view is null || !view.Stamp.IsAfter(after) || view.Value.Session != session ||
                 view.Value.Discard is not { CanConfirm: true } prompt ||
-                !prompt.Bounds.Contains(view.Value.Cursor.Position)) return false;
+                (ordinaryOnly && prompt.Kind != "DELETE_ITEM") || !prompt.Bounds.Contains(view.Value.Cursor.Position)) return false;
             token.ThrowIfCancellationRequested();
             await click(token).ConfigureAwait(false);
             return true;

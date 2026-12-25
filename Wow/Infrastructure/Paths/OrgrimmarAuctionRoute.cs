@@ -52,10 +52,16 @@ internal static class OrgrimmarAuctionRoute
     private static readonly IReadOnlyList<HuntRoutePoint> Corners =
         Array.AsReadOnly(Descent.Where(p => p.Centered).Select(p => p.Point).ToArray());
 
+    // Only the surveyed counter position and its recorded approach share a known terminal segment.
+    internal static bool IsRecordedEndpoint(uint map, HuntRoutePoint point, HuntRoutePoint target) =>
+        map == 1 && point == Points[^1] && target with { RecordedAt = null } == Auctioneer;
+
+    internal static bool NearCounter(uint map, HuntRoutePoint target) =>
+        map == 1 && PathRecordingBuffer.Distance(target, Auctioneer) <= 1;
+
     internal static CoordinateRoute? TryCreate(RoutePosition start, HuntRoutePoint destination, double reach)
     {
-        if (start.MapId != 1 ||
-            PathRecordingBuffer.Distance(destination, Auctioneer) > 1 ||
+        if (!NearCounter(start.MapId, destination) ||
             Math.Abs(destination.Z - Points[^1].Z) > 2.5m ||
             PathRecordingBuffer.Distance(Points[^1], destination) + .85 > reach)
             return null;

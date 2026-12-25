@@ -8,8 +8,26 @@ internal sealed class RouteHazardException() : InvalidOperationException("行进
 
 internal sealed class RouteWalkBlockedException(string message) : InvalidOperationException(message)
 {
+    internal HuntRoutePoint? StoppedAt { get; init; }
     internal HuntRoutePoint? StalledHeading { get; init; }
     internal HuntRoutePoint? BlockedWaypoint { get; init; }
+}
+
+// A long walk may cross several unrelated stairs. Never spend another attempt on
+// the same obstruction, even after a side step (up to seven yards) or a loop.
+internal sealed class WalkReplans
+{
+    private readonly List<HuntRoutePoint?> _stops = [];
+
+    internal bool TryAdd(HuntRoutePoint? stop)
+    {
+        if (_stops.Count >= 4) return false;
+        foreach (var previous in _stops)
+            if (previous is not { } a || stop is not { } b || PathRecordingBuffer.Distance(a, b) < 8)
+                return false;
+        _stops.Add(stop);
+        return true;
+    }
 }
 
 internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntRoutePoint Destination, bool Walk,

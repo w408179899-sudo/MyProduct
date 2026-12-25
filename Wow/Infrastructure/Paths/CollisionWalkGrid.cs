@@ -11,8 +11,11 @@ internal sealed class CollisionWalkGrid
     private const float Step = .4f;
     private const float MaxStep = .69f;
     internal const int Margin = 72;
-    internal const int MaxDistance = 320;
-    private const int Padding = (int)(Margin / Step);
+    internal const int DetourMargin = 112;
+    // The worst-case diagonal span including both margins fits the 900,000 cell limit.
+    internal const int MaxDistance = 328;
+    internal const int MaxTaxiDistance = 380;
+    internal int SearchMargin { get; }
     private readonly int _left, _bottom, _width, _height;
     private readonly Cell?[] _columns;
     internal int RestoredStepCells { get; private set; }
@@ -34,15 +37,29 @@ internal sealed class CollisionWalkGrid
     private static HuntRoutePoint ToPoint(Vector3 p) => new((decimal)p.X, (decimal)p.Y, (decimal)p.Z);
     private int Index(Vector3 p) => ((int)MathF.Round(p.Y / Step) - _bottom) * _width + (int)MathF.Round(p.X / Step) - _left;
 
-    internal CollisionWalkGrid(HuntRoutePoint from, HuntRoutePoint to,
-        Func<float, float, float, float, TriangleGeometry> read, CancellationToken token)
+    // Subtract world coordinates before rounding so an exact boundary stays inclusive.
+    internal static bool WithinDistance(HuntRoutePoint start, HuntRoutePoint end, int limit)
     {
+        var x = start.X - end.X;
+        var y = start.Y - end.Y;
+        var z = start.Z - end.Z;
+        return x * x + y * y + z * z <= limit * limit;
+    }
+
+    internal CollisionWalkGrid(HuntRoutePoint from, HuntRoutePoint to,
+        Func<float, float, float, float, TriangleGeometry> read, CancellationToken token, bool taxiLeg = false,
+        bool localTravel = false)
+    {
+        // Keep the same resolution and cell cap for longer transfers. At 380 yards
+        // a diagonal with 48 yards on either side occupies at most 915 x 915 cells.
+        SearchMargin = localTravel ? DetourMargin : taxiLeg && !WithinDistance(from, to, MaxDistance) ? 48 : Margin;
+        var padding = (int)(SearchMargin / Step);
         var min = Vector3.Min(World(from), World(to)) / Step;
         var max = Vector3.Max(World(from), World(to)) / Step;
-        _left = (int)MathF.Floor(min.X) - Padding;
-        _bottom = (int)MathF.Floor(min.Y) - Padding;
-        _width = (int)MathF.Ceiling(max.X) + Padding - _left + 1;
-        _height = (int)MathF.Ceiling(max.Y) + Padding - _bottom + 1;
+        _left = (int)MathF.Floor(min.X) - padding;
+        _bottom = (int)MathF.Floor(min.Y) - padding;
+        _width = (int)MathF.Ceiling(max.X) + padding - _left + 1;
+        _height = (int)MathF.Ceiling(max.Y) + padding - _bottom + 1;
         if ((long)_width * _height > 900000) throw new ArgumentOutOfRangeException(nameof(to));
         _columns = new Cell?[_width * _height];
         var geometry = read(_left * Step, _bottom * Step, (_left + _width) * Step, (_bottom + _height) * Step);
@@ -94,8 +111,7 @@ internal sealed class CollisionWalkGrid
             if (At(index, previous.Z) is not { } cell) return null;
             var dx = index % _width - previous.Index % _width;
             var dy = index / _width - previous.Index / _width;
-            if (dx != 0 && dy != 0 && (At(previous.Index + dx, previous.Z) is null ||
-                At(previous.Index + dy * _width, previous.Z) is null)) return null;
+            if (dx != 0 && dy != 0 && !CanCrossCorner(previous, cell, dx, dy)) return null;
             margin = Math.Min(margin, cell.Clearance);
             previous = cell;
         }
@@ -247,6 +263,11 @@ internal sealed class CollisionWalkGrid
         return best;
     }
 
+    // Each side of a diagonal must join both ends at a walkable height.
+    private bool CanCrossCorner(Cell start, Cell end, int dx, int dy) =>
+        At(start.Index + dx, start.Z) is { } x && Math.Abs(x.Z - end.Z) <= MaxStep &&
+        At(start.Index + dy * _width, start.Z) is { } y && Math.Abs(y.Z - end.Z) <= MaxStep;
+
     internal CoordinateRoute? Search(RoutePosition start, HuntRoutePoint destination, double radius,
         HuntMonsterObstacles? obstacles, CancellationToken token, bool verifyDeparture = false,
         Func<HuntRoutePoint, bool>? acceptLanding = null)
@@ -260,11 +281,20 @@ internal sealed class CollisionWalkGrid
         var open = new PriorityQueue<Cell, double>();
         open.Enqueue(first, 0);
         var avoid = obstacles is { Circles.Count: > 0 };
+        // A neighbour moves by at most one grid step on each axis. Pad by an extra
+        // step for coordinate rounding. Only distant edges can skip the exact circle test.
+        var bounds = avoid ? obstacles!.Circles.Select(c =>
+        {
+            var r = (float)c.Radius + 2 * Step;
+            var p = World(c.Center);
+            return new Vector4(p.X - r, p.Y - r, p.X + r, p.Y + r);
+        }).ToArray() : [];
         Cell? end = null;
         // The caller has already reserved the follower's braking distance. Do not
         // steer into a solid mailbox or counter when a usable stand is reached.
         var standRadius = Math.Min(radius, acceptLanding is null ? 3.15 : .85);
         var bestCost = double.PositiveInfinity;
+        var nearest = double.PositiveInfinity;
         var iterations = 0;
         while (open.TryDequeue(out var cell, out var priority))
         {
@@ -274,27 +304,40 @@ internal sealed class CollisionWalkGrid
             var cost = visited[cell].Cost;
             if (priority > cost + remaining + .001) continue;
             if (priority > bestCost + 2 * radius) break;
-            if (remaining <= radius && Math.Abs(here.Z - goal.Z) <= 2.5f && cell != first &&
-                (end is null || remaining < Vector3.Distance(Point(end), goal)) &&
-                acceptLanding?.Invoke(ToPoint(here)) != false)
+            // Use the float estimate only to skip distant cells. Decide whether to stop
+            // using the same coordinates and distance as the final waypoint check.
+            if (cell != first && remaining <= radius + Step)
             {
-                end = cell;
-                if (acceptLanding is not null) bestCost = Math.Min(bestCost, priority);
-                if (remaining <= standRadius) break;
+                var candidate = ToPoint(here);
+                var gap = PathRecordingBuffer.Distance(candidate, destination);
+                if (gap <= radius && gap < nearest && Math.Abs(candidate.Z - destination.Z) <= 2.5m &&
+                    acceptLanding?.Invoke(candidate) != false)
+                {
+                    end = cell;
+                    nearest = gap;
+                    if (acceptLanding is not null) bestCost = Math.Min(bestCost, priority);
+                    if (gap <= standRadius) break;
+                }
             }
+            var nearby = false;
+            foreach (var b in bounds)
+                if (here.X >= b.X && here.Y >= b.Y && here.X <= b.Z && here.Y <= b.W)
+                {
+                    nearby = true;
+                    break;
+                }
             for (var dy = -1; dy <= 1; dy++)
             for (var dx = -1; dx <= 1; dx++)
             {
                 if (dx == 0 && dy == 0) continue;
                 var next = At(cell.Index + dx + dy * _width, cell.Z);
                 if (next == null) continue;
-                if (dx != 0 && dy != 0 &&
-                    (At(cell.Index + dx, cell.Z) == null || At(cell.Index + dy * _width, cell.Z) == null)) continue;
+                if (dx != 0 && dy != 0 && !CanCrossCorner(cell, next, dx, dy)) continue;
                 var there = Point(next);
                 var gap = 6 - next.Clearance;
                 var total = cost + Vector3.Distance(here, there) * (1 + gap * gap * gap * .08 + 2 * Math.Abs(next.Z - cell.Z));
                 if (visited.TryGetValue(next, out var previous) && previous.Cost <= total) continue;
-                if (avoid && obstacles!.Blocks(ToPoint(here), ToPoint(there))) continue;
+                if (nearby && obstacles!.Blocks(ToPoint(here), ToPoint(there))) continue;
                 visited[next] = new(total, cell);
                 open.Enqueue(next, total + Vector3.Distance(there, goal));
             }
@@ -339,7 +382,8 @@ internal sealed class CollisionWalkGrid
         {
             token.ThrowIfCancellationRequested();
             var j = Math.Min(i + 48, path.Count - 1);
-            while (j > i + 1 && !Clear(i, j)) j--;
+            while (j > i && !Clear(i, j)) j--;
+            if (j == i) return null;
             var p = ToPoint(Point(path[j]));
             length += PathRecordingBuffer.Distance(prior, p);
             points.Add(p);
@@ -358,7 +402,12 @@ internal sealed class CollisionWalkGrid
         {
             var a = World(prior);
             var b = Point(path[j]);
-            if (avoid && obstacles!.Blocks(prior, ToPoint(b))) return false;
+            var target = ToPoint(b);
+            if (avoid && obstacles!.Blocks(prior, target)) return false;
+            // Check the actual segment the follower will trace, including the first
+            // edge from an off-centre start. A shortcut can clip a missing side cell.
+            if (Trace(prior, target) is not { } hit || Math.Abs(hit.End.Z - target.Z) > .1m) return false;
+            if (j == i + 1) return true;
             var last = path[i];
             for (var k = 1; k <= (j - i) * 3; k++)
             {

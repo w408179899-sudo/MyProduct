@@ -27,7 +27,11 @@ internal static class BehaviorProfileTests
     internal static void Check()
     {
         CheckLimits();
+        CombatVariation();
         var catalog = BehaviorCatalog.All;
+        Require(catalog.Where(d => (int)d.Socket is >= 24 and <= 32).Select(d => d.Key).Order()
+            .SequenceEqual(new[] { "Distance", "Direction", "Center", "Engage", "Opener", "Resource", "Finisher", "Sustain", "Duration" }
+                .Select(key => "wow.Combat" + key).Order()), "Missing combat preferences");
         Require(catalog.Select(d => d.Socket).Order().SequenceEqual(Enum.GetValues<BehaviorSocket>()) &&
             catalog.Select(d => d.Key).Distinct().Count() == catalog.Count &&
             catalog.All(d => d.Name(false).Any(char.IsLetter) && d.Name(true).Any(char.IsLetter) &&
@@ -90,6 +94,35 @@ internal static class BehaviorProfileTests
         public override int Next(int maxValue) => maxValue == 100 ? 15 : 0;
         public override int Next(int minValue, int maxValue) => minValue;
         public override double NextDouble() => .5;
+    }
+
+    internal static void CombatVariation()
+    {
+        var first = Guid.Parse("00112233-4455-6677-8899-000000000001");
+        var second = Guid.Parse("00112233-4455-6677-8899-000000000002");
+        var target = Guid.Parse("00000011-0000-0000-0000-000000000099");
+        using var model = new HuntModelRuntime(NoOpAppLogger.Instance, seed: 457);
+        var engine = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), model: model);
+        Require(!engine.CombatStyle(first, target).Enabled, "Disabled style");
+        model.Tick(engine.Behavior, true, 1);
+        var original = engine.CombatStyle(first, target);
+        Require(original.Enabled && original == engine.CombatStyle(first, target), "Stable per fight");
+        Require(original != engine.CombatStyle(second, target), "Same class and settings must allow different character preferences");
+        Require(original != engine.CombatStyle(first, second), "Next fight can vary");
+        Require(!engine.CombatStyle(Guid.Empty, target).Enabled && !engine.CombatStyle(first, Guid.Empty).Enabled,
+            "Missing identity must preserve baseline");
+        for (var i = 1; i <= 1024; i++)
+        {
+            var style = engine.CombatStyle(first, new Guid(i, 0, 0, new byte[8]));
+            Require(new[] { style.Direction, style.Distance, style.Center, style.Engage, style.Resource, style.Finisher,
+                style.Sustain, style.Duration, style.Opener }.All(value => value is >= 0 and <= 100), "Combat limits");
+            Require(Math.Abs(style.Finisher - original.Finisher) <= 24, "Per-target variation must be bounded");
+        }
+        model.Tick(engine.Behavior, false, 2);
+        Require(!engine.CombatStyle(first, target).Enabled, "Disable at next decision");
+        var partial = new BehaviorProfile((CombatDirection, 100));
+        Require(partial.Combat is { Enabled: true, Direction: 100, Finisher: 0, Sustain: 100 },
+            "Position settings alone must not alter rogue decisions");
     }
 
     private sealed class TailRandom : Random

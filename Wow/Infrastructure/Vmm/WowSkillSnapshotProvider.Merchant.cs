@@ -113,6 +113,12 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<MerchantSellUi> MerchantShop = new("maintenance.merchant_services",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, MerchantServices.Arrows, token));
 
+    private static readonly Channel<MerchantSellUi> MerchantJunk = new("maintenance.merchant_junk",
+        (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, MerchantServices.Sale, token));
+
+    internal Task<MerchantSellUi?> ReadJunkWindowAsync(CancellationToken token) =>
+        ReadServiceAsync(MerchantJunk, ct => ReadAsync(MerchantJunk, ct), token);
+
     private static readonly Channel<MerchantSellUi> MerchantRepair = new("maintenance.merchant_repair",
         (source, session, _, token) => ((IWowMerchantObservationSource)source).ObserveMerchantServices(session, MerchantServices.Repair, token));
 
@@ -295,6 +301,54 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Func<BagFilterSettings, BagFilterSettings>? ReadBagRules { get; init; }
     internal BagFilterSettings CurrentRules(BagFilterSettings filter) => ReadBagRules?.Invoke(filter) ?? filter;
+
+    internal async Task<MerchantSellUi?> OpenJunkPromptAsync(MerchantSellUi expected, Rectangle target,
+        Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        WowSnapshotStamp before;
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (HasPendingTrade() || !CanClick(MerchantJunk, expected, target, c => c.SellJunk, token)) return null;
+            before = PublicationBoundary(MerchantJunk);
+            await dispatch(token).ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+        do
+        {
+            var update = await ReadPublishedAsync(MerchantJunk, token, after: before, expectedSession: expected.Session)
+                .ConfigureAwait(false);
+            if (update is null || !SameMerchant(expected, update.Value)) return null;
+            if (update.Value.BlockingPopup) return update.Value.ConfirmJunk.IsEmpty ? null : update.Value;
+            before = update.Stamp;
+            await Task.Delay(60, token).ConfigureAwait(false);
+        } while (true);
+    }
+
+    internal async Task<BagItem[]?> TrySellJunkAsync(MerchantSellUi expected, Rectangle target,
+        Func<CancellationToken, Task> dispatch, CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var inventory = CapturePublication(Inventory, token, requireComplete: true);
+            if (inventory is null || _session != expected.Session || HasPendingTrade()) return null;
+            var junk = inventory.Value.Items.Where(item => item.Quality == ItemQuality.Poor &&
+                item.HasNoVendorValue == false).ToArray();
+            var prompt = CaptureComplete(MerchantJunk, token);
+            if (junk.Length == 0 || target.IsEmpty || expected.ConfirmJunk != target ||
+                !SameMerchant(expected, prompt) || prompt is not { BlockingPopup: true, Held: MerchantCursorItem.Empty } ||
+                prompt.ConfirmJunk != target || !target.Contains(prompt.Cursor.Position) ||
+                inventory.Stamp.Generation != _publicationGeneration) return null;
+            token.ThrowIfCancellationRequested();
+            var trace = new TradeTrace("maintenance.sale", expected.Session, Inventory, inventory.Stamp,
+                junk[0], quantity: (uint)junk.Length, merchant: expected.EntryId);
+            _pendingSale = new(trace, junk[0], junk);
+            await DispatchTradeAsync(trace, dispatch, token).ConfigureAwait(false);
+            return junk;
+        }
+        finally { _gate.Release(); }
+    }
 
     internal async Task<WowSnapshotStamp?> TrySellBagItemAsync(MerchantSellUi expected, BagItem item, MerchantBagSlot slot,
         BagFilterSettings filter, Func<CancellationToken, Task> dispatch, CancellationToken token)

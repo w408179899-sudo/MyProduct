@@ -11,6 +11,128 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    private static (Fake Game, Clock Clock, HuntController Bot) ThrowAtStopDistance()
+    {
+        var game = FreeGame();
+        var clock = new Clock();
+        SetMeleeTestTarget(game, Guid.NewGuid(), new(25, 0, 0));
+        var settings = Settings with { Mode = HuntMode.Free, HunterEnabled = false, EnableLoot = false,
+            AttackDistance = 25, AttackBuffer = 5,
+            Skills = new() { Enabled = true, Rogue = new() { Enabled = true }, OpeningEnabled = true,
+                Opening = [new(2764, "投掷")], Priority = [new(1752, "邪恶攻击")] } };
+        game.Combat = Frame(game.World.Target.Id) with
+        {
+            Keys = ImmutableDictionary<uint,string?>.Empty.Add(2764, "D4"),
+            OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready)),
+            Rogue = new(105, 105, 0, 100, 100, false), TargetDistance = 25
+        };
+        return (game, clock, new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation()));
+    }
+
+    internal static async Task ThrowCrossedLimitAsync()
+    {
+        foreach (var phase in new[] { "retry", "first", "decision" })
+        {
+            var (game, clock, bot) = ThrowAtStopDistance();
+            if (phase != "first")
+            {
+                await bot.TickAsync(default);
+                Check(game.Spells.Count == 1, "首发一次");
+                game.Combat = game.Combat with { GameTick = 3200 };
+                clock.Advance(3100);
+            }
+            var count = game.Spells.Count;
+            var ready = game.Combat;
+            var outside = ready with { GameTick = ready.GameTick + 50, TargetDistance = 31,
+                OpeningSkills = ready.OpeningSkills!.SetItem(2764, new(null, SkillReadiness.OutsideSkillRange, 30)) };
+            if (phase == "decision") game.Combat = outside;
+            else game.OnFace = () => game.Combat = outside;
+            game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == count, "转向后发键复核已越界");
+            game.OnFace = null;
+            game.World = game.World with { Target = game.World.Target with { Position = new(28, 0, 0) } };
+            game.Combat = ready with { GameTick = ready.GameTick + 200, TargetDistance = 28 };
+            clock.Advance(200);
+            var moves = game.Moves.Count;
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == count && game.Moves.Count == moves + 1, $"越界退回28码应继续追，阶段={phase}");
+            game.World = game.World with { Position = Position(new(3, 0, 0)) };
+            game.Combat = ready with { GameTick = ready.GameTick + 400, TargetDistance = 25 };
+            clock.Advance(200);
+            await bot.TickAsync(default);
+            Check(game.Spells.Count == count + 1, "重新进入25码恢复本次起手");
+        }
+    }
+
+    internal static async Task ThrowFeedbackDuringTurnAsync()
+    {
+        foreach (var casting in new[] { false, true })
+        {
+            var (game, clock, bot) = ThrowAtStopDistance();
+            await bot.TickAsync(default);
+            var world = game.World;
+            game.OnFace = () => game.World = casting ? world with { PlayerCastingOrChanneling = true }
+                : world with { Target = world.Target with { Health = 85 } };
+            clock.Advance(3100);
+            game.Combat = game.Combat with { GameTick = 3200 };
+            await bot.TickAsync(default);
+            game.OnFace = null;
+            game.World = world;
+            clock.Advance(300);
+            game.Combat = game.Combat with { GameTick = 3500 };
+            await bot.TickAsync(default);
+            Check(game.Spells.SequenceEqual([2764u]), $"保留转向期间的世界反馈，读条={casting}");
+        }
+    }
+
+    internal static async Task MovingThrowRetryAsync(bool feedbackDuringChase = false)
+    {
+        var (game, clock, bot) = ThrowAtStopDistance();
+        game.World = game.World with { Target = game.World.Target with { Position = new(31, 0, 0) } };
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(3, 0, 0)), ForwardYaw = 0 };
+            Check(await keepMoving(game.World, token) && game.Spells.Count == 0, "首次28码继续追");
+            game.World = game.World with { Position = Position(new(6, 0, 0)) };
+            Check(!await keepMoving(game.World, token) && game.Spells.SequenceEqual([2764u]), "25码移动回调内投掷");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 1, "追击起手");
+        game.World = game.World with { Target = game.World.Target with { Position = new(37, 0, 0) } };
+        game.Combat = game.Combat with { GameTick = 3200, TargetDistance = 31 };
+        clock.Advance(3100);
+        game.FollowMovement = async (_, keepMoving, token) =>
+        {
+            game.World = game.World with { Position = Position(new(9, 0, 0)) };
+            if (feedbackDuringChase)
+                game.Combat = game.Combat with { GameTick = 3220, Cooldowns = [new(2764, 3200, 500, 0, 0, 0, 0, 0, 0)] };
+            Check(await keepMoving(game.World, token), "超过30码后回到28码仍要追");
+            game.World = game.World with { Position = Position(new(12, 0, 0)) };
+            game.Combat = game.Combat with { GameTick = 3250, TargetDistance = 25, Cooldowns = [],
+                Keys = game.Combat.Keys.Clear(), ApproachRange = 4.5f };
+            Check(!await keepMoving(game.World, token), "重新追到25码停步");
+            return HuntMove.Interrupted;
+        };
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 1 && game.Moves.Count == 2, "超过30码不补放，保留在途起手");
+        game.World = game.World with { Target = game.World.Target with { Position = new(42, 0, 0) } };
+        game.Combat = game.Combat with { GameTick = 3300, TargetDistance = 30 };
+        clock.Advance(100);
+        await bot.TickAsync(default);
+        if (feedbackDuringChase)
+        {
+            Check(game.Spells.Count == 1, "追击回调已观察到首发冷却，不能再投");
+            return;
+        }
+        Check(game.Spells.SequenceEqual([2764u, 2764u]) && game.Moves.Count == 2, "30码内复核后原地补一次");
+        game.Combat = game.Combat with { GameTick = 3500, GlobalCooldown = true,
+            Cooldowns = [new(2764,0,0,0,0,0,133,3400,1500)] };
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 2, "补放确认后不得再投");
+    }
+
     internal static async Task RogueApproachesAfterThrowAsync()
     {
         foreach (var mode in new[] { HuntMode.Free, HuntMode.Stationary })

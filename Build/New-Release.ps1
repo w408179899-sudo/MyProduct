@@ -19,6 +19,45 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Assert-EmbeddedCombatModel {
+    param([string]$AppHostPath, [string]$BaselinePath)
+
+    $start = [Diagnostics.ProcessStartInfo]::new($AppHostPath, '--verify-combat-model')
+    $start.WorkingDirectory = [IO.Path]::GetDirectoryName($AppHostPath)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(20000)) {
+            $process.Kill()
+            throw 'The protected combat model check timed out after 20 seconds.'
+        }
+        if ($process.ExitCode -ne 0) {
+            throw "The protected combat model check failed ($($process.ExitCode)). $($stderr.GetAwaiter().GetResult())"
+        }
+        $report = ConvertFrom-Json -InputObject $stdout.GetAwaiter().GetResult() -ErrorAction Stop
+        $expected = (Get-FileHash -LiteralPath $BaselinePath -Algorithm SHA256).Hash
+        $sequenceHash = (Get-FileHash -LiteralPath (Join-Path (Split-Path -Parent $BaselinePath) 'RogueSequences.json') -Algorithm SHA256).Hash
+        if ($report -isnot [PSCustomObject] -or $report.model -cne 'rogue-linear-v2' -or
+            $report.evolution -cne 'combat-policy-v1' -or $report.onlineRoundTrip -ne 1 -or
+            $report.guidedRoundTrip -ne 1 -or
+            $report.sequence -cne 'combat-sequence-v1' -or $report.sequenceSamples -le 0 -or
+            $report.sequencePatterns -le 0 -or $report.sequenceSha256 -ine $sequenceHash -or
+            ($report.samples -isnot [int] -and $report.samples -isnot [long]) -or $report.samples -le 0 -or
+            $report.sha256 -ine $expected) {
+            throw 'The published combat models are missing, invalid, or differ from the training artifacts.'
+        }
+        Write-Verbose "Verified $($report.model) with $($report.samples) samples and SHA256 $expected."
+    }
+    finally { $process.Dispose() }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 $versionText = '{0}.{1}.{2}.{3}' -f $Version.Major,$Version.Minor,
     [Math]::Max(0,$Version.Build),[Math]::Max(0,$Version.Revision)
@@ -97,6 +136,8 @@ $product = [ordered]@{
     licenseServerUrl = if ($LicenseServerUrl) { $LicenseServerUrl } else { $null }
 }
 [IO.File]::WriteAllText((Join-Path $runtime 'product.json'), ($product | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+Assert-EmbeddedCombatModel -AppHostPath (Join-Path $runtime "$ExecutableName.exe") `
+    -BaselinePath (Join-Path $repo 'Wow\Core\Skills\RogueBaseline.json')
 $installer = Join-Path $runtime "$UpdaterName.exe"
 if ($RuntimeAssets.Count -gt 0) {
     & $installer --status $runtime | Out-Null

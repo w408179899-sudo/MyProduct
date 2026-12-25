@@ -74,6 +74,8 @@ internal sealed record NavigationRadarMap(uint MapId, int ClientBuild, RadarWall
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RadarWall[]? RemovedBuiltInWalls { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RadarDoor[]? RemovedBuiltInDoors { get; init; }
 }
 
 internal interface INavigationRadarStore

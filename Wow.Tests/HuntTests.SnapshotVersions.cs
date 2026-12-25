@@ -169,8 +169,9 @@ internal static partial class HuntTests
         reader.SessionReadIssue = new("player_guid_empty", reader.Scope.ProcessId, reader.Scope.Module);
         using (var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(260)))
             await Cancelled(() => game.ReadWorldAsync(deadline.Token));
-        Check(logger.Entries.Count(entry => entry.EventName == "skill.snapshot.read") == 2 &&
-            Equals(logger.Entries[^1].Fields["sessionIssue"], "player_guid_empty"),
+        var issues = logger.Entries.Where(entry => entry.EventName == "skill.snapshot.read").ToArray();
+        Check(issues.Length == 2 && Equals(issues[1].Fields["readStage"], "session") &&
+            Equals(issues[1].Fields["sessionIssue"], "player_guid_empty"),
             "限频期间出现新的会话失效环节时应立即记录。");
 
         reader.SessionMissing = false;

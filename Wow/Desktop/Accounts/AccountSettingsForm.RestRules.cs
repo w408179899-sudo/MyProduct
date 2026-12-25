@@ -15,18 +15,29 @@ internal sealed partial class AccountSettingsForm
         private DateOnly? _start;
         private readonly Label _hint;
         private readonly bool _en;
+        private readonly RestRules _initial;
 
         internal RestEditor(RestRules r, bool en)
         {
             _en = en;
+            _initial = r;
             _seed = r.PreviewSeed;
             _start = r.PreviewStart;
             Generate = Button(en ? "Generate & preview" : "手动生成并预览", "generateWeeklyRest");
+            _hint = Caption("");
+            Card = SettingsLayout.Column(new Padding(12, 0, 0, 4));
+            Card.Name = "weeklyRestRules";
+        }
+
+        internal void Populate()
+        {
+            if (Card.HasChildren) return;
+            var r = _initial;
+            var en = _en;
             var auto = Button(en ? "Use automatic plan" : "使用自动生成", "autoWeeklyRest");
             auto.Click += (_, _) => Select(null);
-            _hint = Caption("");
             UpdateHint();
-            Card = SettingsLayout.Column(new Padding(12, 0, 0, 4),
+            Card.Controls.AddRange([
                 Row(Caption(en ? "Daily ranges · Set both values equal for a fixed number." : "每日范围 · 上下限相同表示固定值，时长单位为分钟。")),
                 Pair("Daily", en ? "Daily rest (min)" : "累计休息（分钟）", r.DailyMin, r.DailyMax),
                 Pair("Count", en ? "Total breaks" : "休息总次数", r.CountMin, r.CountMax),
@@ -35,8 +46,8 @@ internal sealed partial class AccountSettingsForm
                 Pair("OrdinaryCount", en ? "Regular breaks" : "普通休息次数", r.OrdinaryCountMin, r.OrdinaryCountMax),
                 Pair("Ordinary", en ? "Regular break (min)" : "单次普通休息（分钟）", r.OrdinaryMin, r.OrdinaryMax),
                 Pair("Hunt", en ? "Hunt session (min)" : "单次打怪（分钟）", r.HuntMin, r.HuntMax),
-                Row(Generate, auto), Row(_hint));
-            Card.Name = "weeklyRestRules";
+                Row(Generate, auto), Row(_hint)]);
+            if (Card.FindForm() is not null) DesktopTheme.ApplyChildren(Card);
 
             Label Title(string text)
             {
@@ -72,7 +83,7 @@ internal sealed partial class AccountSettingsForm
         }
 
         private int Read(string key) => (int)_values[key].Value;
-        internal RestRules Rules => new()
+        internal RestRules Rules => !Card.HasChildren ? _initial with { PreviewSeed = _seed, PreviewStart = _start } : new()
         {
             DailyMin = Read("DailyMin"), DailyMax = Read("DailyMax"),
             CountMin = Read("CountMin"), CountMax = Read("CountMax"),

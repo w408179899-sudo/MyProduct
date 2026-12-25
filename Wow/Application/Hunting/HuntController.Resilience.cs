@@ -281,6 +281,7 @@ internal sealed partial class HuntController
             !nearby.Contacts.Any(contact => contact.Id == _engaged))
         {
             logger.Info("hunt.combat.target_missing", new Dictionary<string, object?> { ["targetId"] = _engaged });
+            learning?.End("target_missing");
             ResetEngagement();
             return false;
         }
@@ -338,6 +339,7 @@ internal sealed partial class HuntController
 
         logger.Warn("hunt.combat.stall_released", new Dictionary<string, object?>
             { ["targetId"] = _engaged, ["defending"] = defending });
+        learning?.End("stalled");
         if (defending)
         {
             _stalledAttacker = alternativeThreat ? _engaged : Guid.Empty;

@@ -23,13 +23,17 @@ internal sealed class MerchantShopReadException(string step, uint? merchantEntry
     internal int? ButtonSlot { get; } = buttonSlot;
 }
 internal sealed record MerchantControls(int Tab, int Page, Rectangle RepairAll, Rectangle ShopTab,
-    Rectangle Previous, Rectangle Next, MerchantArrowOffer[] ArrowOffers, MerchantArrowButton[] ArrowButtons);
+    Rectangle Previous, Rectangle Next, MerchantArrowOffer[] ArrowOffers, MerchantArrowButton[] ArrowButtons)
+{
+    internal Rectangle SellJunk { get; init; }
+}
 internal enum MerchantCursorItem { Empty, Item, Other }
 
 internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot Cursor, Guid Merchant, bool BlockingPopup,
     MerchantBagSlot[] Slots)
 {
     internal uint EntryId => (uint)((ReadUInt64LittleEndian(Merchant.ToByteArray().AsSpan(8)) >> 6) & 0x7FFFFF);
+    internal Rectangle ConfirmJunk { get; init; }
     internal bool KnifeOnly { get; init; }
     internal MerchantControls? Controls { get; init; }
     internal MerchantCursorItem Held { get; init; }
@@ -37,6 +41,31 @@ internal sealed record MerchantSellUi(SkillGameSession Session, CursorSnapshot C
 
 internal sealed partial class WowRecoveryUi
 {
+    private Rectangle ReadJunkPrompt(ulong globals, UiViewport viewport, ulong dialog)
+    {
+        var which = Get(dialog, "which");
+        if (which.Kind != String || Text(which) != "GENERIC_CONFIRMATION" ||
+            !ReadRect(Native(dialog)).Visible || Get(dialog, "acceptDelay").Kind != Nil) return Rectangle.Empty;
+        for (var i = 1; i <= 4; i++)
+        {
+            var name = $"StaticPopup{i}";
+            if (Get(globals, name) != (TableType, dialog)) continue;
+            var button = Table(Get(globals, name + "Button1"));
+            var native = Native(button);
+            var bounds = VisibleFrame(viewport, native, name + "Button1");
+            var (offset, mask) = _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
+            if (bounds.IsEmpty || !ButtonEnabled(native, offset, mask, name + "Button1")) return Rectangle.Empty;
+            var body = ReadLabel(memory, Native(Table(Get(dialog, "Text"))), 512);
+            var label = ReadLabel(memory, Native(Table(Get(button, "Text"))));
+            return IsJunkPrompt(body, label) && Get(dialog, "which") == which &&
+                ShownDialogs(globals).AsSpan().SequenceEqual([dialog]) ? bounds : Rectangle.Empty;
+        }
+        return Rectangle.Empty;
+    }
+
+    internal static bool IsJunkPrompt(string body, string label) => label == "是" &&
+        body.ReplaceLineEndings("\n").Trim() == "你即将出售所有垃圾物品，而且无法回购。\n你确定要继续吗？";
+
     private uint? _merchantGuid;
     private const uint CursorModeCode = 0x131E177;
     private const uint FrameVisibilityCode = 0x9B22CC;
@@ -45,15 +74,15 @@ internal sealed partial class WowRecoveryUi
     private (uint Offset, byte Mask)? _merchantButtonEnabled;
 
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
-        WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false)
+        WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false, bool readJunk = false)
     {
-        var ui = ReadMerchant(session, readSlots, token, out var sample, inventoryLayout, readRepair, knifeOnly);
+        var ui = ReadMerchant(session, readSlots, token, out var sample, inventoryLayout, readRepair, knifeOnly, readJunk);
         Require(sample is null, "商人格位采集尚未完成。");
         return ui;
     }
 
     internal MerchantSellUi ReadMerchant(SkillGameSession session, bool readSlots, CancellationToken token,
-        out MerchantSlotSample? sample, WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false)
+        out MerchantSlotSample? sample, WowInventoryLayout? inventoryLayout = null, bool readRepair = false, bool knifeOnly = false, bool readJunk = false)
     {
         sample = null;
         _merchantGuid ??= ResolveMerchantGuid();
@@ -79,9 +108,11 @@ internal sealed partial class WowRecoveryUi
                 if (buttons.Any(button => !button.Observed))
                     sample = new(state, vendor.Address, vendorHit, buttons.ToArray());
             }
-            if ((readRepair || knifeOnly || inventoryLayout is not null) && shown.Length == 0)
+            if ((readJunk || readRepair || knifeOnly || inventoryLayout is not null) && shown.Length == 0)
                 controls = ReadControls(inventoryLayout, (uint)((high >> 6) & 0x7FFFFF));
         }
+        var confirmJunk = readJunk && merchant != Guid.Empty && shown.Length == 1
+            ? ReadJunkPrompt(globals, viewport, shown[0]) : Rectangle.Empty;
         Require(ReadUInt64LittleEndian(memory.Relative(_script, 8)) == state &&
             memory.Relative(_merchantGuid.Value, 16).AsSpan().SequenceEqual(firstMerchant) &&
             memory.Relative(_merchantCursorMode.Value, 1)[0] == mode &&
@@ -89,7 +120,7 @@ internal sealed partial class WowRecoveryUi
             shown.AsSpan().SequenceEqual(ShownDialogs(globals)), "读取期间商人窗口发生变化。");
         return new(session, viewport.Cursor, merchant, shown.Length != 0, slots.ToArray())
         {
-            KnifeOnly = knifeOnly, Controls = controls,
+            KnifeOnly = knifeOnly, Controls = controls, ConfirmJunk = confirmJunk,
             Held = mode switch { 0 => MerchantCursorItem.Empty, 1 or 8 => MerchantCursorItem.Item, _ => MerchantCursorItem.Other }
         };
 
@@ -149,7 +180,10 @@ internal sealed partial class WowRecoveryUi
                 buttonSlot = null;
                 Require(Integer(Get(frame, "selectedTab"), 1, 2) == tab && Integer(Get(frame, "page"), 1, 100) == page,
                     "商人窗口正在切换页面。");
-                return new(tab!.Value, page!.Value, repair, shopTab, previous, next, offers, productButtons.ToArray());
+                return new(tab!.Value, page!.Value, repair, shopTab, previous, next, offers, productButtons.ToArray())
+                {
+                    SellJunk = readJunk && tab == 1 ? Button("MerchantSellAllJunkButton") : Rectangle.Empty
+                };
 
                 Rectangle Button(string key, bool insideWindow = true)
                 {

@@ -5,16 +5,18 @@ namespace Wow.Core.Radar;
 
 internal static class BuiltInRadarWalls
 {
-    private sealed record Sheet(int ClientBuild, uint MapId, RadarWall[] Walls);
-    private static readonly Dictionary<(int, uint), RadarWall[]> Sheets = Read();
+    private sealed record Sheet(int ClientBuild, uint MapId, RadarWall[] Walls, RadarDoor[]? Doors);
+    private static readonly Dictionary<(int, uint), Sheet> Sheets = Read();
 
-    private static Dictionary<(int, uint), RadarWall[]> Read()
+    private static Dictionary<(int, uint), Sheet> Read()
     {
         using var stream = typeof(BuiltInRadarWalls).Assembly.GetManifestResourceStream("Wow.BuiltInWalls.json")
             ?? throw new InvalidDataException("缺少内置绕障墙资源。");
         var sheets = JsonSerializer.Deserialize<Sheet[]>(stream, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        return sheets.GroupBy(s => (s.ClientBuild, s.MapId))
-            .ToDictionary(g => g.Key, g => g.SelectMany(s => s.Walls).DistinctBy(Key).ToArray());
+        return sheets.GroupBy(s => (s.ClientBuild, s.MapId)).ToDictionary(g => g.Key, g =>
+            new Sheet(g.Key.ClientBuild, g.Key.MapId,
+                g.SelectMany(s => s.Walls).DistinctBy(Key).ToArray(),
+                g.SelectMany(s => s.Doors ?? []).DistinctBy(Key).ToArray()));
     }
 
     private static RadarWall Key(RadarWall wall)
@@ -24,33 +26,61 @@ internal static class BuiltInRadarWalls
         return (a.X, a.Y, a.Z).CompareTo((b.X, b.Y, b.Z)) <= 0 ? new(a, b) : new(b, a);
     }
 
-    internal static RadarWall[] For(NavigationRadarMap map) =>
-        Sheets.GetValueOrDefault((map.ClientBuild, map.MapId)) ?? [];
+    private static RadarDoor Key(RadarDoor door)
+    {
+        var a = door.Outside with { RecordedAt = null };
+        var b = door.Inside with { RecordedAt = null };
+        return door.Bidirectional && (a.X, a.Y, a.Z).CompareTo((b.X, b.Y, b.Z)) > 0
+            ? new(b, a) : new(a, b, door.Bidirectional);
+    }
+
+    private static Sheet? Find(NavigationRadarMap map) => Sheets.GetValueOrDefault((map.ClientBuild, map.MapId));
+    internal static RadarWall[] For(NavigationRadarMap map) => Find(map)?.Walls ?? [];
 
     internal static NavigationRadarMap Merge(NavigationRadarMap map, bool includeLocal)
     {
-        var seeds = For(map);
-        if (seeds.Length == 0) return includeLocal || map.Walls.Length == 0 ? map : map with { Walls = [] };
-        var removed = (map.RemovedBuiltInWalls ?? []).Select(Key).ToHashSet();
-        var walls = seeds.Where(w => !removed.Contains(Key(w)));
-        if (includeLocal) walls = walls.Concat(map.Walls);
-        return map with { Walls = walls.DistinctBy(Key).ToArray() };
+        var sheet = Find(map);
+        if (sheet is null) return includeLocal || map.Walls.Length == 0 ? map : map with { Walls = [] };
+        // The hand-drawn wall switch does not disable door links.
+        return map with
+        {
+            Walls = Combine(sheet.Walls, map.RemovedBuiltInWalls, includeLocal ? map.Walls : [], Key),
+            Doors = Combine(sheet.Doors ?? [], map.RemovedBuiltInDoors, map.Doors, Key)
+        };
+    }
+
+    private static T[] Combine<T>(T[] seeds, T[]? removed, T[] local, Func<T, T> key)
+    {
+        if (seeds.Length == 0) return local;
+        if (removed is { Length: > 0 }) seeds = seeds.ExceptBy(removed.Select(key), key).ToArray();
+        return local.Length == 0 ? seeds : seeds.UnionBy(local, key).ToArray();
+    }
+
+    private static T[]? Removed<T>(T[] seeds, T[] present, Func<T, T> key)
+    {
+        var deleted = seeds.ExceptBy(present.Select(key), key).ToArray();
+        return deleted.Length == 0 ? null : deleted;
     }
 
     // The editor works on the combined map. Store only the local changes, including gaps in a seed.
     internal static NavigationRadarMap Edited(NavigationRadarMap map)
     {
-        var seeds = For(map);
-        if (seeds.Length == 0) return map;
-        var present = map.Walls.Select(Key).ToHashSet();
-        var removed = seeds.Where(w => !present.Contains(Key(w))).ToArray();
-        return map with { RemovedBuiltInWalls = removed.Length == 0 ? null : removed };
+        if (Find(map) is not { } sheet) return map;
+        return map with
+        {
+            RemovedBuiltInWalls = Removed(sheet.Walls, map.Walls, Key),
+            RemovedBuiltInDoors = Removed(sheet.Doors ?? [], map.Doors, Key)
+        };
     }
 
     internal static NavigationRadarMap LocalOnly(NavigationRadarMap map)
     {
-        var keys = For(map).Select(Key).ToHashSet();
-        return Edited(map) with { Walls = map.Walls.Where(w => !keys.Contains(Key(w))).DistinctBy(Key).ToArray() };
+        var sheet = Find(map);
+        return Edited(map) with
+        {
+            Walls = map.Walls.ExceptBy((sheet?.Walls ?? []).Select(Key), Key).ToArray(),
+            Doors = map.Doors.ExceptBy((sheet?.Doors ?? []).Select(Key), Key).ToArray()
+        };
     }
 
     internal static ObstacleSettings Settings(ObstacleSettings settings) =>

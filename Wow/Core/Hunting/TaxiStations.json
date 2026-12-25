@@ -1,13 +1,43 @@
-[
-  {"Map": 0, "Entry": 352, "Slot": 1, "Label": "暴风城，艾尔文森林", "Master": [-8832.475, 484.288, 109.6139], "Landing": [-8832.77, 478.623, 109.616], "Bounds": null},
-  {"Map": 0, "Entry": 523, "Slot": 2, "Label": "哨兵岭，西部荒野", "Master": [-10628.32, 1037.265, 34.10891], "Landing": [-10628.89, 1036.68, 34.06], "Bounds": null},
-  {"Map": 1, "Entry": 2995, "Slot": 1, "Label": "雷霆崖，莫高雷", "Master": [-1196.75, 26.078, 176.949], "Landing": [-1197.21, 29.71, 176.95], "Bounds": [256, 366, 15, 15]},
-  {"Map": 1, "Entry": 3310, "Slot": 2, "Label": "奥格瑞玛，杜隆塔尔", "Master": [1676.252, -4313.452, 61.568], "Landing": [1677.59, -4315.71, 61.16692], "Bounds": [353, 301, 15, 15]},
-  {"Map": 1, "Entry": 3615, "Slot": 3, "Label": "十字路口，贫瘠之地", "Master": [-437.137, -2596.005, 95.788], "Landing": [-441.8, -2596.08, 96.06], "Bounds": [314, 349, 15, 15]},
-  {"Map": 1, "Entry": 6726, "Slot": 6, "Label": "葬影村，凄凉之地", "Master": [-1770.37, 3262.193, 5.108521], "Landing": [-1767.64, 3263.89, 4.94], "Bounds": [184, 378, 15, 15]},
-  {"Map": 1, "Entry": 8020, "Slot": 8, "Label": "莫沙彻营地，菲拉斯", "Master": [-4421.943, 198.1458, 25.0631], "Landing": [-4419.86, 199.31, 25.06], "Bounds": [252, 437, 15, 15]},
-  {"Map": 1, "Entry": 8610, "Slot": 9, "Label": "瓦罗莫克，艾萨拉", "Master": [3664.021, -4390.448, 113.0555], "Landing": [3661.52, -4390.38, 113.05], "Bounds": [354, 257, 15, 15]},
-  {"Map": 1, "Entry": 10378, "Slot": 17, "Label": "陶拉祖营地，贫瘠之地", "Master": [-2384.084, -1880.944, 95.85], "Landing": [-2380.67, -1882.67, 95.85], "Bounds": [298, 392, 15, 15]},
-  {"Map": 1, "Entry": 12616, "Slot": 14, "Label": "碎木岗哨，灰谷", "Master": [2305.636, -2520.149, 103.81], "Landing": [2302.39, -2524.55, 104.281], "Bounds": [313, 287, 15, 15]},
-  {"Map": 1, "Entry": 16227, "Slot": 19, "Label": "棘齿城，贫瘠之地", "Master": [-898.246, -3769.652, 11.71], "Landing": [-894.59, -3773.01, 11.48], "Bounds": [340, 358, 15, 15]}
-]
+{
+  "Stations": [
+    {"Map": 0, "Entry": 352, "Slot": 1, "Label": "暴风城，艾尔文森林", "Master": [-8832.475, 484.288, 109.6139], "Landing": [-8832.77, 478.623, 109.616], "Bounds": null, "English": "Stormwind, Elwynn"},
+    {"Map": 0, "Entry": 523, "Slot": 2, "Label": "哨兵岭，西部荒野", "Master": [-10628.32, 1037.265, 34.10891], "Landing": [-10628.89, 1036.68, 34.06], "Bounds": null, "English": "Sentinel Hill, Westfall"},
+    {"Map": 0, "Entry": 931, "Slot": 3, "Label": "湖畔镇，赤脊山", "Master": [-9435.215, -2234.882, 69.11053], "Landing": null, "Bounds": null, "English": "Lakeshire, Redridge"},
+    {"Map": 0, "Entry": 1572, "Slot": 6, "Label": "塞尔萨玛，洛克莫丹", "Master": [-5424.851, -2929.872, 347.5624], "Landing": [-5421.91, -2930.01, 347.2452], "Bounds": [332, 340, 15, 15], "English": "Thelsamar, Loch Modan"},
+    {"Map": 0, "Entry": 1573, "Slot": 4, "Label": "铁炉堡，丹莫罗", "Master": [-4821.125, -1152.396, 502.2125], "Landing": [-4821.78, -1155.44, 502.21], "Bounds": [288, 325, 15, 15], "English": "Ironforge, Dun Morogh"},
+    {"Map": 1, "Entry": 2995, "Slot": 1, "Label": "雷霆崖，莫高雷", "Master": [-1196.75, 26.078, 176.949], "Landing": [-1197.21, 29.71, 176.95], "Bounds": [256, 366, 15, 15], "English": "Thunder Bluff, Mulgore"},
+    {"Map": 1, "Entry": 3310, "Slot": 2, "Label": "奥格瑞玛，杜隆塔尔", "Master": [1676.252, -4313.452, 61.568], "Landing": [1677.59, -4315.71, 61.16692], "Bounds": [353, 301, 15, 15], "English": "Orgrimmar, Durotar"},
+    {"Map": 1, "Entry": 3615, "Slot": 3, "Label": "十字路口，贫瘠之地", "Master": [-437.137, -2596.005, 95.788], "Landing": [-441.8, -2596.08, 96.06], "Bounds": [314, 349, 15, 15], "English": "Crossroads, The Barrens"},
+    {"Map": 1, "Entry": 6726, "Slot": 6, "Label": "葬影村，凄凉之地", "Master": [-1770.37, 3262.193, 5.108521], "Landing": [-1767.64, 3263.89, 4.94], "Bounds": [184, 378, 15, 15], "English": "Shadowprey Village, Desolace"},
+    {"Map": 1, "Entry": 8020, "Slot": 8, "Label": "莫沙彻营地，菲拉斯", "Master": [-4421.943, 198.1458, 25.0631], "Landing": [-4419.86, 199.31, 25.06], "Bounds": [252, 437, 15, 15], "English": "Camp Mojache, Feralas"},
+    {"Map": 1, "Entry": 8610, "Slot": 9, "Label": "瓦罗莫克，艾萨拉", "Master": [3664.021, -4390.448, 113.0555], "Landing": [3661.52, -4390.38, 113.05], "Bounds": [354, 257, 15, 15], "English": "Valormok, Azshara"},
+    {"Map": 1, "Entry": 10378, "Slot": 17, "Label": "陶拉祖营地，贫瘠之地", "Master": [-2384.084, -1880.944, 95.85], "Landing": [-2380.67, -1882.67, 95.85], "Bounds": [298, 392, 15, 15], "English": "Camp Taurajo, The Barrens"},
+    {"Map": 1, "Entry": 11900, "Slot": 10, "Label": "血毒河，费伍德森林", "Master": [5064.717, -338.8448, 367.3797], "Landing": null, "Bounds": [263, 225, 15, 15], "English": "Bloodvenom Post, Felwood"},
+    {"Map": 1, "Entry": 12616, "Slot": 14, "Label": "碎木岗哨，灰谷", "Master": [2305.636, -2520.149, 103.81], "Landing": [2302.39, -2524.55, 104.281], "Bounds": [313, 287, 15, 15], "English": "Splintertree Post, Ashenvale"},
+    {"Map": 1, "Entry": 16227, "Slot": 19, "Label": "棘齿城，贫瘠之地", "Master": [-898.246, -3769.652, 11.71], "Landing": [-894.59, -3773.01, 11.48], "Bounds": [340, 358, 15, 15], "English": "Ratchet, The Barrens"}
+  ],
+  "Icons": [
+    {"Map": 1, "Slot": 5, "Label": "乱风岗 ，千针石林", "Bounds": [310, 459, 15, 15]},
+    {"Map": 1, "Slot": 7, "Label": "加基森，塔纳利斯", "Bounds": [340, 496, 15, 15]}
+  ],
+  "Durations": [
+    {"Map": 0, "From": 352, "To": 523, "Seconds": 79.113419},
+    {"Map": 0, "From": 523, "To": 352, "Seconds": 82.4212709},
+    {"Map": 0, "From": 1572, "To": 1573, "Seconds": 109.9304789},
+    {"Map": 0, "From": 1573, "To": 1572, "Seconds": 101.932196},
+    {"Map": 1, "From": 2995, "To": 10378, "Seconds": 88},
+    {"Map": 1, "From": 3310, "To": 2995, "Seconds": 227},
+    {"Map": 1, "From": 3310, "To": 8020, "Seconds": 362.6857376},
+    {"Map": 1, "From": 3310, "To": 8610, "Seconds": 99.5536866},
+    {"Map": 1, "From": 3615, "To": 3310, "Seconds": 142.7405535},
+    {"Map": 1, "From": 3615, "To": 8610, "Seconds": 169.4881962},
+    {"Map": 1, "From": 3615, "To": 12616, "Seconds": 165},
+    {"Map": 1, "From": 3615, "To": 16227, "Seconds": 53},
+    {"Map": 1, "From": 8020, "To": 3310, "Seconds": 406.3464209},
+    {"Map": 1, "From": 8610, "To": 3310, "Seconds": 121.5870859},
+    {"Map": 1, "From": 8610, "To": 3615, "Seconds": 173.245936},
+    {"Map": 1, "From": 10378, "To": 2995, "Seconds": 116},
+    {"Map": 1, "From": 12616, "To": 3310, "Seconds": 97},
+    {"Map": 1, "From": 16227, "To": 3615, "Seconds": 70}
+  ]
+}

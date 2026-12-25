@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Wow/Core/Skills/RogueLearningModel.cs" Link="RogueLearningModel.cs" />
+    <Compile Include="../../Wow/Core/Hunting/CombatTrainingValidation.cs" Link="CombatTrainingValidation.cs" />
+    <Compile Include="../../Wow/Core/Hunting/CombatRecords.cs" Link="CombatRecords.cs" />
+    <Compile Include="../../Wow/Core/Hunting/CombatSequenceModel.cs" Link="CombatSequenceModel.cs" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+</Project>

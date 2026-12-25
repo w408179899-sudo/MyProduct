@@ -19,9 +19,8 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _reviveEliteRadius = MonsterDistance("reviveEliteRadius");
     private readonly NumericUpDown _reviveAggressiveRadius = MonsterDistance("reviveAggressiveRadius");
 
-    private TabPage CreateMonsterAvoidancePage()
+    private void PopulateMonsterAvoidancePage(TabPage page)
     {
-        var page = Page(UiText.Get("躲怪"), "monsterAvoidancePage");
         var danger = DiagramSection("危险怪避让", "monsterDangerDiagram", MonsterAvoidanceDiagram.Danger,
             Field("精英和高等级主动怪避让半径", _monsterDangerRadius),
             Field("主动怪高于角色至少", _monsterDangerLevelDifference, "级"),
@@ -50,7 +49,6 @@ internal sealed partial class AccountSettingsForm
         TrackChanges(_monsterDangerRadius, _monsterDangerLevelDifference, _monsterFloorTolerance,
             _monsterGroupDistance, _monsterGroupHeightTolerance, _monsterGroupRadius, _monsterLowAggressorRadius,
             _reviveEliteRadius, _reviveAggressiveRadius);
-        return page;
 
         Control DiagramSection(string title, string buttonName, MonsterAvoidanceDiagram kind, params Control[] rows)
         {

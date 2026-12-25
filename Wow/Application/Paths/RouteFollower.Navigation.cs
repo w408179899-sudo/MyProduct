@@ -28,7 +28,8 @@ internal sealed partial class RouteFollower
         throw new InvalidOperationException("已释放脚本按键，但角色仍在移动。请检查游戏自动奔跑或其他输入。");
     }
 
-    private async Task<(RouteFollowPose Pose, bool Settled)> ObserveStopAsync(RouteFollowPose pose, uint map, CancellationToken token)
+    private async Task<(RouteFollowPose Pose, bool Settled)> ObserveStopAsync(RouteFollowPose pose, uint map, CancellationToken token,
+        TimeSpan? window = null)
     {
         var started = _clock.GetTimestamp();
         var steadySince = started;
@@ -47,7 +48,7 @@ internal sealed partial class RouteFollower
             }
             else if (_clock.GetElapsedTime(steadySince, now) >= StopStableWindow)
                 return (pose, true);
-        } while (_clock.GetElapsedTime(started) < StopObservationWindow);
+        } while (_clock.GetElapsedTime(started) < (window ?? StopObservationWindow));
         return (pose, false);
     }
 

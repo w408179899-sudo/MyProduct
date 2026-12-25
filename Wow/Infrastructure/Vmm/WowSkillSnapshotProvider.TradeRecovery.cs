@@ -10,7 +10,7 @@ internal sealed partial class WowSkillSnapshotProvider
     internal IWorkflowStore? TradeStore { get; init; }
     private sealed record TradeIntent(Guid Player, BagItem? Sale = null, ItemDurability[]? Repair = null,
         BagItem? Auction = null, uint Quantity = 0, Rectangle Bounds = default,
-        MerchantArrowOffer? Offer = null, QuiverArrowStock? Before = null, uint Merchant = 0);
+        MerchantArrowOffer? Offer = null, QuiverArrowStock? Before = null, uint Merchant = 0, BagItem[]? Junk = null);
 
     private static string TradeKey(Guid player) => $"trade-{player:N}";
 
@@ -22,7 +22,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var player = trace.Player;
         var intent = trace switch
         {
-            _ when _pendingSale?.Trace == trace => new TradeIntent(player, Sale: _pendingSale.Item),
+            _ when _pendingSale?.Trace == trace => new TradeIntent(player, Sale: _pendingSale.Item, Junk: _pendingSale.Junk),
             _ when _pendingRepair?.Trace == trace => new TradeIntent(player, Repair: _pendingRepair.Damaged),
             _ when _pendingAuction?.Trace == trace => new TradeIntent(player, Auction: _pendingAuction.Item,
                 Quantity: _pendingAuction.Quantity, Bounds: _pendingAuction.Opened.Window),
@@ -40,6 +40,9 @@ internal sealed partial class WowSkillSnapshotProvider
             _pendingAuction = new(new("maintenance.auction", expected, TransactionItem,
                 PublicationBoundary(TransactionItem, auction.Id), auction, intent.Quantity),
                 new(expected, new(default, default), intent.Bounds, false), auction, intent.Quantity);
+        else if (intent.Junk is { Length: > 0 } junk)
+            _pendingSale = new(new("maintenance.sale", expected, Inventory,
+                PublicationBoundary(Inventory), junk[0]), junk[0], junk);
         else if (intent.Sale is { } sale)
             _pendingSale = new(new("maintenance.sale", expected, TransactionItem,
                 PublicationBoundary(TransactionItem, sale.Id), sale), sale);

@@ -19,7 +19,8 @@ internal static class RandomActionTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var worker = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/DmaSkillWorker.cs"));
-        foreach (var file in new[] { "Core/Accounts/BehaviorProfile.cs", "Application/Hunting/HuntBehavior.cs",
+        foreach (var file in new[] { "Core/Accounts/BehaviorProfile.cs", "Core/Accounts/CombatPreferences.cs",
+            "Core/Skills/RoguePlanner.cs", "Application/Hunting/HuntBehavior.cs",
             "Application/Hunting/HuntActionEngine.cs", "Application/Hunting/HuntModelRuntime.cs" })
         {
             var source = File.ReadAllText(Path.Combine(root.FullName, "Wow", file));
@@ -329,6 +330,24 @@ internal static partial class HuntTests
         Check(log.Entries.Last() == failedButton, "其他控件或显示状态不能确认按钮恢复");
         diagnostics.Success(child, native, true);
         Check(Equals(log.Entries.Last().Fields["recoveredEnabled"], true), "独立确认按钮可用位恢复");
+    }
+
+    internal static async Task DelayedMovementPanelAsync()
+    {
+        var source = new FakeReader { BlockingWindow = true };
+        using var provider = new WowSkillSnapshotProvider(source, new InMemoryAppLogger(), new RecordingInput());
+        var start = Environment.TickCount64;
+        var attempts = 0;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var pending = provider.ClearActionPanelsAsync(Scope, _ =>
+        {
+            attempts++;
+            Check(Environment.TickCount64 - start < 2200, "原有关闭窗口时限过后不可再按 ESC");
+            return Task.CompletedTask;
+        }, stop.Token, "move");
+        await Task.Delay(2550, stop.Token);
+        source.BlockingWindow = false;
+        Check(await pending && attempts is > 0 and <= 6, "移动前暂时阻挡消失后按新快照续行，不能增加关窗次数");
     }
 
     internal static async Task PanelClosureConfirmationAsync()

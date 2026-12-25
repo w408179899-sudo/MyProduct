@@ -19,17 +19,16 @@ internal sealed partial class HuntController
         bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m,
         bool recoverStationApproach = false)
     {
-        if (navigation is not { } planner) return HuntMove.Blocked;
+        if (navigation is null) return HuntMove.Blocked;
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
         var liveObstacles = monsterObstacles;
         monsterObstacles = WithBlocks(monsterObstacles);
         var observedAt = _clock.GetTimestamp();
-        var route = useStairNavigation
-            ? planner.PlanTravelLeg(frame.Position, point, (double)reach, token, monsterObstacles)
-            : planner.PlanNear(frame.Position, point, (double)reach, token, monsterObstacles);
+        var route = PlanPointGround(frame, point, reach, monsterObstacles, token, useStairNavigation, recoverStationApproach);
         if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route))
-            return MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, useStairNavigation) ? HuntMove.Interrupted : HuntMove.Blocked;
+            return MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, useStairNavigation, recoverStationApproach)
+                ? HuntMove.Interrupted : HuntMove.Blocked;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
@@ -93,15 +92,19 @@ internal sealed partial class HuntController
     private static bool IsAtNavigationPoint(HuntRoutePoint current, HuntRoutePoint point, decimal reach) =>
         RouteFollower.Distance(current, point) <= (double)reach && Math.Abs(current.Z - point.Z) <= 2.5m;
 
+    private CoordinateRoute? PlanPointGround(HuntWorld frame, HuntRoutePoint point, decimal reach, HuntMonsterObstacles avoid,
+        CancellationToken token, bool travel, bool station) =>
+        station ? navigation?.PlanArrival(frame.Position, point, RouteArrival.FlightMaster, token, avoid, taxiLeg: true) :
+        travel ? navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, avoid) :
+        navigation?.PlanNear(frame.Position, point, (double)reach, token, avoid);
+
     private bool MonstersBlockGroundRoute(HuntWorld frame, HuntRoutePoint point, decimal reach, HuntMonsterObstacles live,
-        CoordinateRoute? rejected, CancellationToken token, bool travel)
+        CoordinateRoute? rejected, CancellationToken token, bool travel, bool station = false)
     {
         if (live.Circles.Count == 0) return false;
         if (live.BlocksDanger(frame.Position.Point, point)) return true;
         var terrain = WithBlocks(HuntMonsterObstacles.Empty);
-        var ground = rejected ?? (travel
-            ? navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, terrain)
-            : navigation?.PlanNear(frame.Position, point, (double)reach, token, terrain));
+        var ground = rejected ?? PlanPointGround(frame, point, reach, terrain, token, travel, station);
         return ground is not null && ground.MapId == frame.Position.MapId && live.Blocks(ground);
     }
 

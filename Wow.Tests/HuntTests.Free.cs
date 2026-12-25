@@ -1433,8 +1433,10 @@ internal static partial class HuntTests
         internal int StartCalls;
         internal int RecoveryCalls;
         internal Func<RoutePosition, HuntRoutePoint, CoordinateRoute?> Start = (position, target) => GroundRoute(position, target);
+        internal Action<CancellationToken>? BeforeNear;
         internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? Near;
         internal Action<RoutePosition, CancellationToken>? TravelProbe;
+        internal Action<HuntRoutePoint, bool>? TransferProbe;
         internal Func<RoutePosition, HuntRoutePoint, double, CoordinateRoute?>? MaintenanceLeg;
         internal Func<RoutePosition, HuntRoutePoint?, IReadOnlyCollection<HuntRoutePoint>, CoordinateRoute?>? Recover;
         internal Func<RoutePosition, HuntRoutePoint, HuntMonsterObstacles?, CoordinateRoute?>? RecoverSide;
@@ -1478,6 +1480,7 @@ internal static partial class HuntTests
             HuntMonsterObstacles? monsterObstacles = null)
         {
             NearObstacles.Add(monsterObstacles);
+            BeforeNear?.Invoke(token);
             if (Near is null) return PlanStart(start, destination, token);
             token.ThrowIfCancellationRequested();
             StartCalls++;
@@ -1486,10 +1489,16 @@ internal static partial class HuntTests
 
         public CoordinateRoute? PlanTravelLeg(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token,
             HuntMonsterObstacles? monsterObstacles = null)
+            => PlanArrival(start, destination, RouteArrival.Ground(reach), token, monsterObstacles);
+
+        public CoordinateRoute? PlanArrival(RoutePosition start, HuntRoutePoint destination, RouteArrival arrival, CancellationToken token,
+            HuntMonsterObstacles? monsterObstacles = null, bool taxiLeg = false)
         {
             token.ThrowIfCancellationRequested();
+            TransferProbe?.Invoke(destination, taxiLeg);
             TravelProbe?.Invoke(start, token);
-            return MaintenanceLeg is null ? PlanNear(start, destination, reach, token, monsterObstacles) : MaintenanceLeg(start, destination, reach);
+            return MaintenanceLeg is null ? PlanNear(start, destination, arrival.Radius, token, monsterObstacles) :
+                MaintenanceLeg(start, destination, arrival.Radius);
         }
 
         public CoordinateRoute? PlanRecovery(RoutePosition start, HuntRoutePoint? goal, IReadOnlyCollection<HuntRoutePoint> tried,

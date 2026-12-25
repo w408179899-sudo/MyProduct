@@ -5,10 +5,17 @@ namespace Wow.Application.Skills;
 internal sealed partial class SkillRotation
 {
     private sealed record RogueAttempt(SkillCombatFrame Baseline, RogueDecision Decision, long Sent);
+    private sealed class RogueMisses(int points)
+    {
+        public int Points { get; } = points;
+        public int Count;
+        public uint Tick;
+        public HashSet<(uint Spell, string? Key)> Bindings { get; } = [];
+    }
     private RogueAttempt? _roguePending;
     private RogueDecision? _lastRogueDecision;
     private long _lastRogueLog;
-    private int _rogueFailures;
+    private RogueMisses? _rogueMisses;
     private uint? _unchangedSince;
     private bool _observedGlobalCooldown;
 
@@ -40,10 +47,18 @@ internal sealed partial class SkillRotation
                     frame.ReadyKey(pending.Decision.SpellId) is not null)
                 {
                     _unchangedSince ??= frame.GameTick;
-                    if (_rogueFailures < 2 && unchecked((int)(frame.GameTick - _unchangedSince.Value)) >= 1800)
+                    if (unchecked((int)(frame.GameTick - _unchangedSince.Value)) >= 1800)
                     {
-                        _rogueFailures++;
+                        // Always settle the attempt, including the last allowed miss. Otherwise
+                        // a later kill could turn a known failure into a pending kill receipt.
+                        Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
+                        var misses = _rogueMisses ??= new(current.Points);
+                        misses.Tick = frame.GameTick;
+                        misses.Count = Math.Min(MaximumPresses, misses.Count + 1);
+                        misses.Bindings.Add((pending.Decision.SpellId, previous.ReadyKey(pending.Decision.SpellId)));
                         _roguePending = null;
+                        _unchangedSince = null;
+                        _observedGlobalCooldown = false;
                         LogRogue(frame, pending.Decision with { Reason = "no_effect" }, pending.Sent);
                         return true;
                     }
@@ -52,27 +67,63 @@ internal sealed partial class SkillRotation
                 LogRogue(frame, pending.Decision with { Reason = "waiting_for_feedback" });
                 return true;
             }
-            _rogueFailures = 0;
+            _rogueMisses = null;
+            Learning?.Feedback(frame, pending.Decision.SpellId, "confirmed");
             LogRogue(frame, pending.Decision with { Reason = "confirmed" }, pending.Sent);
             _roguePending = null;
             // Yield once so the next decision runs through normal facing and distance checks.
             return true;
         }
         if (!allowPriority) return false;
-        var decision = RoguePlanner.Choose(frame, _attack.Priority, _attack.Rogue);
+        if (_rogueMisses is { } failed)
+        {
+            if (unchecked((int)(frame.GameTick - failed.Tick)) <= 0 || frame.Rogue is not { } state) return true;
+            if (state.Points != failed.Points)
+            {
+                // Late feedback is new state, not proof that a settled attempt succeeded.
+                _rogueMisses = null;
+                return true;
+            }
+        }
+        var mayAdvise = allowed is null && _rogueMisses is null;
+        var style = mayAdvise ? Learning?.Propose(frame, _attack, CombatStyle) ?? CombatStyle : CombatStyle;
+        var decision = RoguePlanner.Choose(frame, _attack.Priority, _attack.Rogue, style);
+        if (_rogueMisses is { Count: >= MaximumPresses } limit &&
+            limit.Bindings.Contains((decision.SpellId, frame.ReadyKey(decision.SpellId))))
+        {
+            // Yield to the hunt controller. A new binding or a different configured
+            // action (for example a lethal finisher) can still run on this target.
+            LogRogue(frame, decision with { Reason = "no_effect_limit" });
+            return false;
+        }
+        if (mayAdvise && Learning?.ShortWait(frame, style, decision) == true) return true;
         LogRogue(frame, decision);
         if (decision.SpellId == 0) return !frame.ShouldApproach;
         if (allowed is not null && !allowed.Contains(decision.SpellId)) return false;
-        if (beforeInput is not null && !await beforeInput(token).ConfigureAwait(false)) return false;
-        var baseline = await session.TryCastAsync(frame, decision.SpellId, token).ConfigureAwait(false);
+        if (beforeInput is not null && !await beforeInput(token).ConfigureAwait(false))
+        {
+            Learning?.RogueStep(frame, _attack, CombatStyle, decision, submitted: false);
+            return false;
+        }
+        var baseline = await session.TryCastAsync(frame, decision.SpellId, token, style: style).ConfigureAwait(false);
         if (baseline is null)
         {
+            Learning?.RogueStep(frame, _attack, CombatStyle, decision, submitted: false);
             LogRogue(frame, decision with { Reason = "input_blocked" });
             return false;
+        }
+        // The verified cast may now be a normal execute, or have energy in reserve.
+        // Attribute feedback to the published input baseline without another read.
+        if (style.Enabled && !ReferenceEquals(frame, baseline))
+        {
+            var dispatched = RoguePlanner.Choose(baseline, _attack.Priority, _attack.Rogue, style);
+            if (dispatched.SpellId == decision.SpellId) decision = dispatched;
         }
         _unchangedSince = null;
         _observedGlobalCooldown = false;
         _roguePending = new(baseline, decision, _clock.GetTimestamp());
+        Learning?.CheckReceipt(baseline, session.LastCastAcknowledged);
+        Learning?.RogueStep(baseline, _attack, CombatStyle, decision, submitted: true);
         LogRogue(baseline, decision with { Reason = "submitted" });
         return true;
     }
@@ -82,13 +133,16 @@ internal sealed partial class SkillRotation
         if (_lastRogueDecision == decision && _clock.GetElapsedTime(_lastRogueLog) < TimeSpan.FromSeconds(3)) return;
         _lastRogueDecision = decision;
         _lastRogueLog = _clock.GetTimestamp();
-        logger.Info("skill.rogue.decision", new Dictionary<string,object?>
+        var fields = new Dictionary<string,object?>
         {
             ["targetId"] = frame.Target, ["gameTick"] = frame.GameTick, ["health"] = frame.Rogue?.Health,
-            ["energy"] = frame.Rogue?.Energy, ["maxEnergy"] = frame.Rogue?.Maximum, ["failures"] = _rogueFailures,
+            ["maxHealth"] = frame.Rogue?.MaximumHealth,
+            ["energy"] = frame.Rogue?.Energy, ["maxEnergy"] = frame.Rogue?.Maximum, ["failures"] = _rogueMisses?.Count ?? 0,
             ["distance"] = frame.RangedStatus(decision.SpellId)?.Distance, ["gcd"] = frame.GlobalCooldown, ["points"] = frame.Rogue?.Points,
             ["spellId"] = decision.SpellId, ["reason"] = decision.Reason, ["skipped"] = decision.Skipped,
             ["elapsedMs"] = sent.HasValue ? _clock.GetElapsedTime(sent.Value).TotalMilliseconds : null
-        });
+        };
+        if (decision.Preference is { } preference) fields["preference"] = preference;
+        logger.Info("skill.rogue.decision", fields);
     }
 }

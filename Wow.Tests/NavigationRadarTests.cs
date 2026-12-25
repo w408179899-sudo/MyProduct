@@ -77,6 +77,7 @@ internal static class NavigationRadarTests
 
     internal static void BuiltInIronforgeWall()
     {
+        BuiltInMapAndDoorOverrides();
         var blank = new NavigationRadarMap(0, 71139, [], []);
         var wall = new RadarWall(new(-4863.654m,-1109.207m,502.83m), new(-4866.677m,-1109.938m,502.83m));
         var enabled = BuiltInRadarWalls.Merge(blank, false);
@@ -107,6 +108,32 @@ internal static class NavigationRadarTests
         var reopened = BuiltInRadarWalls.Merge(JsonSerializer.Deserialize<NavigationRadarMap>(JsonSerializer.Serialize(saved))!, true);
         Check(!reopened.Walls.Contains(wall) && gap.All(reopened.Walls.Contains) &&
             HandDrawnRadar.IsDirect(a,b,reopened,settings), "保存缺口后内置墙不会自动补回");
+    }
+
+    private static readonly RadarDoor WestDoor = new(new(-603.773m, -4194.982m, 41.29361m), new(-604.058m, -4202.125m, 40.80182m));
+
+    private static void BuiltInMapAndDoorOverrides()
+    {
+        var east = new NavigationRadarMap(0, 71139, [], []);
+        var west = east with { MapId = 1 };
+        var wall = new RadarWall(new(-9153.133m, 7.908m, 79.29m), new(-9160.562m, .479m, 79.29m));
+        var door = WestDoor;
+        Check(BuiltInRadarWalls.Merge(east, false).Walls.Contains(wall), "空目录也应有暴风城墙");
+        Check(BuiltInRadarWalls.Merge(west, false).Doors.Contains(door) &&
+            !BuiltInRadarWalls.Merge(east, true).Doors.Contains(door) &&
+            !BuiltInRadarWalls.Merge(west with { ClientBuild = 2 }, true).Doors.Contains(door), "内置门口按构建和地图隔离");
+        var reverse = new RadarDoor(door.Inside, door.Outside);
+        var local = new RadarDoor(new(14, 4, 0), new(14, 6, 0), false);
+        var other = new RadarDoor(local.Inside, local.Outside, false);
+        var edited = BuiltInRadarWalls.Merge(west with { Doors = [reverse, local, other] }, true);
+        Check(edited.Doors.SequenceEqual([door, local, other]), "双向门口去重，单向门口保留方向");
+        var saved = BuiltInRadarWalls.LocalOnly(edited);
+        Check(saved.Doors.SequenceEqual([local, other]), "本地只保存新增门口");
+        var removed = BuiltInRadarWalls.LocalOnly(edited with { Doors = [local] });
+        var reopened = BuiltInRadarWalls.Merge(JsonSerializer.Deserialize<NavigationRadarMap>(JsonSerializer.Serialize(removed))!, false);
+        Check(reopened.Doors.SequenceEqual([local]), "删除内置门口并重开，不受手绘墙开关影响");
+        var restored = BuiltInRadarWalls.LocalOnly(reopened with { Doors = [local, reverse] });
+        Check(BuiltInRadarWalls.Merge(restored, true).Doors.SequenceEqual([door, local]), "重新添加内置门口后清除本地删除记录");
     }
 
     public static void DoorGeometry()
@@ -1110,17 +1137,21 @@ internal static class NavigationRadarTests
         var preview = Find<Button>("radarPreview");
         var status = Find<Label>("radarStatus");
         Wait(() => walk.Enabled && preview.Enabled);
-        Check(limit is { Value: 3_000, Enabled: true, Visible: true }, "雷达走路默认 3000 码，可在窗口内调整。");
+        Check(limit is { Value: 30_000, Enabled: true, Visible: true }, "雷达走路默认 30000 码，可在窗口内调整。");
+        walk.PerformClick();
+        Wait(() => acceptedWalks == 1 && walk.Enabled);
+        Check(submitted is { WalkDistanceLimit: 30_000 }, "默认上限应允许走到 4000 码外的目标。");
 
+        limit.Value = 3_000;
         preview.PerformClick();
-        Wait(() => previewed && walk.Enabled, "超过默认走路上限的目标仍可预览。");
+        Wait(() => previewed && walk.Enabled, "超过走路上限的目标仍可预览。");
         walk.PerformClick();
         Wait(() => submitted is { WalkDistanceLimit: 3_000 } && status.Text.Contains("超过走路上限", StringComparison.Ordinal));
-        Check(acceptedWalks == 0, "超限目标应在走路前拒绝。");
+        Check(acceptedWalks == 1, "超限目标应在走路前拒绝。");
 
         limit.Value = 4_000;
         walk.PerformClick();
-        Wait(() => acceptedWalks == 1 && walk.Enabled);
+        Wait(() => acceptedWalks == 2 && walk.Enabled);
         Check(walk.Text == "走过去", "走路完成后恢复同一按钮文案。");
         Check(submitted is { WalkDistanceLimit: 4_000 }, "调高上限后，平面距离恰好 4000 码的目标应能走过去。");
 
@@ -1231,7 +1262,7 @@ internal static class NavigationRadarTests
             var sequence = walks++;
             Check(activeReaders == 0, $"开始第 {sequence + 1} 次走路前，实时读取应已退出。活动读取数 {activeReaders}。");
             Check(request.Walk && request.Destination == destination && request.ExpectedMapId == 1 &&
-                request.RadarDoors?.SequenceEqual([door]) == true, "使用雷达目标、原地图和当前雷达门口进行 A* 走路。");
+                request.RadarDoors?.SequenceEqual([WestDoor, door]) == true, "使用雷达目标、原地图和内置及本地门口进行 A* 走路。");
             var position = new RoutePosition(1, start, DateTimeOffset.UtcNow);
             request.EnsureStart(position);
             try

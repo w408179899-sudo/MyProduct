@@ -15,6 +15,7 @@ internal sealed class BehaviorProfile
                 throw new ArgumentException($"Duplicate slider {socket}", nameof(sliders));
         }
         Tempo = HuntTempo.From(this);
+        Combat = CombatPreferences.From(this);
         // Keep the existing two distinct startup choices, at least one of which is a shortcut.
         var choices = 0;
         foreach (var socket in PanelSockets)
@@ -48,4 +49,5 @@ internal sealed class BehaviorProfile
     internal const int MaxPanelMs = 10000;
 
     internal HuntTempo Tempo { get; }
+    internal CombatPreferences Combat { get; }
 }

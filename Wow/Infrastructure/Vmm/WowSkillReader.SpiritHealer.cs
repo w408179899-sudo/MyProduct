@@ -3,7 +3,8 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record RecoveryEquipmentObservation(SkillGameSession Session, bool Broken, bool NeedsRepair);
+internal sealed record RecoveryEquipmentObservation(SkillGameSession Session, bool Broken, bool NeedsRepair,
+    string? EquipmentSignature = null);
 internal sealed record SpiritHealerObservation(SkillGameSession Session, HuntSpiritHealer? Healer);
 internal interface IWowSpiritHealerObservationSource
 {
@@ -19,7 +20,7 @@ internal sealed partial class WowSkillReader : IWowSpiritHealerObservationSource
         var layout = _durabilityLayout ??= (_inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative))
             .WithDurability(_memory.Relative);
         var equipment = _units.ReadEquippedDurability(session, layout, token);
-        return new(new(session, equipment.HasBrokenItem, equipment.BelowRepairThreshold), true);
+        return new(new(session, equipment.HasBrokenItem, equipment.BelowRepairThreshold, equipment.Signature), true);
     }
 
     public SkillObservation<SpiritHealerObservation> ObserveSpiritHealer(SkillGameSession session, CancellationToken token)

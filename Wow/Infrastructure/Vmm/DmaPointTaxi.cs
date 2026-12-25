@@ -12,20 +12,26 @@ internal static class DmaPointTaxi
     internal static async Task<HuntWorld> BeforeGroundWalkAsync(string purpose, IHuntSession game, IHuntTaxiSession taxi,
         IHuntNavigation navigation, HuntWorld start, HuntRoutePoint destination, RouteArrival arrival, int threshold,
         CoordinateRoute? ground, IAppLogger logger, CancellationToken token, Action<HuntWorld>? progress = null,
-        bool releaseInput = false)
+        bool releaseInput = false, Lazy<CoordinateRoute?>? deferredGround = null)
     {
         var required = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination);
         if (required && (start.Life != HuntLife.Alive || start.OnTaxi != false))
             throw new InvalidOperationException("角色当前无法乘机前往奥格瑞玛。");
         if (start.Life != HuntLife.Alive || start.OnTaxi != false || arrival.Contains(start.Position.Point, destination))
             return start;
+        // A short direct distance may still hide a detour that exceeds the flight threshold.
+        if (deferredGround is not null && PointTaxiRoute.GroundDistance(start.Position.Point, destination, null) <= threshold)
+        {
+            ground = deferredGround.Value;
+            deferredGround = null;
+        }
         var nextScan = DateTimeOffset.MinValue;
         var travel = new TaxiTravel(game, taxi, navigation, logger, TimeProvider.System, threshold);
         using var landingDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             await travel.TryTravelAsync(purpose, start, destination, arrival, ground, HuntMonsterObstacles.Empty,
-                SafeAsync, WalkToStationAsync, token).ConfigureAwait(false);
+                SafeAsync, WalkToStationAsync, token, deferredGround: deferredGround).ConfigureAwait(false);
             if (required && !travel.AwaitingFlight)
                 throw new InvalidOperationException("未能乘机前往奥格瑞玛，已停止本次移动。");
             if (!travel.AttemptedInput) return start;
@@ -71,9 +77,10 @@ internal static class DmaPointTaxi
 
         async Task<HuntMove> WalkToStationAsync(HuntWorld frame, HuntRoutePoint station, CancellationToken cancellation)
         {
-            for (var attempt = 0; attempt < 2; attempt++)
+            var retries = new WalkReplans();
+            while (true)
             {
-                var route = navigation.PlanArrival(frame.Position, station, RouteArrival.FlightMaster, cancellation);
+                var route = navigation.PlanArrival(frame.Position, station, RouteArrival.FlightMaster, cancellation, taxiLeg: true);
                 if (route is not { Waypoints.Count: > 0 } || route.MapId != frame.Position.MapId ||
                     !RouteArrival.FlightMaster.Contains(route.Waypoints[^1], station)) return HuntMove.Blocked;
                 var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
@@ -87,11 +94,10 @@ internal static class DmaPointTaxi
                 }
                 catch (RouteWalkBlockedException error) when (!cancellation.IsCancellationRequested)
                 { blockedWaypoint = error.BlockedWaypoint; }
-                if (attempt != 0) break;
-
                 frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
                 if (!await SafeAsync(frame, cancellation).ConfigureAwait(false)) return HuntMove.Interrupted;
                 if (RouteArrival.FlightMaster.Contains(frame.Position.Point, station)) return HuntMove.Arrived;
+                if (!retries.TryAdd(frame.Position.Point)) break;
                 if (blockedWaypoint is { } blocked && PlanSideStep(frame.Position, blocked, cancellation) is { } step)
                 {
                     try

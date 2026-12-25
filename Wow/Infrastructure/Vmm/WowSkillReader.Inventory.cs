@@ -11,12 +11,14 @@ internal sealed record MaintenanceBagSpace(int Slots, int FreeSlots);
 internal enum SupplyParts { Bags = 1, Arrows = 2, Durability = 4, Check = Bags | Durability, All = Check | Arrows }
 
 internal sealed record MaintenanceSupplyFields(SkillGameSession Session, MaintenanceBagSpace? BagSpace, QuiverArrowStock? Arrows,
-    bool? NeedsRepair, bool? HasBrokenEquipment = null)
+    bool? NeedsRepair, bool? HasBrokenEquipment = null, string? EquipmentSignature = null)
 {
     internal bool DurabilityObserved => NeedsRepair.HasValue && HasBrokenEquipment.HasValue;
     internal HuntMaintenanceCheck? Check { get; } = BagSpace is null || NeedsRepair is null || HasBrokenEquipment is null ? null :
-        Arrows is null ? new HuntMaintenanceCheck(Session, BagSpace.Slots, BagSpace.FreeSlots, NeedsRepair.Value, HasBrokenEquipment.Value) :
-        new HuntMaintenanceSupplies(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment.Value);
+        Arrows is null ? new HuntMaintenanceCheck(Session, BagSpace.Slots, BagSpace.FreeSlots, NeedsRepair.Value, HasBrokenEquipment.Value)
+            { EquipmentSignature = EquipmentSignature } :
+        new HuntMaintenanceSupplies(Session, BagSpace.Slots, BagSpace.FreeSlots, Arrows, NeedsRepair.Value, HasBrokenEquipment.Value)
+            { EquipmentSignature = EquipmentSignature };
     internal HuntMaintenanceSupplies? Snapshot => Check as HuntMaintenanceSupplies;
 }
 
@@ -79,6 +81,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     {
         var layout = _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative);
         MonsterSlotReadIssue? missingRow = null;
+        string? partIssue = null;
         if (parts is not (SupplyParts.All or SupplyParts.Check)) return ReadParts(null);
         try
         {
@@ -86,7 +89,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
                 return new(_units.ReadMaintenanceCheck(session, DurabilityLayout(), token), true);
             var supplies = _units.ReadMaintenanceSupplies(session, DurabilityLayout(), token);
             return new(new(session, new(supplies.BagSlots, supplies.FreeBagSlots), supplies.Arrows,
-                supplies.NeedsRepair, supplies.HasBrokenEquipment), true);
+                supplies.NeedsRepair, supplies.HasBrokenEquipment, supplies.EquipmentSignature), true);
         }
         catch (Exception error) when (IsSupplyReadFailure(error))
         {
@@ -102,10 +105,10 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
             {
                 if (missingRow is not null)
                     throw new MonsterSlotReadException($"物品对象表读取不完整，未能核实整备字段 {parts}。", missingRow);
-                throw new IOException(issue ?? $"未读到整备字段 {parts}。");
+                throw new IOException(issue ?? partIssue ?? $"未读到整备字段 {parts}。");
             }
             var complete = bags is not null && arrows is not null && repair is not null;
-            return new(new(session, bags, arrows, repair?.BelowRepairThreshold, repair?.HasBrokenItem), complete)
+            return new(new(session, bags, arrows, repair?.BelowRepairThreshold, repair?.HasBrokenItem, repair?.Signature), complete)
                 { Issue = complete ? null : issue, SlotReadIssue = missingRow };
         }
 
@@ -116,6 +119,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
             try { return read(); }
             catch (Exception error) when (IsSupplyReadFailure(error))
             {
+                partIssue ??= error.Message;
                 missingRow ??= (error as MonsterSlotReadException)?.Issue;
                 return default;
             }
@@ -158,7 +162,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
             step = "merchant_window";
             return new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
                 inventoryLayout: layout, readRepair: services.HasFlag(MerchantServices.Repair),
-                knifeOnly: services.HasFlag(MerchantServices.Knife)), true);
+                knifeOnly: services.HasFlag(MerchantServices.Knife), readJunk: services.HasFlag(MerchantServices.Sale)), true);
         }
         catch (Exception error) when (readArrows && error is not MerchantShopReadException && WowSkillMemory.IsReadIssue(error))
         {

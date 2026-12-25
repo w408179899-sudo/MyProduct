@@ -31,6 +31,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private readonly bool _combatRightMode = keepRightMouseDown && releaseRightInCombat;
     private int _movementDepth;
     private SkillGameSession? _cameraSession;
+    public long LastWorldVersion { get; private set; }
     private CameraFeedbackBoundary? _cameraRetryAfter;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
@@ -57,6 +58,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }
         stall?.Progress.ObservePublication(false, publication.Stamp.Generation, publication.Stamp.Version);
         if (stall is not null) ObserveActionFeedback(publication, moving);
+        LastWorldVersion = publication.Stamp.Version;
         return world;
     }
     public async Task<HuntMonsters> ReadMonstersAsync(CancellationToken token)
@@ -91,10 +93,21 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return publication.Value;
     }
 
-    public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
-        bool opening = false, bool melee = false)
-        => snapshots.TryCastWithFeedbackAsync(expected, spellId,
-            stall is null ? null : publication => RecordSkillInput(publication, spellId), token, opening, melee);
+    public bool? LastCastAcknowledged { get; private set; }
+
+    public async Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
+        bool opening = false, bool melee = false, CombatPreferences style = default,
+        Func<SkillCombatFrame, bool>? confirmCast = null)
+    {
+        bool acknowledged = false;
+        var dispatched = await snapshots.TryCastWithFeedbackAsync(expected, spellId, publication =>
+        {
+            acknowledged = true;
+            if (stall is not null) RecordSkillInput(publication, spellId);
+        }, token, opening, melee, style, confirmCast).ConfigureAwait(false);
+        LastCastAcknowledged = dispatched is null ? null : acknowledged;
+        return dispatched;
+    }
 
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
 
@@ -110,13 +123,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         snapshots.TryCarePostureAsync(expected, rest, sit, token);
 
     public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
-        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null, Action? onSelectionOutOfRange = null, Action? onMouseMiss = null)
+        Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
+        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null)
     {
         if (action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse)
             return await ClickResurrectionPopupAsync(expected, action, token).ConfigureAwait(false);
         if (action == HuntInput.SelectEnemy && monsterSnap is { UseLeftClick: true })
             return await SelectWithMouseAsync(expected, candidate == Guid.Empty ? petEnemy : candidate, petEnemy,
-                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss, token).ConfigureAwait(false);
+                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss,
+                onSelectionBlocked, token).ConfigureAwait(false);
         if (action == HuntInput.SelectEnemyTab && monsterSnap?.Hybrid != true) return false;
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
@@ -125,7 +140,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             _ => Task.FromResult(false)
         }, token, action: action, selection: candidate, selectionReach: selectionReach,
             onDispatched: stall is null ? null : RecordSelection, requireAttacker: requireAttacker,
-            tabShotGuard: shotGuard, onSelectionOutOfRange: onSelectionOutOfRange).ConfigureAwait(false);
+            tabShotGuard: shotGuard, onSelectionOutOfRange: onSelectionOutOfRange, onSelectionBlocked: onSelectionBlocked).ConfigureAwait(false);
 
         async Task<bool> DispatchHybridTabAsync(HuntWorld now, CancellationToken cancellation) =>
             now.OnTaxi != true &&

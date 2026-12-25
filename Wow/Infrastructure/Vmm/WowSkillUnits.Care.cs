@@ -85,7 +85,7 @@ internal sealed partial class WowSkillUnits
     private CareResource? ObservePlayerMana(ulong player) =>
         Observe<CareResource?>(() => ManaLayout.ReadPlayerMana(player, memory), null);
 
-    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly = false)
+    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly = false, List<CombatAura>? details = null)
     {
         if (!_careAuraLayoutVerified)
         {
@@ -94,7 +94,7 @@ internal sealed partial class WowSkillUnits
                 signature.Pattern), $"维护光环特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
             _careAuraLayoutVerified = true;
         }
-        return WowCareAuras.Read(unit, clock, memory.Read, helpfulOnly);
+        return WowCareAuras.Read(unit, clock, memory.Read, helpfulOnly, details);
     }
 
     private static T Observe<T>(Func<T> read, T missing)
@@ -106,12 +106,13 @@ internal sealed partial class WowSkillUnits
 
 internal static class WowCareAuras
 {
-    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read, bool helpfulOnly = false)
+    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read, bool helpfulOnly = false, List<CombatAura>? details = null)
     {
         const int stride = 0x128;
         var header = read(unit + 0x5F0, 12);
         Require(header.Length == 12, "维护光环表头不完整。");
-        var count = BoundedCount(ReadUInt32LittleEndian(header.AsSpan(8)), 1024);
+        // Optional training must not fetch a large aura pool just to discard it.
+        var count = BoundedCount(ReadUInt32LittleEndian(header.AsSpan(8)), details is null ? 1024 : 128);
         var rows = count == 0 ? [] : read(Pointer(header), count * stride);
         Require(rows.Length == count * stride, "维护光环记录不完整。");
         var active = ImmutableHashSet.CreateBuilder<uint>();
@@ -144,7 +145,12 @@ internal static class WowCareAuras
                 var expiration = ReadUInt32LittleEndian(row[0xF8..]);
                 if (spell != 0 && (duration == 0 || unchecked((int)(expiration - clock)) > 0) &&
                     (!helpfulOnly || (ReadUInt16LittleEndian(row[0x100..]) & 0x10) == 0))
+                {
                     active.Add(spell);
+                    if (details is not null && details.Count < 65)
+                        details.Add(new(spell,(ReadUInt16LittleEndian(row[0x100..]) & 0x10)!=0,
+                            duration==0 ? null : unchecked(expiration-clock)));
+                }
             }
             Require(read(unit + offset, table.Length).AsSpan().SequenceEqual(table),
                 "维护光环槽在读取期间变化。");

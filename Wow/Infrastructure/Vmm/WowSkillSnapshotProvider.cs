@@ -76,6 +76,7 @@ internal interface IWowSkillObservationSource
     SkillObservation<SkillCatalog> ObserveStartupCatalog(SkillGameSession session, CancellationToken token) => ObserveCatalog(session, token);
     bool UsesPetBindings => false;
     bool NeedsCombatBindings => false;
+    AccountSkillSettings? RogueSkills => null;
     void AcceptStartupBindings(PublishedWowSnapshot<StartupBindingSnapshot> publication) { }
     void AcceptCombatActionFacts(PublishedWowSnapshot<CombatActionReadings> publication) { }
     void AcceptSkillNames(PublishedWowSnapshot<SkillNamesSnapshot> publication) { }
@@ -173,7 +174,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             var value = now.Value;
             var durability = value.DurabilityObserved ? value : prior;
             return new(value.Session, value.BagSpace ?? prior.BagSpace, value.Arrows ?? prior.Arrows,
-                durability.NeedsRepair, durability.HasBrokenEquipment);
+                durability.NeedsRepair, durability.HasBrokenEquipment, durability.EquipmentSignature);
         });
     private static readonly Channel<MaintenanceSupplyFields> MaintenanceCheck = new("inventory.maintenance_check",
         (source, session, _, token) => ((IWowMaintenanceSuppliesSource)source).ObserveMaintenanceSupplies(session, SupplyParts.Check, token));
@@ -660,11 +661,13 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     }
 
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
-        bool opening = false, bool melee = false) =>
-        TryCastWithFeedbackAsync(expected, spellId, onAcknowledged: null, token, opening, melee);
+        bool opening = false, bool melee = false, CombatPreferences style = default,
+        Func<SkillCombatFrame, bool>? confirmCast = null) =>
+        TryCastWithFeedbackAsync(expected, spellId, onAcknowledged: null, token, opening, melee, style, confirmCast);
 
     internal async Task<SkillCombatFrame?> TryCastWithFeedbackAsync(SkillCombatFrame expected, uint spellId,
-        Action<PublishedWowSnapshot<SkillCombatFrame>>? onAcknowledged, CancellationToken token, bool opening = false, bool melee = false)
+        Action<PublishedWowSnapshot<SkillCombatFrame>>? onAcknowledged, CancellationToken token, bool opening = false,
+        bool melee = false, CombatPreferences style = default, Func<SkillCombatFrame, bool>? confirmCast = null)
     {
         if (keyboard is null) throw new InvalidOperationException("技能预览会话无法发键。");
         await _gate.WaitAsync(token).ConfigureAwait(false);
@@ -672,13 +675,55 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         {
             var publication = CaptureInputPublication(Combat, token, new(SpellId: spellId, OpeningSkill: opening), out var fields);
             var observed = publication?.Value;
+            // Preserve late feedback even when it makes the action unavailable. A veto cannot
+            // authorize a missing key or bypass the provider's normal input checks below.
+            if (confirmCast is not null && (observed is null || observed.Session != expected.Session ||
+                observed.Target != expected.Target || !confirmCast(observed)))
+                return null;
             var lostRange = expected.ShotRanges.ContainsKey(spellId) &&
                 observed?.ShotRanges.GetValueOrDefault(spellId, HunterRange.Pending) is null or HunterRange.Pending;
+            if (style.Advice is { Sequence: true } &&
+                (opening || melee || !fields.Complete || !fields.SkillKey || observed is null ||
+                 reader.RogueSkills is not { } configured ||
+                 !RoguePlanner.RecheckSequence(expected, observed, configured, style, spellId)))
+            {
+                logger.Info("skill.rogue.sequence_recheck", new Dictionary<string, object?>
+                {
+                    ["spellId"] = spellId, ["tick"] = expected.GameTick, ["observedTick"] = observed?.GameTick,
+                    ["complete"] = fields.Complete, ["distance"] = observed?.TargetDistance
+                });
+                return null;
+            }
+            if (style.Advice is { SpellId: 6760 } && expected.PlayerHealth.HasValue &&
+                (observed?.PlayerHealth is not { Maximum: > 0 } fresh || fresh.Below(75))) return null;
+            if (style.Advice is { SpellId: 2764 } finish &&
+                (!opening || melee || spellId != finish.SpellId || !style.Enabled || style.Opener <= 0 ||
+                 observed?.Session != finish.Session || observed.Target != finish.Target || observed.BlockedByClaim ||
+                 !observed.CanFight || observed.Rogue is not { Health: > 0 } rogue ||
+                 observed.OpeningSkills?.GetValueOrDefault(spellId) is not { Reason: SkillReadiness.Ready, Key: not null } ||
+                 unchecked(observed.GameTick - expected.GameTick) > 1200 ||
+                 expected.TargetDistance is not { } before || observed.TargetDistance is not { } after ||
+                 !float.IsFinite(before) || !float.IsFinite(after) || before <= HunterCombatDistance.MeleeReach ||
+                 after <= HunterCombatDistance.MeleeReach || after < before - .75f ||
+                 rogue.Health != finish.State.Health || rogue.MaximumHealth != finish.State.MaximumHealth ||
+                 (finish.GapThrow
+                     ? !fields.Complete || finish.Tick == 0 || unchecked(expected.GameTick - finish.Tick) > 1200 ||
+                       unchecked(observed.GameTick - finish.Tick) > 1200 || expected.Rogue != finish.State ||
+                       rogue != finish.State || !RoguePlanner.CanThrowAcrossGap(expected) ||
+                       !RoguePlanner.CanThrowAcrossGap(observed) ||
+                       reader.RogueSkills is not { Enabled: true, Rogue.Enabled: true,
+                           OpeningEnabled: true, Opening: [{ SpellId: 2764 }] }
+                     : rogue.Health > rogue.MaximumHealth / 3) ||
+                 observed.PlayerHealth is not { Maximum: > 0 } health || health.Below(75)))
+            {
+                logger.Info("skill.rogue.throw_recheck", new Dictionary<string, object?> { ["spellId"] = spellId });
+                return null;
+            }
             if (expected.Rogue is { } prior && (observed?.Rogue is not { } current ||
                 current.Points != prior.Points || current.Energy < prior.Energy ||
                 current.SliceActive != prior.SliceActive || current.Maximum != prior.Maximum ||
-                (reader is WowSkillReader { RogueSkills: { } skills }
-                    ? !opening && RoguePlanner.Choose(observed, skills.Priority, skills.Rogue).SpellId != spellId
+                (reader.RogueSkills is { } skills
+                    ? !opening && RoguePlanner.Choose(observed, skills.Priority, skills.Rogue, style).SpellId != spellId
                     : current.Health != prior.Health)))
             {
                 logger.Info("skill.rogue.recheck", new Dictionary<string, object?>
@@ -787,7 +832,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         bool verifyPetLevel = false, bool verifyPetMana = false, Guid selection = default, decimal? selectionReach = null,
         Action<PublishedWowSnapshot<HuntWorld>>? onDispatched = null, bool requireAttacker = false,
         Func<HuntWorld, MonsterAim, CancellationToken, Task<bool>>? aim = null, Action? onSelectionOutOfRange = null,
-        ShotGuard? tabShotGuard = null)
+        ShotGuard? tabShotGuard = null, Action? onSelectionBlocked = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -806,7 +851,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _ when !verification.Monster => "candidate_fields_unverified",
                     _ => null
                 };
-                if (candidateBlock is not null) return RejectInput(candidateBlock);
+                if (candidateBlock is not null) return RejectCandidate(candidateBlock);
             }
             var publication = CaptureInputPublication(World, token, default, out var fields);
             var observed = publication?.Value;
@@ -826,6 +871,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 _ => null
             };
             if (worldBlock == "candidate_outside_acquire_range") onSelectionOutOfRange?.Invoke();
+            if (worldBlock is "candidate_outside_acquire_range" or "candidate_no_longer_attacking")
+                return RejectCandidate(worldBlock);
             if (worldBlock is not null) return RejectInput(worldBlock);
             token.ThrowIfCancellationRequested();
             bool dispatched;
@@ -839,7 +886,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             }
             if (aim is not null)
             {
-                if (candidate?.Position is not { } point) return RejectInput("candidate_missing");
+                if (candidate?.Position is not { } point) return RejectCandidate("candidate_missing");
                 if (Capture(Pose, token, requireComplete: true) is not
                     { Fields: { IsDead: false, Camera.Projection: { } projection } } pose ||
                     pose.Session != expected.Session) return RejectInput("projection_unavailable");
@@ -852,12 +899,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var latestCandidate = latestRoster?.Value.Units.FirstOrDefault(unit => unit.Id == selection);
                 if (latestRoster?.Value.Session != expected.Session || !latestFields.Monster ||
                     latestCandidate?.Position is not { } latestPoint)
-                    return RejectInput("candidate_fields_unverified");
+                    return RejectCandidate("candidate_fields_unverified");
                 if (selectionReach is { } latestReach &&
                     PathRecordingBuffer.Distance(observed!.Position.Point, latestPoint) > (double)latestReach)
                 {
                     onSelectionOutOfRange?.Invoke();
-                    return RejectInput("candidate_outside_acquire_range");
+                    return RejectCandidate("candidate_outside_acquire_range");
                 }
                 token.ThrowIfCancellationRequested();
                 dispatched = await aim(observed!, new(latestPoint, projection, ui.Cursor), token).ConfigureAwait(false);
@@ -865,13 +912,22 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             else
             {
                 if (tabShotGuard is not null && (candidate?.Position is not { } target ||
-                    !tabShotGuard(observed!, null, target, token))) return RejectInput("shot_obstructed");
+                    !tabShotGuard(observed!, null, target, token))) return RejectCandidate("shot_obstructed");
                 dispatched = await dispatch(observed!, token).ConfigureAwait(false);
             }
             if (dispatched) onDispatched?.Invoke(publication!);
             return dispatched;
         }
         finally { _gate.Release(); }
+
+        bool RejectCandidate(string reason)
+        {
+            // A failed device reply is ambiguous. Signal only a candidate veto
+            // before either selection dispatch callback could run.
+            if (reason != "session_changed" && selection != Guid.Empty &&
+                action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab) onSelectionBlocked?.Invoke();
+            return RejectInput(reason);
+        }
 
         bool RejectInput(string reason)
         {

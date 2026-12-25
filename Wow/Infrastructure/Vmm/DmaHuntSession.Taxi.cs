@@ -174,29 +174,36 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 return buttons.Failure is "window_timeout" or "map_closed" ? ("flight_map", "buttons", buttons.Failure) : null;
             }
 
+            // Use labels seen during this map visit only to order the search. The offer is checked again.
+            var inspected = new Dictionary<TaxiButton, string>();
             if (directory is not null)
             {
                 // Learn the origin only from the current-station tooltip. Never click a discovery candidate.
-                var slot = from.SearchSlot;
+                var discoverOrigin = !from.HasStationName || from.SearchSlot == 0;
+                var slot = discoverOrigin ? 0 : from.SearchSlot;
                 var label = from.ChineseName;
-                if (slot == 0)
+                if (discoverOrigin)
                 {
-                    var known = TaxiStation.Catalog.Where(s => s.MapId == from.MapId).Select(s => s.Slot).ToHashSet();
-                    foreach (var buttonToCheck in ready.Buttons.OrderBy(b => known.Contains(b.Slot)).Take(24))
+                    var known = TaxiStation.Catalog.Where(s => s.MapId == from.MapId).Select(s => s.SearchSlot).ToHashSet();
+                    foreach (var buttonToCheck in ready.Buttons.OrderBy(b => known.Contains(b.Slot)))
                     {
                         if (!await IsSafeAsync(token).ConfigureAwait(false)) return null;
-                        await MoveCursorAsync(buttonToCheck.HoverBounds, _ => { }).ConfigureAwait(false);
+                        await MoveCursorAsync(buttonToCheck.HoverBounds).ConfigureAwait(false);
+                        var boundary = await snapshots.DispatchTaxiInteractionAsync(_ => Task.CompletedTask, token)
+                            .ConfigureAwait(false);
                         var hint = await WaitForWindowAsync(ui => ui.Buttons.Contains(buttonToCheck) &&
-                            buttonToCheck.Bounds.Contains(ui.Cursor.Position) && !string.IsNullOrWhiteSpace(ui.Label) &&
+                            buttonToCheck.HoverBounds.Contains(ui.Cursor.Position) && !string.IsNullOrWhiteSpace(ui.Label) &&
+                            (buttonToCheck.Bounds.Contains(ready.Cursor.Position) || ui.Label != ready.Label) &&
                             (IsCurrent(ui.Detail) || TaxiWindow.TryReadFare(ui.Detail, out _)),
-                            TaxiTooltipTimeout, requireOpenMap: true).ConfigureAwait(false);
+                            TaxiTooltipTimeout, requireOpenMap: true, afterKey: boundary).ConfigureAwait(false);
                         if (hint is not { Window: { } tooltip, Failure: null }) continue;
                         ready = tooltip;
+                        inspected[buttonToCheck] = tooltip.Label;
                         logger?.Info("taxi.station.tooltip", new Dictionary<string, object?>
                         {
                             ["slot"] = buttonToCheck.Slot, ["label"] = tooltip.Label, ["detail"] = tooltip.Detail
                         });
-                        if (!IsCurrent(tooltip.Detail)) continue;
+                        if (!IsCurrent(tooltip.Detail) || from.HasStationName && !from.MatchesName(tooltip.Label)) continue;
                         slot = buttonToCheck.Slot;
                         label = tooltip.Label;
                         if (StandardMap(tooltip))
@@ -206,16 +213,16 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 }
                 // Only an actual "you are here" tooltip may create a new shared mapping.
                 directory.Observe(from, expected.Session.Player, ready.Buttons.Select(b => b.Slot).ToArray(),
-                    from.SearchSlot == 0 ? slot : 0, label);
+                    discoverOrigin ? slot : 0, label);
                 if (!surveyAttempted && StandardMap(ready))
                 {
                     surveyAttempted = true;
-                    if (await SurveyAsync(ready, directory, slot) is not { } current) return null;
+                    if (await SurveyAsync(ready, directory, slot, inspected) is not { } current) return null;
                     ready = current;
                 }
             }
 
-            var destination = await FindDestinationAsync(ready, settleDelayMs).ConfigureAwait(false);
+            var destination = await FindDestinationAsync(ready, settleDelayMs, inspected).ConfigureAwait(false);
             if (destination is not { Button: { } button, Window: { } hovered } ||
                 !TaxiWindow.TryReadFare(hovered.Detail, out var fare) || !await IsSafeAsync(token).ConfigureAwait(false))
             { Unavailable("destination_offer", "destination"); return null; }
@@ -240,10 +247,11 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
 
         static bool IsCurrent(string text) => text.Trim().TrimEnd('.', '。') is "你在这里" or "You are here" or "You Are Here";
 
-        async Task<TaxiWindow?> SurveyAsync(TaxiWindow initial, ITaxiDirectory store, int originSlot)
+        async Task<TaxiWindow?> SurveyAsync(TaxiWindow initial, ITaxiDirectory store, int originSlot,
+            Dictionary<TaxiButton, string> inspected)
         {
             // The normal destination lookup learns its own coordinates. Never issue a click here.
-            var icons = initial.Buttons.Where(b => b.Slot != to.SearchSlot &&
+            var icons = initial.Buttons.Where(b => b.Slot != to.SearchSlot && !inspected.ContainsKey(b) &&
                     b.Bounds is { Width: >= 8 and <= 24, Height: >= 8 and <= 24 } &&
                     initial.MapBounds.Contains(b.Bounds))
                 .Select(b => new TaxiIcon(b.Slot, b.Bounds)).ToArray();
@@ -286,6 +294,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                         if (label == next.Label)
                         {
                             confirmed = true;
+                            inspected[button] = label;
                             store.SaveIcon(from, icon, label);
                             break;
                         }
@@ -461,7 +470,8 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         bool IsTarget(TaxiWindow ui, TaxiButton button) => ui.Buttons.Contains(button) ||
             button.Slot == to.SearchSlot && button.Bounds == to.HoverHint && CanProbe(ui);
 
-        async Task<(TaxiButton Button, TaxiWindow Window)?> FindDestinationAsync(TaxiWindow window, int settleDelayMs)
+        async Task<(TaxiButton Button, TaxiWindow Window)?> FindDestinationAsync(TaxiWindow window, int settleDelayMs,
+            Dictionary<TaxiButton, string> inspected)
         {
             logger?.Info("hunt.maintenance.taxi_button_search", new Dictionary<string, object?>
             {
@@ -477,16 +487,20 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             var searchStarted = Stopwatch.GetTimestamp();
             var tried = new HashSet<TaxiButton>();
             var cursorRetries = 0;
-            while (tried.Count < 24)
+            // Leave room for the history hint without cutting off a longer live list.
+            while (tried.Count < Math.Max(24, window.Buttons.Length + 1))
             {
                 var hint = new TaxiButton(to.SearchSlot, to.HoverHint);
-                var candidate = window.Buttons.FirstOrDefault(b => b.Slot == to.SearchSlot && !tried.Contains(b));
+                var candidate = window.Buttons.FirstOrDefault(b => !tried.Contains(b) &&
+                    inspected.TryGetValue(b, out var label) && to.MatchesName(label));
+                candidate ??= window.Buttons.FirstOrDefault(b => b.Slot == to.SearchSlot && !tried.Contains(b));
                 if (candidate is null && !tried.Contains(hint) && CanProbe(window) && !to.MatchesName(window.Label))
                 {
                     candidate = hint;
                     logger?.Info("hunt.maintenance.taxi_hover_hint", new Dictionary<string, object?>
                         { ["to"] = to.EntryId, ["slot"] = hint.Slot, ["bounds"] = hint.Bounds.ToString() });
                 }
+                candidate ??= window.Buttons.FirstOrDefault(b => !inspected.ContainsKey(b) && !tried.Contains(b));
                 candidate ??= window.Buttons.FirstOrDefault(button => !tried.Contains(button));
                 if (candidate is null)
                 {
@@ -525,6 +539,9 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     LogHover(candidate, hover.Window, hover.Failure ?? "matched", started, waitStarted);
                     if (hover is { Window: { } hoveredWindow, Failure: null }) return (candidate, hoveredWindow);
                     if (hover is not { Window: { } latest, Failure: "window_timeout" }) return null;
+                    // The requested station itself was found, but never offered a fare.
+                    if (latest.Buttons.Contains(candidate) && candidate.HoverBounds.Contains(latest.Cursor.Position) &&
+                        to.MatchesName(latest.Label) && !string.IsNullOrWhiteSpace(latest.Detail)) return null;
                     window = latest;
                     if (cursorRetries >= TaxiDestinationCursorRetries || !latest.Buttons.Contains(candidate) ||
                         candidate.Bounds.Contains(latest.Cursor.Position)) break;

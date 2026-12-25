@@ -10,30 +10,21 @@ namespace Wow.Infrastructure.Paths;
 
 internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : ITaxiDirectory
 {
-    private sealed record Seed(uint Map, uint Entry, int Slot, string Label, decimal[] Master, decimal[] Landing, int[]? Bounds);
-    private static readonly TaxiStation[] Seeds = LoadSeeds();
-
-    private static TaxiStation[] LoadSeeds()
+    private sealed class Landing
     {
-        using var file = typeof(RadarTaxiDirectory).Assembly.GetManifestResourceStream("Wow.TaxiStations.json")!;
-        return JsonSerializer.Deserialize<Seed[]>(file)!.Select(s =>
-        {
-            var known = TaxiStation.Catalog.SingleOrDefault(x => x.MapId == s.Map && x.EntryId == s.Entry);
-            return new TaxiStation(s.Entry, s.Map, 0, s.Label, known?.EnglishName ?? "",
-                known?.Master ?? new(s.Master[0], s.Master[1], s.Master[2]),
-                new(s.Landing[0], s.Landing[1], s.Landing[2]))
-            {
-                HintSlot = s.Slot,
-                HoverHint = s.Bounds is [var x, var y, var w, var h] ? new(x,y,w,h) : default
-            };
-        }).ToArray();
+        public required decimal X { get; init; }
+        public required decimal Y { get; init; }
+        public required decimal Z { get; init; }
     }
+
+    private static readonly TaxiStation[] Seeds = TaxiStationSeeds.All;
 
     private readonly RadarNpcDatabase _db = new(npcFile, logger);
 
     private readonly Dictionary<(uint From, uint To), double> _seconds = new();
 
-    public double? FlightSeconds(uint from, uint to) => _seconds.TryGetValue((from, to), out var seconds) ? seconds : null;
+    public double? FlightSeconds(uint from, uint to) =>
+        _seconds.TryGetValue((from, to), out var seconds) ? seconds : TaxiStationSeeds.FlightSeconds(from, to);
 
     public IReadOnlyList<TaxiStation> Load(uint map, Guid player)
     {
@@ -47,14 +38,17 @@ internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : IT
             cmd.CommandText = """
                 SELECT origin,destination,seconds FROM taxi_durations WHERE map=$map;
                 SELECT slots FROM taxi_maps WHERE player=$player AND map=$map;
-                SELECT entry,slot FROM taxi_evidence WHERE player=$player AND map=$map
+                SELECT entry,slot FROM taxi_evidence WHERE player=$player AND map=$map AND slot>0
                     ORDER BY origin=0, observed;
-                SELECT entry,slot,label,x,y,width,height FROM taxi_hover WHERE map=$map;
-                SELECT slot,label,x,y,width,height FROM taxi_icons WHERE map=$map;
-                SELECT entry,landing FROM taxi_stations WHERE map=$map AND landing IS NOT NULL;
-                SELECT s.payload,t.slot,t.label FROM sites s
-                LEFT JOIN taxi_stations t ON s.map=t.map AND s.entry=t.entry
+                SELECT entry,slot,label,x,y,width,height FROM taxi_hover WHERE map=$map
+                    AND width BETWEEN 8 AND 24 AND height BETWEEN 8 AND 24
+                    AND x BETWEEN 0 AND 1280-width AND y BETWEEN 0 AND 720-height;
+                SELECT slot,label,x,y,width,height FROM taxi_icons WHERE map=$map
+                    AND width BETWEEN 8 AND 24 AND height BETWEEN 8 AND 24
+                    AND x BETWEEN 0 AND 1280-width AND y BETWEEN 0 AND 720-height;
+                SELECT s.payload FROM sites s
                 WHERE s.map=$map AND json_valid(s.payload) AND instr(json_extract(s.payload, '$.Services'),'Flight') > 0;
+                SELECT entry,slot,label,landing FROM taxi_stations WHERE map=$map;
                 """;
             cmd.Parameters.AddWithValue("$map", map);
             cmd.Parameters.AddWithValue("$player", player.ToString("N"));
@@ -78,27 +72,13 @@ internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : IT
                 hints[(uint)reader.GetInt64(0)] = (reader.GetInt32(1), reader.GetString(2),
                     new(reader.GetInt32(3), reader.GetInt32(4), reader.GetInt32(5), reader.GetInt32(6)));
             reader.NextResult();
-            var icons = new Dictionary<(int Slot, string Label), Rectangle>();
+            var icons = TaxiStationSeeds.Icons(map).ToDictionary(i => (i.Slot, i.Label), i => i.Bounds);
             while (reader.Read())
                 icons[(reader.GetInt32(0), reader.GetString(1))] =
                     new(reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetInt32(5));
             var stations = builtIn.ToDictionary(s => s.EntryId);
             reader.NextResult();
-            var landings = new Dictionary<uint, HuntRoutePoint>();
-            while (reader.Read())
-            {
-                var entry = (uint)reader.GetInt64(0);
-                try
-                {
-                    var point = JsonSerializer.Deserialize<HuntRoutePoint>(reader.GetString(1));
-                    if (point.X == 0 && point.Y == 0 && point.Z == 0) continue;
-                    landings[entry] = point;
-                    if (stations.TryGetValue(entry, out var station)) stations[entry] = station with { Landing = point };
-                }
-                catch (JsonException error) { logger.Error("taxi.directory.invalid_landing", error); }
-            }
             var latest = new Dictionary<uint, DateTimeOffset>();
-            reader.NextResult();
             while (reader.Read())
             {
                 CampNpc? npc;
@@ -108,24 +88,46 @@ internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : IT
                 var observed = npc.ObservedAt ?? DateTimeOffset.MinValue;
                 if (latest.TryGetValue(npc.EntryId, out var previous) && previous >= observed) continue;
                 latest[npc.EntryId] = observed;
-                stations.TryGetValue(npc.EntryId, out var seed);
-                var landing = landings.GetValueOrDefault(npc.EntryId, seed?.Landing ?? npc.Position);
-                var label = reader.IsDBNull(2) ? "" : reader.GetString(2);
-                var slot = reader.IsDBNull(1) ? 0 : reader.GetInt32(1);
-                var identified = slot > 0 && !string.IsNullOrWhiteSpace(label);
-                stations[npc.EntryId] = new(npc.EntryId, map, 0,
-                    identified ? label : seed?.ChineseName ?? "", seed?.EnglishName ?? "", npc.Position, landing)
+                stations[npc.EntryId] = stations.TryGetValue(npc.EntryId, out var seed)
+                    ? seed with { Master = npc.Position, Landing = seed.Landing == seed.Master ? npc.Position : seed.Landing }
+                    : new(npc.EntryId, map, 0, "", "", npc.Position, npc.Position);
+            }
+            // A purchased destination can be learned before the local radar ever sees its master.
+            reader.NextResult();
+            while (reader.Read())
+            {
+                var entry = (uint)reader.GetInt64(0);
+                if (!stations.TryGetValue(entry, out var station)) continue;
+                var slot = reader.GetInt32(1);
+                var label = reader.GetString(2);
+                if (slot > 0 && !string.IsNullOrWhiteSpace(label))
+                    station = station with
+                    {
+                        ChineseName = station.MatchesName(label) ? station.ChineseName : label,
+                        HintSlot = slot,
+                        HoverHint = slot == station.HintSlot && station.MatchesName(label) ? station.HoverHint : default
+                    };
+                if (!reader.IsDBNull(3))
                 {
-                    HintSlot = identified ? slot : seed?.HintSlot ?? 0,
-                    HoverHint = seed?.HoverHint ?? default
-                };
+                    try
+                    {
+                        var point = JsonSerializer.Deserialize<Landing>(reader.GetString(3));
+                        if (point is { X: > -20000 and < 20000, Y: > -20000 and < 20000, Z: > -20000 and < 20000 }
+                            and not { X: 0, Y: 0, Z: 0 })
+                            station = station with { Landing = new(point.X, point.Y, point.Z) };
+                    }
+                    catch (JsonException error) { logger.Error("taxi.directory.invalid_landing", error); }
+                }
+                stations[entry] = station;
             }
             foreach (var site in stations.Values.ToArray())
             {
                 var verified = confirmed.TryGetValue(site.EntryId, out var slot);
                 // An unbound icon cannot create a station or give a character access to one.
                 var searchSlot = verified ? slot : site.HintSlot;
-                var hint = icons.GetValueOrDefault((searchSlot, site.ChineseName), site.HoverHint);
+                var hint = searchSlot == site.HintSlot ? site.HoverHint : default;
+                foreach (var (key, bounds) in icons)
+                    if (key.Item1 == searchSlot && site.MatchesName(key.Item2)) hint = bounds;
                 if (hints.TryGetValue(site.EntryId, out var local) && site.MatchesName(local.Name) && local.Slot == searchSlot)
                     hint = local.Bounds;
                 stations[site.EntryId] = site with
@@ -149,6 +151,7 @@ internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : IT
     {
         var known = Seeds.Where(s => s.MapId == map && !s.HoverHint.IsEmpty)
             .Select(s => new TaxiIcon(s.HintSlot, s.HoverHint)).ToHashSet();
+        foreach (var icon in TaxiStationSeeds.Icons(map)) known.Add(new(icon.Slot, icon.Bounds));
         if (visible.All(known.Contains)) return [];
         try
         {
@@ -223,22 +226,34 @@ internal sealed class RadarTaxiDirectory(string npcFile, IAppLogger logger) : IT
 
     public void Confirm(TaxiStation station, Guid player, int slot, Rectangle bounds, uint origin = 0)
     {
-        if (player == Guid.Empty || slot <= 0 || string.IsNullOrWhiteSpace(station.ChineseName)) return;
+        if (player == Guid.Empty || origin == 0 && (slot <= 0 || string.IsNullOrWhiteSpace(station.ChineseName))) return;
         Write(station, cmd =>
         {
+            cmd.Parameters.AddWithValue("$player", player.ToString("N"));
+            cmd.Parameters.AddWithValue("$origin", origin);
+            if (origin != 0)
+            {
+                // The planned slot can be zero or obsolete. Reuse the verified button for this player.
+                cmd.CommandText = """
+                    INSERT OR REPLACE INTO taxi_evidence(player,map,entry,origin,slot,observed)
+                    SELECT player,map,entry,$origin,slot,unixepoch() FROM taxi_evidence
+                    WHERE player=$player AND map=$map AND entry=$entry AND origin=0;
+                    """;
+                return;
+            }
             cmd.CommandText = """
                 INSERT OR REPLACE INTO taxi_evidence(player,map,entry,origin,slot,observed)
                     VALUES($player,$map,$entry,$origin,$slot,unixepoch());
+                INSERT INTO taxi_stations(map,entry,slot,label) VALUES($map,$entry,$slot,$label)
+                ON CONFLICT(map,entry) DO UPDATE SET slot=excluded.slot,label=excluded.label;
                 """;
-            cmd.Parameters.AddWithValue("$player", player.ToString("N"));
             cmd.Parameters.AddWithValue("$slot", slot);
-            cmd.Parameters.AddWithValue("$origin", origin);
+            cmd.Parameters.AddWithValue("$label", station.ChineseName);
             if (bounds.IsEmpty) return;
             cmd.CommandText += """
                 INSERT OR REPLACE INTO taxi_hover(map,entry,slot,label,x,y,width,height)
                     VALUES($map,$entry,$slot,$label,$x,$y,$w,$h);
                 """;
-            cmd.Parameters.AddWithValue("$label", station.ChineseName);
             cmd.Parameters.AddWithValue("$x", bounds.X);
             cmd.Parameters.AddWithValue("$y", bounds.Y);
             cmd.Parameters.AddWithValue("$w", bounds.Width);

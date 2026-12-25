@@ -15,7 +15,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     IHuntBagExpansionSession? bagExpansion = null, Action? onKillConfirmed = null, IHuntTaxiSession? taxi = null,
     HuntProgressMonitor? progressMonitor = null,
     Func<HuntWorld, CancellationToken, Task>? observeIdle = null, IWorkflowStore? workflows = null,
-    HuntActionEngine? actions = null, Action<string>? reportActivity = null, Func<bool>? settingsPending = null)
+    HuntActionEngine? actions = null, Action<string>? reportActivity = null, Func<bool>? settingsPending = null,
+    CombatLearningSession? learning = null)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
@@ -29,7 +30,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private static readonly TimeSpan PetSummonRetry = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PetCastGrace = TimeSpan.FromSeconds(8);
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
-    private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider, huntOpening: true);
+    private readonly SkillRotation _skills = new(settings.Skills, game, logger, timeProvider, huntOpening: true)
+        { Learning = learning, OpeningThrowLimit = settings.AttackLimit };
+    private CombatPreferences CombatStyle(HuntWorld frame, Guid target) =>
+        actions?.CombatStyle(frame.Session.Player, target) ?? default;
     private readonly MonsterAvoidanceSettings _monsterAvoidance = settings.EffectiveMonsterAvoidance;
     private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
     private readonly MonsterExclusions _excludedNames = new(excludedNames);
@@ -80,6 +84,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         finally
         {
+            learning?.End(lifecycle.IsCancellationRequested ? "cancelled" : "stopped");
+            learning?.StopCycle();
+            learning?.CloseDeferred();
             ResetEscape("controller_stopped");
             if (lifecycle.IsCancellationRequested && _startupStage is not null)
                 logger.Info("hunt.startup.stopped", StartupFields());
@@ -160,6 +167,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         _blockedHeading = null;
         TrackStartup("world");
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        learning?.ObserveWorld(frame, State, game.LastWorldVersion);
         var actor = (frame.Session.ProcessId, frame.Session.Module, frame.Session.Player);
         if (_actor != actor)
         {
@@ -241,6 +249,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 _huntLoot.Pending.Count == 0, token).ConfigureAwait(false);
         if (frame.Life != HuntLife.Alive)
         {
+            learning?.End("death");
             TrackStartup("revive");
             _pointTaxi = null;
             _hearthstoneAttempt = null;
@@ -350,7 +359,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (IsFreeHunt)
         {
             _stepStage = "free_target";
-            await TickFreeTargetAsync(frame, SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray(),
+            var eligible = SelectFreeHuntCandidates(frame, nearby, monsterObstacles).ToArray();
+            learning?.Search(frame, nearby, eligible);
+            await TickFreeTargetAsync(frame, eligible,
                 defense: false, token, monsterObstacles, allUnits: nearby)
                 .ConfigureAwait(false);
             return;
@@ -413,7 +424,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 return false;
             }
             else await EngageAsync(frame, pressed, defense: false, token, clearingAggressor: _nominatedClearsFor != Guid.Empty,
-                    deferCombat: deferCombat)
+                    deferCombat: deferCombat, monster: nearby.FirstOrDefault(unit => unit.Id == frame.Target.Id))
                 .ConfigureAwait(false);
             return true;
         }
@@ -530,14 +541,24 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     }
 
     private async Task EngageAsync(HuntWorld frame, DateTimeOffset? pressed, bool defense, CancellationToken token,
-        bool clearingAggressor = false, bool deferCombat = false)
+        bool clearingAggressor = false, bool deferCombat = false, NearbyMonster? monster = null)
     {
         _selectingTarget = Guid.Empty;
         _reachedRangedStopDistance = frame.TargetDistance <= settings.AttackDistance;
+        _skills.OpeningThrowLeftRange ??= () => _reachedRangedStopDistance = false;
         _engaged = _nominated = frame.Target.Id;
         _engagedClearingAggressor = clearingAggressor;
         StartEngagementProgress(frame);
         _engagedDefense = defense || frame.Target.Defending;
+        learning?.Begin(frame, monster, _engagedDefense || clearingAggressor || settings.ContestMonster);
+        _skills.CombatStyle = _engagedDefense || clearingAggressor ? default : CombatStyle(frame, _engaged);
+        if (_skills.CombatStyle is { Enabled: true } style)
+            logger.Info("hunt.combat.preference", new Dictionary<string, object?>
+            {
+                ["targetId"] = _engaged, ["distance"] = frame.TargetDistance, ["opener"] = style.Opener,
+                ["resource"] = style.Resource, ["finisher"] = style.Finisher, ["sustain"] = style.Sustain,
+                ["durationPreference"] = style.Duration
+            });
         _lastProgress = _clock.GetUtcNow();
         _selectedAt = null;
         if (IsFreeHunt && pressed is { } sent) LogFreeSelection("confirmed", frame.Target.Id, _lastProgress - sent);
@@ -638,6 +659,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
             {
                 CurrentLoot.InterruptedTargets.Add(_engaged);
+                learning?.End(defer: true);
                 logger.Info("hunt.kill.deferred_for_defense", new Dictionary<string, object?> { ["targetId"] = _engaged });
                 ResetEngagement();
                 return false;
@@ -670,44 +692,61 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         if (await ShouldDefendAsync(frame, _engaged, token).ConfigureAwait(false))
         {
+            learning?.End("defense_switch");
             ResetEngagement();
             return false;
         }
 
         if (!_engagedDefense && OutsideArea(frame))
         {
+            learning?.End("outside_area");
             ResetEngagement();
             return false;
         }
         _engagedDefense |= frame.Target.Defending;
         var inRange = WithinAttackDistance(frame);
         var sight = inRange ? AttackLine(frame, token) : (AttackSight?)null;
+        learning?.ObserveSight(inRange, sight switch { AttackSight.Clear => true, AttackSight.Blocked => false, _ => null });
         ObserveEngagementProgress(frame, sight);
-        if (await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return true;
+        if (await TickCareAsync(frame, allowRecovery: false, token).ConfigureAwait(false)) return PausePursuit();
         if (await RecoverStalledEngagementAsync(frame, token).ConfigureAwait(false)) return false;
         if (!frame.Target.Eligible ||
-            !_engagedDefense && !_engagedClearingAggressor && IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, frame.Target.Level)) return true;
+            !_engagedDefense && !_engagedClearingAggressor && IsFreeHunt && !settings.FreeHunt.Allows(frame.PlayerLevel, frame.Target.Level)) return PausePursuit();
 
         if (frame.TargetDistance <= settings.AttackLimit && frame.Target.Position is { } aimed && !_engagedDefense)
         {
             var obstacles = await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false);
-            if (obstacles is null) return true;
+            if (obstacles is null) return PausePursuit();
             if (obstacles.CoversDanger(aimed))
             {
+                learning?.End("unsafe_area");
                 ResetEngagement();
                 return false;
             }
-            if (await TryLeaveDangerCircleAsync(frame, obstacles, token).ConfigureAwait(false)) return true;
+            if (await TryLeaveDangerCircleAsync(frame, obstacles, token).ConfigureAwait(false)) return PausePursuit();
         }
 
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
-        if (combat.Session != frame.Session || combat.Target != _engaged) return true;
+        if (combat.Session != frame.Session || combat.Target != _engaged) return PausePursuit();
+        if (!_skills.CheckOpeningThrowLimit(combat)) inRange = false;
+        learning?.ObserveCombat(combat, _skills.CombatStyle);
         if (combat.BlockedByClaim)
         {
             AbandonClaimedTarget(_engaged);
             return false;
         }
-        if (!combat.CanFight || frame.Target.Position is not { } position) return true;
+        if (!combat.CanFight || frame.Target.Position is not { } position) return PausePursuit();
+        if (_skills.FinishingThrowPending)
+        {
+            SetState(HuntState.Fight);
+            await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
+            return true;
+        }
+        if (ConsiderPursuitThrow(frame, combat, inRange && sight == AttackSight.Clear))
+        {
+            await TryPursuitThrowAsync(frame, combat, position, token).ConfigureAwait(false);
+            return true;
+        }
         if (_skills.RogueMeleePhase(combat) && frame.TargetDistance > HunterCombatDistance.MeleeReach)
         {
             if (_skills.HasPendingAction)
@@ -715,7 +754,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (combat.CastingSpell != 0 || combat.ChannelSpell != 0 || sight == AttackSight.Unavailable)
                 SetState(HuntState.Fight);
             else
+            {
+                var started = _clock.GetTimestamp();
                 await FollowLockedTargetAsync(frame, position, (float)HunterCombatDistance.MeleeReach, token).ConfigureAwait(false);
+                learning?.ObserveChase(combat, (int)_clock.GetElapsedTime(started).TotalMilliseconds);
+            }
             return true;
         }
         if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
@@ -757,10 +800,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 if (faced != HuntMove.Arrived) return true;
             }
             Task<bool>? facing = null;
+            if (navigation is not null && _skills.TryDirectApproach(frame, combat)) return true;
             var handled = await _skills.TickAsync(combat, token, beforeInput: cancellation => facing ??= _hunterRangedSpells is null
                 ? ConfirmCastDistanceAsync(combat, cancellation)
                 : ConfirmHunterFacingAsync(combat, melee: false, cancellation), beforeOpeningInput: cancellation =>
-                _hunterRangedSpells is null ? ConfirmCastDistanceAsync(combat, cancellation) :
+                _hunterRangedSpells is null && !_skills.OpeningThrowPending ? ConfirmCastDistanceAsync(combat, cancellation) :
                     ConfirmHunterFacingAsync(combat, melee: false, cancellation)).ConfigureAwait(false);
             if (handled) return true;
         }
@@ -806,16 +850,18 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
         return TryGetCombatTarget(frame, combat, out _) && WithinAttackDistance(frame) &&
-            await ConfirmAttackAvoidanceAsync(frame, token).ConfigureAwait(false);
+            await ConfirmAttackAvoidanceAsync(frame, combat, token).ConfigureAwait(false);
     }
 
-    private async Task<bool> ConfirmAttackAvoidanceAsync(HuntWorld frame, CancellationToken token)
+    private async Task<bool> ConfirmAttackAvoidanceAsync(HuntWorld frame, SkillCombatFrame combat, CancellationToken token)
     {
         if (AttackLine(frame, token) != AttackSight.Clear) return false;
-        if (_engagedDefense || frame.Target.Defending) return true;
+        var trial = learning?.PendingSequenceChange(combat) == true ? learning : null;
+        if (trial is null && (_engagedDefense || frame.Target.Defending)) return true;
         if (frame.Target.Position is not { } target) return false;
 
         var survey = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
+        if (trial is not null && !trial.ConfirmSequenceSafety(combat, frame, survey)) return false;
         return survey is not null &&
             !MonsterObstacles(frame, survey.Units).CoversDanger(target);
     }
@@ -943,6 +989,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private void AbandonClaimedTarget(Guid target)
     {
+        if (_engaged == target) learning?.End("claimed");
         logger.Info("hunt.combat.claim_lost", new Dictionary<string, object?> { ["targetId"] = target });
         Exclude(target);
     }
@@ -957,16 +1004,19 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     {
         if (_lastCountedKill == target) return;
         _lastCountedKill = target;
+        if (_scope is { } scope) learning?.Kill(scope, target);
         onKillConfirmed?.Invoke();
         logger.Info("hunt.kill.confirmed", new Dictionary<string, object?> { ["targetId"] = target });
     }
 
     private void ResetEngagement()
     {
+        learning?.End();
         _startedAttack = null;
         _straightShotTarget = Guid.Empty;
         _selectingTarget = Guid.Empty;
         _engaged = _nominated = Guid.Empty;
+        _skills.CombatStyle = default;
         _reachedRangedStopDistance = false;
         _nominatedClearsFor = Guid.Empty;
         _engagedClearingAggressor = false;
@@ -1015,6 +1065,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _ => ActivityName(state)
         });
         if (State == state) return;
+        learning?.Phase(state);
         if (state is HuntState.Approach or HuntState.Fight) _pointTaxi?.AbandonUnsubmittedPlan();
         var previous = State;
         State = state;

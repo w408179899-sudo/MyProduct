@@ -25,10 +25,11 @@ internal sealed partial class DmaHuntSession
         string? openedBags = null;
         var sent = false;
         BagItem? discard = null;
+        int? automaticLevel = null;
         try
         {
             if (_pendingBagExpansion is null && _pendingOpenItem is null)
-                discard = await FindDiscardAsync(world.Session, scan).ConfigureAwait(false);
+                (discard, automaticLevel) = await FindDiscardAsync(world.Session, world.PlayerLevel, scan).ConfigureAwait(false);
             var (bags, loot) = discard is null ? await PrepareExpansionAsync().ConfigureAwait(false) :
                 (Array.Empty<BagExpansionCandidate>(), Array.Empty<BagExpansionCandidate>());
             if (bags is null || loot is null) return BagExpansionResult.Deferred;
@@ -49,7 +50,7 @@ internal sealed partial class DmaHuntSession
 
             if (discard is not null)
             {
-                var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan).ConfigureAwait(false);
+                var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan, automaticLevel).ConfigureAwait(false);
                 return confirmed || _discardSubmitted.Contains(discard.Id)
                     ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
             }

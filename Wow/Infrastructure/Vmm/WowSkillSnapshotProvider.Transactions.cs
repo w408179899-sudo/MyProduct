@@ -13,7 +13,7 @@ internal interface IWowTransactionObservationSource
 }
 
 internal enum SaleOutcome { Unconfirmed, Confirmed, Skipped }
-internal sealed record SaleConfirmation(BagItem Item, SaleOutcome Outcome);
+internal sealed record SaleConfirmation(BagItem Item, SaleOutcome Outcome, BagItem[]? Junk = null);
 
 internal sealed partial class WowSkillSnapshotProvider
 {
@@ -60,14 +60,24 @@ internal sealed partial class WowSkillSnapshotProvider
         Func<CancellationToken, Task>? checkTrading = null, bool wait = true)
     {
         if (Volatile.Read(ref _pendingSale) is not { } pending) return null;
-        var skipped = new SaleConfirmation(pending.Item, SaleOutcome.Skipped);
+        var skipped = new SaleConfirmation(pending.Item, SaleOutcome.Skipped, pending.Junk);
         return await ConfirmMerchantAsync(pending, pending.Trace.Operation, wait,
             ct => ConfirmTradeAsync(pending.Trace, () => _pendingSale == pending, () => Observe(ct),
                 () => _pendingSale = null, ct, checkTrading, wait), token).ConfigureAwait(false)
-            ?? new(pending.Item, SaleOutcome.Unconfirmed);
+            ?? new(pending.Item, SaleOutcome.Unconfirmed, pending.Junk);
 
         TradeSample<SaleConfirmation> Observe(CancellationToken cancellation)
         {
+            if (pending.Junk is { } junk)
+            {
+                var bags = ReadTradeResult(Inventory, pending.Trace.Stamp, cancellation);
+                if (bags is null) return new(Missing: "junk_inventory");
+                var remaining = bags.Value.Items.ToDictionary(i => i.Id);
+                if (junk.All(i => !remaining.ContainsKey(i.Id)))
+                    return new(new(pending.Item, SaleOutcome.Confirmed, junk), Version: bags.Stamp.Version, Quantity: 0);
+                return new(Version: bags.Stamp.Version,
+                    UnchangedResult: junk.All(i => remaining.GetValueOrDefault(i.Id) == i) ? skipped : null);
+            }
             var current = ReadTradeResult(TransactionItem, pending.Trace.Stamp, cancellation);
             if (current is null) return new(Missing: "item_inventory");
             if (current.Value.Item is not { } item)
@@ -199,7 +209,7 @@ internal sealed partial class WowSkillSnapshotProvider
                         if (result is not null) TradeStore?.Clear(TradeKey(trace.Player));
                         if (isPending()) clear();
                         if (result is not null && confirmed) TradeConfirmed?.Invoke();
-                        _published.Remove((trace.Channel, trace.Stamp.Partition));
+                        if (trace.Stamp.Partition != Guid.Empty) _published.Remove((trace.Channel, trace.Stamp.Partition));
                         logger.Info(trace.Operation + ".confirmation_finished", Details(outcome));
                         return (true, result);
                     }
@@ -281,7 +291,7 @@ internal sealed partial class WowSkillSnapshotProvider
         string? WaitingFor = null, int? UnresolvedCount = null, T? UnchangedResult = null, bool RetireAfterManualStart = false)
         where T : class;
 
-    private sealed record PendingSale(TradeTrace Trace, BagItem Item);
+    private sealed record PendingSale(TradeTrace Trace, BagItem Item, BagItem[]? Junk = null);
     private sealed record RepairConfirmation(bool Repaired);
     private sealed record PendingRepair(TradeTrace Trace, ItemDurability[] Damaged, IReadOnlySet<Guid> Ids);
     private sealed record PendingAuction(TradeTrace Trace, AuctionWindowUi Opened, BagItem Item, uint Quantity)

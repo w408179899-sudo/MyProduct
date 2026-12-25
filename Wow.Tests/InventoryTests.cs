@@ -177,7 +177,7 @@ internal static class InventoryTests
             }
             if (scenario == "exit")
             {
-                instructions[module + 0x9B2F60] = Convert.FromHexString("8B831C010000D1E84022C7");
+                instructions[module + 0x9B22CC + 4] = Convert.FromHexString("8B831C010000D1E84022C7");
                 var hidden = Table(0x50005000);
                 Set(globals, "StaticPopup1", 5, hidden);
                 var menu = Frame();
@@ -693,6 +693,14 @@ internal static class InventoryTests
             return;
         }
         U64(manager + 0x1A0, (ulong)(ids.Length + weaponIds.Length));
+        // A container slot holding a non-container must block publication and identify the bad slot.
+        At(normalBag + 0x24, 1)[0] = 1;
+        string? invalidContainer = null;
+        try { units.ReadMaintenanceBagSpace(scope, layout, default); }
+        catch (InvalidDataException error) { invalidContainer = error.Message; }
+        finally { At(normalBag + 0x24, 1)[0] = 2; }
+        Check(invalidContainer?.Contains("bag=1 type=1 flags=0x2 expected=0x4") == true,
+            "整备背包类型不匹配时必须保留失败包位、对象类别和标志。");
         ignoredReads.UnionWith([module + layout.EquippedBags, player + 0x7D04, normalBag + 0xAC0, quiver + 0xAC0]);
         Check(units.ReadRangedWeapon(scope, layout, default) is { EntryId: 0, IsGun: false }, "空远程槽不能当成枪。");
         weaponIds[0].TryWriteBytes(At(ranged, 16));
@@ -1388,10 +1396,12 @@ internal static class InventoryTests
             source.SupplyArrowsObserved = reads == 2;
             source.Arrows = new(0, 4, 4);
             source.NeedsRepair = reads == 3 ? true : null;
+            source.GearFingerprint = reads == 3 ? "test-gear" : null;
         };
         using (provider.BeginAutomation())
         {
             var result = await provider.ReadMaintenanceSuppliesAsync(stop.Token);
+            Check(result.EquipmentSignature == "test-gear", "equipment missing from published supply round");
             Check(reads == 3 && result is { FreeBagSlots: 0, Arrows.Quantity: 0, NeedsRepair: true },
                 "旧库存不能补齐本轮。重复的背包字段应覆盖，零箭量也有效。");
             source.OnSupplyRead = null;
@@ -1476,12 +1486,13 @@ internal static class InventoryTests
             return ObserveMaintenanceSupplies(session, token);
         }
 
+        internal string? GearFingerprint;
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
         {
             if (FreeSlots is null && !SupplyArrowsObserved && NeedsRepair is null) throw new IOException("模拟整备库存短读。");
             OnSupplyRead?.Invoke();
             var bagSpace = FreeSlots is { } free ? new MaintenanceBagSpace(24, free) : null;
-            return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair, NeedsRepair.HasValue ? Broken : null),
+            return new(new(session, bagSpace, SupplyArrowsObserved ? Arrows : null, NeedsRepair, NeedsRepair.HasValue ? Broken : null, GearFingerprint),
                 bagSpace is not null && SupplyArrowsObserved && NeedsRepair is not null && Broken.HasValue);
         }
     }

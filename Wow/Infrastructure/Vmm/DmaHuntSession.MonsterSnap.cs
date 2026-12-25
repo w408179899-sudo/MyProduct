@@ -22,7 +22,8 @@ internal sealed partial class DmaHuntSession
     private readonly List<(int Actual, int Sent)> _mouseResponseY = [];
 
     private async Task<bool> SelectWithMouseAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
-        decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange, Action? onMouseMiss, CancellationToken token)
+        decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange,
+        Action? onMouseMiss, Action? onSelectionBlocked, CancellationToken token)
     {
         if (candidate == Guid.Empty) return false;
         if (_mouseResponseSession != expected.Session)
@@ -46,7 +47,7 @@ internal sealed partial class DmaHuntSession
         if (!await ClearActionPanelsAsync(expected.Session, token, "mouse_select").ConfigureAwait(false)) return false;
         if (pointMouseMovement == PointMouseMovementMode.Natural)
             return await SelectWithNaturalTrackingAsync(expected, candidate, petEnemy, reach, requireAttacker,
-                settings, shotGuard, onSelectionOutOfRange, onMouseMiss, token).ConfigureAwait(false);
+                settings, shotGuard, onSelectionOutOfRange, onMouseMiss, onSelectionBlocked, token).ConfigureAwait(false);
         var moves = 0;
         var timer = Stopwatch.StartNew();
         var trace = new StringBuilder($"mode={pointMouseMovement} ");
@@ -61,7 +62,7 @@ internal sealed partial class DmaHuntSession
             var sent = await snapshots.TryHuntInputAsync(expected, static (_, _) => Task.FromResult(false),
                 token, action: HuntInput.SelectEnemy, selection: candidate, selectionReach: reach,
                 onDispatched: stall is null ? null : RecordSelection, requireAttacker: requireAttacker,
-                aim: AimAsync, onSelectionOutOfRange: onSelectionOutOfRange).ConfigureAwait(false);
+                aim: AimAsync, onSelectionOutOfRange: onSelectionOutOfRange, onSelectionBlocked: onSelectionBlocked).ConfigureAwait(false);
             if (sent)
             {
                 _lastAimFailure = null;

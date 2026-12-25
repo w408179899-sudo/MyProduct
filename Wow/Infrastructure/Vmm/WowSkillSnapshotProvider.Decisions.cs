@@ -251,7 +251,9 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (facts.LimitReach && facts.Distance > facts.AttackLimit)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
-                    if (spell.Opening) opening[id] = new(null, SkillReadiness.OutsideSkillRange);
+                    // An outer-limit rejection must not look like a point-blank red throw key.
+                    if (spell.Opening) opening[id] = new(null, SkillReadiness.OutsideSkillRange,
+                        spell.CheckOpeningRange && id == 2764 ? facts.AttackLimit : null);
                     continue;
                 }
                 if (pageBlock is { } blocked)
@@ -355,6 +357,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 shots.Values.Contains(HunterRange.TooFar) ? HunterRange.TooFar :
                 shots.Values.Contains(HunterRange.Pending) ? HunterRange.Pending : HunterRange.TooClose,
             MeleeDistance = (facts.Hunter || attack is not null) && frame.CanFight ? facts.Distance : null,
+            TargetDistance = frame.CanFight ? facts.Distance : null,
             ApproachRange = approach > 0 ? approach : null
         };
 

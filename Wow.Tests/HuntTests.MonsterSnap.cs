@@ -33,7 +33,11 @@ internal static partial class HuntTests
 
     private static async Task VerifyDirectSelectionAsync(bool mouse)
     {
-        var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 45, MonsterSnap = new() { UseLeftClick = mouse } };
+        var settings = Settings with
+        {
+            Mode = HuntMode.Free, TargetAcquireDistance = 45, AttackDistance = 30,
+            MonsterSnap = new() { UseLeftClick = mouse }
+        };
         var view = new MonsterView(new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.22f), new(0, 0, 1280, 720));
         foreach (var scenario in mouse ? new[] { "blocked", "behind", "no_view", "outside" } : new[] { "blocked", "outside" })
         {
@@ -45,15 +49,23 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             Check(nav.LocalCalls.Count > 0 && game.Inputs.Count == 0, $"未满足直锁条件时保留原接近流程：{scenario}");
         }
-        foreach (var height in new[] { 27m, 27.1m })
+        foreach (var (smart, horizontal, height, shouldSelect) in new[]
         {
-            var enemy = FreeMonster("坡上的目标", 15, 36) with { Position = new(36, 0, height) };
+            (false, 36, 27m, true), (false, 36, 27.1m, false), // 常规按 45 码锁距。
+            (true, 24, 18m, true), (true, 24, 18.1m, false)    // 智能按更小的 30 码攻击距离。
+        })
+        {
+            var enemy = FreeMonster("坡上的目标", 15, horizontal) with { Position = new(horizontal, 0, height) };
             var game = FreeGame(enemy);
             var nav = new FakeHuntNavigation { ClearShot = true, Direct = (_, _) => false };
-            var bot = FreeBot(game, new Clock(), nav, settings);
-            if (mouse) game.SelectionView = view with { Bounds = new(0, 0, 720, 1280) };
+            var bot = FreeBot(game, new Clock(), nav, settings with { SmartTargeting = smart });
+            if (mouse) game.SelectionView = view with
+            {
+                Camera = view.Camera with { Forward = new(.8f, 0, .6f), Up = new(-.6f, 0, .8f) }
+            };
             await bot.TickAsync(default);
-            Check(game.Inputs.Count == (height == 27m ? 1 : 0), "三维距离正好 45 码可起选，超出时不选");
+            Check(shouldSelect ? game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) : game.Inputs.Count == 0,
+                $"三维距离恰好到边界可起选，超出时不选。智能选怪 {smart}，水平 {horizontal}，高度 {height}，状态 {bot.State}");
         }
         foreach (var limit in new[] { 40, 45 })
         {

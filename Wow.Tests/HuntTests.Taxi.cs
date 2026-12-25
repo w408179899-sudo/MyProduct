@@ -92,7 +92,8 @@ internal static partial class HuntTests
             directory.Landed(source, landing, 3310, TimeSpan.FromSeconds(420));
             var shared = new Wow.Infrastructure.Paths.RadarTaxiDirectory(path, logger);
             Check(shared.Load(1, player).Single(s => s.EntryId == 8020).Landing == landing, "应使用实测落点。");
-            Check(shared.FlightSeconds(3310, 8020) == 420 && shared.FlightSeconds(8020, 3310) is null,
+            Check(shared.FlightSeconds(3310, 8020) == 420 &&
+                shared.FlightSeconds(8020, 3310) == TaxiStationSeeds.FlightSeconds(8020, 3310),
                 "实测耗时按航线方向共享，不能颠倒使用。");
             var other = Guid.NewGuid();
             Check(shared.Load(1, other).Single(s => s.EntryId == 8020).Slot == 0, "不能共用角色解锁记录。");
@@ -171,6 +172,11 @@ internal static partial class HuntTests
         var localAttempts = 0;
         var planner = new FakeHuntNavigation
         {
+            TransferProbe = (goal, taxiLeg) =>
+            {
+                if (goal == source.Master || goal == auction)
+                    Check(taxiLeg, "选站、起飞前步行和落地后重规划必须沿用同一种接驳寻路。");
+            },
             MaintenanceLeg = (from, goal, _) =>
             {
                 Check(from.Point != start || goal != auction, "跨区去奥格瑞玛不能试算直达拍卖行的步行路线。");
@@ -1030,18 +1036,69 @@ internal static partial class HuntTests
         if (scenario == "wrong_offer") Check(destinationReads == 1 && fixture.PurchaseChecks == 1, "航点已确认不符就退出。");
     }
 
-    internal static async Task PointTaxiReplansBlockedStationApproachAsync(bool confirmedObstruction = false)
+    internal static async Task PointTaxiDefersGroundAsync()
+    {
+        var source = TaxiStation.Catalog.Single(s => s.EntryId == 10378) with { Master = Start };
+        var destination = TaxiStation.Catalog.Single(s => s.EntryId == 2995) with { Landing = new(2090, 0, 1000) };
+        var goal = new HuntRoutePoint(2100, 0, 1000);
+        var stations = new NamedStations([source, destination]);
+        // 12 s boarding + 116 s in flight + 1064 yd at 7 yd/s = 280 s. Walking takes at least 300 s.
+        foreach (var (threshold, landing, walk, attempts, deferred) in new (int, int?, int?, int, bool)[]
+        {
+            (800, 1064, 2100, 1, true),   // Exactly 20 s saved, no full ground search before boarding.
+            (800, 1065, 2100, 0, false),  // A vertical offset must not inflate the lower bound.
+            (800, 1065, 2800, 1, false),  // Ground detour makes the flight worthwhile.
+            (800, 1065, null, 1, false),  // No ground route, both transfers still required.
+            (800, null, 2800, 0, false),
+            (2100, 1064, 2100, 0, false), // Threshold is strict and can depend on a detour.
+            (2100, 1064, 2800, 1, false)
+        })
+        {
+            var game = new Fake { World = FrameWorld() with { OnTaxi = false } };
+            var taxi = new TaxiFake(game, available: false);
+            int searches = 0, transfers = 0;
+            var ground = new Lazy<CoordinateRoute?>(() =>
+            {
+                searches++;
+                return walk.HasValue ? new(Scope.Map, Start, [goal], walk.Value) : null;
+            });
+            var navigation = new FakeHuntNavigation
+            {
+                Taxis = stations,
+                MaintenanceLeg = (from, to, _) =>
+                {
+                    transfers++;
+                    return landing.HasValue ? new(from.MapId, from.Point, [to], landing.Value) : null;
+                }
+            };
+            var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, taxi, navigation,
+                game.World, goal, RouteArrival.Coordinate(false), threshold, null, NoOpAppLogger.Instance, default,
+                deferredGround: ground);
+            Check(taxi.Attempts == attempts && searches == (deferred ? 0 : 1) && transfers == (threshold == walk ? 0 : 1),
+                $"航线只比较一次，确定省时才跳过整段步行。门槛 {threshold}，接驳 {landing}，全程 {walk}，登机 {taxi.Attempts}，寻路 {searches}，接驳规划 {transfers}");
+            Check(end.Position.Point == Start && ground.Value?.Length == walk && searches == 1 && taxi.Tickets.Count == 0,
+                "未提交机票时可从原地继续步行，已有路线或无路结果均不重复计算。");
+        }
+    }
+
+    internal static async Task PointTaxiReplansBlockedStationApproachAsync(bool confirmedObstruction = false, bool twoStairs = false)
     {
         var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
         var crossroads = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
         var origin = new HuntRoutePoint(1686.421m, -4461.672m, 18.821m);
         var blockedAt = new HuntRoutePoint(1671.456m, -4337.424m, 60.508m);
+        var second = blockedAt with { X = blockedAt.X + 64 };
         var ahead = blockedAt with { Y = blockedAt.Y + 2 };
         var game = new Fake { World = FrameWorld() with { Position = Position(origin), OnTaxi = false } };
         var taxi = new TaxiFake(game, available: false);
         var plannedStarts = new List<HuntRoutePoint>();
         var navigation = new FakeHuntNavigation
         {
+            TransferProbe = (goal, taxiLeg) =>
+            {
+                if (goal == city.Master)
+                    Check(taxiLeg, "手动前往飞行师及遇阻重规划都应保留接驳寻路参数。");
+            },
             MaintenanceLeg = (start, goal, _) =>
             {
                 if (goal == city.Master) plannedStarts.Add(start.Point);
@@ -1054,6 +1111,11 @@ internal static partial class HuntTests
             {
                 game.World = game.World with { Position = Position(blockedAt) };
                 throw new RouteWalkBlockedException("角色停在楼梯转角。") { BlockedWaypoint = confirmedObstruction ? ahead : null };
+            }
+            if (twoStairs && game.Moves.Count == 2)
+            {
+                game.World = game.World with { Position = Position(second) };
+                throw new RouteWalkBlockedException("另一栋楼的楼梯转角");
             }
             if (confirmedObstruction && game.Moves.Count == 2)
             {
@@ -1068,9 +1130,9 @@ internal static partial class HuntTests
 
         await DmaPointTaxi.BeforeGroundWalkAsync("test", game, taxi, navigation, game.World,
             crossroads.Landing, RouteArrival.Coordinate(false), 800, null, NoOpAppLogger.Instance, default);
-        var retryStart = confirmedObstruction ? game.Moves[1].Route.Points.Single() : blockedAt;
-        Check(game.Moves.Count == (confirmedObstruction ? 3 : 2) && plannedStarts[^1] == retryStart && taxi.Attempts == 1,
-            "走向飞行管理员受阻时，从最新发布的楼梯坐标重规划一次，抵达后再尝试登机。");
+        var retryStart = twoStairs ? second : confirmedObstruction ? game.Moves[1].Route.Points.Single() : blockedAt;
+        Check(game.Moves.Count == (confirmedObstruction || twoStairs ? 3 : 2) && plannedStarts[^1] == retryStart && taxi.Attempts == 1,
+            "走向飞行管理员受阻时，从最新发布的楼梯坐标重规划，抵达后只尝试一次登机。");
     }
 
     internal static async Task TaxiConfirmationRecoversAsync(string scenario)
@@ -1447,7 +1509,8 @@ internal static partial class HuntTests
     {
         var afterRest = workflows is not null;
         var origin = TaxiStation.Catalog.Single(point => point.EntryId == (afterRest ? TaxiStation.OrgrimmarEntry : 10378u));
-        var target = TaxiStation.Catalog.Single(point => point.EntryId == (afterRest ? 12616u : 2995u));
+        // With the complete catalog Valormok is the closest landing to this hunting area.
+        var target = TaxiStation.Catalog.Single(point => point.EntryId == (afterRest ? 8610u : 2995u));
         var away = afterRest ? new HuntRoutePoint(1639.802m, -4445.034m, 16.33546m) : origin.Master with { X = origin.Master.X + 60 };
         var home = afterRest ? new HuntRoutePoint(3961.773m, -5214.203m, 114.23m) :
             target.Landing with { Y = target.Landing.Y - 7, Z = target.Landing.Z - 12 };

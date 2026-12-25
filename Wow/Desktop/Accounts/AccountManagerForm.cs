@@ -72,6 +72,7 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Button _stopSelected = Button("stopSelected");
     private readonly Button _removeSelected = Button("removeSelected");
     private readonly Button _openAccountLogs = Button("openAccountLogs", primary: true);
+    private readonly Button _openCombatLearning = Button("openCombatLearning");
     private readonly Dictionary<Guid, AccountSettingsForm> _settingsWindows = [];
     private readonly Dictionary<Guid, NavigationRadarForm> _radarWindows = [];
     private GridSelectionHeader _selectionHeader = null!;
@@ -127,6 +128,7 @@ internal sealed partial class AccountManagerForm : Form
         _stopSelected.Click += async (_, _) => await RunWorkersAsync(CheckedIds(), start: false);
         _removeSelected.Click += async (_, _) => await RemoveSelectedAsync();
         _openAccountLogs.Click += async (_, _) => await OpenAccountLogsAsync();
+        _openCombatLearning.Click += (_, _) => OpenCombatLearning();
         _grid.SelectionChanged += (_, _) => UpdateAccountLogButton();
         _selectionHeader.Click += (_, _) => UpdateSelection();
         _grid.CellValueChanged += (_, e) =>
@@ -175,13 +177,17 @@ internal sealed partial class AccountManagerForm : Form
         });
         root.Controls.Add(Buttons(_add, _startSelected, _stopSelected, _removeSelected), 0, 1);
         root.Controls.Add(DesktopTheme.Card(_grid, SettingsPalette.Surface, new Padding(3, 3, 3, 5)), 0, 2);
-        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(3, 0, 3, 0) };
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = new Padding(3, 0, 3, 0) };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _openAccountLogs.Anchor = AnchorStyles.Right;
         _openAccountLogs.Margin = new Padding(10, 0, 0, 0);
+        _openCombatLearning.Anchor = AnchorStyles.Right;
+        _openCombatLearning.Margin = new Padding(10, 0, 0, 0);
         footer.Controls.Add(_status, 0, 0);
-        footer.Controls.Add(_openAccountLogs, 1, 0);
+        footer.Controls.Add(_openCombatLearning, 1, 0);
+        footer.Controls.Add(_openAccountLogs, 2, 0);
         root.Controls.Add(footer, 0, 3);
     }
 
@@ -258,6 +264,7 @@ internal sealed partial class AccountManagerForm : Form
         _stopSelected.Text = UiText.Get("停止所选");
         _removeSelected.Text = UiText.Get("删除所选");
         _openAccountLogs.Text = UiText.Get("账号日志");
+        _openCombatLearning.Text = UiText.Language == UiText.English ? "Combat AI" : "战斗学习";
         _selectionHeader.AccessibleName = UiText.Get("选择列表中的所有项目");
         SetColumnText("account", "账号");
         SetColumnText("role", "角色");
@@ -491,7 +498,8 @@ internal sealed partial class AccountManagerForm : Form
     private AccountProfile? SelectedAccount => _grid.SelectedRows.Count == 0
         ? null : _grid.SelectedRows[0].Tag as AccountProfile;
 
-    private void UpdateAccountLogButton() => _openAccountLogs.Enabled = SelectedAccount is not null;
+    private void UpdateAccountLogButton() =>
+        _openCombatLearning.Enabled = _openAccountLogs.Enabled = SelectedAccount is not null;
 
     private static FlowLayoutPanel Buttons(params Control[] controls)
     {

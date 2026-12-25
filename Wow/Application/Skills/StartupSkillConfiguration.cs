@@ -39,7 +39,8 @@ internal static class StartupSkillConfiguration
     private static readonly TimeSpan CatalogTimeout = TimeSpan.FromSeconds(3);
 
     internal static async Task<AccountAutomationSettings> ResolveAsync(AccountAutomationSettings automation,
-        Func<CancellationToken, Task<SkillCatalog>> readCatalog, IAppLogger logger, CancellationToken token)
+        Func<CancellationToken, Task<SkillCatalog>> readCatalog, IAppLogger logger, CancellationToken token,
+        Action<SkillCatalog>? onPublished = null)
     {
         token.ThrowIfCancellationRequested();
         if (!automation.HasSkillWork) return automation;
@@ -55,6 +56,7 @@ internal static class StartupSkillConfiguration
         }
         token.ThrowIfCancellationRequested();
 
+        onPublished?.Invoke(catalog);
         var ranks = catalog.StartupRanks;
         var learned = catalog.Learned.Where(skill => !skill.Pet && !skill.Name.StartsWith("技能 #", StringComparison.Ordinal))
             .DistinctBy(skill => skill.SpellId).ToDictionary(skill => skill.SpellId);

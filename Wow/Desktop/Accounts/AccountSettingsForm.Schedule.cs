@@ -162,6 +162,7 @@ internal sealed partial class AccountSettingsForm
         void RefreshSchedule()
         {
             var draft = ReadSchedule();
+            if (draft.OnlineRest) editor.Populate();
             offline.Visible = editor.Card.Visible = draft.OnlineRest;
             windows.Visible = windows.AddButton.Visible = draft.OnlineEnabled;
             slotsField.Visible = separator.Visible = draft.RestartEnabled;

@@ -46,12 +46,18 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
     private PointTaxiRoute? _plan;
     private DateTimeOffset _retryFlightAt;
     private int _failures;
+    private int _failedPlans;
+    private const int PlanningFailureLimit = 3;
+    internal bool PlanningExhausted => _failedPlans >= PlanningFailureLimit;
+    internal bool WaitingForMaintenancePlan(HuntRoutePoint destination) =>
+        _leg == ("maintenance", destination) && clock.GetUtcNow() < _retryFlightAt;
     private (uint From, uint To)? _lastMiss;
     private readonly Dictionary<(uint From, uint To), DateTimeOffset> _excluded = new();
     internal bool WaitingForRoute => _retryFlightAt != default && _transit is null;
     private void ClearRetries()
     {
         _failures = 0;
+        _failedPlans = 0;
         _lastMiss = null;
         _excluded.Clear();
         _retryFlightAt = default;
@@ -93,7 +99,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         RouteArrival arrival, CoordinateRoute? ground, HuntMonsterObstacles obstacles,
         Func<HuntWorld, CancellationToken, Task<bool>> keepSafe,
         Func<HuntWorld, HuntRoutePoint, CancellationToken, Task<HuntMove>> approachStation,
-        CancellationToken token, Action? onFlight = null, uint preferred = 0)
+        CancellationToken token, Action? onFlight = null, uint preferred = 0, Lazy<CoordinateRoute?>? deferredGround = null)
     {
         if (_transit is not null || frame.OnTaxi == true) return HuntMove.Interrupted;
         var required = TaxiStation.RequiresOrgrimmarFlight(frame.Position, destination) ||
@@ -152,17 +158,43 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
                     ["purpose"] = purpose, ["mapId"] = frame.Position.MapId, ["elapsedMs"] = planning.ElapsedMilliseconds
                 });
             }
+            // The full walk has its own deadline. Resolve it only if the fastest
+            // verified flight cannot already beat the straight-line lower bound.
+            if (deferredGround is not null)
+            {
+                if (_plan is { } candidate)
+                {
+                    _plan = candidate.CompareWalk(frame.Position.Point, destination, deferredGround);
+                    if (_plan is null) reason = "insufficient_time_saving";
+                }
+                if (_plan is null || deferredGround.IsValueCreated) ground = deferredGround.Value;
+                token.ThrowIfCancellationRequested();
+            }
             if (_plan is { } chosen)
+            {
+                _failedPlans = 0;
                 logger.Info(Event(purpose, "planned"), new Dictionary<string, object?>
                 {
                     ["planId"] = planId, ["purpose"] = purpose, ["from"] = chosen.From.EntryId, ["to"] = chosen.To.EntryId,
                     ["taxiSeconds"] = chosen.Seconds, ["groundSeconds"] = chosen.GroundSeconds, ["elapsedMs"] = planning.ElapsedMilliseconds
                 });
+            }
             else
             {
                 var distance = PointTaxiRoute.GroundDistance(frame.Position.Point, destination, ground);
                 var retryPlan = required || retryWithoutWalk || ground is null &&
                     reason is "departure_walk_unavailable" or "landing_walk_unavailable" or "planning_timeout";
+                // Repeated successful departure walks do not prove the landing is reachable.
+                // Keep mandatory flights and boarding retries on their own recovery paths.
+                if (retryPlan && !required && purpose == "maintenance" && ++_failedPlans >= PlanningFailureLimit)
+                {
+                    logger.Warn(Event(purpose, "plan_exhausted"), new Dictionary<string, object?>
+                    {
+                        ["planId"] = planId, ["reason"] = reason, ["attempt"] = _failedPlans,
+                        ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z
+                    });
+                    return HuntMove.Blocked;
+                }
                 logger.Info(Event(purpose, retryPlan ? "retry" : "walk_selected"), new Dictionary<string, object?>
                 {
                     ["planId"] = planId, ["purpose"] = purpose, ["distance"] = distance, ["threshold"] = threshold,
@@ -174,7 +206,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             }
         }
         if (_plan is not { } plan) return null;
-        var mustRetry = required || ground is null;
+        var mustRetry = required || ground is null && deferredGround is not { IsValueCreated: false };
         if (!AtStation(frame))
         {
             AttemptedInput = true;
@@ -247,7 +279,11 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         if (_transit is not { } transit) return frame.OnTaxi == true;
         var now = clock.GetUtcNow();
         var deadline = transit.DepartedAt is { } departed ? departed + transit.LandingBudget : transit.SubmittedAt + TaxiConfirmation;
-        if (!transit.TimedOut && now >= deadline)
+        var fresh = frame.Position.CapturedAt > transit.LastCapture;
+        var atLanding = frame.OnTaxi == false && (fresh || now - transit.GroundAt < TaxiSettle) &&
+            frame.Position.MapId == transit.Station.MapId &&
+            PathRecordingBuffer.Distance(frame.Position.Point, transit.Station.Landing) <= 12;
+        if (!transit.TimedOut && now >= deadline && !(atLanding && transit.DepartedAt.HasValue))
         {
             transit.TimedOut = true;
             _recoveryRequested = true;
@@ -258,7 +294,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             });
         }
 
-        if (frame.Position.CapturedAt <= transit.LastCapture) return true;
+        if (!fresh) return true;
         transit.LastCapture = frame.Position.CapturedAt;
         if (frame.OnTaxi is null)
         {
@@ -267,6 +303,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         }
         if (frame.OnTaxi == true)
         {
+            transit.ObservedInFlight = true;
             if (transit.DepartedAt is null)
             {
                 transit.DepartedAt = now;
@@ -290,12 +327,12 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         var sawFlight = transit.DepartedAt is not null;
         var changedPosition = PathRecordingBuffer.Distance(transit.Origin.Point, frame.Position.Point) > 15;
         if (sawFlight || changedPosition) transit.OnFlight?.Invoke();
-        var atLanding = frame.Position.MapId == transit.Station.MapId &&
-            PathRecordingBuffer.Distance(frame.Position.Point, transit.Station.Landing) <= 12;
         if (atLanding && transit.DepartedAt is { } tookOff)
         {
             if (transit.Purpose is "city_in" or "maintenance" && transit.OriginEntry != 0) rememberOrigin?.Invoke(transit.OriginEntry);
-            navigation.Taxis?.Landed(transit.Station, frame.Position.Point, transit.OriginEntry, now - tookOff);
+            // If work resumed on the ground, the checkpoint cannot tell when the player landed.
+            var elapsed = transit.ObservedInFlight ? now - tookOff : TimeSpan.Zero;
+            navigation.Taxis?.Landed(transit.Station, frame.Position.Point, transit.OriginEntry, elapsed);
             navigation.Taxis?.Confirm(transit.Station, frame.Session.Player, transit.Station.SearchSlot, default, transit.OriginEntry);
             checkpoint?.Invoke();
         }
@@ -325,6 +362,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
         internal TimeSpan LandingBudget { get; } = landingBudget;
         internal Action? OnFlight { get; } = onFlight;
         internal DateTimeOffset? DepartedAt;
+        internal bool ObservedInFlight;
         internal bool TimedOut;
         internal DateTimeOffset? GroundAt;
         internal DateTimeOffset LastCapture = origin.CapturedAt;
@@ -354,25 +392,11 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         var stations = (navigation.Taxis?.Load(start.MapId, player) ?? TaxiStation.Catalog).Where(station => station.MapId == start.MapId).ToArray();
         var ironforge = city && start.MapId == 0 && IronforgeMaintenance.GunRoute.InCity(
             purpose == "city_in" ? destination : start.Point);
-        if (city && start.MapId == 0)
-        {
-            // Slots are hints only. The live tooltip, price and current session still gate the purchase.
-            TaxiStation[] known =
-            [
-                new(352, 0, 1, "暴风城，艾尔文森林", "Stormwind, Elwynn", StormwindMaintenance.Flight, StormwindMaintenance.Flight),
-                new(523, 0, 2, "哨兵岭，西部荒野", "Sentinel Hill, Westfall", new(-10628.32m, 1037.265m, 34.10891m),
-                    new(-10628.32m, 1037.265m, 34.10891m))
-            ];
-            if (ironforge)
-                known = [.. known, new(IronforgeMaintenance.FlightEntry, 0, 0, "铁炉堡，丹莫罗", "Ironforge, Dun Morogh",
-                    IronforgeMaintenance.Flight, IronforgeMaintenance.Flight)];
-            stations = stations.Where(s => s.SearchSlot > 0).Concat(known).Concat(stations).DistinctBy(s => s.EntryId).ToArray();
-        }
         var loadMs = Stopwatch.GetElapsedTime(loadStart).TotalMilliseconds;
         var sources = stations.OrderBy(station => Distance(start.Point, station.Master)).Take(2).ToArray();
         bool Here(TaxiStation s) => RouteArrival.FlightMaster.Contains(start.Point, s.Master);
-        var destinations = stations.Where(s => (s.SearchSlot > 0 || ironforge && s.EntryId == IronforgeMaintenance.FlightEntry)
-            && !Here(s)).ToArray();
+        // A slot only orders the live lookup. A destination needs a full name to verify the fare.
+        var destinations = stations.Where(s => s.HasStationName && !Here(s)).ToArray();
         var targets = required ? destinations.Where(station => station.EntryId == TaxiStation.OrgrimmarEntry).ToArray()
             : destinations.OrderBy(station => Distance(station.Landing, destination)).Take(3).ToArray();
         if (city)
@@ -470,7 +494,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
                 if (limit.Contains(from.Point, to)) { result = "already_there"; return 0; }
                 try
                 {
-                    found = navigation.PlanArrival(from, to, limit, slice, avoid);
+                    found = navigation.PlanArrival(from, to, limit, slice, avoid, taxiLeg: true);
                     slice.ThrowIfCancellationRequested();
                 }
                 catch (OperationCanceledException) when (slice.IsCancellationRequested &&
@@ -500,6 +524,14 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
     internal static double GroundDistance(HuntRoutePoint start, HuntRoutePoint destination, CoordinateRoute? ground) =>
         Math.Max(ground?.Length ?? 0, Distance(start, destination));
 
+    internal PointTaxiRoute? CompareWalk(HuntRoutePoint start, HuntRoutePoint destination, Lazy<CoordinateRoute?> walk)
+    {
+        if (Seconds <= GroundDistance(start, destination, null) / RunSpeed - MinimumSaving) return this;
+        if (walk.Value is not { } route) return this;
+        var seconds = GroundDistance(start, destination, route) / RunSpeed;
+        return Seconds <= seconds - MinimumSaving ? this with { GroundSeconds = seconds } : null;
+    }
+
     private static double Distance(HuntRoutePoint a, HuntRoutePoint b)
     {
         var x = (double)(a.X - b.X);
@@ -508,19 +540,6 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
     }
 
     internal static double EstimateFlightSeconds(TaxiStation source, TaxiStation target, ITaxiDirectory? directory = null) =>
-        directory?.FlightSeconds(source.EntryId, target.EntryId) ?? (source.EntryId, target.EntryId) switch
-    {
-        (3310, 8610) => 99.45,
-        (8610, 3310) => 122.44,
-        (3615, 8610) => 169.49,
-        (8610, 3615) => 173.25,
-        (3615, 16227) => 53,
-        (16227, 3615) => 70,
-        (3615, 12616) => 165,
-        (12616, 3310) => 97,
-        (3310, 2995) => 227,
-        (2995, 10378) => 88,
-        (10378, 2995) => 116,
-        _ => Distance(source.Master, target.Landing) / 20 + 25
-    };
+        directory?.FlightSeconds(source.EntryId, target.EntryId) ?? TaxiStationSeeds.FlightSeconds(source.EntryId, target.EntryId)
+            ?? Distance(source.Master, target.Landing) / 20 + 25;
 }

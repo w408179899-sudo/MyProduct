@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Input;
 using Wow.Core.Inventory;
@@ -11,18 +11,23 @@ internal sealed partial class DmaHuntSession
     internal BagFilterSettings DiscardRules { get; init; } = new();
     private readonly HashSet<Guid> _discardSubmitted = [];
 
-    private async Task<BagItem?> FindDiscardAsync(SkillGameSession session, CancellationToken token)
+    private readonly PoorItemBatch _poorItems = new(Random.Shared);
+
+    private async Task<(BagItem? Item, int? AutomaticLevel)> FindDiscardAsync(SkillGameSession session,
+        int? level, CancellationToken token)
     {
         var rules = snapshots.CurrentRules(DiscardRules);
-        if (rules.Discard.Count == 0) return null;
-        var current = await snapshots.ReadDiscardCandidatesAsync(session, token).ConfigureAwait(false);
-        return current.FirstOrDefault(item =>
+        if (rules.Discard.Count == 0 && level is not >= 30) return default;
+        var current = await snapshots.ReadDiscardCandidatesAsync(session, token, level >= 30).ConfigureAwait(false);
+        var listed = current.FirstOrDefault(item =>
             !_discardSubmitted.Contains(item.Id) && item.Name is not null &&
             rules.MatchListedRule(item.Name) == BagRuleKind.Discard);
+        if (listed is not null) return (listed, null);
+        return (_poorItems.Next(session, level, current, rules, _discardSubmitted), level);
     }
 
     private async Task<bool> DiscardAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
-        EquipmentUi ui, CancellationToken token)
+        EquipmentUi ui, CancellationToken token, int? automaticLevel)
     {
         if (_discardSubmitted.Contains(item.Id) || ui.Blocked || ui.CharacterShown ||
             ui.FindDiscardSlot(item) is not { } slot) return false;
@@ -51,7 +56,7 @@ internal sealed partial class DmaHuntSession
                     boundary = stamp;
                     inventoryBeforeClick = inventory;
                     down = (await input.MouseDownAsync(InputMouseButton.Left, ct).ConfigureAwait(false)).Success;
-                }, token).ConfigureAwait(false) || !down) return false;
+                }, token, automaticLevel).ConfigureAwait(false) || !down) return false;
             await Task.Delay(120, token).ConfigureAwait(false);
             await MoveToInventoryControlAsync(session, outside, token).ConfigureAwait(false);
         }
@@ -90,7 +95,7 @@ internal sealed partial class DmaHuntSession
                     inventoryBeforeClick = inventory;
                     clickedOutside = true;
                     await ClickInventoryAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
-                }, token).ConfigureAwait(false)) return false;
+                }, token, automaticLevel).ConfigureAwait(false)) return false;
         }
         if (state?.Value.Discard is not { } prompt || !prompt.CanConfirm)
         {
@@ -104,6 +109,17 @@ internal sealed partial class DmaHuntSession
             });
             return false;
         }
+        if (automaticLevel.HasValue && prompt.Kind == "DELETE_QUEST_ITEM")
+        {
+            if (await snapshots.TryCancelQuestDiscardAsync(session, state.Stamp, prompt.Dialog,
+                async ct => (await input.PressKeyAsync("Escape", Tap, ct).ConfigureAwait(false)).Success,
+                token).ConfigureAwait(false))
+            {
+                _discardSubmitted.Add(item.Id);
+                Log("hunt.discard.quest_skipped");
+            }
+            return false;
+        }
         var target = prompt.Bounds;
         await MoveToInventoryControlAsync(session, target, token).ConfigureAwait(false);
         if (!await snapshots.TryConfirmDiscardAsync(session, state.Stamp, async ct =>
@@ -111,7 +127,7 @@ internal sealed partial class DmaHuntSession
                 _discardSubmitted.Add(item.Id);
                 Log("hunt.discard.sent");
                 await ClickInventoryAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
-            }, token).ConfigureAwait(false)) return false;
+            }, token, ordinaryOnly: automaticLevel.HasValue).ConfigureAwait(false)) return false;
         var sent = inventoryBeforeClick;
         for (var attempt = 0; attempt < 12; attempt++)
         {
@@ -130,7 +146,9 @@ internal sealed partial class DmaHuntSession
 
         void Log(string name) => logger?.Info(name, new Dictionary<string, object?>
         {
-            ["item"] = item.Name, ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot, ["quantity"] = item.Quantity
+            ["item"] = item.Name, ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot, ["quantity"] = item.Quantity,
+            ["automaticLevel"] = automaticLevel, ["unitCopper"] = item.VendorSellPriceCopper,
+            ["threshold"] = automaticLevel.HasValue ? _poorItems.Threshold : null
         });
     }
 }

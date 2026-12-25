@@ -179,7 +179,7 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         internal Field<MaintenanceBagSpace> Bags;
         internal Field<QuiverArrowStock> Arrows;
-        internal Field<(bool Low, bool Broken)> Durability;
+        internal Field<(bool Low, bool Broken, string? Signature)> Durability;
         internal SupplyParts ReportMissing(SnapshotRound round, SupplyParts required)
         {
             var missing = required & ((Bags.Present ? 0 : SupplyParts.Bags) | (Arrows.Present ? 0 : SupplyParts.Arrows) |
@@ -209,9 +209,9 @@ internal sealed partial class WowSkillSnapshotProvider
         if (value.BagSpace is { } bags) state.Bags = new(round.Attempt, bags);
         if (value.Arrows is { } arrows) state.Arrows = new(round.Attempt, arrows);
         if (value.NeedsRepair is { } low && value.HasBrokenEquipment is { } broken)
-            state.Durability = new(round.Attempt, (low, broken));
+            state.Durability = new(round.Attempt, (low, broken, value.EquipmentSignature));
         if (state.ReportMissing(round, required) != 0) return null;
         return new(new(value.Session, state.Bags.Value, required.HasFlag(SupplyParts.Arrows) ? state.Arrows.Value : null, state.Durability.Value.Low,
-            state.Durability.Value.Broken), true);
+            state.Durability.Value.Broken, state.Durability.Value.Signature), true);
     }
 }

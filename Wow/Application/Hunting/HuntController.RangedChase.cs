@@ -35,6 +35,7 @@ internal sealed partial class HuntController
     private bool WithinAttackDistance(HuntWorld frame)
     {
         if (frame.Target.Id != _engaged || frame.TargetDistance is not { } distance) return false;
+        _skills.ObserveOpeningThrow(frame);
         // Keep the buffer through stopping and facing, even before the first cast.
         if (distance <= settings.AttackDistance) _reachedRangedStopDistance = true;
         else if (distance > settings.AttackLimit) _reachedRangedStopDistance = false;
@@ -45,9 +46,11 @@ internal sealed partial class HuntController
     {
         if (!WithinAttackDistance(frame)) return null;
         var combat = await game.ReadAsync(token).ConfigureAwait(false);
+        _skills.ObserveOpeningThrow(combat);
         if (combat.Session != frame.Session || combat.Target != frame.Target.Id || !combat.CanFight ||
             combat.CastingSpell != 0 || combat.ChannelSpell != 0)
             return "combat_changed";
+        if (!_skills.CheckOpeningThrowLimit(combat)) return null;
         if (_skills.RogueMeleePhase(combat))
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
         if (combat.Busy) return "combat_changed";
@@ -60,6 +63,7 @@ internal sealed partial class HuntController
         if (EnteredHunterMeleeRange(combat))
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "cast_distance";
         if (_skills.OpeningApproachRange(combat) is > 0) return null;
+        if (_skills.OpeningThrowPending) return "cast_distance";
         var ranged = RangedCombatFrame(combat);
         if (ranged.ShouldApproach && !_skills.HasReadyOpening(combat)) return null;
         await TryCastWhileWalkingAsync(frame, ranged, token).ConfigureAwait(false);
@@ -68,20 +72,23 @@ internal sealed partial class HuntController
 
     private async Task<string?> CheckRangedApproachAsync(HuntWorld frame, SkillGameSession session, CancellationToken token)
     {
-        if (!_engagedDefense && OutsideArea(frame)) return "outside_hunt_area";
+        if (!_engagedDefense && OutsideArea(frame)) return BreakGap("outside_hunt_area");
         if (frame.Session != session || frame.Life != HuntLife.Alive || frame.Target.Id != _engaged ||
-            frame.Target is not { Eligible: true, Health: > 0, Position: not null }) return "target_invalid";
+            frame.Target is not { Eligible: true, Health: > 0, Position: not null }) return BreakGap("target_invalid");
         var combat = RangedCombatFrame(await game.ReadAsync(token).ConfigureAwait(false));
+        _skills.ObserveOpeningThrow(combat);
         if (combat.Session != session || combat.Target != _engaged || !combat.CanFight ||
-            combat.CastingSpell != 0 || combat.ChannelSpell != 0) return "combat_changed";
+            combat.CastingSpell != 0 || combat.ChannelSpell != 0) return BreakGap("combat_changed");
 
-        var inRange = WithinAttackDistance(frame);
+        var inRange = WithinAttackDistance(frame) && _skills.CheckOpeningThrowLimit(combat);
         if (inRange)
         {
             var sight = AttackLine(frame, token);
-            if (sight == AttackSight.Unavailable) return "geometry_unavailable";
-            if (sight == AttackSight.Blocked) return null;
+            if (sight == AttackSight.Unavailable) return BreakGap("geometry_unavailable");
+            if (sight == AttackSight.Blocked) return BreakGap(null);
         }
+        // Stop moving before attempting a throw. The normal controller rechecks the next frame.
+        if (ConsiderPursuitThrow(frame, combat, inRange)) return "rogue_finishing_throw";
         if (_skills.RogueMeleePhase(combat))
             return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
         if (EnteredHunterMeleeRange(combat)) return "melee_distance";
@@ -89,11 +96,19 @@ internal sealed partial class HuntController
 
         if (combat.HunterRange == HunterRange.TooFar) return null;
         if (inRange && combat.HunterRange == HunterRange.Pending) return "range_pending";
-        var needsCloserRange = _skills.OpeningApproachRange(combat) is > 0 ||
-            !combat.HasReadySkill && !_skills.HasReadyOpening(combat) && combat.ApproachRange is > 0;
-        if (!inRange || needsCloserRange) return null;
+        if (!inRange || _skills.OpeningApproachRange(combat) is > 0) return null;
+        // The opening cursor advanced on dispatch. A melee action's shorter range must
+        // not take over until the pending throw gets its next confirmation check.
+        if (_skills.OpeningThrowPending) return "cast_distance";
+        if (!combat.HasReadySkill && !_skills.HasReadyOpening(combat) && combat.ApproachRange is > 0) return null;
         await TryCastWhileWalkingAsync(frame, combat, token).ConfigureAwait(false);
         return "cast_distance";
+
+        string? BreakGap(string? reason)
+        {
+            learning?.InvalidateGap();
+            return reason;
+        }
     }
 
     private async Task TryCastWhileWalkingAsync(HuntWorld walking, SkillCombatFrame combat, CancellationToken token)
@@ -103,6 +118,7 @@ internal sealed partial class HuntController
             !TryGetCombatTarget(walking, combat, out var aim) || !FacingFreeCandidate(walking, aim, (double)settings.CombatYawTolerance) ||
             !combat.HasReadySkill && !_skills.HasReadyOpening(combat)) return;
 
+        if (navigation is not null && _skills.TryDirectApproach(walking, combat, walking: true)) return;
         await _skills.TickAsync(combat, token, beforeInput: ConfirmAsync,
             beforeOpeningInput: ConfirmAsync).ConfigureAwait(false);
 
@@ -112,7 +128,7 @@ internal sealed partial class HuntController
             return !current.Target.BlockedByClaim && TryGetCombatTarget(current, combat, out var target) &&
                 WithinAttackDistance(current) &&
                 FacingFreeCandidate(current with { ForwardYaw = walking.ForwardYaw }, target, (double)settings.CombatYawTolerance) &&
-                await ConfirmAttackAvoidanceAsync(current, cancellation).ConfigureAwait(false);
+                await ConfirmAttackAvoidanceAsync(current, combat, cancellation).ConfigureAwait(false);
         }
     }
 }
