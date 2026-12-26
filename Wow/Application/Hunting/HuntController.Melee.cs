@@ -187,7 +187,7 @@ internal sealed partial class HuntController
 
     private bool TryGetCombatTarget(HuntWorld frame, SkillCombatFrame combat, out HuntRoutePoint point)
     {
-        if ((_engagedDefense || !OutsideArea(frame)) && frame.Session == combat.Session && frame.Life == HuntLife.Alive && frame.Target.Id == combat.Target &&
+        if (!YieldSelectedTarget(frame) && (_engagedDefense || !OutsideArea(frame)) && frame.Session == combat.Session && frame.Life == HuntLife.Alive && frame.Target.Id == combat.Target &&
             frame.Target is { Eligible: true, Health: > 0, Position: { } position })
         {
             point = position;

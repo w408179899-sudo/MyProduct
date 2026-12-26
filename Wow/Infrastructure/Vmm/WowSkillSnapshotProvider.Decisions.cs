@@ -229,11 +229,12 @@ internal sealed partial class WowSkillSnapshotProvider
         var shots = ImmutableDictionary.CreateBuilder<uint, HunterRange>();
         MeleeStart? attack = null;
         var approach = 0f;
+        var pageChanged = facts.BoundPage is { } page && page != facts.Page;
         complete = true;
         if (frame.CanFight)
         {
             var pageBlock = facts.Special ? SkillReadiness.SpecialActionBar :
-                facts.BoundPage is { } page && page != facts.Page ? SkillReadiness.ActionBarPageChanged : (SkillReadiness?)null;
+                pageChanged || frame.Rogue is { Stealthed: true } ? SkillReadiness.ActionBarPageChanged : (SkillReadiness?)null;
             if (pageBlock is null && facts.Distance <= MeleeStart.Reach && facts.Attack is { } start)
             {
                 // Attack is a toggle. Use the session binding independently of skill availability.
@@ -352,6 +353,7 @@ internal sealed partial class WowSkillSnapshotProvider
         }
         return frame with
         {
+            CombatPageBlocked = facts.Special || pageChanged,
             Attack = attack,
             GlobalCooldown = HasGlobalCooldown(facts.Tick, facts.Cooldowns),
             Keys = keys.ToImmutable(), MeleeReadiness = melee.ToImmutable(), RangedReadiness = ranged.ToImmutable(),

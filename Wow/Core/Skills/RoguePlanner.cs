@@ -25,6 +25,7 @@ internal sealed record RogueSettings
 
 internal sealed record RogueState(int Energy, int Maximum, int Points, long Health, long MaximumHealth, bool SliceActive)
 {
+    internal bool Stealthed { get; init; }
     internal uint? TargetCast { get; init; } = 0;
 }
 internal enum RogueAction { Unknown, Kick, Evade, Escape, Sprint, Gouge, Riposte, Shank, Slice, Expose, Finish, Build, Attack }
@@ -41,7 +42,7 @@ internal sealed record RogueAdvice(SkillGameSession Session, Guid Target, RogueS
 internal static class RoguePlanner
 {
     internal static ConfiguredSkill[] BoundSkills(SkillCatalog catalog) => catalog.BoundPlayerSkills()
-        .Where(skill => skill.SpellId != 2764)
+        .Where(skill => skill.SpellId != 2764 && !AccountAutomationSettings.IsStealth(skill.SpellId))
         .OrderBy(skill => Identify(skill) == RogueAction.Unknown ? int.MaxValue : (int)Identify(skill)).ToArray();
 
     // The catalog supplies the actual rank and binding. Custom ranks can have different IDs.

@@ -103,7 +103,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         checkPetSummon: false,
                         limitHuntSkillReach: automation.AutoHuntEnabled, attackLimit: automation.AttackLimit, care: automation.Care,
                         observeCombatLife: !automation.AutoHuntEnabled,
-                        statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect)
+                        statusSkills: automation.ObservedStatusSkills(), requestReconnect: reconnect)
                         {
                             PanelLogger = logger,
                             EnableRetreat = escape,
@@ -121,6 +121,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                     (SkillGameSession, byte)? learningOwner = null;
                     using var session = new WowSkillSnapshotProvider(reader, logger, keyboard, observePlayerLife: deaths.Observe,
                         petLevelLimit: automation.EffectivePetLevelLimit,
+                        useStartupStealth: automation.PlayerStrategy == NearbyPlayerStrategy.RogueStealth,
                         observeMerchant: collector is null ? null : collector.Offer) { TradeStore = workflows, ReadBagRules = live is null ? null : live.Filter };
                     return await snapshotAccess.WhileActiveAsync(session, RunAutomationAsync, exclusive).ConfigureAwait(false);
 
@@ -266,7 +267,11 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         await Task.Delay(100, ct).ConfigureAwait(false);
                                         continue;
                                     }
-                                    var setup = automation with { HunterEnabled = classId == 3 };
+                                    var setup = automation with
+                                    {
+                                        HunterEnabled = classId == 3,
+                                        Skills = automation.Skills with { Rogue = automation.Skills.Rogue with { Enabled = classId == 4 } }
+                                    };
                                     await session.ConfigureAutomationAsync(setup, ct).ConfigureAwait(false);
                                     var catalog = classId == 4 || classId == 3 && setup.Skills.SelectionMode != SkillSelectionMode.Manual
                                         ? await session.ReadStartupCatalogAsync(ct).ConfigureAwait(false) : null;
@@ -378,6 +383,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     currentRadar, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
+                                    includePlayers: runAutomation.PlayerStrategy is NearbyPlayerStrategy.AvoidCompetition or NearbyPlayerStrategy.RogueStealth,
                                     useMiddleMouse: runAutomation.UseMiddleMouse,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
                                     actions: actions, reportActivity: reportActivity,

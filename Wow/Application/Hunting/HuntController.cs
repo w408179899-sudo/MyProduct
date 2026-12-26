@@ -50,7 +50,11 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private CombatPreferences CombatStyle(HuntWorld frame, Guid target) =>
         actions?.CombatStyle(frame.Session.Player, target) ?? default;
     private readonly MonsterAvoidanceSettings _monsterAvoidance = settings.EffectiveMonsterAvoidance;
-    private readonly StatusSkillRotation _statusSkills = new(settings.Skills, logger, timeProvider);
+    private bool _playersInRange;
+    private bool _revealedForCombat;
+    private DateTimeOffset _nextRevealAttempt;
+    private readonly StatusSkillRotation _statusSkills = new(
+        settings.Skills with { Status = settings.ObservedStatusSkills() }, logger, timeProvider);
     private readonly MonsterExclusions _excludedNames = new(excludedNames);
     private readonly Dictionary<string, int> _monsterRanks = MonsterSelection.NormalizeNames(priorities)
         .Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index, MonsterSelection.Names);
@@ -239,6 +243,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         if (_actor != actor)
         {
             _actor = actor;
+            _playersInRange = false;
+            _revealedForCombat = false;
+            _nextRevealAttempt = default;
             _area = null;
             ResetHearthstone();
             ResetSpiritHealer();
@@ -320,6 +327,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
 
         if (_retreatGeneration!=game.WorldGeneration) ResetRetreat();
+        await UpdateStealthAsync(frame, token).ConfigureAwait(false);
         _trailMemory?.Update(frame,game.WorldGeneration,_clock.GetUtcNow());
         RecordTrail(frame);
         RestoreWorkflow(frame);
@@ -531,7 +539,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (frame.Target.Id == _nominated && frame.Target is { Eligible: true, Health: > 0 })
         {
-            if (!_nominatedDefense && OutsideArea(frame))
+            if (!_nominatedDefense && (OutsideArea(frame) || YieldSelectedTarget(frame)))
             {
                 ResetEngagement();
                 return false;
@@ -835,6 +843,13 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         }
 
+        if (YieldSelectedTarget(frame))
+        {
+            learning?.End("nearby_player");
+            ResetEngagement();
+            return false;
+        }
+
         if (supplementPressureSurvey && !combatReposition && frame.Target.Defending && game.CurrentPressure == null &&
             _clock.GetUtcNow() >= _nextPressureSurvey)
         {
@@ -899,6 +914,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return false;
         }
         if (!combat.CanFight || frame.Target.Position is not { } position) return PausePursuit();
+        if (await WaitForRogueRevealAsync(frame, combat, token).ConfigureAwait(false)) return true;
         if (_skills.HoldingControl(combat))
         {
             SetState(HuntState.Fight);
@@ -1007,7 +1023,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         SetState(HuntState.Approach);
         var straightGuard = GuardMovementAgainstMonsterGroups(frame, async (next, cancellation) =>
         {
-            if (next.Target.Id != _engaged || !next.Target.Eligible || next.Target.Health == 0 ||
+            if (next.Target.Id != _engaged || YieldSelectedTarget(next) || !next.Target.Eligible || next.Target.Health == 0 ||
                 next.Target.Position is not { } moving || RouteFollower.Distance(moving, position) >= 3) return false;
             return await CheckRangedApproachAsync(next, frame.Session, cancellation).ConfigureAwait(false) is null;
         }, (next, observed) => !observed.BlocksDanger(next.Position.Point, position));
@@ -1070,7 +1086,68 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         (frame.IsDefenseTarget(unit) ||
             (!unit.IsElite && MatchesHuntFilters(frame,unit,position,allowBelowLevel)));
 
+    private bool StealthPatrol(HuntWorld frame) => frame.OtherPlayers.Any(player =>
+        player.Key != frame.Session.Player && PathRecordingBuffer.Distance(frame.Position.Point, player.Value) <= settings.PlayerRadius);
+
+    private async Task<bool> WaitForRogueRevealAsync(HuntWorld frame, SkillCombatFrame combat, CancellationToken token)
+    {
+        if (combat.Rogue is not { Stealthed: true })
+        {
+            if (combat.Rogue is not null && !combat.CombatPageBlocked) _nextRevealAttempt = default;
+            return combat.Rogue is not null && combat.CombatPageBlocked;
+        }
+        if (frame.StealthKey is not { } key || _clock.GetUtcNow() < _nextRevealAttempt) return true;
+        _nextRevealAttempt = _clock.GetUtcNow().AddSeconds(2);
+        var sent = await game.ToggleStealthAsync(key, token).ConfigureAwait(false);
+        if (_playersInRange) _revealedForCombat = true;
+        logger.Info("hunt.stealth.reveal", new Dictionary<string, object?> { ["targetId"] = combat.Target, ["sent"] = sent });
+        return true;
+    }
+
+    private async Task UpdateStealthAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (settings.PlayerStrategy != NearbyPlayerStrategy.RogueStealth || frame.Life != HuntLife.Alive) return;
+        var nearby = StealthPatrol(frame);
+        if (nearby == _playersInRange) return;
+        _playersInRange = nearby;
+        if (!nearby && _revealedForCombat)
+        {
+            _revealedForCombat = false;
+            return;
+        }
+        if (frame.StealthKey is not { } key)
+        {
+            if (nearby) logger.Warn("skill.status.binding_missing", new Dictionary<string, object?> { ["skillName"] = "潜行" });
+            return;
+        }
+        var sent = await game.ToggleStealthAsync(key, token).ConfigureAwait(false);
+        if (!nearby) _nextRevealAttempt = _clock.GetUtcNow().AddSeconds(2);
+        logger.Info("hunt.stealth.toggle", new Dictionary<string, object?> { ["nearby"] = nearby, ["sent"] = sent });
+    }
+
+    private bool YieldSelectedTarget(HuntWorld frame) =>
+        !frame.Target.Defending && frame.Target.Position is { } point &&
+        NearOtherPlayer(frame, frame.Target.Id, point);
+
+    private bool NearOtherPlayer(HuntWorld frame, Guid id, HuntRoutePoint point)
+    {
+        if (settings.PlayerStrategy is not (NearbyPlayerStrategy.AvoidCompetition or NearbyPlayerStrategy.RogueStealth) ||
+            frame.IsPetAttacking(id) ||
+            (id == _engaged && (_engagedDefense || frame.PlayerInCombat == true))) return false;
+        if (settings.PlayerStrategy == NearbyPlayerStrategy.RogueStealth) return StealthPatrol(frame);
+        var radius = settings.PlayerRadius;
+        foreach (var (player, position) in frame.OtherPlayers)
+        {
+            if (player == frame.Session.Player || Math.Abs(position.Z - point.Z) > _monsterAvoidance.FloorTolerance) continue;
+            var dx = position.X - point.X;
+            var dy = position.Y - point.Y;
+            if (dx * dx + dy * dy <= radius * radius) return true;
+        }
+        return false;
+    }
+
     private bool MatchesHuntFilters(HuntWorld frame, NearbyMonster unit, HuntRoutePoint position, bool allowBelowLevel) =>
+        !NearOtherPlayer(frame, unit.Id, position) &&
         !_skipped.ContainsKey(unit.Id) && (!unit.Tapped || settings.ContestMonster || frame.PetCombatPriority(unit) > 0) && InsideHuntArea(frame, position) &&
              (!IsFreeHunt || (allowBelowLevel || settings.FreeHunt.Allows(frame.PlayerLevel, unit.Level)) &&
               !_excludedNames.Contains(unit.Name) && !IsPassiveRabbit(frame, unit));
@@ -1147,6 +1224,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation)
         {
+            await UpdateStealthAsync(next, cancellation).ConfigureAwait(false);
             if (IsFreeHunt && next.Session == frame.Session && !recoveryStep)
             {
                 if (_escape is not null && State is HuntState.TravelToStart or HuntState.Explore &&

@@ -21,7 +21,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
-    MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false, bool useMiddleMouse = false) :
+    MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false, bool useMiddleMouse = false,
+    bool includePlayers = false) :
     IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession, IMaintenanceDirectory,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
@@ -52,7 +53,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     private async Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool moving)
     {
-        var publication = await snapshots.ReadHuntWorldPublicationAsync(token).ConfigureAwait(false);
+        var publication = await snapshots.ReadHuntWorldPublicationAsync(token, includePlayers).ConfigureAwait(false);
         var world = publication.Value;
         if (_cameraSession != world.Session)
         {
@@ -236,6 +237,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 _lootFeedback = result.Success ? new(now.Session, now.Id, action, Stopwatch.GetTimestamp()) : null;
             return true;
         }, token);
+
+    public async Task<bool> ToggleStealthAsync(string key, CancellationToken token) =>
+        (await input.PressKeyAsync(key, Tap, token).ConfigureAwait(false)).Success;
 
     public Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token) =>
         TryPetRecoveryInputAsync(expected, key, revive: false, token);

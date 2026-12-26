@@ -59,7 +59,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         limitHuntSkillReach = hunt;
         attackLimit = automation.AttackLimit;
         observeCombatLife = !hunt;
-        statusSkills = automation.Skills.Enabled ? automation.Skills.Status : [];
+        statusSkills = automation.ObservedStatusSkills();
         care = automation.Care;
         _careRules = care.Rules.Where(rule => rule.IsConfigured).ToArray();
         _careActions = _careRules.Select(rule => rule.Action).Distinct().ToArray();
@@ -207,10 +207,19 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     public SkillObservation<SkillCatalog> ObserveStartupCatalog(SkillGameSession session, CancellationToken token) =>
         ObserveCatalog(token, includePet: false);
 
+    // Rogue stealth replaces the first twelve action buttons. Resolve their normal slots at startup.
+    internal static int CatalogPage(int activePage, bool rogue, bool includePet) =>
+        rogue && !includePet && activePage == 7 ? 1 : activePage;
+
+    // Both pages use ACTIONBUTTON1..12. The visible label must match the actual displayed slot.
+    internal static int DisplayedSlot(int slot, int activePage, int bindingPage) =>
+        bindingPage != activePage && slot is >= 1 and <= 12 ? (activePage - 1) * 12 + slot : slot;
+
     private SkillObservation<SkillCatalog> ObserveCatalog(CancellationToken token, bool includePet)
     {
         var layout = _memory.Layout;
         var page = ReadPage();
+        var bindingPage = CatalogPage(page.Page, RogueSkills is not null, includePet);
         if (page.Special && !includePet) return new(new(page.Page, [], []), false) { SpecialActionBar = true };
         var raw = _memory.Relative(layout.ActionSlots, ActionBytes);
         var pet = includePet ? _memory.Relative(layout.ActivePets, 16) : [];
@@ -252,7 +261,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             (!includePet || _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet)) &&
             (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
             "技能快捷栏在读取期间变化。");
-        return new(new(page.Page, learned, slots.ToImmutable()), incompleteKeys.Count == 0 && playerBookComplete)
+        return new(new(bindingPage, learned, slots.ToImmutable()), incompleteKeys.Count == 0 && playerBookComplete)
         {
             SpecialActionBar = page.Special,
             SkillNames = names,
@@ -268,7 +277,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
         void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
         {
-            var (keys, complete) = _bindings.ObserveKeys(slot, page.Special ? -1 : page.Page, petBar, token, confirmedCommands,
+            var displayed = DisplayedSlot(slot, page.Page, bindingPage);
+            var (keys, complete) = _bindings.ObserveKeys(displayed, page.Special ? -1 : page.Page, petBar, token, confirmedCommands,
                 includePet ? null : (step, error) => firstKeyIssue ??= $"slot={slot} {step} {error?.Message}");
             if (!complete) incompleteKeys.Add((slot, petBar));
             slots.Add(new(slot, petBar, kind, id, keys));

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Numerics;
+using Wow.Core.Accounts;
 using Wow.Core.Input;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
@@ -9,6 +10,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed record NearbyPlayers(SkillGameSession Session, ImmutableDictionary<Guid, float> Distances)
 {
+    internal ImmutableDictionary<Guid, HuntRoutePoint> Positions { get; init; } = ImmutableDictionary<Guid, HuntRoutePoint>.Empty;
     internal bool Within(int yards) => Distances.Any(pair => pair.Key != Session.Player && pair.Value <= yards);
 }
 
@@ -35,6 +37,7 @@ internal sealed partial class WowSkillUnits
         var address = Pointer(header.AsSpan(8));
         var rows = memory.ReadUncached(address, count * 32);
         var result = ImmutableDictionary.CreateBuilder<Guid, float>();
+        var positions = ImmutableDictionary.CreateBuilder<Guid, HuntRoutePoint>();
         var seen = new HashSet<Guid>();
         var complete = true;
         var inactive = Entities.RequireObserved("EntityInactiveOffset").Value;
@@ -55,13 +58,14 @@ internal sealed partial class WowSkillUnits
                 Require(Valid(unit) && new Guid(memory.ReadUncached(unit.Object + 16, 16)) == id &&
                     memory.ReadUncached(entity + inactive, 1)[0] == 0 &&
                     row.SequenceEqual(memory.ReadUncached(address + (uint)i, 32)), "玩家位置对应的身份已变化。");
+                positions.Add(id, ToPoint(point));
                 result.Add(id, Vector3.Distance(origin, point));
             }
             catch (Exception error) when (IsReadIssue(error)) { complete = false; }
         }
         Require(seen.Contains(session.Player) && Valid(player) &&
             memory.ReadUncached(manager + 0x60, 16).AsSpan().SequenceEqual(header), "玩家表已变化。");
-        return new(new(session, result.ToImmutable()), complete);
+        return new(new(session, result.ToImmutable()) { Positions = positions.ToImmutable() }, complete);
     }
 }
 
@@ -69,7 +73,10 @@ internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly Channel<NearbyPlayers> Players = new("world.players",
         (source, session, _, token) => ((IWowPlayerSource)source).ObservePlayers(session, token),
-        (current, prior) => current.Value with { Distances = prior.Distances.SetItems(current.Value.Distances) });
+        (current, prior) => current.Value with {
+            Distances = prior.Distances.SetItems(current.Value.Distances),
+            Positions = prior.Positions.SetItems(current.Value.Positions)
+        });
 
     internal Task<NearbyPlayers> ReadPlayersAsync(CancellationToken token) => ReadAsync(Players, token);
 

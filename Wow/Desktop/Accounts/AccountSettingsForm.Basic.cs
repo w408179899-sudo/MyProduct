@@ -40,7 +40,11 @@ internal sealed partial class AccountSettingsForm
     private readonly RadioButton _holdRightCombat = new() { Name = "holdRightCombat", Text = UiText.Get("战斗时按需按住"), AutoSize = true };
     private readonly CheckBox _autoEquip = Check(UiText.Get("自动穿装（猎人）"), "autoEquipEnabled");
     private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
-    private readonly CheckBox _nearLogout = Check(UiText.Language == UiText.English ? "Log out near players (all factions)" : "附近有玩家就小退（含敌对阵营）", "logoutNearPlayers");
+    private readonly ComboBox _playerStrategy = new()
+    {
+        Name = "playerStrategy", DropDownStyle = ComboBoxStyle.DropDownList, Width = 190, BackColor = SettingsPalette.Input
+    };
+    private readonly Label _playerHint = Caption("");
     private readonly NumericUpDown _playerRadius = Number("playerRadius", 1, 500);
     private readonly NumericUpDown _reentry = Number("reentrySeconds", 1, 3600);
     private readonly CheckBox _contest = Check(UiText.Get("抢怪"), "contestMonster");
@@ -219,7 +223,25 @@ internal sealed partial class AccountSettingsForm
 
         _deathStopEnabled.CheckedChanged += (_, _) =>
             _deathStopMinutes.Enabled = _deathStopCount.Enabled = _deathStopEnabled.Checked;
-        TrackChanges(_nearLogout, _playerRadius, _reentry);
+        _playerStrategy.Items.AddRange(en
+            ? ["Off", "Avoid competition", "Log out", "Rogue stealth"]
+            : ["关闭", "避免抢怪", "小退", "盗贼隐身"]);
+        _playerStrategy.SelectedIndexChanged += (_, _) =>
+        {
+            var strategy = (NearbyPlayerStrategy)_playerStrategy.SelectedIndex;
+            _reentry.Enabled = strategy == NearbyPlayerStrategy.Logout;
+            _playerHint.Text = strategy switch
+            {
+                NearbyPlayerStrategy.AvoidCompetition => en ? "Skip monsters within this radius of other players. Self-defense stays active."
+                    : "跳过其他玩家周围该半径内的怪物，保留自卫。高差上限沿用躲怪设置。",
+                NearbyPlayerStrategy.Logout => en ? "Log out when a player is within range. The delay starts at character selection."
+                    : "自身范围内有玩家就小退。到达选角页后开始计时，重新进游戏后仍有玩家会再次小退。",
+                NearbyPlayerStrategy.RogueStealth => en ? "Press the startup Stealth key on entry and exit. Keep patrolling without pulling while players are near."
+                    : "有人进入时按启动时读取的潜行键，继续巡路且不主动开怪。全部离开后按同一个键现身，恢复选怪。",
+                _ => en ? "Nearby players of either faction are ignored." : "关闭后不处理周边玩家。开启后包含敌对阵营。"
+            };
+        };
+        TrackChanges(_playerStrategy, _playerRadius, _reentry);
         TrackChanges(_deathStopEnabled, _deathStopMinutes, _deathStopCount);
         TrackChanges(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, _mode, _stationaryRadius, _pathRadius, _lockDistance,
             _loot, _contest, _counter, _preferAggressive,
@@ -262,7 +284,7 @@ internal sealed partial class AccountSettingsForm
         _holdMiddle.Checked = settings.UseMiddleMouse;
         _autoEquip.Checked = settings.AutoEquip.Enabled;
         _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
-        _nearLogout.Checked = settings.LogoutNearPlayers;
+        _playerStrategy.SelectedIndex = (int)settings.PlayerStrategy;
         _playerRadius.Value = settings.PlayerRadius;
         _reentry.Value = settings.ReentrySeconds;
         _contest.Checked = settings.ContestMonster;
@@ -310,7 +332,7 @@ internal sealed partial class AccountSettingsForm
         KeepRightMouseDown = _holdRight.Checked || _holdRightCombat.Checked,
         ReleaseRightInCombat = _holdRightCombat.Checked,
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },
-        LogoutNearPlayers = _nearLogout.Checked,
+        PlayerStrategy = (NearbyPlayerStrategy)_playerStrategy.SelectedIndex,
         PlayerRadius = (int)_playerRadius.Value,
         ReentrySeconds = (int)_reentry.Value,
         ContestMonster = _contest.Checked,

@@ -4,6 +4,8 @@ using System.Text.Json.Serialization;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
+internal enum NearbyPlayerStrategy { None, AvoidCompetition, Logout, RogueStealth }
+
 internal enum HuntMode
 {
     Stationary,
@@ -31,6 +33,7 @@ internal sealed record AccountAutomationSettings
     // Keep deserialization of older accounts and schemes independent of new account defaults.
     internal static AccountAutomationSettings ForNewAccount() => new()
     {
+        PlayerRadius = 60,
         Mode = HuntMode.Free,
         TargetAcquireDistance = 40,
         HunterEnabled = true,
@@ -69,7 +72,24 @@ internal sealed record AccountAutomationSettings
     public bool KeepRightMouseDown { get; init; } = true;
     public bool ReleaseRightInCombat { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();
-    public bool LogoutNearPlayers { get; init; }
+    public NearbyPlayerStrategy PlayerStrategy { get; init; }
+    // Older accounts and schemes only store the logout switch.
+    public bool LogoutNearPlayers
+    {
+        get => PlayerStrategy == NearbyPlayerStrategy.Logout;
+        init
+        {
+            if (value && PlayerStrategy == NearbyPlayerStrategy.None) PlayerStrategy = NearbyPlayerStrategy.Logout;
+            else if (!value && PlayerStrategy == NearbyPlayerStrategy.Logout) PlayerStrategy = NearbyPlayerStrategy.None;
+        }
+    }
+    internal static bool IsStealth(uint spellId) => spellId is 1784 or 1785 or 1786 or 1787;
+    internal IReadOnlyList<StatusSkill> ObservedStatusSkills()
+    {
+        IReadOnlyList<StatusSkill> configured = Skills.Enabled ? Skills.Status : [];
+        return PlayerStrategy == NearbyPlayerStrategy.RogueStealth
+            ? configured.Where(s => !IsStealth(s.SpellId)).ToArray() : configured;
+    }
     public int PlayerRadius { get; init; } = 100;
     public int ReentrySeconds { get; init; } = 5;
     public bool ContestMonster { get; init; }
@@ -146,6 +166,7 @@ internal sealed record AccountAutomationSettings
         CombatYawTolerance = Math.Clamp(CombatYawTolerance, .5m, 15m),
         ChaseStartAngle = Math.Clamp(ChaseStartAngle, 0, 45),
         AttackDistance = Math.Clamp(AttackDistance, 5, 35),
+        PlayerStrategy = Enum.IsDefined(PlayerStrategy) ? PlayerStrategy : NearbyPlayerStrategy.None,
         PlayerRadius = Math.Clamp(PlayerRadius, 1, 500),
         ReentrySeconds = Math.Clamp(ReentrySeconds, 1, 3600),
         DeathStop = (DeathStop ?? new()).Normalize(),

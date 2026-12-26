@@ -88,6 +88,7 @@ internal sealed record SkillCombatFrame(
     internal CombatPower? ObservedPower { get; init; }
     internal CombatEffects? Effects { get; init; }
     internal RogueState? Rogue { get; init; }
+    internal bool CombatPageBlocked { get; init; }
     public CareResource? PlayerHealth { get; init; }
     internal MeleeStart? Attack { get; init; }
     internal string? MeleeStartKey => CanFight && !BlockedByClaim &&

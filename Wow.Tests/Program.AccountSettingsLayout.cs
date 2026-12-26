@@ -81,6 +81,10 @@ internal static partial class Program
                 var danger = Find<NumericUpDown>(dialog, "monsterDangerRadius");
                 var group = Find<NumericUpDown>(dialog, "monsterGroupDistance");
                 Require(danger.Visible && group.Visible && danger.Value == 40 && group.Value == 10);
+                Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("specialSettingsPage");
+                Find<ComboBox>(dialog, "playerStrategy").SelectedIndex = (int)NearbyPlayerStrategy.AvoidCompetition;
+                Find<NumericUpDown>(dialog, "playerRadius").Value = 42;
+                Find<TabControl>(dialog, "accountSettingsTabs").SelectedIndex = 0;
                 danger.Value = 31.5m;
                 group.Value = 22;
                 Find<TextBox>(dialog, "accountSchemeName").Text = "躲怪自定义";
@@ -95,6 +99,8 @@ internal static partial class Program
         Require(Find<NumericUpDown>(reopened, "monsterDangerRadius").Value == 31.5m &&
             Find<NumericUpDown>(reopened, "monsterGroupDistance").Value == 22);
         var scheme = System.Text.Json.JsonSerializer.SerializeToElement(schemes.Load().Single().Settings, CloudPlanSettings.Json);
+        Require(accounts.Load().Single().Automation is { PlayerStrategy: NearbyPlayerStrategy.AvoidCompetition, PlayerRadius: 42 });
+        Require(scheme.GetProperty("playerRadius").GetInt32() == 42);
         var avoidance = scheme.GetProperty("monsterAvoidance");
         Require(avoidance.GetProperty("dangerRadius").GetDecimal() == 31.5m &&
             avoidance.GetProperty("groupDistance").GetDecimal() == 22);
@@ -498,9 +504,14 @@ internal static partial class Program
                     var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
                     tabs.SelectTab("specialSettingsPage");
                     Require(tabs.SelectedTab?.Text == (language == UiText.English ? "Special settings" : "特殊设置"));
-                    var near = Find<CheckBox>(dialog, "logoutNearPlayers");
+                    var near = Find<ComboBox>(dialog, "playerStrategy");
                     var radius = Find<NumericUpDown>(dialog, "playerRadius");
                     var delay = Find<NumericUpDown>(dialog, "reentrySeconds");
+                    Require(near.SelectedIndex == 0 && near.Items.Count == 4 && !delay.Enabled && VisualBounds(radius).Right < VisualBounds(near).Left);
+                    near.SelectedIndex = (int)NearbyPlayerStrategy.Logout;
+                    Require(delay.Enabled);
+                    near.SelectedIndex = (int)NearbyPlayerStrategy.RogueStealth;
+                    Require(!delay.Enabled);
                     Require(near.Visible && radius.Visible && delay.Visible && delay.Right <= delay.Parent!.ClientSize.Width);
                     var enabled = Find<CheckBox>(dialog, "deathStopEnabled");
                     var minutes = Find<NumericUpDown>(dialog, "deathStopMinutes");

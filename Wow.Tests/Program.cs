@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -1212,6 +1212,11 @@ internal static partial class Program
             ("旧怪物名称限制不再筛选挂机目标", () => HuntTests.LegacyTargetNamesDoNotRestrictHuntingAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径边界，先过滤再算路", () => HuntTests.FreeHuntDangerRadiusFiltersBeforeNavigationAsync().GetAwaiter().GetResult()),
             ("躲怪距离 自定义危险半径、高差和等级差用于发攻击键前复核", () => HuntTests.CustomDangerSettingsRecheckAttackAsync().GetAwaiter().GetResult()),
+            ("躲怪距离 玩家位置发布与合并", () => HuntTests.PlayerPositionsAsync().GetAwaiter().GetResult()),
+            ("盗贼 潜行启动和反击前现身", () => HuntTests.RogueRevealBeforeAttackAsync().GetAwaiter().GetResult()),
+            ("躲怪距离 潜行键只在启动读取", () => HuntTests.StartupStealthAsync().GetAwaiter().GetResult()),
+            ("躲怪距离 盗贼隐身", () => HuntTests.StealthPatrolAsync().GetAwaiter().GetResult()),
+            ("躲怪距离 避免抢怪", () => HuntTests.AvoidCompetitionAsync().GetAwaiter().GetResult()),
             ("躲怪距离 自定义抱团水平距离和高差", () => HuntTests.CustomGroupSettingsFilterTargetsAsync().GetAwaiter().GetResult()),
             ("躲怪距离 自定义低等级主动怪先清半径", () => HuntTests.CustomLowAggressorRadiusAsync().GetAwaiter().GetResult()),
             ("躲怪距离 自定义圈大小、高差、分类及实际地面寻路", HuntTests.CustomAvoidanceVolumesMatchGroundNavigation),
@@ -2384,7 +2389,7 @@ internal static partial class Program
             Require(Find<CheckBox>(dialog, "deathStopEnabled").Checked);
             Require(Find<NumericUpDown>(dialog, "deathStopMinutes").Value == 30);
             Require(Find<NumericUpDown>(dialog, "deathStopCount").Value == 2);
-            Find<CheckBox>(dialog, "logoutNearPlayers").Checked = true;
+            Find<ComboBox>(dialog, "playerStrategy").SelectedIndex = (int)NearbyPlayerStrategy.Logout;
             Find<NumericUpDown>(dialog, "playerRadius").Value = 89;
             Find<NumericUpDown>(dialog, "reentrySeconds").Value = 7;
             Find<NumericUpDown>(dialog, "deathStopMinutes").Value = 15;

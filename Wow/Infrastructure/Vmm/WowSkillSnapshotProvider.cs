@@ -118,7 +118,7 @@ internal interface IWowCarriedArrowObservationSource
 
 internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSource reader, IAppLogger logger,
     IKeyboardInput? keyboard = null, SkillCatalog? initialCatalog = null, Action<SkillGameSession, HuntLife>? observePlayerLife = null,
-    Action<CampNpc>? observeMerchant = null, TimeProvider? clock = null, int petLevelLimit = 0)
+    Action<CampNpc>? observeMerchant = null, TimeProvider? clock = null, int petLevelLimit = 0, bool useStartupStealth = false)
     : ISkillCombatSession, IWorkerSnapshotSource, IDisposable
 {
     internal IAppLogger MotionLogger => logger;
@@ -262,6 +262,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private bool _startupCatalogBlocked;
     private StartupBindingSnapshot? _partialPetBindings;
     private PetRecoveryKeys? _petKeys;
+    private bool _stealthInitialized;
+    private string? _startupStealth;
 
     // Pet recovery never adds spells to the combat polling list. Only an unresolved
     // slot gets one extra startup attempt. Absence or an unbound slot is definitive.
@@ -302,6 +304,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         {
             ((WowSkillReader)reader).ConfigureAutomation(automation);
             petLevelLimit = automation.EffectivePetLevelLimit;
+            useStartupStealth = automation.Skills.Rogue.Enabled || automation.PlayerStrategy == NearbyPlayerStrategy.RogueStealth;
         }
         finally { _gate.Release(); }
     }
@@ -394,8 +397,20 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         (await ReadForHuntPublicationAsync(Combat, token, Guid.Empty).ConfigureAwait(false))!;
     internal Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(World, token) : ReadAsync(World, token);
-    internal async Task<PublishedWowSnapshot<HuntWorld>> ReadHuntWorldPublicationAsync(CancellationToken token) =>
-        (await ReadForHuntPublicationAsync(World, token, Guid.Empty).ConfigureAwait(false))!;
+    internal async Task<PublishedWowSnapshot<HuntWorld>> ReadHuntWorldPublicationAsync(CancellationToken token,
+        bool includePlayers = false)
+    {
+        while (true)
+        {
+            var world = (await ReadForHuntPublicationAsync(World, token, Guid.Empty).ConfigureAwait(false))!;
+            if (!includePlayers || world.Value.Life != HuntLife.Alive) return world;
+            var players = await ReadPublishedAsync(Players, token, expectedSession: world.Value.Session,
+                forHunt: true).ConfigureAwait(false);
+            if (players?.Stamp.Generation == world.Stamp.Generation)
+                return world with { Value = world.Value with { OtherPlayers = players.Value.Positions } };
+            token.ThrowIfCancellationRequested();
+        }
+    }
     internal Task<HuntRecoveryUi> ReadRecoveryUiAsync(CancellationToken token, bool forHunt = false) =>
         forHunt ? ReadForHuntAsync(RecoveryUi, token) : ReadAsync(RecoveryUi, token);
     internal Task<HuntRecoveryUi?> ReadRecoveryUiInSessionAsync(SkillGameSession session, CancellationToken token) =>
@@ -1091,8 +1106,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 stage = "observe";
                 if (ReferenceEquals(channel, StartupCatalog)) _petStartupAttempts++;
                 // A map or character change can start a new session inside the running hunt.
-                if (ReferenceEquals(channel, World) && input is null && reader.UsesPetBindings &&
-                    _petKeys is null && _petStartupAttempts < 2)
+                if (ReferenceEquals(channel, World) && input is null &&
+                    ((reader.UsesPetBindings && _petKeys is null && _petStartupAttempts < 2) ||
+                     (useStartupStealth && !_stealthInitialized && _petStartupAttempts == 0)))
                 {
                     var generation = _publicationGeneration;
                     CapturePublication(StartupCatalog, token);
@@ -1223,6 +1239,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                             "技能目录不完整，未满足部分发布条件。", bindings);
                     return null;
                 }
+                // Freeze even an unbound result. A later settings switch can reuse the same startup catalog.
+                if (!_stealthInitialized)
+                {
+                    _startupStealth = publishedBindings.Value.StealthKey();
+                    _stealthInitialized = true;
+                }
                 value = (T)(object)(bindingCatalog.Value with { StartupRanks = publishedBindings.Value.ResolveRankCandidates(bindingCatalog.Value.Learned) });
                 observed = observed with { Value = value };
             }
@@ -1291,6 +1313,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var previousWorld = previous as HuntWorld;
                 if (world.CanSummonPet && world.PlayerMana is null && previousWorld is { CanSummonPet: true, PlayerMana: { } mana })
                     world = world with { PlayerMana = mana };
+                if (useStartupStealth) world = world with { StealthKey = _startupStealth };
                 var keys = _petKeys ?? _partialPetBindings?.PetKeys ?? default;
                 value = (T)(object)(world.PetKeys == keys ? world : world with { PetKeys = keys });
                 var combat = world.LocalPets.Where(pet => pet.InCombat).ToArray();
@@ -1647,6 +1670,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _startupCatalogBlocked = false;
         _partialPetBindings = null;
         _petKeys = null;
+        _stealthInitialized = false;
+        _startupStealth = null;
         _huntWaits.Clear();
         _blockages.Clear();
         _lastRemedy.Clear();

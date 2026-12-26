@@ -64,7 +64,9 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     internal const int SkillReach = 35;
     internal const int PetMinimumLevel = 10;
     private const int PetReviveManaPercent = 80;
+    internal ImmutableDictionary<Guid, HuntRoutePoint> OtherPlayers { get; init; } = ImmutableDictionary<Guid, HuntRoutePoint>.Empty;
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
+    internal string? StealthKey { get; init; }
     internal PetRecoveryKeys PetKeys { get; init; }
     public bool HasActivePet { get; init; }
     internal PetVitals? ObservedPets { get; init; }
@@ -156,6 +158,7 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
         Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null);
+    Task<bool> ToggleStealthAsync(string key, CancellationToken token);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,

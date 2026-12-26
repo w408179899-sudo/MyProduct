@@ -71,13 +71,18 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         RogueState? rogue = null;
         if (attackable && rogueClock is { } tick && ManaLayout.ReadRogue(player.Object, memory) is { } power)
         {
-            var active = sliceIds is { Length: > 0 } && ReadCareAuras(player.Object, tick, true).Overlaps(sliceIds);
+            var buffs = ReadCareAuras(player.Object, tick, true);
+            var active = sliceIds is { Length: > 0 } && buffs.Overlaps(sliceIds);
             var targetCast = watchTargetCast ? Observe<uint?>(() =>
             {
                 var spell = ReadUInt32LittleEndian(memory.Read(unit.Object + memory.Layout.CastSpellOffset, 4));
                 return spell != 0 ? spell : ReadUInt32LittleEndian(memory.Read(unit.Object + memory.Layout.ChannelSpellOffset, 4));
             }, null) : 0u;
-            rogue = new(power.Energy, power.Maximum, power.Points, hp.Current, hp.Maximum, active) { TargetCast = targetCast };
+            rogue = new(power.Energy, power.Maximum, power.Points, hp.Current, hp.Maximum, active)
+            {
+                TargetCast = targetCast,
+                Stealthed = buffs.Any(Wow.Core.Accounts.AccountAutomationSettings.IsStealth)
+            };
         }
         CombatPower? resource=null;
         CombatEffects? effects=null;

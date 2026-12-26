@@ -20,6 +20,11 @@ internal static class StartupSkillConfiguration
         }
 
         ArgumentNullException.ThrowIfNull(catalog);
+        skills = skills with
+        {
+            Opening = skills.Opening.Where(s => !AccountAutomationSettings.IsStealth(s.SpellId)).ToArray(),
+            Status = skills.Status.Where(s => !AccountAutomationSettings.IsStealth(s.SpellId)).ToArray()
+        };
         var bound = RoguePlanner.BoundSkills(catalog).Where(s => !skills.IsDisabled(s)).ToArray();
         var configured = skills.Priority.Select(skill =>
             bound.FirstOrDefault(b => b.SpellId == skill.SpellId) ??

@@ -211,11 +211,10 @@ internal sealed partial class AccountSettingsForm : Form
                 Row(Caption(UiText.Get("停挂后定时计划暂停，手动启动账号可清除记录。"))));
             var english = UiText.Language == UiText.English;
             Section(stack, english ? "Nearby players" : "周边玩家",
-                Row(_nearLogout),
-                Row(Caption(english ? "Radius (yd)" : "检测范围（码）"), _playerRadius,
+                Row(Caption(english ? "Radius (yd)" : "半径（码）"), _playerRadius,
+                    Caption(english ? "Strategy" : "策略"), _playerStrategy,
                     Caption(english ? "Rejoin delay (s)" : "小退后等待（秒）"), _reentry),
-                Row(Caption(english ? "The delay starts at character selection. Players still nearby will trigger another logout." :
-                    "到达选角页后开始计时。重新进游戏后，范围内仍有玩家会再次小退。")));
+                Row(_playerHint));
             specialPage.Controls.Add(stack);
         });
         BuildOnSelection(_tabs, motionPage, () =>

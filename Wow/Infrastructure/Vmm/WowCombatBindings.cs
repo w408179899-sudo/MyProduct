@@ -31,6 +31,13 @@ internal sealed record StartupBindingSnapshot(int MainPage,
     internal const uint CallPet = 883;
     internal const uint RevivePet = 982;
 
+    internal string? StealthKey()
+    {
+        foreach (var id in Confirmed.Keys.Where(Wow.Core.Accounts.AccountAutomationSettings.IsStealth).OrderDescending())
+            if (FirstKey(id) is { } key) return key;
+        return null;
+    }
+
     internal PetRecoveryKeys PetKeys => new(FirstKey(CallPet), FirstKey(RevivePet));
 
     private string? FirstKey(uint spell)

@@ -114,6 +114,7 @@ internal sealed partial class HuntController
     private async Task TryCastWhileWalkingAsync(HuntWorld walking, SkillCombatFrame combat, CancellationToken token)
     {
         // Only the walking callback carries the published camera heading. Never start a nested turn here.
+        if (combat.Rogue is { Stealthed: true } || combat.CombatPageBlocked) return;
         if (walking.ForwardYaw is null || walking.Target.BlockedByClaim || combat.Busy || combat.BlockedByClaim || _skills.HasPendingAction ||
             !TryGetCombatTarget(walking, combat, out var aim) || !FacingFreeCandidate(walking, aim, (double)settings.CombatYawTolerance) ||
             !combat.HasReadySkill && !_skills.HasReadyOpening(combat)) return;
